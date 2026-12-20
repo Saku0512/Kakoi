@@ -1,5 +1,7 @@
 # Kakoi
 
+English · [日本語](README.ja.md) · [Language specification (Draft 0.1)](docs/language-specification.md)
+
 Kakoi is a statically typed programming language in the design stage. A type defines which values it accepts and what happens when a result falls outside its bounds.
 
 ## Proposed syntax
@@ -20,6 +22,8 @@ fn main() {
 
 `Hour` wraps from 23 to 0. `Name` accepts strings of 1 to 16 Unicode scalar values. The goal is to catch constraint violations at compile time wherever possible and require explicit checks when validity depends on runtime input.
 
-## Language support
+## Project status
 
-English is the default language for the project. Japanese documentation and compiler diagnostics are planned.
+The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
+
+English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
