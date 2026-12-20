@@ -68,7 +68,7 @@ true false odds base typeof
 int i8 i16 i32 i64 u8 u16 u32 u64 float rational bool char string void
 ```
 
-Other words are contextual. In particular, `step` introduces a stride inside a range, `clamp` names a built-in action in a policy, and `value` denotes the candidate inside a predicate or action. Outside those contexts, `let clamp = 1` and `let value = 2` are valid. A field called `value` is always selected with `.`, even in `value.value`. The implicit candidate shadows any surrounding binding of that name. In action position a complete built-in action takes precedence over a same-spelled expression. Parentheses force expression parsing.
+Other words are contextual. In particular, `step` introduces a stride inside a range, `clamp` names a built-in action in a policy, and `value` denotes the candidate inside a predicate or action. Outside those contexts, `let clamp = 1` and `let value = 2` are valid. A field called `value` is always selected with `.`, even in `value.value`. The implicit candidate shadows any surrounding binding of that name. In action position a complete built-in action takes precedence over a same-spelled expression. For `respawn`, follow [reset constant resolution](#reset-constants). Parenthesizing the whole action forces expression parsing.
 
 ### Lexical rules
 
@@ -148,10 +148,9 @@ variant     = ID [ "@" "weight" "(" INT ")" ]
 constraint  = "[" condition { "," condition } "]"
             | "(" span ( "]" | ")" ) | "[" span ")"
             | "[" alternative { "|" alternative } "]"
-alternative = bound | span
-span        = ( bound ".." [ bound ] | ".." bound ) [ "step" INT ]
-bound       = constant | [ "-" ] INT "/" INT
-constant    = [ "-" ] ( INT | FLOAT ) | CHAR | STRING | "true" | "false"
+alternative = constant | span
+span        = ( constant ".." [ constant ] | ".." constant ) [ "step" INT ]
+constant    = [ "-" ] ( INT [ "/" INT ] | FLOAT ) | CHAR | STRING | "true" | "false"
 condition   = ( "len" | "bytes" ) ":" ( INT | span )
             | "chars" ":" typeExpr | "pattern" ":" REGEX
             | ( "prefix" | "suffix" | "contains" ) ":" STRING
@@ -168,7 +167,11 @@ attribute   = "@" ( "immortal" | "expires" "(" INT unit ")"
 unit        = "s" | "min"
 ```
 
-Use the `alternative` production for a fully closed span. The fraction form of `bound` is subject to the [rational constraint rules](#rational-constraints). A slash remains a separate token. In a bound, consume the denominator when an integer is followed by `/`. A duration joins the count and unit without whitespace. A named condition must apply to the base type. Counts must be nonnegative integers. `unique: false` imposes no uniqueness requirement. A condition name may occur only once within a single bracketed condition list. Each nested list starts a new scope for this check, including lists on different fields, on array elements and on the array itself. Each attribute name may occur only once in the attribute sequence of one `typeSpec`. The [lifetime rules](#value-lifetimes) also restrict which attributes can be combined. In a nested type, consecutive `>` tokens close successive array types.
+Use the `alternative` production for a fully closed span. Bounds, singleton alternatives and [reset constants](#reset-constants) share the `constant` production. In those positions, `/` after an integer starts a fraction and requires an unsigned integer denominator. The slash remains a separate token. Check the [destination type](#rational-constraints) before accepting a fraction.
+
+The `action` alternatives are ordered by the [contextual keyword rules](#syntax-and-keywords). If the complete action has the form `respawn(...)`, only the built-in alternative is eligible, even if the contents fail to match `constant`.
+
+A duration joins the count and unit without whitespace. A named condition must apply to the base type. Counts must be nonnegative integers. `unique: false` imposes no uniqueness requirement. A condition name may occur only once within a single bracketed condition list. Each nested list starts a new scope for this check, including lists on different fields, on array elements and on the array itself. Each attribute name may occur only once in the attribute sequence of one `typeSpec`. The [lifetime rules](#value-lifetimes) also restrict which attributes can be combined. In a nested type, consecutive `>` tokens close successive array types.
 
 ```text
 type Matrix = array<array<int>[len: 2]>[len: 3]   // three rows of two integers
@@ -213,7 +216,24 @@ A target mentioned only by `evolve` is a transition edge, so it does not create 
 - `let` binds an immutable value. `var` permits reassignment within the declared type. Both require an initializer. A block introduces a lexical scope. The lifetime extension distinguishes [replacement from reinitialization](#binding-states).
 - Function arguments are evaluated once, from left to right. A function without an explicit result type returns `void`. Every reachable path in a value-returning function must return a value of the declared type. See [returning values](#returning-values) for ownership and read accounting.
 - `if` takes a `bool` and executes only the selected branch. `for x in T` uses the enumeration rules for `T`.
-- `print` writes its arguments in order, separated by one space, followed by a newline. The quotes around a string literal are absent from the output.
+- `print` writes its arguments in order, separated by one space, followed by a newline. The quotes around a string literal are absent from the output. Use [exact rational output](#exact-rational-output) for rational values.
+
+#### Exact rational output
+
+After [finalizing the argument](#when-a-value-becomes-final), `print` formats each rational value in lowest terms with a positive denominator. This includes named values, rational components of aggregates and [exact probabilities](#exact-probability).
+
+- For a zero numerator, write `0`.
+- For a denominator of one, write the signed numerator alone.
+- Otherwise write the signed numerator, one `/` and the denominator with no intervening spaces.
+
+Use ASCII decimal digits with no grouping, leading zeros or leading plus sign. Place a minus sign only before a negative numerator. Never round through a floating-point representation. Formatting does not change the type or perform an extra read. The output is display text. In an ordinary source expression, `1/3` still computes integer zero.
+
+```text
+print(rational(2) / rational(4), rational(-2) / rational(6))  // 1/2 -1/3
+print(rational(6) / rational(3), rational(0) / rational(7))   // 2 0
+print(rational(1) / rational(-3))                              // -1/3
+print(odds { ?int[1..3] == 1 })                               // 1/3 (odds extension)
+```
 
 ## Types and values
 
@@ -360,7 +380,7 @@ let clock: Clock = { hour: record.hour }  // accepted, hour is Hour(0)
 
 ### Scalar operators
 
-The numeric categories are integer (including fixed widths), `float` and `rational`. Arithmetic requires one category across both operands. There is no implicit promotion between categories. Integer widths may differ because integer operators compute in `int`. A named fixed-width result retains its name and checks the width at the next destination. An expression literal uses its lexical category. The contextual interpretation of [rational bounds](#rational-constraints) applies only in type constraints. In particular, use `1.0` for a floating-point operand. The explicit constructor `rational(n)` converts an unnamed integer to the exact ratio `n/1`. Other scalar constructions require the same numeric category or nonnumeric base.
+The numeric categories are integer (including fixed widths), `float` and `rational`. Arithmetic requires one category across both operands. There is no implicit promotion between categories. Integer widths may differ because integer operators compute in `int`. A named fixed-width result retains its name and checks the width at the next destination. An expression literal uses its lexical category. The contextual interpretation of [rational constants](#rational-constraints) applies only to constraint constants and built-in reset arguments. In particular, use `1.0` for a floating-point operand. The explicit constructor `rational(n)` converts an unnamed integer to the exact ratio `n/1`. Other scalar constructions require the same numeric category or nonnumeric base.
 
 For an operator that preserves identity, a unary operator retains the operand's name. A binary operator on two unnamed operands yields an unnamed result. One named operand supplies its name, and two identically named operands retain that name. Two different names are a compile-time error, even if their value sets coincide. Check both operands before constant folding or short-circuit optimization. [Family arithmetic](#family-arithmetic) adds an origin check.
 
@@ -375,7 +395,7 @@ For an operator that preserves identity, a unary operator retains the operand's 
 | `<`, `<=`, `>`, `>=` | Comparable for ordering | Unnamed `bool` |
 | `x in T` | A candidate and a type with a compatible underlying domain | Unnamed `bool`, with narrowing on success |
 
-Comparisons require compatible bases and follow the same name compatibility rule as binary arithmetic but produce an unnamed truth value. Apply this check [recursively](#comparison-compatibility) to aggregates. Numeric comparisons require a single numeric category. They compare the computed operands directly. Membership can inspect a compatible payload across names without changing its identity. Integer division and remainder follow [Types and values](#types-and-values). Rational division is exact and rejects zero divisors. Float arithmetic uses binary64 with rounding to nearest, breaking ties to even. Floating-point zero divided by zero yields NaN. A nonzero finite float divided by a signed zero yields infinity with the sign determined by the operand signs. No operator in this table implicitly concatenates strings or arrays.
+Comparisons require compatible bases and follow the same name compatibility rule as binary arithmetic but produce an unnamed truth value. Apply this check [recursively](#comparison-compatibility) to aggregates. Numeric comparisons require a single numeric category. They compare the computed operands directly. Membership can inspect a compatible payload across names without changing its identity. Integer division and remainder follow [Types and values](#types-and-values). Rational division is exact. As for integer division, diagnose a known zero divisor at compile time and stop a runtime division by zero before it supplies a result to any policy. Float arithmetic uses binary64 with rounding to nearest, breaking ties to even. Floating-point zero divided by zero yields NaN. A nonzero finite float divided by a signed zero yields infinity with the sign determined by the operand signs. No operator in this table implicitly concatenates strings or arrays.
 
 ```text
 type Temperature = float[0.0..100.0]
@@ -518,7 +538,7 @@ A pending result can temporarily fall outside its named type. The evaluation con
 | Other observations, including `print(e)`, selection from a constructed aggregate and `typeof(e)` | Finalize a pending named value under its own policy. A strict violation cannot be printed. |
 | Parentheses | No check or conversion by themselves. |
 
-A pending result carries its name even when a short-circuit operator skips one operand. The skipped operand contributes no runtime lifetime limits. For an ordinary destination follow [boundary behavior](#boundary-behavior). For a family use [update order](#update-order). Each typed argument is finalized before evaluating the next argument. Conditions require a boolean base. For a logical operator, use the left operand's truth value to decide whether to evaluate the right operand. `print` prepares all arguments before emitting the line. For each argument, apply the [observation rules](#ownership-and-observation-of-aggregates) to stored and temporary values alike. When constructing an aggregate, finalize typed fields and elements before applying aggregate constraints. [Literal membership](#aggregate-literals-in-membership-tests) performs validation without construction. A completed constructor, binding or function result already contains a valid value. Observing that value does not replay the previous policy.
+A pending result carries its name even when a short-circuit operator skips one operand. The skipped operand contributes no runtime lifetime limits. For an ordinary destination follow [boundary behavior](#boundary-behavior). For a family use [update order](#update-order). Each typed argument is finalized before evaluating the next argument. Conditions require a boolean base. For a logical operator, use the left operand's truth value to decide whether to evaluate the right operand. Each `print` argument is an [observation](#ownership-and-observation-of-aggregates). Follow [output evaluation](#output-evaluation) before emitting the line. When constructing an aggregate, finalize typed fields and elements before applying aggregate constraints. [Literal membership](#aggregate-literals-in-membership-tests) performs validation without construction. A completed constructor, binding or function result already contains a valid value. Observing that value does not replay the previous policy.
 
 ```text
 type Hour = int[0..23] @wrap
@@ -533,7 +553,22 @@ print(h + 1 == 24)       // true
 print(h + 1 - 1)         // 23
 ```
 
-Comparing an intermediate and storing it are different operations. For `type Dice = int[1..6]` the expression `?Dice + ?Dice == 7` compares the mathematical sum. Binding `let sum = ?Dice + ?Dice` would require the sum to satisfy `Dice` and fails the strict check. To store the unrestricted sum, write `let sum = base(?Dice) + base(?Dice)`.
+
+### Output evaluation
+
+Evaluate, finalize and observe each argument of `print` once, from left to right. Use the [context rules](#when-a-value-becomes-final) before formatting. Prepare the text for every argument before emitting any part of this call's output. Formatting never invokes a boundary action, draws a value or takes ownership. A later failure suppresses this call's entire output, including its newline. Effects already performed, including output from nested calls, remain in effect.
+
+With the lifetime extension, retain each prepared argument's effective deadline. Immediately before emission, check all those deadlines at the same instant. If any has been reached, fail without emitting the line. This final check neither reads the source again nor spends another use. A successfully prepared last read may therefore be printed while its deadline still permits it.
+
+Format array elements in index order between `[` and `]`. Format record fields as `name: value` in ascending order of field name by ASCII code between `{` and `}`. Use a comma and one space between entries, with no extra space inside delimiters. Apply these rules recursively, including [rational formatting](#exact-rational-output). Field display order does not affect evaluation order.
+
+```text
+let half = rational(1) / rational(2)
+let thirds = rational(2) / rational(3)
+print([half, thirds])                  // [1/2, 2/3]
+print({ z: thirds, a: half })          // {a: 1/2, z: 2/3}
+```
+
 
 ### Index evaluation
 
@@ -594,12 +629,12 @@ A range `(a..b]` excludes `a` and includes `b`. An empty interval admits no valu
 
 #### Rational constraints
 
-**Core.** Resolve the base of the constrained type before interpreting its bounds. For `rational` and named refinements of it, a singleton or range endpoint must have one of these forms.
+**Core.** Resolve the destination's underlying type before interpreting a singleton, range endpoint or [reset constant](#reset-constants). For `rational` and named refinements of it, each such constant must have one of these forms.
 
 - A decimal integer `n` denotes the exact value `n/1`. The only explicit sign is a leading minus.
 - A fraction `n/d` denotes the exact ratio of an optionally negative integer numerator and an unsigned, strictly positive integer denominator. Reject zero denominators at compile time, even in empty intervals. A sign on the denominator, a decimal point or an expression in place of either integer is invalid.
 
-Use arbitrary-precision integer arithmetic. Reduce by the greatest common divisor and represent zero as `0/1`. Compare bounds exactly. Equivalent fractions count once in a set and denote the same decoded bound in a [component type](#writes-of-completed-aggregates). The fraction form is invalid for all other bases, including length and byte counts. A rational range cannot specify `step`.
+Use arbitrary-precision integer arithmetic. Reduce by the greatest common divisor and represent zero as `0/1`. Compare values exactly. Use the same normalization for [output](#exact-rational-output). Equivalent fractions count once in a set and denote the same decoded bound in a [component type](#writes-of-completed-aggregates). The fraction form is invalid for all other bases, including length and byte counts. A rational range cannot specify `step`.
 
 Every rational interval containing two distinct points is infinite, even with two finite bounds. An open end admits no extremum at that end. A closed singleton and a finite list of points are eligible for the ordinary [finite set operations](#supported-operations). Apply those rules to the final value set after any further restrictions.
 
@@ -617,7 +652,7 @@ print(1 / 2)                          // 0, integer division
 let bad: Chance = 1                   // error, an expression still has type int
 ```
 
-This syntax does not introduce a fraction token or an expression literal. Whitespace around `/` does not change its meaning. In an expression, including a predicate, an index or a constructor argument, `/` remains the [arithmetic operator](#scalar-operators). Use `rational(1) / rational(2)` for an exact half. A rational destination never converts an integer expression implicitly.
+This syntax does not introduce a fraction token or an expression literal. Whitespace around `/` does not change its meaning. In an expression, including a predicate, an index or a constructor argument, `/` remains the [arithmetic operator](#scalar-operators). Use `rational(1) / rational(2)` for an exact half. A rational destination never converts an integer expression implicitly. The built-in `respawn` action uses the `constant` production for its argument.
 
 ### Characters and strings
 
@@ -796,7 +831,7 @@ let gap = OddScore(98)     // error, an interior gap
 | `@clamp` | Choose the exceeded endpoint of a closed bounded numeric interval. | 105 in the context of `[0..100]` becomes 100. |
 | `@wrap` | Cycle through a contiguous, closed integer interval. | 24 in the context of `[0..23]` becomes 0. |
 | `@bounce` | Reflect at each endpoint of a contiguous, closed integer interval. | 13 in the context of `[0..10]` becomes 7. |
-| `@respawn(c)` | Replace an invalid candidate with a valid constant `c`. | `@respawn(50)` resets an invalid score to 50. |
+| `@respawn(c)` | Replace an invalid candidate with the checked [reset constant](#reset-constants) `c`. | `@respawn(50)` resets an invalid score to 50. |
 | `@random` | Draw one valid replacement using the destination's sampling rules. | For a six-sided die, every replacement belongs to `[1..6]`. |
 
 The short form applies to both directions. `@clamp`, `@wrap` and `@bounce` require nonempty intervals without gaps or additional predicates. A singleton qualifies. Whole-type `@respawn(c)` and `@random` can also handle failures of other value constraints. The checker must reject incompatible policies, invalid reset constants and declarations that specify the same direction twice. A policy cannot repair a base-type mismatch or remove an incompatible nominal identity. If a candidate might fail on a strict side, the program must guard that side even when the opposite side has an action.
@@ -807,6 +842,29 @@ For an integer candidate `x` and inclusive endpoints `L` and `U`, let `mod(a, n)
 - **Bounce** uses `d = U - L`. If `d = 0`, return `L`. Otherwise set `r = mod(x - L, 2*d)` and return `L + min(r, 2*d - r)`.
 
 Reflection carries no hidden velocity. For `[0..10]`, both −3 and 23 reflect to 3. For a singleton interval, wrapping and reflection always return its only value.
+
+#### Reset constants
+
+Both `@respawn(c)` and a directional `respawn(c)` use the declared destination as the context for `c`. For a rational destination, apply the [rational constant rules](#rational-constraints) to both forms. Thus `1` means exactly one and `1/2` means exactly one half. For every other destination, require a compatible literal of its base category and reject fractions even when they would reduce to integers.
+
+Validate the constant at declaration time against the entire destination domain, including inherited constraints, open endpoints, gaps and the final predicate. Reject an invalid constant or one whose validity cannot be established. Never use the destination’s own policy to repair its reset constant. Apply the [termination rules](#termination-of-constraint-checks) to checks performed during validation.
+
+At a [permitted destination](#boundary-behavior), a whole-type reset covers a failed value constraint. A directional reset covers only its own direction. Neither catches errors while evaluating a candidate or predicate, such as division by zero. The reset supplies the checked payload only. Preserve the destination's identity and all applicable permissions and deadlines. No reset can bypass the strict rules for implicit boolean writes or direct refinements.
+
+In an action branch, a complete unparenthesized `respawn(...)` is reserved for the built-in action. Resolve it before looking up a same-named function. Reject malformed arguments, invalid denominators and type errors without retrying the function interpretation. To call a user function instead, parenthesize the whole expression as in `overflow => (respawn(1/2))`. With a compatible function in scope, ordinary integer division supplies zero as its argument.
+
+```text
+type Rate = rational[0..1] @respawn(2/4)
+type Offset = rational[-1..1] {
+    underflow => respawn(-1/3)
+    overflow => respawn(0)
+}
+
+print(Rate(rational(2)))        // 1/2
+print(Offset(rational(-2)))     // -1/3
+print(Offset(rational(2)))      // 0
+print(Rate(rational(1)))        // 1, already valid
+```
 
 ### Independent directions
 
@@ -1028,7 +1086,7 @@ These features extend the core. Each proposal specifies observable behavior whil
 
 ### Exact probability
 
-`odds { ... }` returns a `rational`. The last expression in the block must be a `bool`. Each possible outcome contributes its probability exactly once when that expression is true. For independent draws, multiply their individual probabilities along each path and sum the weights of successful paths.
+`odds { ... }` returns a `rational`. The last expression in the block must be a `bool`. Each possible outcome contributes its probability exactly once when that expression is true. For independent draws, multiply their individual probabilities along each path and sum the weights of successful paths. The [output rule](#exact-rational-output) applies to the resulting ratio.
 
 ```text
 type Dice = int[1..6]
@@ -1045,7 +1103,7 @@ Each comparison uses a quantity with minimum 2 and maximum 12. The third quantit
 
 An `odds` block must have a finite, terminating evaluation with known probabilities. Its only random choices are explicit draws inside the block. Each local `let` is evaluated once per path and may bind a modeled draw. A `var` binding is invalid. Do not consume live random draws. Short-circuiting skips a draw on paths where its operand is not evaluated.
 
-An outside value may be captured only if it is an immutable compile-time constant. Its initializer must be computable from literals, static metadata and other such constants using deterministic, pure operations. Reject runtime parameters, mutable bindings, restricted values and outside draws, including through aliases or helper calls. An external draw is never resampled or treated as an observed runtime constant. Helper calls may not hide additional randomness or effects. Implicit draws through `@random` are invalid in this block.
+An outside value may be captured only if it is an immutable compile-time constant. Its initializer must be computable from literals, static metadata and other such constants using deterministic, pure operations. Reject runtime parameters, mutable bindings, restricted values and outside draws, including through aliases or helper calls. An external draw is never resampled or treated as an observed runtime constant. Helper calls may not hide additional randomness or effects. Implicit draws through `@random` are invalid in this block. A validated `respawn` constant introduces no draw. Apply the usual destination rule on each path.
 
 ```text
 type Dice = int[1..6]
@@ -1501,7 +1559,7 @@ Here `s = 0` and `s = 1` use the current tag to route an untagged candidate. Nei
 
 ## Diagnostics and test cases
 
-English is the default language for diagnostics. Japanese messages are planned. Changing the diagnostic language must leave the program's meaning unchanged. A diagnostic for a failed check should identify the source location, the expected constraint, the actual value or inferred range, and the reason the program was rejected.
+English is the default language for diagnostics. Japanese messages are planned. Changing the diagnostic language must leave the program's meaning unchanged. A diagnostic for a failed check should identify the source location, the expected constraint, the actual value or inferred range, and the reason the program was rejected. Diagnostics must not perform extra user-visible reads or reveal a restricted payload when observation is forbidden. In that case report the expected type and the failed permission or state check without including that payload.
 
 ```text
 fn display(x: int[1..100]) {
@@ -1790,6 +1848,36 @@ Each row is independent. Use the declarations in the linked sections. A statical
 | Draw and index | Given `type Row = array<int[7]>[len: 1]`, evaluate `?rational[1/2]` and `(?Row)[1/2]` | Exact 1/2 and integer 7 respectively |
 | Infinite interval | Request size, enumeration or a draw from `rational[0..1]` | Reject all three |
 | Finite choices | Evaluate `odds { ?Choices == rational(0) }` | Exactly 1/3 |
+
+### Reset constants and output cases
+
+Each row is independent. Use the declarations in [reset constants](#reset-constants) unless a row supplies its own. Output examples omit the trailing newline.
+
+| Rule | Input | Expected result |
+| --- | --- | --- |
+| Whole reset | `print(Rate(rational(2)))` | `1/2`, exactly one correction |
+| Directional reset | `print(Offset(rational(-2)), Offset(rational(2)))` | `-1/3 0` |
+| Integer constant | Declare `type R = rational[0..1] @respawn(1)` and print `R(rational(-1))` | `1` |
+| Valid endpoint | `print(Rate(rational(1)))` | `1`, no reset |
+| Membership | `rational(2) in Rate` | False, no reset |
+| Pending value | With `r = Rate(rational(1))`, print `r + rational(1)` and `base(r + rational(1))` | `1/2 2` in one call |
+| Predicate | Declare `type R = rational[0..1] where value != rational(0) @respawn(0)` | Reject the declaration |
+| Excluded endpoint | Declare `type R = rational[0..1/2) @respawn(2/4)` | Reject the declaration |
+| Zero denominator | Use `@respawn(1/0)` or `overflow => respawn(0/0)` | Reject at compile time even if no reset is reached |
+| Invalid fraction | Use `respawn(1/-2)` or `respawn(1/2/3)` as an entire action | Reject without looking up a function |
+| Action resolution | With `fn respawn(i: int) -> rational { return rational(i) }` in scope, compare `overflow => respawn(1/2)` and `overflow => (respawn(1/2))` on separate `rational[0..1]` types | On overflow the built-in supplies `1/2` and the function returns `0` |
+| Equivalent zero | Reset with `@respawn(-0 / 5)` on `rational[0..1]` and print the result of correcting an overflow | `0` |
+| Exact digits | `print(rational(9007199254740993) / rational(9007199254740992))` | `9007199254740993/9007199254740992` |
+| Wrong base | Use `@respawn(2/2)` on `int[0..1]` or `@respawn(0.5)` on `rational[0..1]` | Reject both |
+| Integer expression | `Rate(1/2)` | Reject the integer argument, no correction |
+| Evaluation failure | `Rate(rational(1) / rational(0))` | Reject division by zero, no correction |
+| [Reduced output](#exact-rational-output) | Print ratios 2/4, -2/6, 6/3, 0/7 and 1/(-3) in one call using rational operands | `1/2 -1/3 2 0 -1/3` |
+| Exact probability | `print(odds { ?int[1..3] == 1 })` | `1/3` |
+| Deterministic correction | `print(odds { Rate(rational(?int[0..2])) == rational(1) / rational(2) })` | `1/3`, only the draw of 2 resets to one half |
+| Single read | Given `type OneRatio = rational @uses(1)`, compare `print(x)` and `print(x, x)` in separate programs, each with a fresh `x: OneRatio` equal to one half | The first program prints `1/2`. Reject the second before execution. |
+| Argument failure | With a runtime integer `d` equal to zero, evaluate `print(x, rational(1) / rational(d))` for a live, readable rational `x` | No text or newline from this call. The read of `x` stands. |
+| Expiry during preparation | The first argument expires at 2s and the last argument finishes at 2s | Fail before emission, no new read or refund |
+| [Nested formatting](#output-evaluation) | Print the array and record in the output example | `[1/2, 2/3]` then `{a: 1/2, z: 2/3}` on the next line |
 
 ## Open questions
 
