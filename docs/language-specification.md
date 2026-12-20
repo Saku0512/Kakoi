@@ -30,6 +30,9 @@ This draft specifies integer arithmetic, nominal identity, sampling and value li
 - [Boundary behavior](#boundary-behavior)
 - [Sets and sampling](#sets-and-sampling)
 - [Extensions](#extensions)
+  - [Binding states](#binding-states)
+  - [Value ownership](#value-ownership)
+  - [Operation permissions](#operation-permissions)
 - [Diagnostics and test cases](#diagnostics-and-test-cases)
 - [Open questions](#open-questions)
 
@@ -206,7 +209,7 @@ A target mentioned only by `evolve` is a transition edge, so it does not create 
 
 ### Statements
 
-- `let` binds an immutable value. `var` permits reassignment within the declared type. Both require an initializer. A block introduces a lexical scope.
+- `let` binds an immutable value. `var` permits reassignment within the declared type. Both require an initializer. A block introduces a lexical scope. The lifetime extension distinguishes [replacement from reinitialization](#binding-states).
 - Function arguments are evaluated once, from left to right. A function without an explicit result type returns `void`. Every reachable path in a value-returning function must return a value of the declared type. See [returning values](#returning-values) for ownership and read accounting.
 - `if` takes a `bool` and executes only the selected branch. `for x in T` uses the enumeration rules for `T`.
 - `print` writes its arguments in order, separated by one space, followed by a newline. The quotes around a string literal are absent from the output.
@@ -277,12 +280,12 @@ To give the intersection a corrective policy, declare a new type as in `Morning`
 
 ### Declared types and flow types
 
-The **declared type** fixes the permitted writes to a binding, including its nominal identity, domain and policy. The **flow type** describes the possible stored values at a particular point. It can narrow or widen within the declared type. An assignment checks the declared type, then updates the flow facts using the value *after* any boundary action.
+The **declared type** fixes the permitted writes to a binding, including its nominal identity, domain and policy. The **flow type** describes the possible stored values at a particular point. It can narrow or widen within the declared type. A successful store updates the flow facts using the value *after* any boundary action. A move, expiry or invalidation removes the source's usable payload facts.
 
 - An explicit annotation sets the declared type.
 - Without an annotation, a named initializer supplies its named type, including when arithmetic carries the name. The binding itself is a write. For example, with `Hour` above, `let next = Hour(23) + 1` stores `Hour(0)`.
 - For an unnamed initializer, `let` keeps its inferred type. An unannotated `var` uses the underlying unconstrained type and keeps initializer bounds as flow facts only. Arithmetic on untagged integers gives `int`. A fixed-width variable initialized from a fixed-width value retains its width. For aggregates, widening removes outer refinements only, preserving field and element types.
-- No inference step drops a nominal identity or a lifetime restriction. Reassignment replaces old facts. At a join, the new flow domain must include every reachable incoming value.
+- No inference step drops a nominal identity or a lifetime restriction. Reassignment replaces old facts. At a join, the new flow domain must include every reachable incoming value. Track the [state of each binding](#binding-states) separately from its possible payloads.
 
 ```text
 fn change(a: int[1..10], b: int[5..20]) {
@@ -371,7 +374,7 @@ For an operator that preserves identity, a unary operator retains the operand's 
 | `<`, `<=`, `>`, `>=` | Comparable for ordering | Unnamed `bool` |
 | `x in T` | A candidate and a type with a compatible underlying domain | Unnamed `bool`, with narrowing on success |
 
-Comparisons require compatible bases and follow the same name compatibility rule as binary arithmetic but produce an unnamed truth value. Numeric comparisons require a single numeric category. They compare the computed operands directly. Membership can inspect a compatible payload across names without changing its identity. Integer division and remainder follow [Types and values](#types-and-values). Rational division is exact and rejects zero divisors. Float arithmetic uses binary64 with rounding to nearest, breaking ties to even. Floating-point zero divided by zero yields NaN. A nonzero finite float divided by a signed zero yields infinity with the sign determined by the operand signs. No operator in this table implicitly concatenates strings or arrays.
+Comparisons require compatible bases and follow the same name compatibility rule as binary arithmetic but produce an unnamed truth value. Apply this check [recursively](#comparison-compatibility) to aggregates. Numeric comparisons require a single numeric category. They compare the computed operands directly. Membership can inspect a compatible payload across names without changing its identity. Integer division and remainder follow [Types and values](#types-and-values). Rational division is exact and rejects zero divisors. Float arithmetic uses binary64 with rounding to nearest, breaking ties to even. Floating-point zero divided by zero yields NaN. A nonzero finite float divided by a signed zero yields infinity with the sign determined by the operand signs. No operator in this table implicitly concatenates strings or arrays.
 
 ```text
 type Temperature = float[0.0..100.0]
@@ -428,7 +431,7 @@ A condition, another logical operator or a direct observation such as `print` us
 | Array | If its element type has `Eq`, by length and corresponding elements | Lexicographic if elements have `Ord`, with a proper prefix first |
 | `float` | Only when NaN is excluded | Numeric order when NaN is excluded, treating both signed zeros as equal |
 
-Use `Eq` for equality and `Ord` for ordering. Two records must have the same field names and compatible field types. Two arrays must have compatible element types. Arrays of different lengths compare unequal. Enum variants must belong to the same enum. A comparison of two floating-point operands is also permitted when NaN is possible. In that case `!=` is true for a NaN operand and all other comparisons are false. This partial comparison does not confer `Eq` or `Ord`. A bounded float interval excludes NaN. `void` has neither capability.
+Use `Eq` for equality and `Ord` for ordering. As a scalar exception, two otherwise compatible floating-point operands may be compared when NaN is possible. In that case `!=` is true for a NaN operand and all other comparisons are false. This partial comparison does not confer `Eq` or `Ord`. A bounded float interval excludes NaN. `void` has neither capability.
 
 For set operations, the two signed zeros represent one value. The [set operand check](#signed-zero-in-set-expressions) ensures that membership respects this equality when combining types. Count it once and use `+0.0` for enumeration, sampling and extrema, including zero components of composite values. This choice is independent of the spelling or order of alternatives. If replacing negative zero with positive zero would violate a predicate, reject any enumeration, draw or extremum operation that could produce that invalid representative. Ordinary arithmetic and storage preserve the sign of zero. For example, `1.0 / -0.0` is negative infinity.
 
@@ -443,6 +446,35 @@ type Roster = array<Person>[unique: true]  // accepted
 type Ranked = array<Person>[sorted: asc]   // error, Person lacks Ord
 ```
 
+#### Comparison compatibility
+
+For `==` and `!=` require equality compatibility. For `<`, `<=`, `>` and `>=` require ordering compatibility. Check the two static types recursively **before** inspecting lengths, values or a common prefix.
+
+1. At every level, if both operands have names, they must denote the same nominal declaration. One unnamed operand is allowed. Different refinements of one name need not have equal or overlapping bounds. Require the requested capability on both types, subject only to the top-level scalar float exception above.
+2. Scalars must have compatible bases under the [scalar rules](#scalar-operators). Integer widths may differ. Enum variants must belong to the same enum.
+3. Two arrays require the same comparison relation on the element types, including for empty arrays. Once the types pass, unequal lengths imply inequality. Ordering uses the lexicographic rule above.
+4. Two records support equality only. Require the same field names and apply equality compatibility to each corresponding pair by name. Declaration order does not matter. Reject any other pairing of shapes.
+
+A comparison performs no component conversions. [Writes of completed aggregates](#writes-of-completed-aggregates) require invariant component types. Membership can inspect compatible payloads across names. Neither rule changes comparison compatibility.
+
+```text
+type HP = int[0..100]
+type Battery = int[0..100]
+let h: HP = 50
+let b: Battery = 50
+let low: HP[0..49] = 25
+let high: HP[50..100] = 75
+let lows: array<HP[0..49]> = [low]
+let highs: array<HP[50..100]> = [high]
+let left = { items: [h] }
+let right = { items: [b] }
+
+print([h] == [b])                     // error, HP and Battery
+print([base(h)] == [base(b)])         // true
+print(lows < highs)                   // true
+print(left == right)                  // error at field items, then element
+```
+
 ### Other expression forms
 
 | Form | Typing rule |
@@ -454,7 +486,7 @@ type Ranked = array<Person>[sorted: asc]   // error, Person lacks Ord
 | `f(args)` | Check the arity and each parameter destination. The result has the declared return type. `print` accepts any number of non-`void` values and returns `void`. |
 | `T(e)`, `base(e)` | Construct a checked `T`, or expose the underlying value by explicitly removing its outer identity. Neither operation removes lifetime limits. |
 | `?T`, `n?T` | A value of `T` or an `array<T>` of length `n`, subject to [sampling requirements](#drawing-values). |
-| `x = e`, `x += e`, `x -= e` | Statements with no result. Require a mutable destination. A compound assignment uses the corresponding binary operator and writes back once. |
+| `x = e`, `x += e`, `x -= e` | Statements with no result. Require a mutable destination. Only plain `=` can [reinitialize a moved binding](#binding-states). A compound assignment uses the corresponding binary operator and writes back once. |
 | `odds { ... }`, `typeof(e)` | Extensions. The former yields `rational`. The latter observes the active family member and returns its declared name as a `string`. |
 
 Use [array literal inference](#array-literal-inference) for both contextual and inferred arrays. A record literal uses the declared fields of its destination or infers an unnamed record from its entries. For an inferred field, use the component type that a one-element array literal containing that entry's expression would infer. For writes of existing arrays and records, follow [writes of completed aggregates](#writes-of-completed-aggregates). Field names must be unique. A `void` result cannot appear where a value is required.
@@ -470,7 +502,7 @@ In type position, `A | B`, `A & B` and `A \ B` form the union, intersection and 
 1. Resolve names and check types, including unevaluated branches. Reject known violations. Optimizations must preserve diagnostics, draw counts, lifetime effects and observable results.
 2. Evaluate operands once, left to right. Evaluate arguments, array elements and record entries in source order. For `&&` skip the right operand when the left is false. For `||` skip it when the left is true. A skipped expression performs no reads, moves, boundary actions or draws.
 3. For each evaluated operand, check liveness and account for reads or transfers under the [lifetime rules](#reads-moves-and-writes). Compute the operator's result with its identity, origin and inherited limits. Do not apply a destination policy between arithmetic operators.
-4. At a destination or observation described below, resolve any pending result. A failed operation stops the expression before the next operand. Completed reads and draws are retained. A failed write leaves the previous payload and variant unchanged.
+4. At a destination or observation described below, resolve any pending result. A failed operation stops the expression before the next operand. Completed reads, moves and draws are retained. A failed write commits no destination change. See [atomic replacement](#atomic-replacement) for the interaction with elapsed time and source effects.
 
 ### When a value becomes final
 
@@ -678,7 +710,7 @@ b += 20           // first write, 100
 b -= 20           // second write, 80
 ```
 
-A compound assignment reads the current value once, computes the result and performs one write on success. Apply the strict rule to every [implicit boolean write](#boolean-results-and-boundary-policies) and every write directly to [a refined named type](#additional-constraints-on-a-named-type). These writes require proof of membership and cannot invoke a boundary action. For a [transition family](#type-transitions), use the tag selection and update rules in that section subject to this restriction. For ordinary writes follow these steps.
+A compound assignment reads the current value once, computes the result and performs one write on success. Apply the strict rule to every [implicit boolean write](#boolean-results-and-boundary-policies) and every write directly to [a refined named type](#additional-constraints-on-a-named-type). These writes require proof of membership and cannot invoke a boundary action. For a [transition family](#type-transitions), use the tag selection and update rules in that section subject to this restriction. For ordinary writes follow these steps. All stores remain subject to [operation permissions](#operation-permissions) when the lifetime extension is enabled.
 
 1. Evaluate the candidate once and check type compatibility, including [component invariance](#writes-of-completed-aggregates) for completed aggregates.
 2. If the candidate meets every constraint, store it unchanged.
@@ -1022,11 +1054,72 @@ print(ticket)   // error, the single permitted read has been consumed
 | `@writes(n)` | Permit `n` successful writes after initialization. This does not make a `let` binding mutable. |
 | `@immortal` | No time or usage limit. This is the default and excludes the three limits above. |
 
-Durations such as `3s` and `30min` use a monotonic clock. Counts are nonnegative integer constants. A value is live only while all its applicable limits permit the requested operation. Reaching the deadline fails, including at exact equality. New restrictions may shorten an existing lifetime. They cannot lengthen it. An explicit `@immortal` cannot cancel an inherited restriction.
+Durations such as `3s` and `30min` use a monotonic clock. Counts are nonnegative integer constants. New restrictions may shorten an existing lifetime. They cannot lengthen it. An explicit `@immortal` cannot cancel an inherited restriction.
+
+The following three sections define separate parts of the abstract machine. For a binding `b`, its declaration fixes its type and mutability. Its state determines whether it contains a usable value. Ownership identifies where that value resides. Permissions decide which operations may proceed. Implementations may represent these facts differently if they preserve the specified results, diagnostics and effects.
+
+#### Binding states
+
+For each binding in scope, `state(b)` is exactly one of `Live`, `Moved`, `Expired` or `Dead`. A successful declaration initializes the binding as `Live`. A failed initializer introduces no binding. A binding's declared type and mutability survive all transitions.
+
+| Prior state | Event | Next state | Effect on the binding |
+| --- | --- | --- | --- |
+| `Live` | Read, borrow or copy | `Live` | Keep the payload, even after the last permitted read |
+| `Live` | Move the whole owned value out | `Moved` | Vacate the binding and discard its payload facts |
+| `Live` | Successful replacement | `Live` | Store the replacement and its updated limits |
+| `Live` | Reach the effective deadline | `Expired` | Block all further value operations |
+| `Live` | Successful `die` | `Dead` | Remove the payload permanently |
+| `Moved` | Successful plain `=` to a `var` | `Live` | Initialize a new value of the original declared type |
+
+The table lists successful transitions. All other attempts to access or update a binding are invalid. Dropping a binding at scope exit is always allowed. Evaluate expiry before any operation requiring a live value and again at commit. Expiry takes precedence whenever `now >= deadline`. A moved binding has no deadline. The transferred value retains it. Neither zero reads nor zero writes changes the state. An `Expired` or `Dead` binding cannot be revived.
+
+For `b = e`, select initialization or replacement from the state on entry to the assignment. A moved `var` accepts plain `=` only. Use the declared type as the destination, with no old payload, flow proof, family tag, deadline or counters. Apply ordinary initialization checks and all incoming limits. Failure leaves it `Moved`. A moved `let` cannot be reassigned. Compound assignment always requires a live old value.
+
+At a control-flow join, retain the possible states from all reachable predecessors, including the zero-iteration path of a possibly empty loop. Track loop states to a fixed point or analyze a proven finite number of iterations directly. Do not add a back edge after a known final iteration. Reject an operation if its structural preconditions fail on any possible incoming path. For example, a read after a conditional move is invalid. Plain `=` on a `var` that may be `Live` or `Moved` must be valid under both rules. On success both paths yield `Live`, with their respective limits. Time and counter checks follow [operation permissions](#operation-permissions).
+
+```text
+type Ticket = string @uses(1)
+
+var t: Ticket = "A"
+let first = t                    // t is Moved
+t = "B"                          // t is Live with a fresh Ticket
+print(t, first)                  // B A, one read of each value
+print(t)                         // error, t is Live with zero reads
+```
+
+#### Value ownership
+
+For each owned value occurrence `v`, `owner(v)` is exactly one location until that occurrence is released. A location is a binding, a component of an owned aggregate or a temporary during evaluation. Following component owners leads to a single root. Equal payloads can occupy different locations. A `Live` binding owns a root, an `Expired` binding retains an inaccessible root until release, and `Moved` and `Dead` bindings own none.
+
+- A **transfer** of a whole restricted binding moves its value to a receiving location. This includes a by-value argument, a local initializer, an assignment source, a return, an aggregate component and a representation-only conversion such as `base`. The transfer vacates the source immediately. It transfers all nested limits and tag history. A move from a temporary consumes the temporary. A move to a pending destination first transfers ownership to a temporary. If the write fails, release that temporary without restoring the source.
+- Restriction is a property of the actual value. A finite deadline or any counter, including an exhausted or inherited one anywhere in an aggregate, makes the value restricted. Determine this before adding destination limits. An unrestricted whole binding supplies an independent copy and stays `Live`. If restriction depends on the path, track both possible effects. This includes parameters whose callers may pass restricted data through an unnamed type. The checker must account for all reachable input restrictions, either per call or by a conservative summary. An unnamed parameter alone cannot establish that copying is safe.
+- A **borrow** gives temporary access through the owner. It creates no owner or allowance. A borrowed value cannot be moved out. The owner cannot be replaced, moved or invalidated during that borrow. The implicit borrow for validation ends before commit.
+- A **selection** or computation produces a distinct result occurrence. It never vacates a component. The result can share counter identities with its inputs. Sharing a counter does not share ownership of a payload. Dropping one owner cannot reset or invalidate a counter used by another.
+
+The target of an assignment remains reserved during evaluation of its candidate. Reading it is legal subject to its permissions. Reject any candidate that can move the target itself, including through a by-value call. For a restricted `x`, neither `x = x` nor `x = base(x)` can bypass a replacement check by vacating `x` mid-assignment. A move completed by an earlier statement permits the reinitialization described above.
+
+#### Operation permissions
+
+Let `R(p)` and `W(p)` be the sets of read and write counter identities attached to a value path `p`, including its enclosing aggregates. The root is also a path. For a set of counters `C`, define `available(C)` to mean that every counter has a positive remaining count. The empty set passes. A charge subtracts one from each distinct counter in the set. Equal numeric counts do not imply shared identity.
+
+All operations require type correctness and the applicable [ownership rules](#value-ownership). Use the requirements of the applicable row together. In particular, a permission cannot authorize access to an invalid binding.
+
+| Operation | State and ownership requirement | Additional permission and effect |
+| --- | --- | --- |
+| Read or observe | Live source, directly or through a valid borrow | Require and charge the outstanding read counters for this occurrence under [observation rules](#ownership-and-observation-of-aggregates) |
+| Move | Live whole owner, no outstanding borrow | No read or write charge, transfer even exhausted limits |
+| Borrow | Live accessible source | No charge on creation, later operations use the owner's limits |
+| Initialize | New binding, or plain `=` to a moved `var` | No outgoing write charge, validate the incoming value and establish its limits |
+| Replace or invalidate | Live mutable owner, no outstanding borrow at commit | Require and charge the entire outgoing write set using [atomic replacement](#atomic-replacement) |
+| Compound assignment | Live mutable owner | Read the target first, then apply the replacement or invalidation rule once |
+
+For an observation `o`, let `P(o)` contain the observed paths and let `paid(o,p)` contain the read identities already charged for that part of the same temporary. The required set is the union of `R(p) \ paid(o,p)` over `p` in `P(o)`. Here `\` denotes set difference. Require `available` for the entire set before charging it. Determine paths and prior charges using the [observation rules](#ownership-and-observation-of-aggregates).
+
+A zero read count denies another read, while a zero write count denies another write. A plain replacement does not require a read of the old payload. It cannot replenish exhausted limits on a retained path. A write allowance never grants mutability to a `let`. A statically established violation requires a compile-time diagnostic. Check unresolved deadlines and counts at runtime before the operation takes effect. If the operation fails, retain any effects already completed in evaluating its operands.
 
 #### Deadlines on derived values
 
-A deadline is an absolute instant. Data derived through arithmetic, comparison, conversion, aggregation, field extraction, or a function result inherits the earliest deadline among the data inputs used to compute it. An input with no deadline contributes no bound. A destination with `@expires(d)` contributes a deadline of `construction_time + d`. Take the minimum of the destination's existing deadline, this new deadline and every input deadline that applies. Reassignment, a boundary action, a change of variant and `base` must never restart a running timer. A fresh independent measurement constructs a new value. For the first activation of a member's deadline, see [family lifetime limits](#family-lifetime-limits).
+A deadline is an absolute instant. Data derived through arithmetic, comparison, conversion, aggregation, field extraction, or a function result inherits the earliest deadline among the data inputs used to compute it. An input with no deadline contributes no bound. A destination with `@expires(d)` contributes a deadline of `construction_time + d`. Take the minimum of the live destination's existing deadline, this new deadline and every input deadline that applies. Reassignment, a boundary action, a change of variant and `base` must never restart a running timer. A fresh independent measurement constructs a new value. For the first activation of a member's deadline, see [family lifetime limits](#family-lifetime-limits).
 
 ```text
 type HeartRate = int[30..250] @expires(3s)
@@ -1041,7 +1134,7 @@ The times are illustrative. Even an unannotated binding holding `base(mean)` mus
 
 #### Reads, moves and writes
 
-A fresh restricted value starts with its declared counters. A move transfers the remaining limits and invalidates the source. It requires the source to be present and unexpired. It needs no remaining reads or writes, and transfers exhausted counters unchanged. A borrow grants temporary access under the same limits. The rules below count use of an existing value, independently of compiler optimizations.
+Use [binding states](#binding-states), [value ownership](#value-ownership) and [operation permissions](#operation-permissions) together. The following table specifies when each expression requests a read or transfer. Count effects independently of compiler optimizations.
 
 | Operation | Effect on `@uses` |
 | --- | --- |
@@ -1051,14 +1144,14 @@ A fresh restricted value starts with its declared counters. A move transfers the
 | Static metadata such as `T::size` | No read consumed because no binding is inspected. |
 | Comparison, arithmetic, logical operation, condition or output | One read per evaluated operand occurrence. `x + x` needs two reads. |
 | Read a field or indexed element | One read of the selected path, including the selected value and each enclosing aggregate. Count each applicable limit once. |
-| Transfer a whole owned binding to a by-value parameter, another binding, a return destination, a record field or an array element | Move the remaining allowance without consuming a read. |
+| Supply a whole binding to a by-value destination | Move a restricted value or copy an unrestricted one, without consuming a read. |
 | Borrow a binding | Creating the borrow consumes no read. Reads through it count against the owner. |
-| `base(x)` or a conversion that only changes representation | Move a whole owned binding. For a selection or computed argument, preserve the limits and reads of its evaluation. |
-| Compound assignment | One read of the target plus reads of the right side, then one successful write. |
+| `base(x)` or a conversion that only changes representation | Apply the whole-binding transfer rule, or preserve the limits and reads of a selection or computed argument. |
+| Compound assignment | One read of the target plus reads of the right side. Charge a write only on success. |
 
 Count a read when the operand is evaluated. A transfer alone performs no read. For example, `print(record.item)` consumes one read of that path, and `print(x + 1)` reads `x` once. Likewise, `if x in T` reads `x` once for membership. Branching on the resulting temporary does not reread `x`. A temporary carries forward reads already performed for its result, as specified under [aggregate observation](#ownership-and-observation-of-aggregates). The output primitive observes a value without taking ownership. An ordinary by-value function call moves a restricted argument supplied as a whole binding. For a selected field or element, the selection rules below apply first.
 
-Every operation requiring a live value first checks availability. The last successful read may finish. Storing its result is part of that read. Any later access that requires the exhausted counter fails. An explicit membership test consumes its read even when used as a guard, and narrowing does not replenish a counter. Compiler-inserted checks may inspect the candidate without charging the user a second time. The evaluator lends the candidate to its predicate only for validation. Nested comparisons and membership checks on that borrowed candidate cost no additional reads. A predicate cannot retain it or pass it to a consuming operation. A type query on an invalidated binding is an error.
+Every operation requiring a live value first checks availability. The last successful read may finish. Storing its result is part of that read. Any later access that requires the exhausted counter fails. An explicit membership test consumes its read even when used as a guard, and narrowing does not replenish a counter. Compiler-inserted checks may inspect the candidate without charging the user a second time. The evaluator lends the candidate to its predicate only for validation. Nested comparisons and membership checks on that borrowed candidate cost no additional reads. A predicate cannot retain it or pass it to a consuming operation. A type query on a binding outside `Live` is an error.
 
 A computed result that retains restricted payload data shares the remaining read and write limits of its inputs. Aggregates keep these limits on the corresponding paths as described [below](#ownership-and-observation-of-aggregates). For example, `x + 0` charges one read of `x` and cannot create an independent allowance. Each subsequent read charges each distinct inherited counter once per operand occurrence. Terminal observations such as boolean tests and output charge only the reads still required for their operands. The unnamed result of a comparison, membership test or active-variant query carries any applicable deadline but does not share the input's use counter. Boolean payload operations such as `!` preserve restrictions like other value-producing operators.
 
@@ -1104,7 +1197,7 @@ The two failing reads above are independent cases.
 
 Placing a whole owned binding with lifetime restrictions into a record field or array element moves it, including its nested limits. The source becomes unavailable as soon as that component is moved. Evaluate components in source order. When used as a source, a selected component such as `e.ticket` still follows the path read rule. A literal that is tested directly by `in` performs no such moves because it constructs no aggregate. Evaluate its stored components as reads, once per occurrence.
 
-Keep each component's counters on that component. An aggregate's own counters apply to every path through it. Selecting a component charges the selected path without charging its siblings. The [earliest deadline rule](#deadlines-on-derived-values) still applies to the aggregate.
+Keep each component's counters on that component. An aggregate's own counters apply to every path through it. Selecting a component charges the selected path without charging its siblings. The [earliest deadline rule](#deadlines-on-derived-values) still applies to the aggregate. Replacing the entire value checks [all outgoing paths](#atomic-replacement).
 
 A whole observation of a stored or temporary aggregate by output, comparison or explicit membership covers its enclosing path and all fields or elements recursively. Reading a selected subaggregate as a whole has the same effect. An intermediate selection in a longer path only traverses the path. A comparison or membership test observes the whole operand even if a prefix decides the result. [Direct literal membership](#aggregate-literals-in-membership-tests) still evaluates the components separately without constructing an aggregate.
 
@@ -1149,7 +1242,7 @@ print(q.left)                       // error, already consumed
 
 #### Reassignment and exhaustion
 
-Initialization costs no write. Each successful reassignment, including [invalidation by `die`](#invalidation-by-die), charges each distinct existing write counter of the destination once. A stored replacement preserves any stricter incoming limits. A failed assignment consumes no write and does not refund completed reads. Exhausted values cannot be refreshed by assignment. A statically provable violation must be rejected, including the second `print` in the ticket example. Otherwise the implementation checks at runtime.
+Initialization costs no write. A successful replacement preserves existing limits and applies any incoming limits. An exhausted counter stays exhausted. A failed assignment consumes no destination write and does not refund completed reads. The second `print` in the ticket example is a statically known violation.
 
 ```text
 type Ticket = string @uses(1)
@@ -1175,15 +1268,40 @@ print(typeof(b))    // Zero or One, consumes the one read
 print(typeof(b))    // error, second read
 ```
 
+#### Atomic replacement
+
+For a live destination `b`, let `paths(old)` contain the root of the old value, every record field and every existing array index, recursively. Define `outgoing(b)` as the union of `W(p)` over **all** paths in `paths(old)`. A scalar contributes its root alone. Even a counter shared between the incoming and outgoing values is charged once if it occurs in the old value. A shorter incoming array does not exempt removed elements. An empty old array contributes its own counters. No incoming-only counter is charged for initialization.
+
+1. Evaluate the candidate once in the specified order. Perform all type, shape and boundary checks. Keep the replacement or invalidation pending.
+2. Before commit, require a live mutable destination, valid ownership, unexpired inputs still needed for the commit and `available(outgoing(b))`. Check the whole set before decrementing any counter. This step does not read the outgoing payload or consume `@uses`.
+3. On success, charge `outgoing(b)` once and commit the entire operation atomically. Even an unchanged payload is a write. For a replacement, retain the old root's limits and the post-charge limits of each surviving path, matched by field name and array index. Combine them with the incoming limits by counter identity and earliest deadline. A path present only in the new value starts with its incoming and declared limits. Release removed paths after charging them. Shared counters remain spent wherever else they are held. For [invalidation](#invalidation-by-die), release the entire old value.
+4. On failure, install no replacement or new limits and charge no destination write. Keep the old payload, tag and ownership, or leave a failed reinitialization `Moved`. Time still advances. Completed operand effects, including moves from other bindings, reads and draws, are not rolled back.
+
+```text
+type Frozen = int @writes(0)
+type Box = struct { item: Frozen }
+type Slot = int @writes(1)
+
+var box: Box = { item: 1 }
+box = { item: 2 }                 // error, item has no writes
+
+var row: array<Frozen> = [1, 2]
+row = []                          // error, both outgoing elements count
+
+var a: array<Slot> = [1]
+a = [2, 3]                       // index 0 spent its write, index 1 is new
+a = [4, 5]                       // error at index 0, no write charged at index 1
+```
+
 #### Invalidation by `die`
 
 The `die` action invalidates the existing destination. It is a write even though it produces no replacement payload. Only an assignment or compound assignment to a live mutable binding can invalidate it. An initializer, argument, return, component construction, explicit constructor or direct observation has no existing destination to invalidate. If it triggers `die`, the operation fails. In particular, a nested constructor cannot invalidate the enclosing assignment's target.
 
 1. Evaluate the candidate and select the action in the ordinary order. A compound assignment reads the target once. Selecting `die` adds no read.
-2. Require the same permission as for a replacement write. Check liveness, deadlines and every applicable destination write counter before changing any of them. Reject a statically known violation at compile time. Otherwise check at runtime.
-3. On success, charge each distinct destination write counter once and invalidate the binding in one commit. Do not validate a replacement value, activate another variant or charge a second write. Subsequent access to the invalidated binding fails. Other bindings sharing a counter observe the spent allowance.
+2. Apply the entire [atomic replacement](#atomic-replacement) check to the old destination, including its nested write counters. A statically known violation is a compile-time error.
+3. In that same commit, charge the outgoing write set once, release the payload and set the binding to `Dead`. Do not validate a replacement value, activate another variant or charge a second write. Subsequent access to the dead binding fails. Other bindings sharing a counter observe the spent allowance.
 
-On failure, consume no write and leave the destination's payload and tag unchanged. Completed reads and draws are still spent.
+On failure, apply the same no-commit rule as for replacement. Invalidation cannot target a moved binding during reinitialization.
 
 ```text
 type Locked = int[0..1] { underflow => die } @writes(0)
@@ -1260,7 +1378,7 @@ These examples use the family declared above. The following precedence determine
 1. A complete member or family value carries its own validated tag. Copy or move that tag together with the payload, subject to lifetime rules. Apply [family lifetime limits](#family-lifetime-limits) to completed values as well as to numeric updates.
 2. A pending family result uses its origin for both new and existing destinations, including `let` inference, function returns and direct observation. The previous tag of a destination cannot override an expression's origin.
 3. If an explicit family destination receives a pending expression carrying one of its member identities, inject the pending result into that family **before** finalizing it. Its member identity supplies the origin. This includes an annotated binding, assignment to an existing family binding, a typed parameter, a return and a family constructor. No surrounding family is inferred merely because a member occurs in a family declaration. A nested explicit constructor still completes first.
-4. An untagged integer assigned to an existing family binding uses that binding's active tag. An untagged integer initializing a new family binding must match exactly one member without a boundary action. Otherwise require an explicit member constructor.
+4. An untagged integer assigned to a live family binding uses that binding's active tag. An untagged integer initializing a new or moved family binding must match exactly one member without a boundary action. Otherwise require an explicit member constructor.
 
 ```text
 let p: Pet = Egg(9) + 1      // inject pending Egg, store Chicken(10)
@@ -1286,7 +1404,7 @@ In the example, subtracting 110 takes 115 to 5. The route goes through `Chicken`
 
 Apply these rules to the first construction of a family value, a completed member entering a family, a draw, a reassignment and the final result of a transition. The same rules govern an immediate observation of a pending result.
 
-1. Keep all applicable limits from the inputs and the existing destination. Check existing limits for the operation being performed. For reassignment, charge each distinct existing destination write counter once on success, even if the tag changes.
+1. Keep all applicable limits from the inputs and any live destination. Treat reinitialization after a move as fresh construction. For a live destination, perform exactly one [atomic replacement](#atomic-replacement), even if the tag changes.
 2. Only the final selected member and the family supply new restrictions. Merely visiting a variant during `evolve` does not activate its limits. A member constructor that has already completed has already activated its own restrictions.
 3. At successful commit, activate any previously absent restrictions of those declarations. For direct observation, use the instant the result becomes final, before observing it. Start a new `@expires(d)` deadline at that instant plus `d` and retain the earliest applicable deadline. A new `@uses(n)` or `@writes(n)` counter starts with `n` remaining operations. The write that first installs a counter is its initialization. An immediate observation must satisfy the newly active read limits.
 4. Keep each activated restriction when leaving its member. Re-entry never restores a counter or restarts a timer. If independently acquired limits from the same declaration meet, preserve all of them. Count a shared read counter once per operand occurrence and a shared write counter once per successful reassignment. Every applicable limit must permit the operation. Whenever a restriction propagates through a move, return or computation, its activation history travels with it.
@@ -1527,6 +1645,44 @@ Each row starts with fresh bindings. A known violation requires a compile-time d
 | Shared budget | Initialize `var f: Fuse = 0`, bind `var g = f + 0`, invalidate `f`, then assign 1 to `g` | Reject the last assignment, shared write spent |
 | No destination | Initialize a `Fuse` with -1, evaluate `Fuse(-1)` inside an assignment, or print `Fuse(0) - 1` | Reject all three |
 | Family invalidation | With one family write remaining, reach `die` after `evolve` | Consume one destination write, invalidate the binding and activate no new member |
+
+### State, permission and comparison cases
+
+Each row is independent. The lifetime examples assume no unmentioned restrictions. A known violation requires a compile-time diagnostic.
+
+| Rule | Input | Expected result |
+| --- | --- | --- |
+| [Reinitialization](#binding-states) | Move `t: Ticket` out of a `var`, assign a fresh ticket to `t`, then print both | Each ticket permits one read |
+| Immutable source | Move a `let` binding, then assign to it | Reject the assignment |
+| No old value | After moving a restricted integer out of a `var`, try `+= 1` | Reject the implicit read |
+| Fresh destination | Move a `var` with zero writes left into another binding, then initialize the vacated variable from a fresh literal | Initialization costs no write and the transferred value still has zero writes |
+| Returning the old value | Move an exhausted one-use value out of a `var`, then move it back with plain `=` | Live, still zero reads |
+| Failed initialization | A runtime boundary action fails while initializing a moved `var` | Destination remains moved |
+| Conditional move | Move a `Ticket` in only one branch, then print the original after the join | Reject the possible use after move |
+| Conditional restore | After the same branch, assign a fresh literal to the original `var` on both paths before reading | Check replacement on the live path and initialization on the moved path |
+| Terminal states | Assign a fresh value after expiry or successful `die` | Reject both operations when known, otherwise fail at runtime |
+| Family reinitialization | Move a restricted family value out, then assign an untagged integer matching no member to the moved `var` | Reject, no previous tag can provide a correction |
+| [Copy](#value-ownership) | Bind `y = x` for an unrestricted integer and print both | Both bindings remain live |
+| Restricted component | Transfer a record whose only restriction is on a nested field | Entire source moved, nested restriction retained |
+| Target reservation | For a restricted `var x`, evaluate `x = x` | Reject the move out of the target |
+| [Read exhaustion](#operation-permissions) | Consume the last read of a value, then move it | Move succeeds, reading the receiver fails |
+| Write exhaustion | Print a live readable value with zero writes, then try to replace it | Read succeeds, replacement fails |
+| Independent budgets | Replace an integer with zero reads and one write using a literal | Write succeeds, zero reads and zero writes remain |
+| [Nested field](#atomic-replacement) | Replace a `Box` whose `item` has zero writes | Reject the entire write |
+| Removed element | Replace a nonempty `array<Frozen>` with `[]` | Reject, removed elements count |
+| New element | Replace an empty unrestricted `array<Frozen>` with `[1]` | Accept, the new element has zero writes |
+| Persistent index | Replace `[1]` with `[2, 3]` using `array<Slot>`, then with `[4, 5]` | Reject the second write, index 1 keeps its allowance |
+| Shared write | With `type N = int @writes(2)`, bind `x: N = 1`, `y = x + 0`, then `var a = [x, y]` and replace `a` once | One write remains on the shared counter |
+| Atomic failure | One nested counter has 1 write left and another has 0 at runtime | Fail without charging either or replacing any payload |
+| Restricted input | Pass a restricted integer through `base` to a plain `int` parameter, transfer that parameter into a local and read the parameter again | Reject the read, the parameter was moved |
+| Single iteration | Move a ticket once in a loop over `int[1]` and never use the source again | Accepted, no second iteration |
+| Failed transfer | A constructor takes ownership of a restricted source and fails its runtime check before storing the result | Source remains moved, no destination write |
+| [Nested names](#comparison-compatibility) | Compare `left` and `right` from the comparison example for equality | Reject the HP and Battery mismatch inside the field |
+| Empty operands | Compare empty arrays of `HP` and `Battery` | Reject before inspecting lengths |
+| Same name | Compare `lows < highs` from the comparison example | True, different refinements of HP |
+| Mixed widths | Compare equal singleton arrays of unnamed `u8` and `i16` values | Equal |
+| Partial comparison | Compare two `array<float>` values whose elements may be NaN | Reject, scalar partial comparison does not lift to arrays |
+| Ordered records | Order arrays of records whose fields are all integers | Reject, records lack ordering |
 
 ## Open questions
 
