@@ -16,7 +16,7 @@ Construction applies the type's boundary policy. Membership examines the origina
 
 This is a design draft. The **core** is the initial implementation target. The [extensions](#extensions) describe later proposals. The examples describe expected behavior for a future compiler. In this document, *must* marks a requirement and *may* permits a choice. Examples are independent unless the text says otherwise.
 
-This draft specifies integer arithmetic, nominal identity, sampling and value lifetimes so that examples have testable outcomes. The [open questions](#open-questions) identify decisions that still affect portability or safety.
+The [conformance rules](#conformance-and-limits) distinguish required diagnostics from implementation limits. In a block containing negative examples, check each marked error separately with its prerequisites. Successful results describe the corresponding program with erroneous statements omitted. A rejected program never starts execution.
 
 ## Contents
 
@@ -34,11 +34,13 @@ This draft specifies integer arithmetic, nominal identity, sampling and value li
   - [Value ownership](#value-ownership)
   - [Operation permissions](#operation-permissions)
 - [Diagnostics and test cases](#diagnostics-and-test-cases)
-- [Open questions](#open-questions)
+- [Conformance and limits](#conformance-and-limits)
 
 ## Source and execution
 
 **Core.** Kakoi source files use UTF-8 and the `.koi` extension. An executable program has one entry point, `fn main()`, with no parameters and a `void` result. Examples may show a declaration or a fragment of a function body on its own.
+
+One file forms one module in this draft. Register declarations, check the entire module, then call the entry point once. A declaration fragment can be checked without an entry point. Execution is single-threaded. Normal return from the entry point ends the program.
 
 ```text
 type Hour = int[0..23] @wrap
@@ -52,9 +54,11 @@ fn main() {
 }
 ```
 
-Identifiers are case-sensitive. The core accepts an ASCII letter or underscore followed by ASCII letters, digits or underscores. A line comment starts with `//` outside a literal. A newline ends a complete statement. A closing brace can also end its last statement. A list inside delimiters or an expression after an infix operator may span lines.
+Identifiers are case-sensitive. The core accepts an ASCII letter or underscore followed by ASCII letters, digits or underscores. A line comment starts with `//` outside a literal, subject to the `REGEX` scanning rule. A newline ends a complete statement. A closing brace can also end its last statement. A list inside delimiters or an expression after an infix operator may span lines.
 
 Integer literals use decimal digits. A decimal point between digits forms a floating-point literal. In `1..6`, the two dots form a range delimiter. A character literal uses single quotes and contains one Unicode scalar value. String literals use double quotes. Both support escaped quotes, an escaped backslash, `\n`, `\r`, `\t` and `\u{hex}` for a Unicode scalar value.
+
+Use ASCII digits for numbers. Outside literals and comments accept space and tab as horizontal whitespace. Reject invalid UTF-8, unescaped delimiters inside a literal, unknown escapes and a decoded character literal of any length other than one scalar. The only escapes in quoted literals are the two escaped quotes, the escaped backslash and the four forms listed above.
 
 The proposed command-line names are `kakoi` for the driver and `kakoic` for the compiler. The intended driver commands are `run`, `build`, `check`, `fmt` and `test`. Command-line behavior is outside the language rules in this draft.
 
@@ -79,11 +83,13 @@ The EBNF uses quoted tokens, grouping `( )`, optional parts `[ ]`, repetition `{
 | `ID` | A case-sensitive identifier other than a reserved word. Contextual words match `ID` outside their special position. |
 | `INT`, `FLOAT` | One or more decimal digits, or two such sequences separated by a single dot, respectively. A leading sign is a separate token. |
 | `CHAR`, `STRING` | The quoted literals defined above. Line breaks must be escaped. A Unicode escape has one to six hexadecimal digits and must denote a scalar value. |
-| `REGEX` | After `pattern:` only, scan from `/` to the next unescaped `/` on that line. A backslash quotes the next character for delimiter scanning. The regex engine receives the original interior. |
+| `REGEX` | In a string constraint expecting a pattern after `pattern` and `:`, scan from `/` through the next unescaped `/` on that line, before recognizing `//` as a comment. Pass the original interior to the [pattern parser](#pattern-syntax). |
 | `DIFF` | One backslash (`\`) outside a literal. |
 | `END` | One logical line ending as defined below. |
 
-Ignore horizontal whitespace and comments. Treat CRLF and LF alike. Emit one `END` after a complete declaration, statement, field, variant, action or final `odds` expression at a newline, before its enclosing closing brace or at end of file. Coalesce duplicates and skip blank lines. A comma or infix operator continues the line. A newline inside a parenthesized expression, argument list, constraint, array literal, record literal or braced predicate does not emit `END`. Blocks inside those forms restore statement separators. A closing block brace followed by `else` continues the same statement. An opening block brace belongs on the line of its header. A bare `return` ends at a newline.
+Ignore horizontal whitespace and comments. Treat CRLF and LF alike. Emit one `END` after a complete declaration, statement, field, variant, action or final `odds` expression at a newline, before its enclosing closing brace or at end of file. Coalesce duplicates and skip blank lines. A trailing comma, infix operator, assignment token, `=>` or `->` continues the line. A leading operator on the next line cannot extend a complete statement. In a constraint or argument list, a line break after a complete item never substitutes for a required comma. A newline inside parentheses, array type delimiters, a constraint, array literal, record literal or braced predicate does not emit `END`. Blocks, struct and enum bodies, and policy branches nested inside those forms restore their own separators. A closing `if` block brace followed by `else` continues the same statement across comments and blank lines. An opening block brace belongs on the line of its header. A bare `return` ends at a newline.
+
+Classify braces by the enclosing production. A record in expression position has entries, a braced predicate encloses one expression and a block contains statements. In `where { ... }`, prefer the braced predicate if its closing brace ends the predicate. A record literal followed by an operator or selector continues as an expression. An unmatched closing delimiter never ends a statement. In an `odds` body, restore separators between bindings and before the closing brace. A line comment leaves the line ending in place.
 
 When parsing `array<...>`, if the element type is complete and the parser expects the closing `>`, split a pending `>=` into `>` followed by `=`. Consume only the closing delimiter and leave the assignment token for the enclosing construct. Repeat at each nesting level. Outside this position `>=` is a single comparison operator.
 
@@ -129,7 +135,7 @@ oddsBinding = "let" ID [ ":" typeExpr ] "=" expr
 meta        = "min" | "max" | "size"
 ```
 
-In a draw, the count must immediately precede `?` without whitespace. A constraint immediately following a drawn type belongs to the type. Write `(?T)[0]` to index the result. In `?rational[1/2]` the brackets constrain the draw to a single rational value. In `(?Row)[1/2]` they index a drawn array using integer division. An identifier followed by parentheses calls a declared function or constructs a type, as determined by name lookup. A statement consisting solely of a call discards its result. A qualified type operation such as `Dice::size` takes precedence over a bare name. A period selects a record field or enum variant. `base(expr)` takes one argument and exposes its underlying value. `typeof(expr)` is the single-argument query in the transition extension. `void` is restricted to function results. A constructor takes exactly one argument.
+In a draw, the count must immediately precede `?` without whitespace. If a drawn atom can take a constraint, its first following bracket list belongs to the type. Reject a malformed constraint without retrying it as an index. A subsequent bracket list is a selection. Write `(?T)[0]` to index the result. In `?rational[1/2]` the brackets constrain the draw to a single rational value. In `(?Row)[1/2]` they index a drawn array using integer division. An identifier followed by parentheses calls a declared function or constructs a type, as determined by name lookup. A statement consisting solely of a call discards its result. A qualified type operation such as `Dice::size` takes precedence over a bare name. A period selects a record field or enum variant. `base(expr)` takes one argument and exposes its underlying value. `typeof(expr)` is the single-argument query in the transition extension. `void` is legal only as a complete function result type. It is never a value, type operand, constructor or metadata receiver. A constructor takes exactly one argument.
 
 ### Types and constraints
 
@@ -171,7 +177,7 @@ Use the `alternative` production for a fully closed span. Bounds, singleton alte
 
 The `action` alternatives are ordered by the [contextual keyword rules](#syntax-and-keywords). If the complete action has the form `respawn(...)`, only the built-in alternative is eligible, even if the contents fail to match `constant`.
 
-A duration joins the count and unit without whitespace. A named condition must apply to the base type. Counts must be nonnegative integers. `unique: false` imposes no uniqueness requirement. A condition name may occur only once within a single bracketed condition list. Each nested list starts a new scope for this check, including lists on different fields, on array elements and on the array itself. Each attribute name may occur only once in the attribute sequence of one `typeSpec`. The [lifetime rules](#value-lifetimes) also restrict which attributes can be combined. In a nested type, consecutive `>` tokens close successive array types.
+Only the tokens `s` and `min` serve as duration units. A duration joins the count and unit without whitespace. A named condition must apply to the base type. Counts must be nonnegative integers. `unique: false` imposes no uniqueness requirement. A condition name may occur only once within a single bracketed condition list. Each nested list starts a new scope for this check, including lists on different fields, on array elements and on the array itself. Each attribute name may occur only once in the attribute sequence of one `typeSpec`. The [lifetime rules](#value-lifetimes) also restrict which attributes can be combined. In a nested type, consecutive `>` tokens close successive array types.
 
 ```text
 type Matrix = array<array<int>[len: 2]>[len: 3]   // three rows of two integers
@@ -180,9 +186,11 @@ type BadRow = array<int>[len: 2, len: 3]          // error, duplicate len in one
 
 ### Names and scope
 
-The module registers type and function names before checking bodies. Both share a declaration namespace, so a type and function cannot have the same name. Duplicate declarations and redefinition of the built-in function `print` are errors. Type positions and `T::member` consult type declarations only.
+The module registers type and function names before checking bodies. Both share a declaration namespace, so a type and function cannot have the same name. Duplicate declarations and any module declaration named `print` are errors. Type positions and `T::member` consult type declarations only.
 
 Function parameters, loop variables and local bindings occupy the value namespace. Parameters share the scope of the function body and a loop variable shares the scope of its body. A binding becomes visible after its initializer. Reject a second binding of the same name in one scope. A nested scope may shadow an outer name.
+
+Parameters and loop variables are immutable. An `odds` block introduces a fresh local scope. A `return` statement exits its enclosing function, including from inside a loop. In a `void` function only a bare `return` or falling off the end is valid. A non-`void` function requires a value at every return and cannot fall through. A return in a loop suffices only if every reachable path exits the function before the end of its body. A bare type or function name cannot supply a value. There are no first-class functions in this draft.
 
 In expressions, the nearest value binding wins, followed by a module name. With `X.y`, a value binding selects a record field. In its absence an enum name selects a variant. An unresolved name, a missing field or a call to a non-callable value is an error. Lookup never retries a different namespace after finding a binding. Each record and enum requires distinct field or variant names within its own declaration.
 
@@ -211,10 +219,12 @@ type B = A                   // error, A depends on B and B depends on A
 
 A target mentioned only by `evolve` is a transition edge, so it does not create a value-set dependency. This permits forward and reverse transitions between independently defined domains. Dependencies introduced by predicate evaluation, actions and helpers must also pass the [termination check](#termination-of-constraint-checks).
 
+Include dependencies from constraints on the values they inspect, including metadata queries through helpers. For example, `type T = int where value < T::size` is circular. Inspect the candidate's underlying shape without asking for the constrained type's own membership. An action using already determined metadata does not itself define a value set.
+
 ### Statements
 
 - `let` binds an immutable value. `var` permits reassignment within the declared type. Both require an initializer. A block introduces a lexical scope. The lifetime extension distinguishes [replacement from reinitialization](#binding-states).
-- Function arguments are evaluated once, from left to right. A function without an explicit result type returns `void`. Every reachable path in a value-returning function must return a value of the declared type. See [returning values](#returning-values) for ownership and read accounting.
+- Function arguments are evaluated once, from left to right. A function without an explicit result type returns `void`. Every normal exit from a value-returning function must supply a value of the declared type. See [returning values](#returning-values) for ownership and read accounting.
 - `if` takes a `bool` and executes only the selected branch. `for x in T` uses the enumeration rules for `T`.
 - `print` writes its arguments in order, separated by one space, followed by a newline. The quotes around a string literal are absent from the output. Use [exact rational output](#exact-rational-output) for rational values.
 
@@ -256,6 +266,8 @@ print(odds { ?int[1..3] == 1 })                               // 1/3 (odds exten
 
 For width `N` the unsigned range is `0..(2^N - 1)` and the signed range is `-2^(N-1)..(2^(N-1) - 1)`. Here `^` denotes mathematical exponentiation. A fixed-width destination is strict by default. Integer arithmetic computes its mathematical result before the destination checks its bounds. Integer division truncates toward zero and `a % b` equals `a - (a / b) * b`. Integer division or remainder by zero is an error. A known zero divisor must be diagnosed at compile time. A zero encountered at runtime must stop the operation before any assignment takes effect.
 
+Decode each decimal floating-point literal as an exact decimal rounded once to binary64, nearest with ties to even. Reject a literal that rounds to infinity. A leading minus negates the rounded value, including zero. Perform each float operation separately under the same rounding rule, with gradual underflow and IEEE 754 results for infinities, signed zeros and invalid operations. Do not contract adjacent operations or trap on an exceptional float result. Kakoi exposes a single NaN with no observable payload or sign.
+
 ### Named types
 
 A `type` declaration introduces a distinct nominal type. Two declarations with identical constraints can represent different concepts.
@@ -271,6 +283,8 @@ let converted = HP(base(battery))   // explicit conversion, 80
 
 An untagged value can enter a named type if its base type is compatible and it satisfies the destination's constraints or boundary policy. Changing a nominal identity requires an explicit conversion such as `HP(base(battery))`. The only implicit change of name is the injection of a member into its declared [transition family](#type-transitions). An already named operand cannot silently enter an unnamed destination, including a plain `int` parameter. Use `base` to remove the name. Neither a constructor nor a successful membership test removes an existing identity. `base(x)` strips the outer nominal identity, retains any identities in nested values, and preserves lifetime restrictions.
 
+For a completed scalar, `base` exposes its primitive type, including a fixed width, with tighter bounds kept as flow facts. For a pending integer arithmetic result it exposes `int`, even when the original name denotes a fixed width. For an aggregate it exposes the anonymous shape with unchanged components. For an enum it retains the defining enum's variant set as the underlying domain. Applying `base` to an unnamed value leaves its type unchanged. In every case the ordinary transfer rules still apply.
+
 The [operator typing rules](#operator-typing-rules) preserve nominal identity separately from the mathematical result. The [expression evaluation rules](#expression-evaluation) determine when to apply a policy to an intermediate value.
 
 ```text
@@ -283,7 +297,7 @@ let ok: HP = HP(base(b + 0)) // 80
 ```
 ### Additional constraints on a named type
 
-Write `T[C]` here for a named type with any additional constraint, including an open or half-open interval. Its domain is the intersection of the domain of `T` and the values satisfying `C`. It keeps the identity and lifetime restrictions of `T`. A write directly to `T[C]` is always strict, even if `T` has a corrective policy. Check the original candidate against the intersection. Do not run the policy of `T` on either range. This rule applies to bindings, parameters, returns, fields and array elements. A constructor inside the candidate still finishes first.
+Write `T[C]` here for a named type with any additional constraint, including an open or half-open interval. Its domain is the intersection of the domain of `T` and the values satisfying `C`. It keeps the identity and lifetime restrictions of `T`. A write directly to `T[C]` is always strict, even if `T` has a corrective policy. Check the original candidate against the intersection. Do not run the policy of `T` on either range. This rule applies to bindings, parameters, returns, fields and array elements. A constructor inside the candidate still finishes first. For a refined family the [starting tag rule](#update-order) also applies.
 
 ```text
 type Hour = int[0..23] @wrap
@@ -326,7 +340,7 @@ Without an expected element type, infer the element type before finalizing any e
 - If every element carries the same nominal identity, use that named type. Reject a mix of named and unnamed elements or different names. A typed destination can resolve a mix only through the usual write rules.
 - For unnamed integers, discard the value ranges when choosing the element type. Preserve a fixed-width type only if every element has that same type after removing its range. For example, `u8[0..3]` and `u8[4..7]` give `u8`. Otherwise use `int`, including for mixtures of signed and unsigned types, different widths or a fixed-width value and an integer literal. Unnamed integer arithmetic already has type `int`.
 - For other unnamed scalars, require a common base type and discard value refinements. Reject mixed numeric categories.
-- Apply these rules recursively to nested array literals. Nested arrays must agree on the inferred element type, even when their lengths differ. Other unnamed aggregates must agree in field or element types. Reject a literal with no unique element type, including an uncontextualized `[]`.
+- Apply these rules recursively to nested array literals. Nested arrays must agree on the inferred element type, even when their lengths differ. Other unnamed aggregates must agree in field or element types. Reject a literal with no unique element type, including an uncontextualized `[]`. Infer each nested literal independently when the outer literal has no expected type. Thus `[[], [1]]` requires an annotation. For matching anonymous aggregate elements, remove only outer value refinements and retain invariant component types. All components must have a common underlying shape after this step.
 
 The literal has type `array<E>`. Its flow facts record its length and a conservative union of the element domains **after** their writes. Preserve lifetime limits on each element. The initial length and observed values do not constrain later writes to an unannotated `var`.
 
@@ -347,13 +361,13 @@ numbers = [256]                   // accepted
 
 ### Writes of completed aggregates
 
-**Core.** A literal receives its expected component types at the point of construction. Parentheses preserve that context. A binding, a selection, a draw, a completed constructor or a function call supplies an already constructed value. Passing such a value to a new destination does not construct its elements or fields again.
+**Core.** A literal receives its expected component types at the point of construction. Parentheses preserve that context. A binding, a selection, a draw, a completed constructor or a function call supplies an already constructed value. Passing such a value to a new destination does not construct its elements or fields again. A literal inside `base` has no expected component type from the outer expression. Calling `base` on a literal constructs that literal before removing its outer identity.
 
 Array element types and record field types are **invariant** in a write of a completed aggregate. Check this rule at compile time for bindings, assignments, arguments, returns, constructors and nested component writes, even for empty arrays. Compare the static component types before considering flow facts or applying any outer policy.
 
 - Arrays must have the same element type. Records must have exactly the same field names and the same type for each corresponding field. Match fields by name regardless of order.
 - Compare types recursively. Require the same primitive type, including width and signedness, or the same nominal declaration. Include any direct component refinements in the comparison. Compare anonymous arrays and records by these same rules and enum types by their defining declaration.
-- Compare resolved type expressions structurally, ignoring redundant grouping and the order of named conditions within a list. Constraints must match after decoding literal values. Equal inferred bounds, equal cardinalities or proofs that two different expressions admit the same values do not establish type identity.
+- Compare resolved type expressions structurally, ignoring redundant grouping and the order of named conditions within a list. Constraints must match after decoding literal values. Compare records by field name, patterns by their original interiors, alternatives and set operands in source order, and signed zero bounds by numeric equality. Equal inferred bounds, equal cardinalities or proofs that two different expressions admit the same values do not establish type identity.
 
 The outer aggregate still follows the ordinary nominal and boundary rules. For example, an `array<int>` can satisfy an outer length constraint if its length is proven. A write cannot change a nested identity, narrow or widen a component type, or replay a component policy. A call to `base` removes only the outer name. Both a move and a conversion preserve applicable lifetime limits.
 
@@ -380,7 +394,9 @@ let clock: Clock = { hour: record.hour }  // accepted, hour is Hour(0)
 
 ### Scalar operators
 
-The numeric categories are integer (including fixed widths), `float` and `rational`. Arithmetic requires one category across both operands. There is no implicit promotion between categories. Integer widths may differ because integer operators compute in `int`. A named fixed-width result retains its name and checks the width at the next destination. An expression literal uses its lexical category. The contextual interpretation of [rational constants](#rational-constraints) applies only to constraint constants and built-in reset arguments. In particular, use `1.0` for a floating-point operand. The explicit constructor `rational(n)` converts an unnamed integer to the exact ratio `n/1`. Other scalar constructions require the same numeric category or nonnumeric base.
+The numeric categories are integer (including fixed widths), `float` and `rational`. Arithmetic requires one category across both operands. There is no implicit promotion between categories. Integer widths may differ because integer operators compute in `int`. A named fixed-width result retains its name and checks the width at the next destination. An expression literal uses its lexical category. The contextual interpretation of [rational constants](#rational-constraints) applies only to constraint constants and built-in reset arguments. In particular, use `1.0` for a floating-point operand. The explicit constructor `rational(n)` converts an unnamed integer to the exact ratio `n/1`. Other scalar constructions require the same numeric category or nonnumeric base. A scalar constructor accepting its own named type checks a pending result under the destination's policy, without a separate check of the operand first.
+
+An implicit integer write across widths requires the ordinary destination check against the destination's representable range. A constructor such as `u8(256)` is strict. No conversion truncates high bits. A named width with an explicit policy can correct a mathematical result before storage. The integer-to-rational constructor takes its input by value and preserves its limits.
 
 For an operator that preserves identity, a unary operator retains the operand's name. A binary operator on two unnamed operands yields an unnamed result. One named operand supplies its name, and two identically named operands retain that name. Two different names are a compile-time error, even if their value sets coincide. Check both operands before constant folding or short-circuit optimization. [Family arithmetic](#family-arithmetic) adds an origin check.
 
@@ -395,7 +411,9 @@ For an operator that preserves identity, a unary operator retains the operand's 
 | `<`, `<=`, `>`, `>=` | Comparable for ordering | Unnamed `bool` |
 | `x in T` | A candidate and a type with a compatible underlying domain | Unnamed `bool`, with narrowing on success |
 
-Comparisons require compatible bases and follow the same name compatibility rule as binary arithmetic but produce an unnamed truth value. Apply this check [recursively](#comparison-compatibility) to aggregates. Numeric comparisons require a single numeric category. They compare the computed operands directly. Membership can inspect a compatible payload across names without changing its identity. Integer division and remainder follow [Types and values](#types-and-values). Rational division is exact. As for integer division, diagnose a known zero divisor at compile time and stop a runtime division by zero before it supplies a result to any policy. Float arithmetic uses binary64 with rounding to nearest, breaking ties to even. Floating-point zero divided by zero yields NaN. A nonzero finite float divided by a signed zero yields infinity with the sign determined by the operand signs. No operator in this table implicitly concatenates strings or arrays.
+Comparisons require compatible bases and follow the same name compatibility rule as binary arithmetic but produce an unnamed truth value. Apply this check [recursively](#comparison-compatibility) to aggregates. Numeric comparisons require a single numeric category. They compare the computed operands directly. Membership can inspect a compatible payload across names without changing its identity. For `in`, allow any two integer types, matching non-integer primitives, or enums from the same definition. Arrays require recursively compatible elements. Records require identical field names with recursively compatible field types. Membership itself requires neither `Eq` nor `Ord`.
+
+Integer division and remainder follow [Types and values](#types-and-values). Rational division is exact. As for integer division, diagnose a known zero divisor at compile time and stop a runtime division by zero before it supplies a result to any policy. Float arithmetic uses binary64 with rounding to nearest, breaking ties to even. Floating-point zero divided by zero yields NaN. A nonzero finite float divided by a signed zero yields infinity with the sign determined by the operand signs. No operator in this table implicitly concatenates strings or arrays.
 
 ```text
 type Temperature = float[0.0..100.0]
@@ -516,13 +534,14 @@ In type position, `A | B`, `A & B` and `A \ B` form the union, intersection and 
 
 ## Expression evaluation
 
-**Core.** Follow the expression tree defined by the [grammar](#programs-and-expressions). Calls, field access and indexing bind most tightly, followed by prefix operators, multiplicative operators, additive operators, comparisons and membership, conjunction, then disjunction. Binary arithmetic at equal precedence groups to the left. Comparisons do not chain. A draw is a primary expression.
+**Core.** Follow the expression tree defined by the [grammar](#programs-and-expressions). Calls, field access and indexing bind most tightly, followed by prefix operators, multiplicative operators, additive operators, comparisons and membership, conjunction, then disjunction. Binary arithmetic and logical operators at equal precedence group to the left. Comparisons do not chain. A draw is a primary expression.
 
 ### Order and effects
 
-1. Resolve names and check types, including unevaluated branches. Reject known violations. Optimizations must preserve diagnostics, draw counts, lifetime effects and observable results.
+1. Resolve names and check types, including unevaluated branches. Apply the [static diagnostic rules](#minimum-static-checks) even when an optimizer can remove code. Optimizations must preserve diagnostics, draw counts, lifetime effects and observable results.
 2. Evaluate operands once, left to right. Evaluate arguments, array elements and record entries in source order. For `&&` skip the right operand when the left is false. For `||` skip it when the left is true. A skipped expression performs no reads, moves, boundary actions or draws.
 3. For each evaluated operand, check liveness and account for reads or transfers under the [lifetime rules](#reads-moves-and-writes). Compute the operator's result with its identity, origin and inherited limits. Do not apply a destination policy between arithmetic operators.
+   An operation requires each saved operand to remain live until use. Check all applicable deadlines again before using saved operands or entering a function after argument preparation. A value that expires while a later operand runs cannot supply a result. Do not reread earlier operands or refund effects. A short-circuit decision consumes its left operand immediately when the right side is skipped.
 4. At a destination or observation described below, resolve any pending result. A failed operation stops the expression before the next operand. Completed reads, moves and draws are retained. A failed write commits no destination change. See [atomic replacement](#atomic-replacement) for the interaction with elapsed time and source effects.
 
 ### When a value becomes final
@@ -560,6 +579,10 @@ Evaluate, finalize and observe each argument of `print` once, from left to right
 
 With the lifetime extension, retain each prepared argument's effective deadline. Immediately before emission, check all those deadlines at the same instant. If any has been reached, fail without emitting the line. This final check neither reads the source again nor spends another use. A successfully prepared last read may therefore be printed while its deadline still permits it.
 
+Write UTF-8 with an LF terminator, including for `print()` with no arguments. Render integers in decimal with no leading zeros or plus sign, booleans as `true` or `false`, characters and strings as their decoded scalars, and enum values as the unqualified variant name. Display a family value by its integer payload. Type names and lifetime metadata do not appear in output.
+
+For floats use `NaN`, `Infinity`, `-Infinity`, `0.0` and `-0.0` for the corresponding exceptional values and zeros. For other values choose the positive decimal with the fewest significant digits that rounds to the magnitude in binary64. Break ties by nearest exact decimal to the magnitude, then even last significant digit. Use ordinary decimal notation, with a zero before a leading decimal point and `.0` for integral values. Use no exponent, grouping or redundant zeros. Prefix a minus sign for negative values.
+
 Format array elements in index order between `[` and `]`. Format record fields as `name: value` in ascending order of field name by ASCII code between `{` and `}`. Use a comma and one space between entries, with no extra space inside delimiters. Apply these rules recursively, including [rational formatting](#exact-rational-output). Field display order does not affect evaluation order.
 
 ```text
@@ -588,7 +611,7 @@ print(rows[0][1 / 2])                // A, integer division yields 0
 
 ### Aggregate literals in membership tests
 
-When an array or record literal is the immediate candidate of `in`, use the tested type to resolve its structure and component types, including an empty array. This is a validation context. It introduces no element or field writes. Evaluate each component once in source order and check the uncorrected values recursively, including nested literals. Parentheses preserve this context. A failed component constraint makes the test false. Incompatible base types remain a static error.
+When an array or record literal is the immediate candidate of `in`, use the tested type to resolve its structure and component types, including an empty array. This is a validation context. It introduces no element or field writes. Evaluate and observe every component once in source order, recursively through nested literals. Once evaluation succeeds, test the saved uncorrected payloads under the [membership order](#membership-and-narrowing). Parentheses preserve this context. A failed component constraint makes the test false. Incompatible base types remain a static error.
 
 An explicit constructor, a completed function call or an existing binding supplies its already computed value. Ordinary aggregate construction outside a test still finalizes each component before checking the enclosing constraints. A test never undoes an earlier correction.
 
@@ -625,7 +648,11 @@ type Enabled = bool[true]
 type Method = string["GET" | "POST" | "DELETE"]
 ```
 
-A range `(a..b]` excludes `a` and includes `b`. An empty interval admits no values. Inside one pair of brackets, `|` separates alternatives. For example, `ValidID` excludes every value from 101 through 199. A point such as `true` denotes a singleton. Range bounds must be constants of a compatible base type, with the contextual rule below for rationals. Integer `step` requires a positive, constant integer and a finite included lower endpoint. In the example, `Odd` contains 1, 3, …, 99. A nonpositive step is a declaration error. A bounded floating-point interval excludes NaN.
+A range `(a..b]` excludes `a` and includes `b`. An empty interval admits no values. Inside one pair of brackets, `|` separates alternatives. For example, `ValidID` excludes every value from 101 through 199. A point such as `true` denotes a singleton. Range bounds must be constants of a compatible base type, with the contextual rule below for rationals. Integer `step` requires a positive, constant integer and a finite included lower endpoint. In the example, `Odd` contains 1, 3, …, 99. A nonpositive step is a declaration error. Every floating-point span, including a one-sided span, excludes NaN. An omitted side includes the corresponding infinity when it belongs to the base.
+
+A point uses the same base compatibility check as an endpoint. Each integer literal is compatible with any integer width. Other literal categories must match the base exactly, subject to the rational rules below. Spans require an ordered scalar base and use its comparison order. Intersect the denoted set with the underlying domain, including any width limits. Thus `u8[250..300]` ends at 255. If a side is omitted its delimiter has no effect on membership. Reversed bounds give an empty set. Distinguish the empty set from an invalid declaration, which must be diagnosed even in a union.
+
+Allow `step` only on integer spans, including count spans. Require an explicit included lower endpoint `a` and admit precisely the values `a + k * step` for nonnegative integers `k` within the span. Apply the stride before intersecting with the base. Every endpoint of `len` or `bytes` must be a nonnegative integer. `chars` requires a character domain, and `lex` requires string endpoints. Only `len`, `unique` and `sorted` apply to arrays. The string table lists all conditions applicable to strings. Other types cannot use a condition list.
 
 #### Rational constraints
 
@@ -674,7 +701,7 @@ type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/]
 type Initials = string[len: 2, chars: Upper, lex: "AA".."AZ"]
 ```
 
-`Initials` uses `Upper` from the previous block and includes both endpoints. `ProductCode` illustrates the proposed pattern syntax.
+`Initials` uses `Upper` from the previous block and includes both endpoints. `ProductCode` illustrates the pattern syntax.
 
 Character ranges follow Unicode scalar order and skip surrogate code points. Strings are compared as stored, without implicit normalization or case folding.
 
@@ -686,9 +713,17 @@ Character ranges follow Unicode scalar order and skip surrogate code points. Str
 | `prefix`, `suffix` | The string starts or ends with the given sequence, respectively. |
 | `contains` | The given sequence occurs contiguously. |
 | `lex` | The string lies in a lexicographic interval under scalar order. A proper prefix sorts first. |
-| `pattern` | The entire string matches a regular expression. The dialect is an open question. |
+| `pattern` | The entire scalar sequence matches the [pattern](#pattern-syntax). |
 
 `"Saku0512"` belongs to `Username`. `"ab"` is too short and `"abc!"` contains a disallowed character. `"0007"` belongs to `PIN` and retains its leading zeros. The single character `"ハ"` has length 1 and takes 3 UTF-8 bytes. The sequence `"e\u{301}"` has length 2 even if it appears as one glyph.
+
+#### Pattern syntax
+
+Draft 0.1 supports a regular subset over Unicode scalars. Parse alternatives separated by `|`, each a nonempty concatenation of atoms. An atom is a literal scalar, `.`, a character class or a parenthesized group of alternatives. A dot matches one scalar, including a newline. Permit one optional `^` at the beginning and one optional `$` at the end of the complete pattern. Matching always covers the whole string, even without anchors. No flags, captures, backreferences or lookaround are available.
+
+An atom can have one postfix quantifier. `?`, `*` and `+` mean zero or one, zero or more and one or more repetitions. `{n}`, `{n,}` and `{n,m}` specify exact, lower-bounded and inclusive bounded counts in ASCII decimal, with `0 <= n <= m` when both are present. No whitespace is implicit. Reject empty alternatives, empty groups, an empty pattern and malformed quantifiers.
+
+A class between `[` and `]` contains one or more scalars or inclusive scalar ranges `a-z`. An initial `^` complements the class. Reject descending ranges and unescaped hyphens outside a range separator inside a class. Escape a literal `]` in a class. Within a class other punctuation is literal except for the delimiter, backslash and the special positions just described. Outside a class the metacharacters are `.` `^` `$` `|` `?` `*` `+` `(` `)` `[` `]` `{` `}`. In either context a backslash can quote any of these, `/`, `-` or a backslash. Also accept `\n`, `\r`, `\t` and the scalar escape `\u{hex}` as in strings. Reject unrecognized escapes and unbalanced delimiters at declaration time. Interpret a pattern by the set of strings it accepts, independent of search order.
 
 ### Arrays, records and enums
 
@@ -711,6 +746,8 @@ Array constraints apply after each element meets its element type. `len` counts 
 
 A record must contain each declared field exactly once. The checker validates each field before testing relationships among fields. Thus `{ start: 4, end: 4 }` belongs to `Period` and `{ start: 5, end: 4 }` fails. An enum value names one declared variant, for example `Coin.Heads`.
 
+Each enum definition introduces a distinct underlying variant domain, including an inline definition. A named enum alias or refinement retains that domain but has its own nominal identity. `E.v` constructs the named enum from that variant, checking the declared constraints and limits. Only a name whose underlying type is that enum can qualify a variant. A missing variant is a static error.
+
 ### Predicate refinements
 
 A `where` clause can further restrict any value type. Within it, `value` denotes the candidate after the base constraints have passed. The predicate must return `bool` and must be pure and terminating. It cannot sample, read a clock, mutate state or perform I/O. The [termination rules](#termination-of-constraint-checks) apply to its callees as well.
@@ -723,7 +760,7 @@ type Identifier = string[len: 3..16, chars: AlphaNumeric] where {
 }
 ```
 
-Here `Alphabet` and `AlphaNumeric` come from [Characters and strings](#characters-and-strings). The [index rules](#index-evaluation) apply inside predicates. The length check guarantees that the first character exists before the predicate runs. `"A12"` qualifies and `"1AB"` fails. If a predicate cannot be evaluated safely, the implementation must report the failure. It may never assume the predicate held.
+Here `Alphabet` and `AlphaNumeric` come from [Characters and strings](#characters-and-strings). The [index rules](#index-evaluation) apply inside predicates. The length check guarantees that the first character exists before the predicate runs. `"A12"` qualifies and `"1AB"` fails. A predicate must terminate with a truth value or a diagnostic. A potential runtime error such as division by a variable does not, by itself, make the declaration invalid. If evaluation fails, propagate the failure. Do not replace it with false. A statically known failure on a required check is a compile-time error.
 
 ## Static checking
 
@@ -736,6 +773,16 @@ Here `Alphabet` and `AlphaNumeric` come from [Characters and strings](#character
 | The possible values overlap only partly, or the checker lacks proof. | Require an explicit check before the write. |
 
 A type annotation is a requirement, never evidence that an input is valid. An implementation must not guess that a runtime value will pass. A non-strict policy can handle the cases it explicitly covers, as described in [Boundary behavior](#boundary-behavior).
+
+### Minimum static checks
+
+Check syntax, names, types, arity, policy applicability and constant expression errors throughout the module, including skipped operands and untaken branches. A closed expression made of literals, known immutable constants and deterministic built-in operations must be checked for definite errors such as `1 / 0`. An unevaluated operand has no runtime effects. For example, `false && (1 / 0 == 0)` is ill-formed while `false && (x in T)` spends no read of a live `x`.
+
+A constant subexpression checked in isolation must respect short-circuiting inside it. Independently check closed erroneous subexpressions even in a branch that cannot run. A prior read or move, however, can cause an access violation only on a path that performs that access.
+
+For reachable execution, require at least constant propagation through bindings until reassignment, exact checks of concrete constraints, finite integer interval arithmetic as specified below, comparison with a constant on either side, positive membership guards, and propagation of known lengths, variants, state and counter effects. Refine both outcomes of scalar comparisons by their actual truth conditions, including the possibility of NaN. Propagate the left operand's true facts into the right side of `&&` and its false facts into the right side of `||`. Restrict flow-dependent checks to reachable paths. In particular, a skipped operand does not need an available read counter. Recompute facts after joins and loop back edges.
+
+Beyond these rules an implementation may use stronger sound proofs. Never treat an unknown fact as proof. If a required proof remains unavailable, reject the operation with a diagnostic distinguishing missing evidence from a definite violation. Where a runtime check is expressly allowed, defer only the unresolved condition. Deadlines and unknown remaining counts are examples. No optimization can suppress a required diagnostic.
 
 ### Range inference
 
@@ -753,7 +800,11 @@ An interval can contain unreachable values. For example, the endpoints of `int[1
 
 ### Membership and narrowing
 
-`x in T` checks all of `T`'s value constraints without invoking a policy or changing the payload. An explicit test counts as one read of a stored candidate, even when it fails or the compiler knows the answer. Internal checks add no reads. The result is an unnamed `bool`. The true branch gains proof of membership for the tested value. A comparison with a constant can also narrow an interval.
+`x in T` determines whether `x` meets the value constraints of `T` without invoking a policy or changing the payload. An explicit test counts as one read of a stored candidate, even when it fails or the compiler knows the answer. Internal checks add no reads. The result is an unnamed `bool`. The true branch gains proof of membership for the tested value. A comparison with a constant can also narrow an interval.
+
+For explicit `in`, complete the candidate observation before testing the target. This includes all paths of a stored aggregate, or all component expressions of a [direct literal](#aggregate-literals-in-membership-tests), even if the first component alone would decide the test. If evaluation fails, stop immediately. An early mismatch in validation never suppresses an operand effect.
+
+Apply constraints recursively. For a set expression follow the [operand order](#set-operations). For a refinement check the inherited domain, then any additional constraint and finally its predicate. For an individual type atom check the underlying shape and primitive limits first. For an aggregate type atom, validate target element types by increasing index or target field types by ASCII field name. Apply the same target order to saved literal components. Test named conditions in ASCII order of condition name, checking `chars` from left to right. Test alternatives in source order. Stop at the first decisive result in each stage. A true left operand can settle a union, while a false left operand can settle an intersection or a difference. Propagate a failure of any executed check immediately. None of these internal steps performs another user read.
 
 ```text
 type Port = int[1..65535]
@@ -776,7 +827,7 @@ The same rule covers runtime predicates. A successful `raw in T` proves the pred
 
 **Core.** A policy belongs to the destination. It applies when initializing or assigning a binding, passing an argument to a typed parameter, returning a value to a declared result type, constructing a typed element or field, or calling `T(expr)`. A bare arithmetic expression has no destination policy.
 
-A declaration such as `type LocalHour = Hour` takes the source value set and introduces a fresh identity with a strict policy by default. Additional constraints intersect that set. A direct refinement or a declaration based on a single named type retains its lifetime restrictions. Ordinary [set expressions](#lifetimes-of-set-results) have a separate rule. A predicate or custom action sees the underlying candidate as `value`. Validating an existing value does not reapply its policy.
+Except for [families](#type-transitions), a declaration such as `type LocalHour = Hour` takes the source value set and introduces a fresh identity with a strict policy by default. Additional constraints intersect that set. A direct refinement or a declaration based on a single named type retains its lifetime restrictions. Ordinary [set expressions](#lifetimes-of-set-results) have a separate rule. Use the [membership order](#membership-and-narrowing) for each validity check after the destination's component writes. A predicate or custom action sees the underlying candidate as `value`. Validating an existing value does not reapply its policy.
 
 ```text
 type HP = int[0..100] @clamp
@@ -798,11 +849,11 @@ A compound assignment reads the current value once, computes the result and perf
 
 ### Classifying a failed check
 
-For integer and character ranges, determine the lowest and highest admissible points after endpoint exclusion, stride and set operations, **before** applying a final `where` predicate. A candidate below the first point triggers `underflow`. One above the last triggers `overflow`. An interior gap or failed predicate has no direction. For a bounded discrete range without a predicate these extrema are exactly `T::min` and `T::max`. An unbounded side cannot trigger a directional action. An excluded floating-point endpoint triggers its corresponding direction on equality.
+For integer and character ranges, determine the lowest and highest admissible points after endpoint exclusion, stride and set operations, **before** applying a final `where` predicate. A candidate below the first point triggers `underflow`. One above the last triggers `overflow`. An interior gap or failed predicate has no direction. For a bounded discrete range without a predicate these extrema are exactly `T::min` and `T::max`. A side without a bound after intersection with the base cannot trigger a directional action.
 
 For rational ranges, use the exact lower and upper bounds of the nonempty domain before the final predicate. A candidate below the lower bound or equal to an excluded lower bound triggers underflow. Apply the symmetric rule at the upper bound for overflow. Interior gaps and predicate failures have no direction. The general restrictions on directional actions still apply. For example, `rational[0..1/2] @clamp` may clamp to exactly `1/2`, while an interval excluding that endpoint cannot use `@clamp`.
 
-Against a finite float interval, positive and negative infinity exceed the upper and lower bounds respectively. NaN is unordered. It fails membership in the interval and cannot trigger either directional action. This includes `@clamp`. Unless a whole-type `@respawn` or `@random` covers the failure, a write must prove NaN impossible or first guard against it. A statically known NaN fails a strict write.
+Against a finite float interval, positive and negative infinity exceed the upper and lower bounds respectively. NaN is unordered. It fails membership in the interval and cannot trigger either directional action. This includes `@clamp`. Unless a whole-type `@respawn` or `@random` covers the failure, a write must prove NaN impossible or first guard against it. A statically known NaN fails a strict write to an interval. The unconstrained `float` type accepts NaN.
 
 ```text
 type Unit = float[0.0..1.0] @clamp
@@ -812,6 +863,8 @@ let bad = Unit(0.0 / 0.0)  // error, NaN has no direction
 ```
 
 A directional action requires a known, nonempty ordered range with the corresponding bound. Reject such a declaration if that bound cannot be determined. An invalid interior candidate requires strict checking unless a whole-type action explicitly handles it. A string length constraint supplies no rule for padding or truncation.
+
+Use directional policies only for integers, characters, floats and rationals. Classify failures against the domain after inherited constraints and before the current declaration's final predicate. For a single float span compare against the specified endpoints. Equality at an excluded endpoint triggers its direction. For a singleton use its value on both sides. For combinations of spans and set operations use the first and last admitted binary64 values. Only a finite bound can select a direction. A gap between alternatives has no direction. Reject a directional policy on a float domain admitting NaN, even if another constraint bounds its numeric values. A declaration that needs an unavailable bound is invalid. The short `@strict` form is valid for every value type. Whole-type resets and random replacement do not require an ordered domain.
 
 ```text
 type OddScore = int[1..100 step 2] {
@@ -834,7 +887,9 @@ let gap = OddScore(98)     // error, an interior gap
 | `@respawn(c)` | Replace an invalid candidate with the checked [reset constant](#reset-constants) `c`. | `@respawn(50)` resets an invalid score to 50. |
 | `@random` | Draw one valid replacement using the destination's sampling rules. | For a six-sided die, every replacement belongs to `[1..6]`. |
 
-The short form applies to both directions. `@clamp`, `@wrap` and `@bounce` require nonempty intervals without gaps or additional predicates. A singleton qualifies. Whole-type `@respawn(c)` and `@random` can also handle failures of other value constraints. The checker must reject incompatible policies, invalid reset constants and declarations that specify the same direction twice. A policy cannot repair a base-type mismatch or remove an incompatible nominal identity. If a candidate might fail on a strict side, the program must guard that side even when the opposite side has an action.
+A short form of a directional policy covers both directions. `@die` covers both directions on an eligible type. `evolve` requires an explicit direction. `@clamp`, `@wrap` and `@bounce` require nonempty intervals without gaps or additional predicates. A singleton qualifies. Whole-type `@respawn(c)` and `@random` can also handle failures of other value constraints. The checker must reject incompatible policies, invalid reset constants and declarations that specify the same direction twice. A policy cannot repair a base-type mismatch or remove an incompatible nominal identity. If a candidate might fail on a strict side, the program must guard that side even when the opposite side has an action.
+
+The interval requirements also apply to the corresponding directional forms. `clamp` requires finite endpoints. Use positive zero for a zero clamp endpoint. A candidate already in the domain keeps its original zero sign. Decide eligibility of `random` at declaration as for a single draw from the destination, ignoring its own corrective policy. A valid input consumes no draw. A failed check covered by `random` makes exactly one draw and keeps the candidate's applicable limits. Use [replacement accounting](#atomic-replacement) for an existing destination.
 
 For an integer candidate `x` and inclusive endpoints `L` and `U`, let `mod(a, n)` denote the unique remainder in `[0..n-1]` for positive `n`. This definition works for negative inputs as well.
 
@@ -885,6 +940,8 @@ The lower bound is deliberately 1. With a lower bound of 0, a result of exactly 
 
 A directional action can be a pure expression. Here `value` denotes the original out-of-range result.
 
+Check the expression against the destination's underlying shape. Its result must be unnamed or have the destination's own nominal identity, without an implicit change of numeric category or a component conversion. Use its raw pending payload for the single final validation. Do not invoke its policy again. Explicit constructors inside the action still finish first. The candidate visible as `value` has no outer name, uses `int` for a mathematical integer candidate, and keeps nested identities. The same view is used in predicates after the base checks.
+
 ```text
 type Money = int[0..10000] {
     underflow => 0
@@ -901,7 +958,9 @@ An implementation must reject a statically known failure. If an explicit action 
 
 A custom action must be pure and terminating, just like a `where` predicate. At compile time, follow the dependencies of each check and action through function calls, constructors, typed writes, implicit boundary actions and further predicate evaluations. Include calls reachable through another type. Skipping an edge is permitted only if the compiler proves it unreachable.
 
-Reject any reachable cycle in these dependencies, even if the call is wrapped in `base`. A check or action must not transitively request a draw, trigger `@random`, read the clock, perform I/O or consume a restricted input. Pure helpers and finite loops are allowed when their bodies meet the same restrictions. Reject a dependency whose purity or termination cannot be established. Report the dependency path for a cycle.
+Reject any reachable cycle in these dependencies, even if the call is wrapped in `base`. A predicate or custom expression must not transitively request a draw, trigger `@random`, read the clock, perform I/O, start a timer or consume a restricted input. Pure helpers and finite loops are allowed when their bodies meet the same restrictions. Reject a dependency whose purity or termination cannot be established. Report the dependency path for a cycle.
+
+A validation uses a temporary read-only view of the candidate. Its use in pure computations, selections and comparisons incurs no user-visible operation on the owner. As a special case of argument passing during validation, a helper may receive this view in place of a by-value transfer only if its use is proven non-consuming and non-escaping, transitively. The parameter must accept the view unchanged, without correction or new restrictions. Do not store a borrowed reference, capture it, transfer it or return it from a helper. A custom correction can supply a computed payload to the enclosing check while retaining the input limits. A failed predicate evaluation is an error, distinct from a predicate returning false.
 
 ```text
 type Small = int[0..9] {
@@ -924,7 +983,7 @@ The built-in `evolve` action uses the bounded [variant traversal](#update-order)
 
 ### Set operations
 
-**Core.** Set operations compare underlying values from compatible domains. For arrays and records, require [matching component types](#writes-of-completed-aggregates) and retain those types in the result. Outer names and outer constraints may differ. Set operations do not implicitly convert one named variable to another. An ordinary set declaration has its own name and strict policy unless it declares a policy of its own. See [lifetimes of set results](#lifetimes-of-set-results) for the distinction between new values and converted inputs. `T::size` is an untagged `int`. The extrema have type `T`.
+**Core.** Set operations compare underlying values from compatible domains. For arrays and records, require [matching component types](#writes-of-completed-aggregates) and retain those types in the result. Outer names and outer constraints may differ. Set operations do not implicitly convert one named variable to another. An ordinary named set declaration has its own name and strict policy unless it declares a policy of its own. See [lifetimes of set results](#lifetimes-of-set-results) for the distinction between new values and converted inputs. `T::size` is an untagged `int`. The extrema have type `T` when supported.
 
 ```text
 type A = int[1..10]
@@ -940,6 +999,10 @@ let largest = OnlyA::max     // 4
 ```
 
 Intersection (`&`) and difference (`\`) bind more tightly than union (`|`). Equal-precedence operators associate to the left. Parentheses override grouping. The set of a type is independent of its boundary policy.
+
+An ordinary inline set expression with a set operator produces an unnamed type with a strict policy. All integer widths share a mathematical domain. Retain a common primitive width if identical, otherwise use `int`. Keep the exact value set, including each operand's width limits. For other scalars require the same underlying primitive or defining enum. For aggregates use the invariant shape specified above. Parentheses preserve identity when there is no set operator. A named declaration over a single operand has its own identity as usual.
+
+Membership in a union, intersection or difference is respectively disjunction, conjunction or left membership and negated right membership. Test operands left to right with short-circuiting, using one candidate observation for the entire test. A failure during an evaluated check propagates. A simplification must preserve such failures. Distinguish an ordinary union from a [transition family](#type-transitions) before simplifying it.
 
 #### Lifetimes of set results
 
@@ -990,12 +1053,14 @@ print(0.0 in Neg)                      // false
 | Operation | Requirement |
 | --- | --- |
 | `x in T` | Membership is decidable for this value. |
-| `T::min` and `T::max` | The domain has the requested attainable extremum and the implementation can determine it. |
+| `T::min` and `T::max` | The domain has `Ord` and the requested attainable extremum and the implementation can determine it. |
 | `T::size` | The implementation can compute an exact finite cardinality. |
 | `for x in T` | The checker proves the set finite and the implementation can enumerate every distinct value exactly once. |
 | `?T` | The implementation can sample the specified distribution over a nonempty finite domain. |
 
 A constraint may be easy to check on one input while counting or generating all valid inputs is infeasible. Unsupported operations require a diagnostic. In particular, `?int` has no uniform distribution over all integers. A bounded [rational interval](#rational-constraints) need not be finite. An empty set has size zero, yields zero iterations and cannot be sampled. Check the eligibility of `T` before considering the count in `n?T`. For eligible `T`, `0?T` produces an empty `array<T>` without drawing a value. Both `0?int` and a zero-count draw from an empty set are invalid. For floating-point domains apply the [signed-zero rule](#equality-and-ordering) before assigning probabilities or counting distinct values.
+
+For a nonempty domain, size, iteration and sampling require `Eq` on the admitted domain, recursively for aggregates. In particular, exclude NaN before using these operations on a nonempty floating-point domain. Determine applicability after filtering the domain. Use the empty-set results above whenever emptiness is established. If an evaluated predicate fails while determining the set, propagate the failure. Never count a failed evaluation as a negative membership result. `T::size` constructs no instance and needs no valid canonical representative. An extremum, iteration value or draw constructs a fresh valid value with all applicable restrictions, including component limits.
 
 ```text
 type FloatZero = float[-0.0..0.0]
@@ -1005,7 +1070,7 @@ print(1.0 / base(?FloatZero) > 0.0)     // true, the draw yields positive zero
 print(1.0 / -0.0 < 0.0)            // true, arithmetic preserves the sign
 ```
 
-Reject a loop at compile time if the domain is infinite or its finiteness cannot be established. For example, `for x in int[1..] { print(x) }` is invalid even though the sequence has a first element. Each iteration binds an immutable value of the iterated type. Enumeration uses ascending order for integer and character sets, declaration order for enums, and increasing length followed by scalar order for strings. Other enumeration orders remain open. A program must not depend on an unspecified order.
+Reject a loop at compile time if the domain is infinite or its finiteness cannot be established. For example, `for x in int[1..] { print(x) }` is invalid even though the sequence has a first element. Each iteration binds an immutable value of the iterated type. Iteration constructs each value when its iteration starts. Enumerate numeric domains by increasing value, characters by scalar order, booleans false first and enums in definition order. Enumerate strings and arrays by length first, then lexicographically at equal length. Compare records for enumeration by the tuple of their fields in ASCII field-name order. Use these enumeration orders recursively for components. Filter out inadmissible values without changing order. Enumeration order grants no `Ord` capability. In particular, string extrema use scalar lexicographic order independent of iteration order.
 
 ```text
 type SmallOdd = int[1..5 step 2]
@@ -1065,6 +1130,8 @@ type Rarity = enum {
 
 A weight is a positive integer constant. An omitted weight is 1. The probability of a variant is its weight divided by the sum of all variant weights. `Rarity::size` is 3 and `?Rarity` yields `Rarity.Legendary` with probability 1/20. Weights affect direct enum sampling. They do not multiply the number of elements in a set.
 
+For every direct draw whose underlying domain is an enum, including `random` replacement, normalize the weights of the admitted variants only. A repeated draw uses this distribution independently for each element. Drawing an aggregate as one value remains uniform over its distinct admissible values even if a component is a weighted enum. Weights never affect enumeration, membership or comparison.
+
 ### Fields and type metadata
 
 Field and variant lookup use `.`, while type metadata uses `::`. These namespaces are disjoint.
@@ -1103,7 +1170,9 @@ Each comparison uses a quantity with minimum 2 and maximum 12. The third quantit
 
 An `odds` block must have a finite, terminating evaluation with known probabilities. Its only random choices are explicit draws inside the block. Each local `let` is evaluated once per path and may bind a modeled draw. A `var` binding is invalid. Do not consume live random draws. Short-circuiting skips a draw on paths where its operand is not evaluated.
 
-An outside value may be captured only if it is an immutable compile-time constant. Its initializer must be computable from literals, static metadata and other such constants using deterministic, pure operations. Reject runtime parameters, mutable bindings, restricted values and outside draws, including through aliases or helper calls. An external draw is never resampled or treated as an observed runtime constant. Helper calls may not hide additional randomness or effects. Implicit draws through `@random` are invalid in this block. A validated `respawn` constant introduces no draw. Apply the usual destination rule on each path.
+The block's `let` bindings follow ordinary scope rules. A helper must be pure, terminating and deterministic. It cannot hide a draw or a mutable binding. Treat nested `odds` as a separate calculation under the same capture restrictions. An enclosing modeled draw cannot be captured by an inner calculation. Distinct draw occurrences are independent even when they use the same type. A member's declared weight affects only the direct enum draws specified under [weighted enums](#weighted-enums).
+
+An outside value may be captured only if it is an immutable compile-time constant. An eligible enclosing `let` initializer must be computable from literals, static metadata and other such constants using deterministic, pure operations. Reject runtime parameters, mutable bindings, restricted values and outside draws, including through aliases or helper calls. An external draw is never resampled or treated as an observed runtime constant. Helper calls may not hide additional randomness or effects. Implicit draws through `@random` are invalid in this block. A validated `respawn` constant introduces no draw. Apply the usual destination rule on each path.
 
 ```text
 type Dice = int[1..6]
@@ -1113,7 +1182,7 @@ let exact = odds { ?Dice == target }   // 1/6
 let invalid = odds { d == 1 }          // error, runtime capture
 ```
 
-Inside `odds`, reject any operation that constructs or uses a value with `@expires`, including a local value. Check local bindings, draws, nested fields and elements, conversions and helper calls transitively. The calculation must never depend on elapsed time. Static metadata such as `Timed::size` does not construct a value.
+Inside `odds`, reject any operation that constructs or uses a value with `@expires`, including a local value. Check local bindings, draws, nested fields and elements, conversions and helper calls transitively. The calculation must never depend on elapsed time. Static metadata such as `Timed::size` does not construct a value. An extremum such as `Timed::min` constructs a timed instance and is invalid here.
 
 For local values with deterministic limits such as `@uses` and `@writes`, apply the ordinary [lifetime rules](#reads-moves-and-writes) separately on each path. At a branch, each path starts with the remaining allowances at that point, preserving sharing within the path. An operation on one path cannot spend another path's allowance. Skipped operands cost nothing. These rules do not permit restricted captures or mutable bindings.
 
@@ -1156,9 +1225,13 @@ print(ticket)   // error, the single permitted read has been consumed
 | `@expires(d)` | A positive duration starts at construction. A read or write at or after the deadline fails. |
 | `@uses(n)` | Permit `n` successful reads. The next read fails. |
 | `@writes(n)` | Permit `n` successful writes after initialization. This does not make a `let` binding mutable. |
-| `@immortal` | No time or usage limit. This is the default and excludes the three limits above. |
+| `@immortal` | Declare no new outer limit. Explicit use excludes the three limits above on the same declaration. |
 
 Durations such as `3s` and `30min` use a monotonic clock. Counts are nonnegative integer constants. New restrictions may shorten an existing lifetime. They cannot lengthen it. An explicit `@immortal` cannot cancel an inherited restriction.
+
+Omitting attributes adds no limits. Multiple inherited and incoming restrictions apply together. An explicit `@immortal` on a declaration inheriting an outer restriction is invalid. An unrestricted outer type can still have restricted components.
+
+For each new value path, activate each limit declared for that path at successful construction unless its activation already accompanies the value. Identify a limit by its declaration, kind and activation instance. Combining independent values preserves every distinct activation, even of one declaration. Passing through the same declaration does not install a second instance on an already covered path. Keep its spent allowance and original deadline. A fresh component or independent construction starts its own instance. For family values also apply [family lifetime limits](#family-lifetime-limits).
 
 The following three sections define separate parts of the abstract machine. For a binding `b`, its declaration fixes its type and mutability. Its state determines whether it contains a usable value. Ownership identifies where that value resides. Permissions decide which operations may proceed. Implementations may represent these facts differently if they preserve the specified results, diagnostics and effects.
 
@@ -1195,7 +1268,7 @@ print(t)                         // error, t is Live with zero reads
 
 For each owned value occurrence `v`, `owner(v)` is exactly one location until that occurrence is released. A location is a binding, a component of an owned aggregate or a temporary during evaluation. Following component owners leads to a single root. Equal payloads can occupy different locations. A `Live` binding owns a root, an `Expired` binding retains an inaccessible root until release, and `Moved` and `Dead` bindings own none.
 
-- A **transfer** of a whole restricted binding moves its value to a receiving location. This includes a by-value argument, a local initializer, an assignment source, a return, an aggregate component and a representation-only conversion such as `base`. The transfer vacates the source immediately. It transfers all nested limits and tag history. A move from a temporary consumes the temporary. A move to a pending destination first transfers ownership to a temporary. If the write fails, release that temporary without restoring the source.
+- A **transfer** of a whole restricted binding moves its value to a receiving location. This includes an ordinary by-value argument, a local initializer, an assignment source, a return, an aggregate component and a representation-only conversion such as `base`. The transfer vacates the source immediately. It transfers all nested limits and tag history. A move from a temporary consumes the temporary. A move to a pending destination first transfers ownership to a temporary. If the write fails, release that temporary without restoring the source.
 - Restriction is a property of the actual value. A finite deadline or any counter, including an exhausted or inherited one anywhere in an aggregate, makes the value restricted. Determine this before adding destination limits. An unrestricted whole binding supplies an independent copy and stays `Live`. If restriction depends on the path, track both possible effects. This includes parameters whose callers may pass restricted data through an unnamed type. The checker must account for all reachable input restrictions, either per call or by a conservative summary. An unnamed parameter alone cannot establish that copying is safe.
 - A **borrow** gives temporary access through the owner. It creates no owner or allowance. A borrowed value cannot be moved out. The owner cannot be replaced, moved or invalidated during that borrow. The implicit borrow for validation ends before commit.
 - A **selection** or computation produces a distinct result occurrence. It never vacates a component. The result can share counter identities with its inputs. Sharing a counter does not share ownership of a payload. Dropping one owner cannot reset or invalidate a counter used by another.
@@ -1225,6 +1298,8 @@ A zero read count denies another read, while a zero write count denies another w
 
 A deadline is an absolute instant. Data derived through arithmetic, comparison, conversion, aggregation, field extraction, indexing or a function result inherits the earliest deadline among the data inputs used to compute it. For [indexing](#index-permissions), include every evaluated index as well as the selected path. An input with no deadline contributes no bound. A destination with `@expires(d)` contributes a deadline of `construction_time + d`. Take the minimum of the live destination's existing deadline, this new deadline and every input deadline that applies. Reassignment, a boundary action, a change of variant and `base` must never restart a running timer. A fresh independent measurement constructs a new value. For the first activation of a member's deadline, see [family lifetime limits](#family-lifetime-limits).
 
+Use construction commit as the start instant. The effective deadline of an aggregate includes every nested deadline. Reading any component checks that effective deadline and carries it to the selection. Store each path's own deadline separately from the aggregate minimum. On replacement retain the old root's effective deadline even if a component disappears. Timers cannot be reset by shrinking and regrowing an array.
+
 ```text
 type HeartRate = int[30..250] @expires(3s)
 
@@ -1245,7 +1320,7 @@ Use [binding states](#binding-states), [value ownership](#value-ownership) and [
 | Explicit `x in T` | Consume one read of the candidate. This includes singleton tests and failed tests. |
 | Internal validation of a candidate | No extra read. This includes predicates and checks on a typed write. |
 | `typeof(x)` on a family value | Observe the finalized operand once under the [observation rules](#ownership-and-observation-of-aggregates), including limits first activated on the resulting tag. |
-| Static metadata such as `T::size` | No read consumed because no binding is inspected. |
+| Metadata query, including `T::size` | No read of a source binding. A returned extremum has its own limits. |
 | Comparison, arithmetic, logical operation, condition or output | One read per evaluated operand occurrence. `x + x` needs two reads. |
 | Select a field, array element or string scalar | One read of the selected path including each enclosing aggregate. Each [index operand](#index-permissions) has its own read, separate from that path. |
 | Supply a whole binding to a by-value destination | Move a restricted value or copy an unrestricted one, without consuming a read. |
@@ -1253,11 +1328,13 @@ Use [binding states](#binding-states), [value ownership](#value-ownership) and [
 | `base(x)` or a conversion that only changes representation | Apply the whole-binding transfer rule, or preserve the limits and reads of a selection or computed argument. |
 | Compound assignment | One read of the target plus reads of the right side. Charge a write only on success. |
 
-Count a read when the operand is evaluated. A transfer alone performs no read. For example, `print(record.item)` consumes one read of that path, and `print(x + 1)` reads `x` once. Likewise, `if x in T` reads `x` once for membership. Branching on the resulting temporary does not reread `x`. A temporary carries forward reads already performed for its result, as specified under [aggregate observation](#ownership-and-observation-of-aggregates). The output primitive observes a value without taking ownership. An ordinary by-value function call moves a restricted argument supplied as a whole binding. For a selected field or element, the selection rules below apply first.
+Count a read when the operand is evaluated. A transfer alone performs no read. For example, `print(record.item)` consumes one read of that path, and `print(x + 1)` reads `x` once. Likewise, `if x in T` reads `x` once for membership. Branching on the resulting temporary does not reread `x`. A temporary carries forward reads already performed for its result, as specified under [aggregate observation](#ownership-and-observation-of-aggregates). The output primitive observes a value without taking ownership. Except for a [validation view](#termination-of-constraint-checks), a by-value function call moves a restricted argument supplied as a whole binding. For a selected field or element, the selection rules below apply first.
 
-Every operation requiring a live value first checks availability. The last successful read may finish. Storing its result is part of that read. Any later access that requires the exhausted counter fails. An explicit membership test consumes its read even when used as a guard, and narrowing does not replenish a counter. Compiler-inserted checks may inspect the candidate without charging the user a second time. The evaluator lends the candidate to its predicate only for validation. Nested comparisons and membership checks on that borrowed candidate cost no additional reads. A predicate cannot retain it or pass it to a consuming operation. A type query on a binding outside `Live` is an error.
+Every operation requiring a live value first checks liveness and the permissions specific to that operation. The last successful read may finish. Storing its result is part of that read. Any later access that requires the exhausted counter fails. An explicit membership test consumes its read even when used as a guard, and narrowing does not replenish a counter. Compiler-inserted checks may inspect the candidate without charging the user a second time. The evaluator lends the candidate to its predicate only for validation. Nested comparisons and membership checks on that borrowed candidate cost no additional reads. A predicate cannot retain it or pass it to a consuming operation. The same restrictions apply during a custom correction. A type query on a binding outside `Live` is an error.
 
-A computed result that retains restricted payload data shares the remaining read and write limits of its inputs. Aggregates keep these limits on the corresponding paths as described [below](#ownership-and-observation-of-aggregates). For example, `x + 0` charges one read of `x` and cannot create an independent allowance. Each subsequent read charges each distinct inherited counter once per operand occurrence. Terminal observations such as boolean tests and output charge only the reads still required for their operands. The unnamed result of a comparison, membership test or active-variant query carries any applicable deadline but does not share the input's use counter. Boolean payload operations such as `!` preserve restrictions like other value-producing operators.
+A computed result that retains restricted payload data shares the remaining read and write limits of its inputs. Aggregates keep these limits on the corresponding paths as described [below](#ownership-and-observation-of-aggregates). For example, `x + 0` charges one read of `x` and cannot create an independent allowance. Each subsequent read charges each distinct inherited counter once per operand occurrence. Terminal observations such as boolean tests and output charge only the reads still required for their operands. The unnamed result of a comparison, membership test or active-variant query carries any applicable deadline but inherits neither read nor write counters from the observed operands. For arithmetic and logical payloads combine the limits of every evaluated data operand, even if an optimization could remove one. Boolean payload operations such as `!` preserve restrictions like other value-producing operators.
+
+An internal predicate or action may inspect its [validation view](#termination-of-constraint-checks) even when a candidate has no remaining reads. This exception never authorizes an explicit observation of a stored value. Whole-value constructors, including the integer-to-rational conversion, receive their arguments by value. An explicit `base` inside an observation still transfers its argument first.
 
 A direct move requires a whole binding, possibly parenthesized. Reading a field or indexed element never moves part of its container. This rule applies even when the selection initializes a binding, supplies a by-value argument or provides a return value. The selected payload retains the remaining counters on the path. Reading it later cannot obtain a new allowance. A chain of selections counts as one path. Each index has its own operand occurrence.
 
@@ -1326,7 +1403,7 @@ The two failing reads above are independent cases.
 
 #### Ownership and observation of aggregates
 
-Placing a whole owned binding with lifetime restrictions into a record field or array element moves it, including its nested limits. The source becomes unavailable as soon as that component is moved. Evaluate components in source order. When used as a source, a selected component such as `e.ticket` still follows the path read rule. A literal that is tested directly by `in` performs no such moves because it constructs no aggregate. Evaluate its stored components as reads, once per occurrence.
+Placing a whole owned binding with lifetime restrictions into a record field or array element moves it, including its nested limits. The source becomes unavailable as soon as that component is moved. Evaluate components in source order. When used as a source, a selected component such as `e.ticket` still follows the path read rule. A literal that is tested directly by `in` performs no such moves because it constructs no aggregate. Evaluate its stored components as reads, once per occurrence. Explicit operations within those expressions, including `base` and calls, still have their ordinary ownership effects. Only the target constraint checks may short-circuit after the [complete observation](#membership-and-narrowing).
 
 Keep each component's counters on that component. An aggregate's own counters apply to every path through it. Selecting a component charges the selected path without charging its siblings. The [earliest deadline rule](#deadlines-on-derived-values) still applies to the aggregate. Replacing the entire value checks [all outgoing paths](#atomic-replacement).
 
@@ -1408,6 +1485,8 @@ For a live destination `b`, let `paths(old)` contain the root of the old value, 
 3. On success, charge `outgoing(b)` once and commit the entire operation atomically. Even an unchanged payload is a write. For a replacement, retain the old root's limits and the post-charge limits of each surviving path, matched by field name and array index. Combine them with the incoming limits by counter identity and earliest deadline. A path present only in the new value starts with its incoming and declared limits. Release removed paths after charging them. Shared counters remain spent wherever else they are held. For [invalidation](#invalidation-by-die), release the entire old value.
 4. On failure, install no replacement or new limits and charge no destination write. Keep the old payload, tag and ownership, or leave a failed reinitialization `Moved`. Time still advances. Completed operand effects, including moves from other bindings, reads and draws, are not rolled back.
 
+For a corrective action replacing an aggregate candidate, retain its root restrictions and match surviving paths exactly as for replacement. A correction is part of construction and never spends a write on the candidate. In particular, a fresh random payload cannot refresh the candidate's exhausted allowances. A removed component is released, and any shared counters remain spent. Only the old live destination contributes outgoing write charges.
+
 ```text
 type Frozen = int @writes(0)
 type Box = struct { item: Frozen }
@@ -1449,11 +1528,11 @@ var other: Fuse = 0
 other = Fuse(-1)           // error, the constructor has no target to invalidate
 ```
 
-Syntax for explicit borrows and rules for overlapping mutable borrows remain open.
+Draft 0.1 permits only implicit borrows during evaluation and validation. Shared inspection is permitted while the owner remains live. No syntax creates a stored reference or a mutable borrow. Reject any attempt to let an implicit borrow escape its operation.
 
 ### Type transitions
 
-`evolve(T)` forwards the candidate to a different member of a declared family. A union of types linked by `evolve` forms a tagged family. This extension allows a declared member such as `Egg` to initialize a family binding directly. The stored tag records the active variant. Unions without transitions retain the core set semantics.
+`evolve(T)` forwards the candidate to a different member of a declared family. A named union meeting the rules below forms a tagged family. This extension allows a declared member such as `Egg` to initialize a family binding directly. The stored tag records the active variant. Ordinary unions retain the core set semantics.
 
 ```text
 type Egg = int[0..9] {
@@ -1481,7 +1560,13 @@ pet -= 110
 print(typeof(pet))  // Egg
 ```
 
-The binding's static type remains `Pet`. Here `typeof` returns the active variant's name. Members must have disjoint integer ranges and every transition target must belong to the family. A standalone `Egg` binding cannot accept a transition to `Chicken`. The destination determines whether an unfinished member expression can enter a family.
+The binding's static type remains `Pet`. Here `typeof` returns the active variant's name. Members must have disjoint integer domains and every transition target must belong to the family. A standalone `Egg` binding cannot accept a transition to `Chicken`. The destination determines whether an unfinished member expression can enter a family.
+
+Recognize a new family table only at the root of a named `type` declaration. Flatten grouping and union operators there. If the root is a union and a direct operand is a member declaring `evolve`, require a union of at least two distinct, unrefined member names. All members must have nonempty pairwise disjoint integer domains. Require the same primitive integer type for all members. The transition graph must be connected when ignoring direction. Each edge must lead to a different listed member. A target may have no outgoing edges. Reject an `evolve` declaration that participates in no valid family. An `evolve` action requires an explicit direction. Family declarations may specify a final predicate and lifetime attributes, but no family-level policy. Member policies control routing.
+
+All other set operations, including inline unions and unions of already declared families, combine only the underlying value sets. A type alias of a member is a distinct declaration and cannot stand in for a transition target. An inline union does not authorize a transition or member injection. A direct refinement of a family preserves its tag. A new declaration based on a single family retains its member table, inherited constraints and limits, and introduces its own family name. It follows the same policy restriction. Refining a single member in a new declaration never copies that member's actions.
+
+For membership, size, enumeration, extrema and draws, use the member union filtered by any family constraints. Test member domains in declaration order within the union, before the family predicate. Membership of an untagged candidate has no starting tag and never routes through actions. Determine the tag of a generated value by unique membership. Ignore the tag in integer comparison after the ordinary name checks. `typeof` accepts only an expression with a family identity. `base` removes the family identity and routing tag while preserving the payload and lifetime history.
 
 ### Family arithmetic
 
@@ -1508,8 +1593,8 @@ These examples use the family declared above. The following precedence determine
 
 1. A complete member or family value carries its own validated tag. Copy or move that tag together with the payload, subject to lifetime rules. Apply [family lifetime limits](#family-lifetime-limits) to completed values as well as to numeric updates.
 2. A pending family result uses its origin for both new and existing destinations, including `let` inference, function returns and direct observation. The previous tag of a destination cannot override an expression's origin.
-3. If an explicit family destination receives a pending expression carrying one of its member identities, inject the pending result into that family **before** finalizing it. Its member identity supplies the origin. This includes an annotated binding, assignment to an existing family binding, a typed parameter, a return and a family constructor. No surrounding family is inferred merely because a member occurs in a family declaration. A nested explicit constructor still completes first.
-4. An untagged integer assigned to a live family binding uses that binding's active tag. An untagged integer initializing a new or moved family binding must match exactly one member without a boundary action. Otherwise require an explicit member constructor.
+3. If an explicit family destination receives a pending expression carrying one of its member identities, inject the pending result into that family **before** finalizing it. Its member identity supplies the origin. This includes an annotated binding, assignment to an existing family binding, a typed parameter, a return, a typed aggregate component and a family constructor. No surrounding family is inferred merely because a member occurs in a family declaration. A nested explicit constructor still completes first.
+4. An untagged integer assigned to a live family binding uses that binding's active tag. An untagged integer entering a fresh destination, including a moved binding, parameter, return, component or constructor, must match exactly one member without a boundary action. Otherwise require an explicit member constructor.
 
 ```text
 let p: Pet = Egg(9) + 1      // inject pending Egg, store Chicken(10)
@@ -1522,12 +1607,15 @@ These cases use the `Pet` declaration above. A member operand is never promoted 
 
 #### Update order
 
-Use these steps whenever a pending result or numerical update has a starting tag. They replace the ordinary destination check. The full union is checked only at the final commit. For a direct refinement such as `Pet[0..9]`, require the candidate to fit the starting variant and the refinement without a boundary action. An explicit inner constructor may already have completed a transition.
+Use these steps whenever a pending result or numerical update has a starting tag. They replace the ordinary destination check. Check the full union only at final validation, before commit. For a direct refinement such as `Pet[0..9]`, require the candidate to fit the starting variant and the refinement without a boundary action. An explicit inner constructor may already have completed a transition.
 
 1. Evaluate the candidate once and choose the starting tag as specified in [family arithmetic](#family-arithmetic). After any permitted member injection, a numeric update must be untagged or carry the same family identity.
 2. Test the candidate against the current variant. If it fits, select that variant and proceed to step 4. Otherwise consult that variant's boundary action, even if the candidate already fits another member.
-3. For `evolve(T)`, switch the pending variant to `T` and repeat step 2 with the original candidate. Reject a repeated visit to the same variant. For `die`, follow [invalidation](#invalidation-by-die) on the existing destination and stop before step 4. For any other action, apply the ordinary rule once within the current variant. An omitted action is strict. Prove safety for every reachable strict side using the active variants and candidate values possible at this point. If proof fails, require an explicit guard.
-4. Verify the resulting payload against the chosen member and the family constraints. Apply [family lifetime limits](#family-lifetime-limits) and commit the tag, payload and limits together in one write, or supply the completed value directly for observation. A failure preserves the original tag and payload and installs no new limits.
+3. For `evolve(T)`, switch the pending variant to `T` and repeat step 2 with the original candidate. Stop on a repeated visit to the same variant. For `die`, follow [invalidation](#invalidation-by-die) on the existing destination and stop before step 4. For any other action, apply the ordinary rule once within the current variant. An omitted action is strict. Prove safety for every reachable strict side using the active variants and candidate values possible at this point. If proof fails, require an explicit guard.
+   A repeated visit is a failure of this update, not a declaration error for a reverse edge. Diagnose a known failing route at compile time. A runtime revisit fails before commit. Outside a family destination, a triggered `evolve` fails under the same timing rule.
+4. Require the payload to pass the chosen member's check and the ordinary union and family checks. The tag must agree with the unique accepting member. Apply [family lifetime limits](#family-lifetime-limits) and commit the tag, payload and limits together in one write, or supply the completed value directly for observation. A failure preserves the original tag and payload and installs no new limits.
+
+A family predicate, inherited family constraint or direct refinement is strict. The checker must establish it for every possible final payload before accepting the write. A family membership guard alone does not prove the starting tag or authorize a transition. For example, when a numeric assignment to a live family starts at a variant with a strict upper side, membership in a different variant cannot bypass that strict side.
 
 In the example, subtracting 110 takes 115 to 5. The route goes through `Chicken` before reaching `Egg`. As a separate case, starting at `Egg(0)` and adding 1000 takes the candidate through `Chicken` to `Phoenix`, whose clamp stores `Phoenix(999)`. Rejecting 1000 against the union first would incorrectly skip that action.
 
@@ -1879,9 +1967,63 @@ Each row is independent. Use the declarations in [reset constants](#reset-consta
 | Expiry during preparation | The first argument expires at 2s and the last argument finishes at 2s | Fail before emission, no new read or refund |
 | [Nested formatting](#output-evaluation) | Print the array and record in the output example | `[1/2, 2/3]` then `{a: 1/2, z: 2/3}` on the next line |
 
-## Open questions
+### Cross-chapter conformance cases
 
-- Which proof rules beyond constant evaluation, interval arithmetic and guarded membership should every checker support? Which proofs of unreachability should compilers accept when checking dependencies?
-- Which regular expression dialect, formatting of non-finite floats and enumeration orders for composite types should be portable?
-- How should an implementation expose resource limits for exact counting, sampling and probability calculations?
-- How should a program recover from a failed custom action, an expired value or a failed transition? How should explicit borrows be spelled and which overlapping mutable borrows should the checker permit?
+Check each example independently with the indicated declarations in scope. Rejections are static unless the example explicitly depends on runtime data or elapsed time. An expected failure stops that execution.
+
+| Rule | Input | Expected result |
+| --- | --- | --- |
+| Entry point | Check a module containing only `fn f() {}` as an executable | Reject the missing entry point |
+| Return form | Check `fn f() { return 1 }` and `fn g() -> int { return }` separately | Reject both |
+| Parameter | Assign to a function parameter or loop variable | Reject each assignment |
+| Metadata cycle | Declare `type T = int where value < T::size` | Reject the dependency cycle |
+| Lexical context | Test `"a/b"` against `string[pattern: /a\/b/]` | True, escaped delimiter |
+| Pattern rejection | Declare patterns `/[Z-A]/`, `/a{3,2}/` or `/(a)\1/` | Reject all three |
+| Whole match | Test `"ABC-1234"` and `"xABC-1234"` against `ProductCode` | True then false |
+| Nested inference | Infer `[[], [1]]` or supply `array<array<int>>` as its destination | Reject inference alone, accept the annotated write |
+| Narrowing width | Declare `type Byte = u8 @wrap` and bind `b = Byte(255)` | `base(b + 1)` is `int` 256 and `Byte(b + 1)` stores zero |
+| Clipped domain | Inspect the size of `type Tail = u8[250..300]` | 6 |
+| Step | Declare `int(0..5 step 2]`, `char['a'..'z' step 2]` or `string[len: -1..4]` | Reject each declaration |
+| Skipped error | Evaluate `false && (1 / 0 == 0)` | Reject the constant division by zero |
+| Skipped access | Evaluate `false && (x in int)` with a live zero-use integer | False, no read |
+| Branch facts | For `x: int`, evaluate `x in Port && Port(x) == x` | Accept the guarded construction on the right |
+| Failure order | A runtime index fails while preparing the first argument of a call | Do not evaluate later arguments or enter the callee |
+| Float output | Print `-0.0`, `1.0 / 0.0`, `0.0 / 0.0` and `0.1 + 0.2` in one call | `-0.0 Infinity NaN 0.30000000000000004` |
+| Empty output | Call `print()` | One LF |
+| Float eligibility | Request `float::size` or `?float` | Reject both because NaN is possible |
+| Mixed widths | Declare `type Bits = i8 \| u8` | Underlying `int`, size 384 and extrema −128 and 255 |
+| Extrema | Inspect `Coin::min` and iterate over `Coin` separately | Reject the minimum, iterate Heads then Tails |
+| Order | Declare `type Words = string["aa" \| "b"]`, iterate over `Words` and inspect `Words::min` | Enumerate `b` then `aa`, minimum `aa` |
+| Composite order | Iterate `array<bool>[len: 0..1]` | `[]`, `[false]`, `[true]` |
+| Conditional weight | Declare `type Pick = Rarity where value != Rarity.Normal` and draw `?Pick` | Legendary has probability 1/6 |
+| Aggregate weight | Draw `?array<Rarity>[len: 1]` and `1?Rarity` separately | Legendary has probability 1/3 in the first array and 1/20 in the second |
+| Exact failure | Evaluate `odds { 1 / ?int[0..1] == 1 }` | Reject the failing path, no renormalization |
+| Custom result | Return `false` from a directional correction on an integer | Reject the declaration, incompatible result type |
+| Setup time | The first argument expires at 3s and a second argument finishes at 3s | Fail before entering the function, keep earlier effects |
+| Effective deadline | A field expires at 3s and its sibling has no limit. Select the sibling at 2s | The selection also expires at 3s |
+| Inherited limit | Declare `type Free = Ticket @immortal` | Reject cancellation of an inherited outer limit |
+| Member coverage | Declare a family with a transition target omitted or two members accepting the same integer | Reject both declarations |
+| Ordinary union | Use `Egg \| Chicken` inline as an annotation for an untagged 5 | Ordinary union, no tag or transition |
+| Family component | Initialize `array<Pet>` with `[Egg(9) + 1]` | One `Chicken(10)` after member injection |
+| Fresh tag | Invoke `Pet(1000)` and `Pet(Egg(0) + 1000)` separately | Reject the first, store `Phoenix(999)` in the second |
+| Tag query | Apply `typeof` to `Egg(0)` and `Pet(Egg(0))` separately | Reject the standalone member, return `Egg` for the family |
+| Routing cycle | A candidate of 1 routes from a singleton 0 to a singleton 2 and back on overflow and underflow | Reject the known repeated visit without committing a write |
+| Resource limit | Exact enumeration exceeds a documented implementation budget | Report the limit, never substitute a partial enumeration as the exact result |
+| Whole observation | For a fresh `t: Ticket` equal to `"ok"`, test `["wrong", t] in array<string["ok"]>` | False, the second element still consumes its read and `t` stays live |
+| Operand failure | Evaluate `[2, 1 / d] in array<int[0]>` with runtime integer `d` equal to zero | Fail on division before testing membership |
+| Set order | Given `type Inv = int where 1 / value > 0`, test `0 in (int[0] \| Inv)` | True, the left operand suffices and the predicate is skipped |
+| Condition order | Test the same string against `[len: 1, bytes: 3]` and `[bytes: 3, len: 1]` on `string` | Check bytes before length in both cases |
+| Field order | Test `{ z: 1, a: 0 }` against a record with fields `a: int[1]` and `z: int` | Evaluate z then a, test a first and return false |
+| Unconstrained float | Test `0.0 / 0.0 in float` and `0.0 / 0.0 in float[0.0..]` | True then false |
+| Metadata and timers | Evaluate `odds { Timed::size == 2 }` and `odds { Timed::min == 2 }` separately | The size comparison is true with probability 1. Reject construction of the timed minimum. |
+| Failed predicate | With `Inv` above, test `0 in (Inv \| int[0])` | Reject the known division by zero, the right operand cannot hide it |
+
+## Conformance and limits
+
+A core implementation must support the core syntax and rules, including the [minimum static checks](#minimum-static-checks), [pattern syntax](#pattern-syntax), [output format](#output-evaluation) and [enumeration order](#supported-operations). An implementation must identify which extensions it supports. Diagnose any unsupported extension at compile time. The lifetime extension includes `die`, and the transition extension includes `typeof` and `evolve`. A program combining extensions requires all of them.
+
+An implementation must document finite resource limits on proof search, exact counting, enumeration, sampling and probability calculation. Report an unsupported operation or an exceeded budget with the operation and reason, including the limit when known. Never silently truncate a domain, bias a distribution, approximate an exact answer or use a resource failure as proof that a set is empty. Reject a statically unavailable operation before execution. A resource failure discovered only during execution follows the runtime failure rule.
+
+An unhandled runtime failure stops evaluation of the entire program at the first failing operation, emits a diagnostic separately from normal output and terminates unsuccessfully. Retain completed effects and apply the specified no-commit rules. Do not retry, resume, substitute a default value or execute later statements. A successful `die` is a state transition and execution continues. Draft 0.1 has no catch construct or user-defined recovery handler.
+
+Implementation strategy, diagnostic wording and the choice of random generator are outside the language contract. Neither implementation choices nor localization may change the prescribed results, probabilities, observable effects or required rejection of a program.
