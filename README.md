@@ -33,3 +33,7 @@ The [language specification](docs/language-specification.md) describes the propo
 The [Coq proofs](docs/type-safety.md) connect two executable type checkers to machine execution. They cover integer assignments and a language of named scalar functions. Separate results cover resolved statements, aggregate permissions, pattern matching and exact probabilities. The proof for the full draft remains open. Run `sh proofs/check.sh` with Coq 8.20.1 to reproduce the checks.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
+
+<p align="center">
+  <img src="assets/mascot.png" width="200" height="200" alt="Kakoi’s hermit crab mascot">
+</p>
