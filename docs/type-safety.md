@@ -1,17 +1,21 @@
 # Type safety of Kakoi
 
-**Proof status.** Coq verifies a source fragment and a larger calculus of resolved operations. The proofs establish different guarantees. The transfer to the entire [Draft 0.1 specification](language-specification.md) remains open. The reference revision is [3bfddd4](https://github.com/Saku0512/Kakoi/blob/3bfddd4b6b082222bf9952d63c88afa31ca255a4/docs/language-specification.md).
+**Proof status.** Two executable checkers have end-to-end safety theorems for different source fragments. A larger set of resolved operations has a proof from a typing derivation. The development does not yet prove type safety for all of [Draft 0.1](language-specification.md). The reference revision is [3bfddd4](https://github.com/Saku0512/Kakoi/blob/3bfddd4b6b082222bf9952d63c88afa31ca255a4/docs/language-specification.md).
 
-| Result | Guarantee | Formal statement |
+| Entry point | Input and guarantee | Code |
 | --- | --- | --- |
-| Integer assignment fragment | Every accepted statement sequence terminates with a valid memory. Every prefix has the same property. | `Source.source_safety`, `Source.prefix_safe` |
-| Resolved calculus | Every reachable configuration can halt, take a step or report a specified failure. All stored payloads satisfy their declarations. | `progress`, `preservation`, `type_safety` |
-| Closed integer intervals | Wrap, clamp, bounce and valid constant reset always produce an in-range value. | `Intervals.builtins_total` |
-| Explicit moves, states and guards | A move vacates the source. Terminal slots stay terminal. Successful guard charges exactly account for the budget spent. | `move_exclusive`, `no_revival`, `conservation` |
-| Transition routing | A successful route satisfies the selected member and family checks. Disjoint domains imply a unique tag. | `Families.route_safe`, `Families.unique_tag` |
-| General source language | A conditional transfer theorem identifies the remaining simulation obligations. | `transfer` |
+| `Source.source_safety`, `Source.prefix_safe` | Accepted integer assignments terminate with valid memory after every prefix. | [Kakoi.v](../proofs/Kakoi.v) |
+| `checker_to_machine` | The same checker implies safety via an explicit simulation with error reflection. | [Bridge.v](../proofs/Bridge.v) |
+| `checked_execution` | A named scalar program accepted by the second checker compiles to stack code with the same outcome as direct evaluation. It cannot get stuck. | [Frontend.v](../proofs/Frontend.v) |
+| `compiler_correct`, `compiled_safety`, `unbounded_safety` | Compiler correctness for every resolved expression and safety for typed ones, including recursive calls. | [Programs.v](../proofs/Programs.v) |
+| `statements_safe` | Resolved statements with compiled subexpressions, branch selection, line events and inline calls with multiple arguments return the promised type or stop at a checked failure or depth cutoff. | [Statements.v](../proofs/Statements.v) |
+| `pair_safe`, `unary_safe`, `Pattern.full_match` | Operation signatures preserve semantic domains. Matching agrees with the language of the parsed pattern. | [Domains.v](../proofs/Domains.v) |
+| `weights_exact`, `odds_exact`, `ticket_law` | Exact path counts agree with enumeration. Ticket multiplicities match event weights. | [Probability.v](../proofs/Probability.v) |
+| `auto_read`, `auto_move`, `atomic_write` | Loads and replacements compute charges from stored limits. | [Effects.v](../proofs/Effects.v) |
+| `observation_exact`, `commit_atomic`, `no_extension` | Path reads exclude siblings, replacement charges outgoing paths atomically and cannot extend the effective lifetime. | [Paths.v](../proofs/Paths.v) |
+| `compiled_selection`, `dynamic_charge` | Dynamic index expressions run on the stack machine. A successful traversal makes one final path observation after evaluating all indices. | [Selection.v](../proofs/Selection.v) |
 
-All names refer to [Kakoi.v](../proofs/Kakoi.v). The executable definitions and their proofs are in the same file. The sections below give the mathematical argument and its scope.
+[Examples.v](../proofs/Examples.v) checks executable cases, including an untyped stack underflow, an ill-typed skipped branch, a recursive countdown, denied reads, a removed component, and suppression of a failed output line.
 
 ## Reproduce the proofs
 
@@ -21,7 +25,7 @@ Use Coq 8.20.1 with its standard library. From the repository root run
 sh proofs/check.sh
 ```
 
-The [script](../proofs/check.sh) compiles a clean copy, checks the assumptions of each listed result and runs `coqchk` over the resulting module. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
+The [script](../proofs/check.sh) compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the eleven files, and runs `coqchk` over all eleven modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
 
 ## Why the invariant distinguishes pending results
 
@@ -89,7 +93,7 @@ Let $L \le U$ and $x \in \mathbb Z$. The policy is consulted only when $x$ is ou
 
 ## 2. Safety of the resolved calculus
 
-This second model works with an explicit control graph, storage and permission operations. Its typing rules are inductive propositions. It is independent of the integer checker in section 1. The development does not assume an equivalence between the two models.
+The control graph in [Kakoi.v](../proofs/Kakoi.v) has explicit storage and permission operations. Its typing rules are inductive propositions. Section 3 relates the integer checker to this graph. The stack compiler in section 4 has a different target.
 
 ### State and expressions
 
@@ -175,7 +179,7 @@ Because credits are natural numbers, $N_i(h)\le b_0(i)$. A failed guard has no s
 
 `Families.resolve` is a separate bounded routing function. Each forward edge keeps the original candidate and consumes one unit of traversal fuel. A repeated visit or an exhausted bound fails. Every successful exit passes both membership tests in `Families.commit`. Induction on the fuel proves `route_safe`. Pairwise disjointness then proves `unique_tag`. The lemma proves safety for any fuel. It does not certify graph construction, a sufficient fuel bound or activation of member lifetimes.
 
-## 3. What would transfer to the entire draft
+## 3. From the integer checker to the control graph
 
 `transfer` quantifies over a source step relation, a predicate for erroneous source states and a relation $R$ between source and machine configurations. For an accepted source program there are three obligations.
 
@@ -185,14 +189,94 @@ Because credits are natural numbers, $N_i(h)\le b_0(i)$. A failed guard has no s
 
 *Proof of the conditional result.* Induct on source reachability and compose the simulated finite executions. Error reflection at the final related state would contradict `type_safety`. Thus no reachable source state satisfies the error predicate whenever the three premises hold. ∎
 
-The file proves this implication. A full instantiation for Draft 0.1 is still missing. In particular, the following boundaries matter when interpreting the result.
+[Bridge.v](../proofs/Bridge.v) discharges all three obligations for §1. Its relation requires the machine store to hold exactly the mathematical integers in the source memory and the remaining commands to equal the lowering of the remaining assignments. The initial state uses an all-live status map. Expression induction proves `eval_agrees`, including negation lowered to subtraction from zero. The interval and policy cases prove `lower_finish`. A successful source step now takes one machine step (`simulate`), while a failed adjustment produces `stuck` at the same write (`reflect_error`). The `transfer` theorem therefore gives
 
-| Part of Draft 0.1 | Evidence established here | Obligations still open |
-| --- | --- | --- |
-| Syntax and checking | Resolved slots, integer inference, nominal joins and explicit conversions | Parsing, name resolution, declaration validity, all control-flow proofs and elaboration |
-| Values and constraints | Shape predicates, abstract membership decisions, integers, booleans, array elements | Correct implementations of predicates, records, Unicode, regex, floating point, rationals, sets and the remaining operators |
-| Execution | Explicit branches, jumps, writes and moves | Function frames, argument and return effects, loop elaboration, output, diagnostic order and all source evaluation contexts |
-| Lifetimes | Explicit slots, guard accounting, terminal states | Derivation of restrictions, implicit borrows, component sharing, atomic replacement, clock propagation and guard placement |
-| Sampling and transitions | Checked replacement and a separate routing result | Distribution correctness, `odds`, family construction and integration with ownership and writes |
+$$
+\mathrm{organized}(g)\land\mathcal I_g(m)\land\mathrm{check}(g,p)
+\land (m,p)\to_S^* t \quad\Longrightarrow\quad \neg\mathrm{bad}(g,t).
+$$
 
-The [draft](language-specification.md) is written in prose and EBNF. The machine theorem and the direct fragment theorem do not establish that an arbitrary implementation accepts exactly the intended programs, or that every valid `.koi` file has a verified translation.
+These premises contain no oracle for the behavior of the program. In particular, `code_typed` constructs the command derivation from the boolean check.
+
+## 4. Named functions and compiled expressions
+
+### What the checker proves
+
+[Frontend.v](../proofs/Frontend.v) takes interned names, a finite list of single-parameter definitions $D$ and a closed entry expression $e$. Its six scalar kinds denote integers, booleans, rationals, floating-point data, scalar strings and characters. Its syntax also includes conditional expressions, explicit integer-to-rational conversion, string indexing, parsed patterns, weighted integer draws and prebuilt probability trees. The checker registers all functions before checking bodies. It rejects duplicate function names and attempts to call a parameter that shadows a function. It checks both arms of a conditional and requires the same kind and availability after each. It evaluates deterministic closed subexpressions independently to catch errors even in skipped branches.
+
+Let $s_0$ have empty local storage, bank $b$, clock $t$ and a stream of draw indices. Let $C_d$ run compiled code with call depth $d$ and $E_d$ run the direct evaluator. For arbitrary $b,t$, draw stream and $d$, `checked_execution` proves
+
+$$
+\begin{aligned}
+\mathrm{accept}(D,e)=\mathrm{Some}(k) \;\Longrightarrow\;&
+ C_d=E_d \land C_d\ne\mathrm{Some}(\mathrm{stuck}) \\
+&{}\land\ \forall p,s.\ C_d=\mathrm{Some}(\mathrm{ok}(p,s)) \\
+&\qquad\Longrightarrow
+ \mathrm{raw}(p)\in\llbracket k\rrbracket \land t\le\mathrm{now}(s)
+ \land \forall i.\ \mathrm{budget}(s,i)\le b(i).
+\end{aligned}
+$$
+
+The outer `None` means that the calculation requires greater call depth. `Some (fail f)` reports a checked failure. The six failure constructors are division by zero, bad index, predicate failure, correction failure, permission denial and deadline expiry. `Some stuck` represents an undefined reduction, including a wrong operand kind, a missing slot, a strict mismatch or a stack underflow. The proof excludes this last outcome. It does not show that all well-typed programs terminate or avoid checked failures.
+
+### Proof structure
+
+1. **Elaboration.** `infer_sound` inducts on the named syntax. A parameter reference must agree with the binder and be available. A transfer removes availability. A call looks up the formal kind and checks the actual argument against it. At a branch, both derivations start from the guard's output context. `link_checked` lifts these results to the entire definition list. The implementation fills unused indices with a total default. `resolve_correct` proves that a successful lookup refers to a real declaration. An unresolved call cannot pass inference.
+2. **Preservation through effects.** Write $K\models s$ when each accessible slot contains a packet with a payload belonging to its assigned semantic domain. The judgment $K\vdash_a e:A\Rightarrow J$ describes a successful expression in observation or transfer mode. By structural induction, `term_safety` preserves $J\models s'$ and returns a payload in $A$, allowing checked failures and depth cutoffs. The binary case first uses the left output context for the right operand, then `pair_safe`. Neither the direct evaluator nor the machine consults the typing derivation.
+3. **Calls.** `recursion_safe` inducts on depth, simultaneously for all functions. At zero a call suspends. At successor depth a fresh parameter cell contains the transferred value. The body runs using the induction hypothesis, then the return checks liveness and restores the caller's slots. Time, the counter bank and unused draw indices come from the callee. `compiled_effects` proves that successful execution cannot reverse the clock or replenish a counter.
+4. **Compilation.** `compile_continuation` quantifies over an arbitrary stack, continuation and call interpretation. Executing the compiled prefix equals evaluating the expression and then continuing with its result pushed on that stack. The induction uses associativity of sequencing and splits on the guard. `calls_agree` proves by induction on depth that compiled bodies implement the direct calls. Hence `compiler_correct` holds even on untyped trees. The evaluators share primitive operations, so this theorem does not establish the fidelity of those primitives to external specifications.
+5. **Depth independence.** `stable` proves that a completed answer at depth $d$ remains identical at every $d'\ge d$. For two completed answers, compare the depths and apply stability to the smaller one. This gives `unique_outcome`. Define unbounded evaluation by the existence of a completed finite-depth run. `unbounded_safety` then excludes `stuck` for every such outcome. Divergence has no completed outcome.
+
+### Statements and argument lists
+
+[Statements.v](../proofs/Statements.v) runs compiled expressions inside a resolved statement interpreter. `prepare_safe` threads the post-context of each argument to the next and constructs a pointwise typing proof for the resulting packets. `parameters_valid` installs them in fresh numbered slots and resets read receipts. `Enter` is an inline tail call with any number of arguments. The recursive function table in `Programs.v` still uses one parameter.
+
+A line event records the argument values before text formatting. `PrintLine` prepares all arguments in order and checks every deadline at the final clock reading (`all_live`). A failed line emits nothing. Prefixing a successful line to the later trace preserves it even if a later statement fails. `loop_checked` handles a finite, supplied enumeration by induction over a continuation that the body may discard on an early return. `statements_safe` excludes stuck execution and proves the return type for a typed block. Constructing that derivation from an arbitrary source block remains outside the checker.
+
+## 5. Domain and effect proofs
+
+### Numeric values, constraints and strings
+
+`ratio_canonical` derives positive denominator and coprime numerator and denominator from the canonical rational representation. Arithmetic uses `Qc` operations. Floating-point operations use `SpecFloat` with precision 53 and maximum exponent 1024. The named checker rejects nonfinite or malformed decoded decimal literals. The operator theorem establishes the `Float` constructor, without proving that every computed finite mantissa satisfies `valid_binary` or that decimal conversion and rounding implement IEEE 754.
+
+`Pattern.full_match` proves full-string acceptance against an independently defined language semantics. The key derivative identity is $s\in L(\partial_c r)\iff c::s\in L(r)$. The star case permits a nullable repeated expression. String indexing preserves the scalar predicate by extracting a member from a list whose every element is a scalar. Input is already decoded. A strict finalization requires a proof that all values in the incoming domain pass. A repair must preserve the base shape on success, and the evaluator rechecks membership after repair.
+
+### Sets and probability
+
+Set membership returns an optional boolean. Failure propagates only from an evaluated operand. `filter_exact` proves duplicate freedom and the exact result of filtering a finite list with a supplied equality decision. `ticket_law` proves the number of tickets for an event equals the sum of weights of its favorable entries. `ticket_index` identifies each in-range position. This gives the weighted law for uniformly sampled ticket positions. Modular indexing of an arbitrary random word need not produce that distribution.
+
+For a node with weights $u,v$ and child counts $(i,j),(k,l)$, `Chance.count` computes
+
+$$
+(u i l + v k j,\ (u+v)jl).
+$$
+
+`weights_exact` compares this recurrence to explicit replication of the lists of leaf results. `Chance.count_bounds` gives a positive denominator and a numerator between zero and the denominator. `odds_exact` gives the canonical rational probability. `Chance.exact_paths` rejects a tree containing any invalid path, including a path of arbitrarily small positive weight.
+
+### Permissions and deadlines
+
+A packet holds a payload, limits and read identities still owed by this occurrence. Stored values owe all their reads. Directly observing a temporary pays only its outstanding reads. `auto_move` clears a restricted source and preserves the bank. `auto_read` and `deliver_exact` prove one debit per distinct requested identity and no debit for other identities.
+
+For a supplied layout of component paths, two paths overlap if one is a prefix of the other. `gather_exact` proves exact inclusion of identities from overlapping paths. `observation_exact` charges only outstanding occurrences there while checking deadlines across the entire aggregate. `Inspect` runs this algorithm on a supplied aggregate and a fixed chain of fields and offsets. In contrast, the generic binary `Index` works on already evaluated packets with flat limits.
+
+`commit_atomic` either returns the unchanged pre-commit layout and bank or spends exactly the old write identities and installs the new layout. `retained_exact` matches surviving rows by exact path. `no_extension` retains the old aggregate deadline even when its earliest component disappears. `Evolve` applies the family router and attaches the supplied limits for the selected member. The model takes counter identities as inputs.
+
+### Dynamic selection
+
+[Selection.v](../proofs/Selection.v) takes a receiver value with a supplied layout. A selector is either a field name or a compiled integer expression. At each step, `walk` checks the receiver and previous deadlines, evaluates the current index in observation mode, combines the deadline with that of the index, then rechecks liveness before testing bounds. A field step or successful bounds check advances the path without charging its payload. The end of the path calls `observePath`.
+
+`compiled_selection` follows by induction on the selector typing derivation using `closed_code` and `term_safety` for each index. `factor_walk` reconstructs a trace of index evaluations and a single final observation from any successful result. Applying `observation_exact` to that last step proves `dynamic_charge`. Its reference bank is the bank **after** evaluating the indices. When the index and path share an identity, they may therefore spend two credits. The examples cover both a one-credit denial and a two-credit success, plus expiry of an earlier index before a later bounds check.
+
+## 6. Boundary of the result
+
+The two source theorems quantify over different syntax trees. Their union does not imply a theorem for arbitrary mixtures of features. In particular, a full proof would need one source judgment for declarations, expressions, blocks and all enabled extensions, plus a derivation connecting that judgment to execution.
+
+| Draft area | Remaining correspondence or proof |
+| --- | --- |
+| Source and checking | Relate the grammar, complete namespaces and declaration dependencies to one elaborator. Derive nominal compatibility, aggregate invariance, narrowing, policy obligations and the minimum static checks across joins and loops. |
+| Values and constraints | Verify decoding, binary64 representation and rounding, pattern parsing, recursive aggregate comparisons, predicate and action elaboration, and the full set of constraints. |
+| Statements and calls | Connect arbitrary source functions and loops to the block and expression models, including non-tail multi-argument recursion, all finalization contexts, text formatting and first-failure diagnostics. |
+| Ownership and time | Construct layouts and fresh identities from declarations, carry them through arbitrary dynamic selections and updates, preserve completed effects on failure, and relate erased availability to all binding states. |
+| Sets, sampling and transitions | Derive domains and correlated choice trees from source, verify representative selection and unbiased sampling, and link family construction, origin checks and first activation to path-sensitive replacement. |
+
+For example, a function returning a dynamically selected element of a changing array with nested `@uses` limits needs both the data-dependent path and the path's ownership history. The selection theorem handles the dynamic path once given a receiver and layout. The ordinary slot model combines limits on the whole packet. No theorem currently reconstructs the finer layout from every sequence of source constructions, moves and replacements. This missing link affects a type-safety claim even if parsing and text formatting are taken out of scope.

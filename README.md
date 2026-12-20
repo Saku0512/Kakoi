@@ -26,6 +26,6 @@ fn main() {
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
-The [type safety proofs](docs/type-safety.md) cover an integer assignment fragment and a calculus of resolved operations. Verification of the entire draft remains open.
+The [Coq proofs](docs/type-safety.md) connect two executable type checkers to machine execution. They cover integer assignments and a language of named scalar functions. Separate results cover resolved statements, aggregate permissions, pattern matching and exact probabilities. The proof for the full draft remains open. Run `sh proofs/check.sh` with Coq 8.20.1 to reproduce the checks.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
