@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/kakoi.svg" width="128" height="128" alt="Kakoi">
+</p>
+
 # Kakoi
 
 [English](README.md) · 日本語 · [言語仕様書（英語・草案 0.1）](docs/language-specification.md)
