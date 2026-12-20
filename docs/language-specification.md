@@ -129,7 +129,7 @@ oddsBinding = "let" ID [ ":" typeExpr ] "=" expr
 meta        = "min" | "max" | "size"
 ```
 
-In a draw, the count must immediately precede `?` without whitespace. A constraint immediately following a drawn type belongs to the type. Write `(?T)[0]` to index the result. An identifier followed by parentheses calls a declared function or constructs a type, as determined by name lookup. A statement consisting solely of a call discards its result. A qualified type operation such as `Dice::size` takes precedence over a bare name. A period selects a record field or enum variant. `base(expr)` takes one argument and exposes its underlying value. `typeof(expr)` is the single-argument query in the transition extension. `void` is restricted to function results. A constructor takes exactly one argument.
+In a draw, the count must immediately precede `?` without whitespace. A constraint immediately following a drawn type belongs to the type. Write `(?T)[0]` to index the result. In `?rational[1/2]` the brackets constrain the draw to a single rational value. In `(?Row)[1/2]` they index a drawn array using integer division. An identifier followed by parentheses calls a declared function or constructs a type, as determined by name lookup. A statement consisting solely of a call discards its result. A qualified type operation such as `Dice::size` takes precedence over a bare name. A period selects a record field or enum variant. `base(expr)` takes one argument and exposes its underlying value. `typeof(expr)` is the single-argument query in the transition extension. `void` is restricted to function results. A constructor takes exactly one argument.
 
 ### Types and constraints
 
@@ -148,8 +148,9 @@ variant     = ID [ "@" "weight" "(" INT ")" ]
 constraint  = "[" condition { "," condition } "]"
             | "(" span ( "]" | ")" ) | "[" span ")"
             | "[" alternative { "|" alternative } "]"
-alternative = constant | span
-span        = ( constant ".." [ constant ] | ".." constant ) [ "step" INT ]
+alternative = bound | span
+span        = ( bound ".." [ bound ] | ".." bound ) [ "step" INT ]
+bound       = constant | [ "-" ] INT "/" INT
 constant    = [ "-" ] ( INT | FLOAT ) | CHAR | STRING | "true" | "false"
 condition   = ( "len" | "bytes" ) ":" ( INT | span )
             | "chars" ":" typeExpr | "pattern" ":" REGEX
@@ -167,7 +168,7 @@ attribute   = "@" ( "immortal" | "expires" "(" INT unit ")"
 unit        = "s" | "min"
 ```
 
-Use the alternatives production for a fully closed span. A duration joins the count and unit without whitespace. A named condition must apply to the base type. Counts must be nonnegative integers. `unique: false` imposes no uniqueness requirement. A condition name may occur only once within a single bracketed condition list. Each nested list starts a new scope for this check, including lists on different fields, on array elements and on the array itself. Each attribute name may occur only once in the attribute sequence of one `typeSpec`. The [lifetime rules](#value-lifetimes) also restrict which attributes can be combined. In a nested type, consecutive `>` tokens close successive array types.
+Use the `alternative` production for a fully closed span. The fraction form of `bound` is subject to the [rational constraint rules](#rational-constraints). A slash remains a separate token. In a bound, consume the denominator when an integer is followed by `/`. A duration joins the count and unit without whitespace. A named condition must apply to the base type. Counts must be nonnegative integers. `unique: false` imposes no uniqueness requirement. A condition name may occur only once within a single bracketed condition list. Each nested list starts a new scope for this check, including lists on different fields, on array elements and on the array itself. Each attribute name may occur only once in the attribute sequence of one `typeSpec`. The [lifetime rules](#value-lifetimes) also restrict which attributes can be combined. In a nested type, consecutive `>` tokens close successive array types.
 
 ```text
 type Matrix = array<array<int>[len: 2]>[len: 3]   // three rows of two integers
@@ -359,7 +360,7 @@ let clock: Clock = { hour: record.hour }  // accepted, hour is Hour(0)
 
 ### Scalar operators
 
-The numeric categories are integer (including fixed widths), `float` and `rational`. Arithmetic requires one category across both operands. There is no implicit promotion between categories. Integer widths may differ because integer operators compute in `int`. A named fixed-width result retains its name and checks the width at the next destination. A literal uses its lexical category. In particular, use `1.0` for a floating-point operand. The explicit constructor `rational(n)` converts an unnamed integer to the exact ratio `n/1`. Other scalar constructions require the same numeric category or nonnumeric base.
+The numeric categories are integer (including fixed widths), `float` and `rational`. Arithmetic requires one category across both operands. There is no implicit promotion between categories. Integer widths may differ because integer operators compute in `int`. A named fixed-width result retains its name and checks the width at the next destination. An expression literal uses its lexical category. The contextual interpretation of [rational bounds](#rational-constraints) applies only in type constraints. In particular, use `1.0` for a floating-point operand. The explicit constructor `rational(n)` converts an unnamed integer to the exact ratio `n/1`. Other scalar constructions require the same numeric category or nonnumeric base.
 
 For an operator that preserves identity, a unary operator retains the operand's name. A binary operator on two unnamed operands yields an unnamed result. One named operand supplies its name, and two identically named operands retain that name. Two different names are a compile-time error, even if their value sets coincide. Check both operands before constant folding or short-circuit optimization. [Family arithmetic](#family-arithmetic) adds an origin check.
 
@@ -480,7 +481,7 @@ print(left == right)                  // error at field items, then element
 | Form | Typing rule |
 | --- | --- |
 | `(e)` | Preserve all information about `e`. Parentheses introduce no write. |
-| `a[i]` | An unnamed integer index selects the element type of an array or a `char` from a string. An invalid index fails. |
+| `a[i]` | An unnamed integer selects the element type of an array or a `char` from a string. [Index evaluation](#index-evaluation) checks the position and observes the index separately from the selected path. |
 | `r.f`, `E.variant` | Select the declared field type or the enum type, following [name resolution](#names-and-scope). |
 | `T::min`, `T::max`, `T::size` | The extrema have type `T`. The size is an unnamed `int`. See [set operations](#set-operations). |
 | `f(args)` | Check the arity and each parameter destination. The result has the declared return type. `print` accepts any number of non-`void` values and returns `void`. |
@@ -534,6 +535,22 @@ print(h + 1 - 1)         // 23
 
 Comparing an intermediate and storing it are different operations. For `type Dice = int[1..6]` the expression `?Dice + ?Dice == 7` compares the mathematical sum. Binding `let sum = ?Dice + ?Dice` would require the sum to satisfy `Dice` and fails the strict check. To store the unrestricted sum, write `let sum = base(?Dice) + base(?Dice)`.
 
+### Index evaluation
+
+**Core.** Both arrays and strings use zero-based indexing. A position is valid exactly when `0 <= i` and `i < length`. Array length counts elements. String length counts Unicode scalar values. A named integer must lose its outer name explicitly, for example through `base`.
+
+1. Evaluate the receiver once, retaining its path or temporary. Resolving the receiver does not observe the entire aggregate. Keep the receiver available until the selection finishes. An index expression may read the receiver but must not move it while the selection is in progress.
+2. Evaluate the index expression once and observe its integer value. With lifetime limits, apply [index permissions](#index-permissions) before using that value, including for a bounds check.
+3. Check the position before continuing to the next selection. An invalid position fails without reading a selected payload. Do not refund completed operand effects. A statically known invalid position is a compile-time error.
+4. Extend the path through the selected element or scalar. In a chain such as `rows[i][j].name`, repeat the index steps left to right, then read the completed path once. A failed step prevents evaluation of later indices. Parentheses do not split a path. Storing an intermediate value ends the path.
+
+```text
+let rows = ["Aハ", "Bム"]
+print(rows[0][1])                    // ハ
+print(rows[1][1])                    // ム
+print(rows[0][1 / 2])                // A, integer division yields 0
+```
+
 ### Aggregate literals in membership tests
 
 When an array or record literal is the immediate candidate of `in`, use the tested type to resolve its structure and component types, including an empty array. This is a validation context. It introduces no element or field writes. Evaluate each component once in source order and check the uncorrected values recursively, including nested literals. Parentheses preserve this context. A failed component constraint makes the test false. Incompatible base types remain a static error.
@@ -573,7 +590,34 @@ type Enabled = bool[true]
 type Method = string["GET" | "POST" | "DELETE"]
 ```
 
-A range `(a..b]` excludes `a` and includes `b`. An empty interval admits no values. Inside one pair of brackets, `|` separates alternatives. For example, `ValidID` excludes every value from 101 through 199. A point such as `true` denotes a singleton. Range bounds must be constants of a compatible base type. Integer `step` requires a positive, constant integer and a finite included lower endpoint. In the example, `Odd` contains 1, 3, …, 99. A nonpositive step is a declaration error. A bounded floating-point interval excludes NaN.
+A range `(a..b]` excludes `a` and includes `b`. An empty interval admits no values. Inside one pair of brackets, `|` separates alternatives. For example, `ValidID` excludes every value from 101 through 199. A point such as `true` denotes a singleton. Range bounds must be constants of a compatible base type, with the contextual rule below for rationals. Integer `step` requires a positive, constant integer and a finite included lower endpoint. In the example, `Odd` contains 1, 3, …, 99. A nonpositive step is a declaration error. A bounded floating-point interval excludes NaN.
+
+#### Rational constraints
+
+**Core.** Resolve the base of the constrained type before interpreting its bounds. For `rational` and named refinements of it, a singleton or range endpoint must have one of these forms.
+
+- A decimal integer `n` denotes the exact value `n/1`. The only explicit sign is a leading minus.
+- A fraction `n/d` denotes the exact ratio of an optionally negative integer numerator and an unsigned, strictly positive integer denominator. Reject zero denominators at compile time, even in empty intervals. A sign on the denominator, a decimal point or an expression in place of either integer is invalid.
+
+Use arbitrary-precision integer arithmetic. Reduce by the greatest common divisor and represent zero as `0/1`. Compare bounds exactly. Equivalent fractions count once in a set and denote the same decoded bound in a [component type](#writes-of-completed-aggregates). The fraction form is invalid for all other bases, including length and byte counts. A rational range cannot specify `step`.
+
+Every rational interval containing two distinct points is infinite, even with two finite bounds. An open end admits no extremum at that end. A closed singleton and a finite list of points are eligible for the ordinary [finite set operations](#supported-operations). Apply those rules to the final value set after any further restrictions.
+
+```text
+type Chance = rational[0..1]
+type Half = Chance[0..1/2]
+type Middle = rational[1/3..2/3]
+type Choices = rational[-1/2 | 0 | 1/2 | 2/4]
+
+let half = rational(1) / rational(2)
+print(half in Half)                   // true
+print(half in Middle)                 // true
+print(Choices::size)                  // 3
+print(1 / 2)                          // 0, integer division
+let bad: Chance = 1                   // error, an expression still has type int
+```
+
+This syntax does not introduce a fraction token or an expression literal. Whitespace around `/` does not change its meaning. In an expression, including a predicate, an index or a constructor argument, `/` remains the [arithmetic operator](#scalar-operators). Use `rational(1) / rational(2)` for an exact half. A rational destination never converts an integer expression implicitly.
 
 ### Characters and strings
 
@@ -644,7 +688,7 @@ type Identifier = string[len: 3..16, chars: AlphaNumeric] where {
 }
 ```
 
-Here `Alphabet` and `AlphaNumeric` come from [Characters and strings](#characters-and-strings). Indexing is zero-based. A string index selects one scalar value. An out-of-bounds index is an error. The length check guarantees that the first character exists before the predicate runs. `"A12"` qualifies and `"1AB"` fails. If a predicate cannot be evaluated safely, the implementation must report the failure. It may never assume the predicate held.
+Here `Alphabet` and `AlphaNumeric` come from [Characters and strings](#characters-and-strings). The [index rules](#index-evaluation) apply inside predicates. The length check guarantees that the first character exists before the predicate runs. `"A12"` qualifies and `"1AB"` fails. If a predicate cannot be evaluated safely, the implementation must report the failure. It may never assume the predicate held.
 
 ## Static checking
 
@@ -720,6 +764,8 @@ A compound assignment reads the current value once, computes the result and perf
 ### Classifying a failed check
 
 For integer and character ranges, determine the lowest and highest admissible points after endpoint exclusion, stride and set operations, **before** applying a final `where` predicate. A candidate below the first point triggers `underflow`. One above the last triggers `overflow`. An interior gap or failed predicate has no direction. For a bounded discrete range without a predicate these extrema are exactly `T::min` and `T::max`. An unbounded side cannot trigger a directional action. An excluded floating-point endpoint triggers its corresponding direction on equality.
+
+For rational ranges, use the exact lower and upper bounds of the nonempty domain before the final predicate. A candidate below the lower bound or equal to an excluded lower bound triggers underflow. Apply the symmetric rule at the upper bound for overflow. Interior gaps and predicate failures have no direction. The general restrictions on directional actions still apply. For example, `rational[0..1/2] @clamp` may clamp to exactly `1/2`, while an interval excluding that endpoint cannot use `@clamp`.
 
 Against a finite float interval, positive and negative infinity exceed the upper and lower bounds respectively. NaN is unordered. It fails membership in the interval and cannot trigger either directional action. This includes `@clamp`. Unless a whole-type `@respawn` or `@random` covers the failure, a write must prove NaN impossible or first guard against it. A statically known NaN fails a strict write.
 
@@ -891,7 +937,7 @@ print(0.0 in Neg)                      // false
 | `for x in T` | The checker proves the set finite and the implementation can enumerate every distinct value exactly once. |
 | `?T` | The implementation can sample the specified distribution over a nonempty finite domain. |
 
-A constraint may be easy to check on one input while counting or generating all valid inputs is infeasible. Unsupported operations require a diagnostic. In particular, `?int` has no uniform distribution over all integers. An empty set has size zero, yields zero iterations and cannot be sampled. Check the eligibility of `T` before considering the count in `n?T`. For eligible `T`, `0?T` produces an empty `array<T>` without drawing a value. Both `0?int` and a zero-count draw from an empty set are invalid. For floating-point domains apply the [signed-zero rule](#equality-and-ordering) before assigning probabilities or counting distinct values.
+A constraint may be easy to check on one input while counting or generating all valid inputs is infeasible. Unsupported operations require a diagnostic. In particular, `?int` has no uniform distribution over all integers. A bounded [rational interval](#rational-constraints) need not be finite. An empty set has size zero, yields zero iterations and cannot be sampled. Check the eligibility of `T` before considering the count in `n?T`. For eligible `T`, `0?T` produces an empty `array<T>` without drawing a value. Both `0?int` and a zero-count draw from an empty set are invalid. For floating-point domains apply the [signed-zero rule](#equality-and-ordering) before assigning probabilities or counting distinct values.
 
 ```text
 type FloatZero = float[-0.0..0.0]
@@ -1119,7 +1165,7 @@ A zero read count denies another read, while a zero write count denies another w
 
 #### Deadlines on derived values
 
-A deadline is an absolute instant. Data derived through arithmetic, comparison, conversion, aggregation, field extraction, or a function result inherits the earliest deadline among the data inputs used to compute it. An input with no deadline contributes no bound. A destination with `@expires(d)` contributes a deadline of `construction_time + d`. Take the minimum of the live destination's existing deadline, this new deadline and every input deadline that applies. Reassignment, a boundary action, a change of variant and `base` must never restart a running timer. A fresh independent measurement constructs a new value. For the first activation of a member's deadline, see [family lifetime limits](#family-lifetime-limits).
+A deadline is an absolute instant. Data derived through arithmetic, comparison, conversion, aggregation, field extraction, indexing or a function result inherits the earliest deadline among the data inputs used to compute it. For [indexing](#index-permissions), include every evaluated index as well as the selected path. An input with no deadline contributes no bound. A destination with `@expires(d)` contributes a deadline of `construction_time + d`. Take the minimum of the live destination's existing deadline, this new deadline and every input deadline that applies. Reassignment, a boundary action, a change of variant and `base` must never restart a running timer. A fresh independent measurement constructs a new value. For the first activation of a member's deadline, see [family lifetime limits](#family-lifetime-limits).
 
 ```text
 type HeartRate = int[30..250] @expires(3s)
@@ -1143,7 +1189,7 @@ Use [binding states](#binding-states), [value ownership](#value-ownership) and [
 | `typeof(x)` on a family value | Observe the finalized operand once under the [observation rules](#ownership-and-observation-of-aggregates), including limits first activated on the resulting tag. |
 | Static metadata such as `T::size` | No read consumed because no binding is inspected. |
 | Comparison, arithmetic, logical operation, condition or output | One read per evaluated operand occurrence. `x + x` needs two reads. |
-| Read a field or indexed element | One read of the selected path, including the selected value and each enclosing aggregate. Count each applicable limit once. |
+| Select a field, array element or string scalar | One read of the selected path including each enclosing aggregate. Each [index operand](#index-permissions) has its own read, separate from that path. |
 | Supply a whole binding to a by-value destination | Move a restricted value or copy an unrestricted one, without consuming a read. |
 | Borrow a binding | Creating the borrow consumes no read. Reads through it count against the owner. |
 | `base(x)` or a conversion that only changes representation | Apply the whole-binding transfer rule, or preserve the limits and reads of a selection or computed argument. |
@@ -1155,7 +1201,34 @@ Every operation requiring a live value first checks availability. The last succe
 
 A computed result that retains restricted payload data shares the remaining read and write limits of its inputs. Aggregates keep these limits on the corresponding paths as described [below](#ownership-and-observation-of-aggregates). For example, `x + 0` charges one read of `x` and cannot create an independent allowance. Each subsequent read charges each distinct inherited counter once per operand occurrence. Terminal observations such as boolean tests and output charge only the reads still required for their operands. The unnamed result of a comparison, membership test or active-variant query carries any applicable deadline but does not share the input's use counter. Boolean payload operations such as `!` preserve restrictions like other value-producing operators.
 
-A direct move requires a whole binding, possibly parenthesized. Reading a field or indexed element never moves part of its container. This rule applies even when the selection initializes a binding, supplies a by-value argument or provides a return value. The selected payload retains the remaining counters on the path. Reading it later cannot obtain a new allowance. A chain of selections counts as one path. Each index expression is evaluated separately.
+A direct move requires a whole binding, possibly parenthesized. Reading a field or indexed element never moves part of its container. This rule applies even when the selection initializes a binding, supplies a by-value argument or provides a return value. The selected payload retains the remaining counters on the path. Reading it later cannot obtain a new allowance. A chain of selections counts as one path. Each index has its own operand occurrence.
+
+#### Index permissions
+
+Follow [index evaluation](#index-evaluation) for arrays and strings, including a selection used as an argument, return value or part of another index. Apply the following rules even if the position is known at compile time.
+
+- Each index is an independent observation under [operation permissions](#operation-permissions). Require a live value and charge its outstanding reads before testing bounds. Moving `i` through `base(i)` preserves its limits and consumes no read. Using that result as a position still requires one. If computing the index already read a source, do not charge that same temporary twice.
+- The final path is a separate observation. Deduplicate counter identities within each occurrence only. If an index and the selected path both require the same counter, each charges it once. An earlier index read cannot satisfy a later index read or a path read. If the path check fails, retain earlier index charges. Direct output of the selected temporary adds no second path read.
+- Check the receiver before starting each index. At each bounds check and before the final path read, require the receiver and all index results evaluated so far to remain unexpired. The selection inherits the earliest deadline of the receiver, the selected path and all indices evaluated along it. A later index cannot extend a previous deadline. If a deadline is reached before the path read, stop without charging the path. The selected payload keeps its path counters. Counters belonging only to the indices govern their respective reads and do not transfer to the payload.
+- A skipped selection performs no runtime reads or transfers. The existing exception for [internal validation](#reads-moves-and-writes) applies to the borrowed candidate only. It grants no free read of an independent index.
+
+```text
+type Blocked = int[0..1] @uses(0)
+type TimedIndex = int[0..1] @expires(1s)
+type Shared = int[0..1] @uses(3)
+
+let i = Blocked(1)
+print([0, 1][base(i)])              // error, moving i did not authorize a read
+
+let j = TimedIndex(1)              // constructed at t = 0
+let picked = "Aハ"[base(j)]         // before t = 1s, selects ハ
+print(picked)                      // succeeds only before t = 1s
+
+let k = Shared(0)
+let xs = [k + 0]                   // two shared reads remain
+print(xs[base(k)])                 // 0, one index read and one path read
+print(xs[0])                       // error, shared counter exhausted
+```
 
 ```text
 type Ticket = string @uses(1)
@@ -1683,6 +1756,40 @@ Each row is independent. The lifetime examples assume no unmentioned restriction
 | Mixed widths | Compare equal singleton arrays of unnamed `u8` and `i16` values | Equal |
 | Partial comparison | Compare two `array<float>` values whose elements may be NaN | Reject, scalar partial comparison does not lift to arrays |
 | Ordered records | Order arrays of records whose fields are all integers | Reject, records lack ordering |
+
+### Index and rational constraint cases
+
+Each row is independent. Use the declarations in the linked sections. A statically known violation requires a compile-time diagnostic. Times are measured from construction unless otherwise specified.
+
+| Rule | Input | Expected result |
+| --- | --- | --- |
+| [Index read](#index-permissions) | Use `base(i)` for a fresh `Blocked` in `[0, 1][base(i)]` or `"AB"[base(i)]` | Reject both, zero index reads available |
+| One use | For `type OneIndex = int[0..1] @uses(1)` and `i = OneIndex(1)`, print `"Aハ"[base(i)]` | Print ハ, one index read and no second charge |
+| Computed position | With the same setup, print `"Aハ"[base(i + 0)]` | Print ハ, the addition already read the index source |
+| Shared allowance | Evaluate `xs[base(k)]` in the `Shared` example | Index and selected path consume the two remaining reads |
+| Shared exhaustion | Change `Shared` to two uses in that example | Construction spends one, the index spends one, reject the path read |
+| Separate occurrences | Use the same unnamed one-use index twice in `grid[i][i]` | Reject the second index read |
+| Index-only counter | Bind a result from an unrestricted array using a one-use position and read the result twice | Both reads succeed, the index was observed once |
+| Failed bounds | With a runtime one-use position outside a nonempty array, evaluate the selection | Fail after consuming the index read, no path charge |
+| Short circuit | Evaluate `false && ([0, 1][base(i)] == 1)` with a fresh one-use `i` | False, no move or read of `i` |
+| [Chained indexing](#index-evaluation) | Resolve `rows[i][j]` with an invalid runtime first position | Stop before evaluating `j` |
+| Unicode | Index `"Aハ"` at 1 and at 2 separately | Select ハ at 1, reject 2 |
+| Deadline | Bind `picked` as in the `TimedIndex` example and read it at 1s | Expired |
+| Earliest deadline | The receiver expires at 5s and the two indices expire at 2s and 4s, all selected before 2s | The selected result expires at 2s |
+| [Integer bounds](#rational-constraints) | Check `rational(0)` and `rational(1)` against `rational[0..1]` | Both true |
+| Exact endpoints | Test `rational(1) / rational(3)` against `rational[1/3..2/3]` and `rational(1/3..2/3]` | True then false |
+| Named refinement | Test `rational(1) / rational(2)` against `Half` | True, inclusive endpoint |
+| Normalization | Count `rational[-1/2 \| -2/4 \| 0 \| -0/7 \| 1/2 \| 2/4]` through a named type | Size 3 |
+| Structural equality | Assign a stored `array<rational[0..1/2]>` to `array<rational[0/3..2/4]>` | Accepted, decoded bounds agree |
+| Invalid denominator | Declare `rational[1/0..2]` or `rational[3..1/0]` | Reject both at compile time |
+| Invalid syntax | Declare `rational[1/-2]` or `rational[1/2/3]` | Syntax error |
+| Wrong context | Declare `int[1/2..1]`, `float[1/2]`, `rational[0.5]` or `rational[0..1 step 1]` | Reject all four |
+| Expression division | Evaluate `1/2` and `rational(1) / rational(2)` | Integer 0 and exact rational 1/2 |
+| No implicit conversion | Initialize `Chance` directly with `1/2` | Reject the integer result |
+| Rational clamp | For `type Cap = rational[0..1/2] @clamp`, evaluate `Cap(rational(1))` | Exactly 1/2 |
+| Draw and index | Given `type Row = array<int[7]>[len: 1]`, evaluate `?rational[1/2]` and `(?Row)[1/2]` | Exact 1/2 and integer 7 respectively |
+| Infinite interval | Request size, enumeration or a draw from `rational[0..1]` | Reject all three |
+| Finite choices | Evaluate `odds { ?Choices == rational(0) }` | Exactly 1/3 |
 
 ## Open questions
 
