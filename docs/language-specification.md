@@ -295,7 +295,7 @@ fn change(a: int[1..10], b: int[5..20]) {
 
 ### Array literal inference
 
-A destination of type `array<E>`, including a named array type, supplies `E` to each element. Check each element as a write to `E`. This also gives `[]` its element type. A [literal membership test](#aggregate-literals-in-membership-tests) supplies the same context but performs no writes.
+For an array literal, a destination of type `array<E>`, including a named array type, supplies `E` to each element. Check each element as a write to `E`. This also gives `[]` its element type. A [literal membership test](#aggregate-literals-in-membership-tests) supplies the same context but performs no writes.
 
 Without an expected element type, infer the element type before finalizing any element.
 
@@ -319,6 +319,35 @@ var bytes = [low, high]           // array<u8>
 bytes = [256]                     // error, outside u8
 var numbers = [low, 5]            // array<int>
 numbers = [256]                   // accepted
+```
+
+### Writes of completed aggregates
+
+**Core.** A literal receives its expected component types at the point of construction. Parentheses preserve that context. A binding, a selection, a draw, a completed constructor or a function call supplies an already constructed value. Passing such a value to a new destination does not construct its elements or fields again.
+
+Array element types and record field types are **invariant** in a write of a completed aggregate. Check this rule at compile time for bindings, assignments, arguments, returns, constructors and nested component writes, even for empty arrays. Compare the static component types before considering flow facts or applying any outer policy.
+
+- Arrays must have the same element type. Records must have exactly the same field names and the same type for each corresponding field. Match fields by name regardless of order.
+- Compare types recursively. Require the same primitive type, including width and signedness, or the same nominal declaration. Include any direct component refinements in the comparison. Compare anonymous arrays and records by these same rules and enum types by their defining declaration.
+- Compare resolved type expressions structurally, ignoring redundant grouping and the order of named conditions within a list. Constraints must match after decoding literal values. Equal inferred bounds, equal cardinalities or proofs that two different expressions admit the same values do not establish type identity.
+
+The outer aggregate still follows the ordinary nominal and boundary rules. For example, an `array<int>` can satisfy an outer length constraint if its length is proven. A write cannot change a nested identity, narrow or widen a component type, or replay a component policy. A call to `base` removes only the outer name. Both a move and a conversion preserve applicable lifetime limits.
+
+For membership, compare the underlying payloads recursively across names, even inside an array or record. The candidate must have a compatible base shape. Even a successful test proves only value constraints. It cannot change component types. To change them, construct a new aggregate with the desired component destinations. Each source selection then follows the ordinary read rules.
+
+```text
+type Hour = int[0..23] @wrap
+type Clock = struct { hour: Hour }
+
+let raw = [24]
+let direct: array<Hour> = [24]          // stores Hour(0)
+let bad: array<Hour> = raw              // error, int differs from Hour
+let rebuilt: array<Hour> = [raw[0]]    // stores Hour(0)
+let sized: array<int>[len: 1] = raw    // accepted, element type unchanged
+
+let record = { hour: 24 }
+let wrong: Clock = record              // error, the field is already an int
+let clock: Clock = { hour: record.hour }  // accepted, hour is Hour(0)
 ```
 
 ## Operator typing rules
@@ -428,7 +457,7 @@ type Ranked = array<Person>[sorted: asc]   // error, Person lacks Ord
 | `x = e`, `x += e`, `x -= e` | Statements with no result. Require a mutable destination. A compound assignment uses the corresponding binary operator and writes back once. |
 | `odds { ... }`, `typeof(e)` | Extensions. The former yields `rational`. The latter observes the active family member and returns its declared name as a `string`. |
 
-Use [array literal inference](#array-literal-inference) for both contextual and inferred arrays. A record literal uses the declared fields of its destination or infers an unnamed record from its entries. Field names must be unique. A `void` result cannot appear where a value is required.
+Use [array literal inference](#array-literal-inference) for both contextual and inferred arrays. A record literal uses the declared fields of its destination or infers an unnamed record from its entries. For an inferred field, use the component type that a one-element array literal containing that entry's expression would infer. For writes of existing arrays and records, follow [writes of completed aggregates](#writes-of-completed-aggregates). Field names must be unique. A `void` result cannot appear where a value is required.
 
 In type position, `A | B`, `A & B` and `A \ B` form the union, intersection and difference of compatible value sets. These are type expressions, so they have no runtime evaluation order. The [set rules](#set-operations) specify precedence and identity.
 
@@ -630,13 +659,13 @@ fn showPort(raw: int) {
 
 The binding would fail to type-check outside the guard. A check on one evaluation of an expression does not validate a second evaluation. Bind the result once and check that binding. Reassignment invalidates facts about the previous value. After branches merge, the checker may rely only on facts true on every incoming path.
 
-The same rule covers runtime predicates. A successful `raw in T` proves the predicate for that unchanged candidate even when static analysis could not derive it. Membership never removes a different nominal type. Use `base(raw)` to request a change of identity.
+The same rule covers runtime predicates. A successful `raw in T` proves the predicate for that unchanged candidate even when static analysis could not derive it. Membership never removes a different nominal type or overrides [component invariance](#writes-of-completed-aggregates). Use `base(raw)` to request a change of identity.
 
 ## Boundary behavior
 
 **Core.** A policy belongs to the destination. It applies when initializing or assigning a binding, passing an argument to a typed parameter, returning a value to a declared result type, constructing a typed element or field, or calling `T(expr)`. A bare arithmetic expression has no destination policy.
 
-A declaration such as `type LocalHour = Hour` takes the source value set and introduces a fresh identity with a strict policy by default. Additional constraints intersect that set. Lifetime restrictions still apply. A predicate or custom action sees the underlying candidate as `value`. Validating an existing value does not reapply its policy.
+A declaration such as `type LocalHour = Hour` takes the source value set and introduces a fresh identity with a strict policy by default. Additional constraints intersect that set. A direct refinement or a declaration based on a single named type retains its lifetime restrictions. Ordinary [set expressions](#lifetimes-of-set-results) have a separate rule. A predicate or custom action sees the underlying candidate as `value`. Validating an existing value does not reapply its policy.
 
 ```text
 type HP = int[0..100] @clamp
@@ -649,12 +678,12 @@ b += 20           // first write, 100
 b -= 20           // second write, 80
 ```
 
-A compound assignment reads the current value once, computes the result and performs one write. Apply the strict rule to every [implicit boolean write](#boolean-results-and-boundary-policies) and every write directly to [a refined named type](#additional-constraints-on-a-named-type). These writes require proof of membership and cannot invoke a boundary action. For a [transition family](#type-transitions), use the tag selection and update rules in that section subject to this restriction. For ordinary writes follow these steps.
+A compound assignment reads the current value once, computes the result and performs one write on success. Apply the strict rule to every [implicit boolean write](#boolean-results-and-boundary-policies) and every write directly to [a refined named type](#additional-constraints-on-a-named-type). These writes require proof of membership and cannot invoke a boundary action. For a [transition family](#type-transitions), use the tag selection and update rules in that section subject to this restriction. For ordinary writes follow these steps.
 
-1. Evaluate the candidate once and check type compatibility.
+1. Evaluate the candidate once and check type compatibility, including [component invariance](#writes-of-completed-aggregates) for completed aggregates.
 2. If the candidate meets every constraint, store it unchanged.
 3. If the write is strict, reject it. Otherwise classify the candidate using the rules below. An omitted direction is strict.
-4. Apply the action once. Validate its output against all destination constraints before committing the write. A failed action leaves the previous payload and variant intact. It does not refund reads.
+4. Apply the action once. If it is `die`, follow [invalidation](#invalidation-by-die) and stop here. For a value-producing action, validate its output against all destination constraints before committing the write. A failed action leaves the previous payload and variant intact. It does not refund reads.
 
 ### Classifying a failed check
 
@@ -759,7 +788,7 @@ The built-in `evolve` action uses the bounded [variant traversal](#update-order)
 
 ### Set operations
 
-**Core.** Set operations compare underlying values from compatible domains. They do not implicitly convert one named variable to another. The new declaration has its own name and strict policy unless it declares a policy of its own. `T::size` is an untagged `int`. The extrema have type `T`.
+**Core.** Set operations compare underlying values from compatible domains. For arrays and records, require [matching component types](#writes-of-completed-aggregates) and retain those types in the result. Outer names and outer constraints may differ. Set operations do not implicitly convert one named variable to another. An ordinary set declaration has its own name and strict policy unless it declares a policy of its own. See [lifetimes of set results](#lifetimes-of-set-results) for the distinction between new values and converted inputs. `T::size` is an untagged `int`. The extrema have type `T`.
 
 ```text
 type A = int[1..10]
@@ -775,6 +804,33 @@ let largest = OnlyA::max     // 4
 ```
 
 Intersection (`&`) and difference (`\`) bind more tightly than union (`|`). Equal-precedence operators associate to the left. Parentheses override grouping. The set of a type is independent of its boundary policy.
+
+#### Lifetimes of set results
+
+When the lifetime extension is enabled, an ordinary union, intersection or difference combines **value sets only**. No operand contributes its outer `@uses`, `@writes` or `@expires` attributes to the result type. The result receives only its own declared outer restrictions. An inline set expression such as the element type in `array<A | B>` has none. This holds even for a value that belongs to several operands, a difference that retains values from just one operand, or an expression such as `A | A`. Determine this from the type expression before set simplification. Parentheses alone do not create a set operation.
+
+- Constructing a fresh value from an unrestricted literal, drawing it, enumerating it or obtaining an extremum creates no operand limits. Apply the result type's own restrictions. Declared field and element types still govern their components.
+- Converting an existing input retains its actual limits, including shared counters, absolute deadlines and nested restrictions. Apply any destination limits in addition. A conversion cannot replenish an allowance or cancel a timer. Nominal compatibility still applies.
+- A single named source such as `type Copy = A` keeps its inherited restrictions. A tagged union linked by `evolve` follows [family lifetime limits](#family-lifetime-limits) instead.
+
+```text
+type A = int[0..1] @uses(1)
+type B = int[1..2] @uses(2)
+type U = A | B
+type Limited = A | B @uses(1)
+
+let fresh: U = 1
+print(fresh, fresh)                // 1 1, no inherited use limit
+let limited: Limited = 1
+print(limited)                     // 1
+print(limited)                     // error, Limited permits one read
+
+let source: B = 1
+print(source)                      // 1, one read remains
+let converted = U(base(source))    // moves the remaining allowance
+print(converted)                   // 1
+print(converted)                   // error, the original limit still applies
+```
 
 #### Signed zero in set expressions
 
@@ -1093,7 +1149,7 @@ print(q.left)                       // error, already consumed
 
 #### Reassignment and exhaustion
 
-Initialization costs no write. Each successful reassignment charges each distinct existing write counter of the destination once and preserves any stricter incoming limits. A failed assignment consumes no write and does not refund completed reads. Exhausted values cannot be refreshed by assignment. A statically provable violation must be rejected, including the second `print` in the ticket example. Otherwise the implementation checks at runtime.
+Initialization costs no write. Each successful reassignment, including [invalidation by `die`](#invalidation-by-die), charges each distinct existing write counter of the destination once. A stored replacement preserves any stricter incoming limits. A failed assignment consumes no write and does not refund completed reads. Exhausted values cannot be refreshed by assignment. A statically provable violation must be rejected, including the second `print` in the ticket example. Otherwise the implementation checks at runtime.
 
 ```text
 type Ticket = string @uses(1)
@@ -1119,7 +1175,32 @@ print(typeof(b))    // Zero or One, consumes the one read
 print(typeof(b))    // error, second read
 ```
 
-The proposed `die` action invalidates an existing destination instead of producing a value. A later access fails. Construction that would trigger `die` fails because no value can be bound. Syntax for explicit borrows and rules for overlapping mutable borrows remain open.
+#### Invalidation by `die`
+
+The `die` action invalidates the existing destination. It is a write even though it produces no replacement payload. Only an assignment or compound assignment to a live mutable binding can invalidate it. An initializer, argument, return, component construction, explicit constructor or direct observation has no existing destination to invalidate. If it triggers `die`, the operation fails. In particular, a nested constructor cannot invalidate the enclosing assignment's target.
+
+1. Evaluate the candidate and select the action in the ordinary order. A compound assignment reads the target once. Selecting `die` adds no read.
+2. Require the same permission as for a replacement write. Check liveness, deadlines and every applicable destination write counter before changing any of them. Reject a statically known violation at compile time. Otherwise check at runtime.
+3. On success, charge each distinct destination write counter once and invalidate the binding in one commit. Do not validate a replacement value, activate another variant or charge a second write. Subsequent access to the invalidated binding fails. Other bindings sharing a counter observe the spent allowance.
+
+On failure, consume no write and leave the destination's payload and tag unchanged. Completed reads and draws are still spent.
+
+```text
+type Locked = int[0..1] { underflow => die } @writes(0)
+type Fuse = int[0..1] { underflow => die } @writes(1)
+
+var locked: Locked = 0
+locked -= 1                // error, invalidation requires a write
+
+var f: Fuse = 0
+f -= 1                     // invalidates f and consumes its only write
+print(f)                   // error, f is invalid
+
+var other: Fuse = 0
+other = Fuse(-1)           // error, the constructor has no target to invalidate
+```
+
+Syntax for explicit borrows and rules for overlapping mutable borrows remain open.
 
 ### Type transitions
 
@@ -1196,7 +1277,7 @@ Use these steps whenever a pending result or numerical update has a starting tag
 
 1. Evaluate the candidate once and choose the starting tag as specified in [family arithmetic](#family-arithmetic). After any permitted member injection, a numeric update must be untagged or carry the same family identity.
 2. Test the candidate against the current variant. If it fits, select that variant and proceed to step 4. Otherwise consult that variant's boundary action, even if the candidate already fits another member.
-3. For `evolve(T)`, switch the pending variant to `T` and repeat step 2 with the original candidate. Reject a repeated visit to the same variant. For `die`, end the update immediately under the lifetime rules. A direct observation with no destination fails if it would trigger `die`. For any other action, apply the ordinary rule once within the current variant. An omitted action is strict. Prove safety for every reachable strict side using the active variants and candidate values possible at this point. If proof fails, require an explicit guard.
+3. For `evolve(T)`, switch the pending variant to `T` and repeat step 2 with the original candidate. Reject a repeated visit to the same variant. For `die`, follow [invalidation](#invalidation-by-die) on the existing destination and stop before step 4. For any other action, apply the ordinary rule once within the current variant. An omitted action is strict. Prove safety for every reachable strict side using the active variants and candidate values possible at this point. If proof fails, require an explicit guard.
 4. Verify the resulting payload against the chosen member and the family constraints. Apply [family lifetime limits](#family-lifetime-limits) and commit the tag, payload and limits together in one write, or supply the completed value directly for observation. A failure preserves the original tag and payload and installs no new limits.
 
 In the example, subtracting 110 takes 115 to 5. The route goes through `Chicken` before reaching `Egg`. As a separate case, starting at `Egg(0)` and adding 1000 takes the candidate through `Chicken` to `Phoenix`, whose clamp stores `Phoenix(999)`. Rejecting 1000 against the union first would incorrectly skip that action.
@@ -1210,7 +1291,7 @@ Apply these rules to the first construction of a family value, a completed membe
 3. At successful commit, activate any previously absent restrictions of those declarations. For direct observation, use the instant the result becomes final, before observing it. Start a new `@expires(d)` deadline at that instant plus `d` and retain the earliest applicable deadline. A new `@uses(n)` or `@writes(n)` counter starts with `n` remaining operations. The write that first installs a counter is its initialization. An immediate observation must satisfy the newly active read limits.
 4. Keep each activated restriction when leaving its member. Re-entry never restores a counter or restarts a timer. If independently acquired limits from the same declaration meet, preserve all of them. Count a shared read counter once per operand occurrence and a shared write counter once per successful reassignment. Every applicable limit must permit the operation. Whenever a restriction propagates through a move, return or computation, its activation history travels with it.
 
-A failed update installs no restrictions and consumes no write. Reads and draws already performed remain spent. A `die` action installs no new member because it produces no value.
+A failed update installs no restrictions and consumes no write. Reads and draws already performed remain spent. A successful `die` charges one write on the existing destination and installs no new member.
 
 ```text
 type Off = int[0] { overflow => evolve(On) }
@@ -1418,6 +1499,34 @@ Check each row independently. Use fresh values and the declarations in the linke
 | Deadline | Enter a member with `@expires(3s)` at 2s, leave at 3s and re-enter at 4s with no earlier deadline | Expired at 5s |
 | Write allowance | Enter a member with `@writes(1)` from an unrestricted member, then reassign twice | Entry installs the counter, only one further write succeeds |
 | Failed update | Reach a prospective member with new restrictions but fail final validation | No new limits or write charge, completed reads remain spent |
+
+### Aggregate writes, ordinary sets and invalidation
+
+Each row starts with fresh bindings. A known violation requires a compile-time diagnostic.
+
+| Rule | Input | Expected result |
+| --- | --- | --- |
+| [Contextual literal](#writes-of-completed-aggregates) | Initialize `array<Hour>` from `([24])` | One element, `Hour(0)` |
+| Stored array | Bind `raw = [24]`, then initialize `array<Hour>` from `raw` | Reject the element type mismatch |
+| Guarded array | With `xs = [1]`, test `xs in array<Hour>` and write `xs` to `array<Hour>` on success | Test true, reject the write |
+| Empty array | Pass an existing empty `array<int>` to an `array<Hour>` parameter | Reject, even with zero elements |
+| Inner refinements | Return a stored `array<int[0..3]>` as `array<int>` or the reverse | Reject both directions |
+| Outer refinement | Write `raw = [24]` to `array<int>[len: 1]` | Accept the proven length |
+| Record | Call `Clock(record)` and `Clock({ hour: record.hour })` with `record = { hour: 24 }` | Reject the first, store `Hour(0)` in the second |
+| Nested component | Use a completed `array<int>` as a field declared `array<Hour>` in a new record literal | Reject the field write |
+| [Ordinary sets](#lifetimes-of-set-results) | With the one-use `A` and two-use `B`, construct fresh 1 in `A \| B` and `A & B`, and fresh 0 in `A \ B` | Each permits three successive reads |
+| Own restriction | Read a fresh `Limited` twice | Reject the second read |
+| Single source | Read a fresh value of `type Copy = A` twice and independently do the same for `type Union = A \| A` | Only the second read of `Copy` fails |
+| Converted source | After one read of `source: B`, bind `U(base(source))` and read the result twice | Reject the second read |
+| Earlier deadline | Convert a value expiring at 3s into an unrestricted union at 2s | A read at 3s fails |
+| Nested restriction | Construct a fresh `array<A \| B>` and a fresh `array<A>` from `[1]` | Only the latter element has the one-use limit |
+| Aggregate sets | Combine `array<A>[len: 1]` and `array<A>[len: 2]` by union | Retain element type `A` and its one-use limit |
+| Incompatible aggregate sets | Combine `array<A>` and `array<B>` by union | Reject the distinct element types |
+| [Write permission](#invalidation-by-die) | Apply `-= 1` to `locked` and `f` separately, both at 0 | Reject `locked`, invalidate `f` with one write |
+| Exhausted budget | Initialize `f: Fuse` at 1, assign 0, then assign -1 | Reject invalidation after the only write |
+| Shared budget | Initialize `var f: Fuse = 0`, bind `var g = f + 0`, invalidate `f`, then assign 1 to `g` | Reject the last assignment, shared write spent |
+| No destination | Initialize a `Fuse` with -1, evaluate `Fuse(-1)` inside an assignment, or print `Fuse(0) - 1` | Reject all three |
+| Family invalidation | With one family write remaining, reach `die` after `evolve` | Consume one destination write, invalidate the binding and activate no new member |
 
 ## Open questions
 
