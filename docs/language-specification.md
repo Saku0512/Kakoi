@@ -252,6 +252,23 @@ let b: Battery = 80
 let bad: HP = b + 0          // error, still carries Battery
 let ok: HP = HP(base(b + 0)) // 80
 ```
+### Additional constraints on a named type
+
+Write `T[C]` here for a named type with any additional constraint, including an open or half-open interval. Its domain is the intersection of the domain of `T` and the values satisfying `C`. It keeps the identity and lifetime restrictions of `T`. A write directly to `T[C]` is always strict, even if `T` has a corrective policy. Check the original candidate against the intersection. Do not run the policy of `T` on either range. This rule applies to bindings, parameters, returns, fields and array elements. A constructor inside the candidate still finishes first.
+
+```text
+type Hour = int[0..23] @wrap
+type Morning = Hour[0..11] @wrap
+
+let early: Hour[0..11] = 9           // still an Hour
+let hour: Hour = early               // same identity
+let bad: Hour[0..11] = 13            // error, no wrapping
+let late: Hour[0..11] = 25           // error, no implicit Hour(25)
+let ok: Hour[0..11] = Hour(25)       // accepted, already 1
+let local = Morning(13)              // Morning(1), a distinct type
+```
+
+To give the intersection a corrective policy, declare a new type as in `Morning`. An unannotated binding initialized from `early` infers `Hour` and retains the narrower bounds as flow facts.
 
 ### Declared types and flow types
 
@@ -269,6 +286,25 @@ fn change(a: int[1..10], b: int[5..20]) {
     var y: int[6..30] = a + b
     y = 100                   // error, declared bound is 30
 }
+```
+### Array literal inference
+
+A destination of type `array<E>`, including a named array type, supplies `E` to each element. Check each element as a write to `E`. This also gives `[]` its element type. A [literal membership test](#aggregate-literals-in-membership-tests) supplies the same context but performs no writes.
+
+Without an expected element type, infer the element type before finalizing any element.
+
+- If every element carries the same nominal identity, use that named type. Reject a mix of named and unnamed elements or different names. A typed destination can resolve a mix only through the usual write rules.
+- For unnamed scalars of one base type, use that base without value refinements. Integer literals and unnamed integer arithmetic give `int`. Preserve a common fixed width when all elements have that width. Mixed integer widths give `int`. Reject mixed numeric categories.
+- Apply these rules recursively to nested array literals. Nested arrays must agree on the inferred element type, even when their lengths differ. Other unnamed aggregates must agree in field or element types. Reject a literal with no unique element type, including an uncontextualized `[]`.
+
+The literal has type `array<E>`. Its flow facts record its length and a conservative union of the element domains **after** their writes. Preserve lifetime limits on each element. The initial length and observed values do not constrain later writes to an unannotated `var`.
+
+```text
+var xs = [1, 2]                   // declared array<int>, flow array<int[1..2]>[len: 2]
+xs = [3, 4]                       // accepted, element bounds now 3..4
+xs = []                           // accepted, xs supplies int
+let empty: array<int> = []        // accepted
+let unknown = []                  // error, missing element type
 ```
 
 ## Operator typing rules
@@ -311,7 +347,7 @@ let ok: Percentage = base(t) + 0.0   // accepted
 
 The truth tables of `!`, `&&` and `||` apply to the actual operand values. A logical result keeps its nominal identity for type checking. Identity alone cannot invoke a boundary action. A short-circuited operand contributes its static type but no value, policy effect or lifetime cost.
 
-A pending logical result is the result of `!`, `&&` or `||` before storage or explicit conversion. A condition, a logical operand or an observation such as `print` uses the computed truth value directly. This takes precedence over the general observation rule. When storing a pending logical result, including in an inferred binding, parameter or return, require proof that the truth value satisfies the destination. Reject an unproven write even if the destination has a corrective policy. To request correction explicitly, construct the destination with `T(expr)`. A constructor completes before the surrounding operation consumes its value.
+Every implicit write to a boolean destination requires proof that the computed truth value satisfies the destination. This applies equally to literals, variables, function results, comparisons, membership tests and logical expressions. It covers initialization, inference, reassignment, parameters, returns, elements and fields. Reject an unproven write even if the destination has a corrective policy. A guard can supply the required proof for an unchanged candidate. Only an explicit boolean constructor `T(expr)` may request correction. The constructor completes before the surrounding operation consumes its value. Neither form bypasses nominal compatibility.
 
 ```text
 type Yes = bool[true] @respawn(true)
@@ -326,9 +362,14 @@ if false && y { print(1) } // no output
 let raw = base(false && y) // unnamed false
 let forced = Yes(false && y) // explicitly corrected to true
 let bad = false && y       // error, inferred Yes excludes false
+let literal: Yes = false   // error
+let test: Yes = 1 == 2     // error
+let member: Yes = 2 in int[0..1]  // error
+let negated: Yes = !true   // error
+let fixed = Yes(1 == 2)    // explicitly corrected to true
 ```
 
-This distinction also applies to nested expressions. `!!y` retains the identity `Yes` and evaluates to true. Assigning it to an unrelated named boolean type still requires an explicit conversion.
+A condition, another logical operator or a direct observation such as `print` uses the computed truth value without correction. This takes precedence over the general observation rule. `!!y` retains the identity `Yes` and evaluates to true. Assigning it to an unrelated named boolean type still requires an explicit conversion.
 
 ### Equality and ordering
 
@@ -345,6 +386,8 @@ This distinction also applies to nested expressions. `!!y` retains the identity 
 | `float` | Only when NaN is excluded | Numeric order when NaN is excluded, treating both signed zeros as equal |
 
 Use `Eq` for equality and `Ord` for ordering. Two records must have the same field names and compatible field types. Two arrays must have compatible element types. Arrays of different lengths compare unequal. Enum variants must belong to the same enum. A comparison of two floating-point operands is also permitted when NaN is possible. In that case `!=` is true for a NaN operand and all other comparisons are false. This partial comparison does not confer `Eq` or `Ord`. A bounded float interval excludes NaN. `void` has neither capability.
+
+For set operations, the two signed zeros represent one value. Count it once and use `+0.0` for enumeration, sampling and extrema, including zero components of composite values. This choice is independent of the spelling or order of alternatives. If replacing negative zero with positive zero would violate a predicate, reject any enumeration, draw or extremum operation that could produce that invalid representative. Ordinary arithmetic and storage preserve the sign of zero. For example, `1.0 / -0.0` is negative infinity.
 
 An array declaration with `unique: true` requires `Eq` on the element type. Either sorting direction requires `Ord`. Check capabilities at declaration time, even for an empty array. For a record with two comparable fields, uniqueness uses both fields. A sorting constraint cannot guess a primary field.
 
@@ -394,7 +437,7 @@ A pending result can temporarily fall outside its named type. The evaluation con
 | --- | --- |
 | Further arithmetic, unary negation, logical negation, comparison or `in` | Use the unadjusted intermediate. Membership tests the original candidate, including its nested fields, without applying boundary policies. |
 | `base(e)` | Remove the outer name from the pending result without applying its policy. A constructor already evaluated inside `e` remains effective. |
-| Binding, reassignment, constructor, typed parameter, return, element or field | Use the destination exactly once. Check nominal compatibility before any correction. An inferred named binding uses the carried name. A pending logical result requires a strict write unless an explicit constructor requests correction. |
+| Binding, reassignment, constructor, typed parameter, return, element or field | Use the destination exactly once. Check nominal compatibility before any correction. An inferred named binding uses the carried name. [Implicit boolean writes](#boolean-results-and-boundary-policies) and [direct refinements](#additional-constraints-on-a-named-type) are strict. |
 | Condition, short-circuit decision or direct observation of a logical result | Use the [computed truth value](#boolean-results-and-boundary-policies) directly. |
 | Other observations, including `print(e)`, selection from a constructed aggregate and `typeof(e)` | Finalize a pending named value under its own policy. A strict violation cannot be printed. |
 | Parentheses | No check or conversion by themselves. |
@@ -592,11 +635,11 @@ b += 20           // first write, 100
 b -= 20           // second write, 80
 ```
 
-A compound assignment reads the current value once, computes the result and performs one write. For a [transition family](#type-transitions), follow the tag selection and update rules in that section. For ordinary writes the implementation must follow these steps. A [pending logical result](#boolean-results-and-boundary-policies) uses the strict rule in step 3 unless an explicit constructor supplies the destination.
+A compound assignment reads the current value once, computes the result and performs one write. Apply the strict rule to every [implicit boolean write](#boolean-results-and-boundary-policies) and every write directly to [a refined named type](#additional-constraints-on-a-named-type). These writes require proof of membership and cannot invoke a boundary action. For a [transition family](#type-transitions), use the tag selection and update rules in that section subject to this restriction. For ordinary writes follow these steps.
 
 1. Evaluate the candidate once and check type compatibility.
 2. If the candidate meets every constraint, store it unchanged.
-3. Otherwise classify the candidate using the rules below. An omitted direction is strict.
+3. If the write is strict, reject it. Otherwise classify the candidate using the rules below. An omitted direction is strict.
 4. Apply the action once. Validate its output against all destination constraints before committing the write. A failed action leaves the previous payload and variant intact. It does not refund reads.
 
 ### Classifying a failed check
@@ -727,7 +770,15 @@ Intersection (`&`) and difference (`\`) bind more tightly than union (`|`). Equa
 | `for x in T` | The checker proves the set finite and the implementation can enumerate every distinct value exactly once. |
 | `?T` | The implementation can sample the specified distribution over a nonempty finite domain. |
 
-A constraint may be easy to check on one input while counting or generating all valid inputs is infeasible. Unsupported operations require a diagnostic. In particular, `?int` has no uniform distribution over all integers. An empty set has size zero, yields zero iterations and cannot be sampled. Check the eligibility of `T` before considering the count in `n?T`. For eligible `T`, `0?T` produces an empty `array<T>` without drawing a value. Both `0?int` and a zero-count draw from an empty set are invalid.
+A constraint may be easy to check on one input while counting or generating all valid inputs is infeasible. Unsupported operations require a diagnostic. In particular, `?int` has no uniform distribution over all integers. An empty set has size zero, yields zero iterations and cannot be sampled. Check the eligibility of `T` before considering the count in `n?T`. For eligible `T`, `0?T` produces an empty `array<T>` without drawing a value. Both `0?int` and a zero-count draw from an empty set are invalid. For floating-point domains apply the [signed-zero rule](#equality-and-ordering) before assigning probabilities or counting distinct values.
+
+```text
+type FloatZero = float[-0.0..0.0]
+
+print(FloatZero::size)                  // 1
+print(1.0 / base(?FloatZero) > 0.0)     // true, the draw yields positive zero
+print(1.0 / -0.0 < 0.0)            // true, arithmetic preserves the sign
+```
 
 Reject a loop at compile time if the domain is infinite or its finiteness cannot be established. For example, `for x in int[1..] { print(x) }` is invalid even though the sequence has a first element. Each iteration binds an immutable value of the iterated type. Enumeration uses ascending order for integer and character sets, declaration order for enums, and increasing length followed by scalar order for strings. Other enumeration orders remain open. A program must not depend on an unspecified order.
 
@@ -837,6 +888,30 @@ let exact = odds { ?Dice == target }   // 1/6
 let invalid = odds { d == 1 }          // error, runtime capture
 ```
 
+Inside `odds`, reject any operation that constructs or uses a value with `@expires`, including a local value. Check local bindings, draws, nested fields and elements, conversions and helper calls transitively. The calculation must never depend on elapsed time. Static metadata such as `Timed::size` does not construct a value.
+
+For local values with deterministic limits such as `@uses` and `@writes`, apply the ordinary [lifetime rules](#reads-moves-and-writes) separately on each path. At a branch, each path starts with the remaining allowances at that point, preserving sharing within the path. An operation on one path cannot spend another path's allowance. Skipped operands cost nothing. These rules do not permit restricted captures or mutable bindings.
+
+```text
+type Timed = int[0..1] @expires(1s)
+type Once = int[0..1] @uses(1)
+
+let invalid = odds {
+    let x = ?Timed
+    x == 1
+}                                  // error, a draw would start a timer
+
+let p = odds {
+    let x = ?Once
+    ?bool && x == 1
+}                                  // 1/4, at most one read per path
+
+let exhausted = odds {
+    let x = ?Once
+    x == 0 || x == 1
+}                                  // error, a second read when x is 1
+```
+
 The compiler must produce an exact result or issue a diagnostic. Reject the block if any positive-probability path fails or lacks a boolean result. Never discard a failing path or substitute a simulation.
 
 ### Value lifetimes
@@ -887,7 +962,7 @@ A fresh restricted value starts with its declared counters. A move transfers the
 | Static metadata such as `T::size` | No read consumed because no binding is inspected. |
 | Comparison, arithmetic, logical operation, condition or output | One read per evaluated operand occurrence. `x + x` needs two reads. |
 | Read a field or indexed element | One read of the selected path, including the selected value and each enclosing aggregate. Count each applicable limit once. |
-| Pass an entire owned binding to a by-value parameter or move it into another binding | Transfer the remaining allowance without consuming a read. |
+| Transfer an entire owned binding to a by-value parameter, another binding, a record field or an array element | Move the remaining allowance without consuming a read. |
 | Borrow a binding | Creating the borrow consumes no read. Reads through it count against the owner. |
 | `base(x)` or a conversion that only changes representation | Move the value and preserve the remaining limits. |
 | Compound assignment | One read of the target plus reads of the right side, then one successful write. |
@@ -896,7 +971,7 @@ Count reads at the point a stored operand is evaluated. For example, `print(reco
 
 Every operation requiring a live value first checks availability. The last successful read may finish. Storing its result is part of that read. Any later access that requires the exhausted counter fails. An explicit membership test consumes its read even when used as a guard, and narrowing does not replenish a counter. Compiler-inserted checks may inspect the candidate without charging the user a second time. The evaluator lends the candidate to its predicate only for validation. Nested comparisons and membership checks on that borrowed candidate cost no additional reads. A predicate cannot retain it or pass it to a consuming operation. A type query on an invalidated binding is an error.
 
-A computed result that retains restricted payload data shares the remaining read and write limits of its inputs. For example, `x + 0` charges one read of `x` and cannot create an independent allowance. Each subsequent read charges each distinct inherited counter once per operand occurrence. Terminal observations such as boolean tests and output consume no additional reads after evaluating their operands. The unnamed result of a comparison, membership test or active-variant query carries any applicable deadline but does not share the input's use counter. Boolean payload operations such as `!` preserve restrictions like other value-producing operators.
+A computed result that retains restricted payload data shares the remaining read and write limits of its inputs. Aggregates keep these limits on the corresponding paths as described [below](#ownership-and-observation-of-aggregates). For example, `x + 0` charges one read of `x` and cannot create an independent allowance. Each subsequent read charges each distinct inherited counter once per operand occurrence. Terminal observations such as boolean tests and output consume no additional reads after evaluating their operands. The unnamed result of a comparison, membership test or active-variant query carries any applicable deadline but does not share the input's use counter. Boolean payload operations such as `!` preserve restrictions like other value-producing operators.
 
 A direct move requires a whole binding, possibly parenthesized. Reading a field or indexed element never moves part of its container. This rule applies even when the selection initializes a binding or supplies a by-value argument. The selected payload retains the remaining counters on the path. Reading it later cannot obtain a new allowance. A chain of selections counts as one path. Each index expression is evaluated separately.
 
@@ -909,6 +984,37 @@ print(t)                  // error, the shared counter is exhausted
 ```
 
 An immediate `print(envelope.ticket)` on a fresh envelope succeeds once. In contrast, `let other = envelope` transfers the entire binding without a read. The source becomes unavailable. The same distinction applies when passing a value to a function.
+
+#### Ownership and observation of aggregates
+
+Placing a whole owned binding with lifetime restrictions into a record field or array element moves it, including its nested limits. The source becomes unavailable as soon as that component is moved. Evaluate components in source order. When used as a source, a selected component such as `e.ticket` still follows the path read rule. A literal that is tested directly by `in` performs no such moves because it constructs no aggregate. Evaluate its stored components as reads, once per occurrence.
+
+Keep each component's counters on that component. An aggregate's own counters apply to every path through it. Selecting a component charges the selected path without charging its siblings. The [earliest deadline rule](#deadlines-on-derived-values) still applies to the aggregate.
+
+When output, comparison or explicit membership observes a stored aggregate as a whole, charge the enclosing path and every contained field or element recursively. The same applies when reading a selected subaggregate as a whole. A comparison or membership test counts the whole operand even if its result can be decided from a prefix. For each evaluated operand occurrence, collect the distinct counters first, check availability of all of them, then charge each once. A counter shared by several paths is charged once for that operand. Two occurrences such as `a == a` count separately. An intermediate selection in a longer path does not observe the entire subaggregate. A temporary operand does not trigger a second charge for reads already made while evaluating that operand. Internal validation still costs no reads.
+
+```text
+type Ticket = string @uses(1)
+type Pair = struct {
+    left: Ticket
+    right: Ticket
+}
+
+let t: Ticket = "A12"
+let tickets: array<Ticket> = [t]     // moves t
+print(tickets[0])                   // A12
+print(t)                            // error, moved
+
+let p: Pair = { left: "A", right: "B" }
+print(p.left)                       // A
+print(p.right)                      // B, independent counter
+
+let q: Pair = { left: "C", right: "D" }
+print(q)                            // consumes both field allowances
+print(q.left)                       // error, already consumed
+```
+
+#### Reassignment and exhaustion
 
 Initialization costs no write. Each successful reassignment charges the destination's existing write budget once and preserves any stricter incoming limits. A failed assignment consumes no write and does not refund completed reads. Exhausted values cannot be refreshed by assignment. A statically provable violation must be rejected, including the second `print` in the ticket example. Otherwise the implementation checks at runtime.
 
@@ -1009,7 +1115,7 @@ These cases use the `Pet` declaration above. A member operand is never promoted 
 
 #### Update order
 
-Use these steps whenever a pending result or numerical update has a starting tag. They replace the ordinary destination check. The full union is checked only at the final commit.
+Use these steps whenever a pending result or numerical update has a starting tag. They replace the ordinary destination check. The full union is checked only at the final commit. For a direct refinement such as `Pet[0..9]`, require the candidate to fit the starting variant and the refinement without a boundary action. An explicit inner constructor may already have completed a transition.
 
 1. Evaluate the candidate once and choose the starting tag as specified in [family arithmetic](#family-arithmetic). After any permitted member injection, a numeric update must be untagged or carry the same family identity.
 2. Test the candidate against the current variant. If it fits, select that variant and proceed to step 4. Otherwise consult that variant's boundary action, even if the candidate already fits another member.
@@ -1157,6 +1263,25 @@ Each row starts with fresh bindings. Rejection means a compile-time diagnostic.
 | Infinite candidate | `Unit(1.0 / 0.0)` | Clamp to 1.0 |
 | [Zero draws](#set-operations) | `0?Dice` | Empty array, zero draws |
 | Invalid domain | `0?int` or `0?Empty` with `type Empty = int[1..1)` | Reject both |
+| [Direct refinement](#additional-constraints-on-a-named-type) | Bind 13 or 25 directly to `Hour[0..11]` | Reject both, no implicit wrap |
+| Explicit inner constructor | Bind `Hour(25)` to `Hour[0..11]`, then assign that value to `Hour` | Accept both writes, value 1 |
+| New declaration | Construct `Morning(13)`, then assign it directly to `Hour` | Construction yields 1, assignment rejected for distinct names |
+| [Array inference](#array-literal-inference) | Initialize `var xs = [1, 2]` and assign `[3, 4]` | Accepted, declared type remains `array<int>` |
+| Empty literal | Check `let a = []` and `let b: array<int> = []` | Reject the first, accept the second |
+| Named array elements | Infer `[Hour(23), Hour(23) + 1]` | `array<Hour>` containing 23 and 0 |
+| [Boolean writes](#boolean-results-and-boundary-policies) | Store `false`, `!true`, `1 == 2` or `2 in int[0..1]` directly in `Yes` | Reject all four |
+| Boolean result | Return `x > 0` or `!(x <= 0)` from a function taking `x: int` and returning `Yes` | Reject both without proof |
+| Explicit correction | Store `Yes(1 == 2)` in `Yes` | Accepted, true |
+| [Signed zero](#equality-and-ordering) | For `type FloatZero = float[-0.0..0.0]`, inspect size, extrema and enumeration | Size 1, both extrema and the sole enumerated value are positive zero |
+| Zero draw | Evaluate `odds { 1.0 / base(?FloatZero) > 0.0 }` | 1 |
+| Ordinary division | `1.0 / -0.0 < 0.0` | True |
+| [Aggregate move](#ownership-and-observation-of-aggregates) | Store a fresh `Ticket` binding in an array or record, then read the component once | Accepted, original binding unavailable |
+| Whole observation | Print a fresh `Pair`, then print its left ticket | Reject the second output |
+| Separate paths | Print the left ticket of a fresh `Pair`, then the right | Both succeed |
+| Shared counter | With `type N = int @uses(2)`, bind `x: N = 1`, then `y = x + 0`, then `a = [x, y]` | One whole `print(a)` succeeds and exhausts the shared counter |
+| [Timed local](#exact-probability) | Draw `?Timed` locally in `odds`, directly or as a field of a drawn record | Reject both |
+| Independent paths | Bind `x = ?Once` inside `odds` and test `?bool && x == 1` | 1/4 |
+| Failing path | Bind `x = ?Once` inside `odds` and test `x == 0 \|\| x == 1` | Reject the block because the path with 1 reads twice |
 
 ## Open questions
 
