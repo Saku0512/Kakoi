@@ -26,4 +26,6 @@ fn main() {
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
+The [type safety proofs](docs/type-safety.md) cover an integer assignment fragment and a calculus of resolved operations. Verification of the entire draft remains open.
+
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
