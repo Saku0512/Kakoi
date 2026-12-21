@@ -92,7 +92,7 @@ fn display_char(c: char) -> char {
     }
 }
 
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     text.chars().map(display_char).collect()
 }
 

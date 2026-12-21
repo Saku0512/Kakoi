@@ -63,11 +63,19 @@ fn quoted(s: &str, start: usize) -> Result<(usize, String)> {
 
 /// Retain separators for source tooling. All positions refer to original bytes.
 pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
-    let s = std::str::from_utf8(bytes).map_err(|e| {
+    scan_text(decode(bytes)?)
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|e| {
         let i = e.valid_up_to();
         Span(i, e.error_len().map_or(bytes.len(), |n| i + n))
             .error("InvalidEncoding", "expected UTF-8")
-    })?;
+    })
+}
+
+pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
+    let bytes = s.as_bytes();
     let mut tokens = Vec::new();
     // Only an immediate constraint key introduces a pattern. Track nested
     // delimiters so a parameter or record field called pattern stays an ID.

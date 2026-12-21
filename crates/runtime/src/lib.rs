@@ -41,7 +41,16 @@ macro_rules! export {
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol($($arg:u64),+)->u64{
             let value=ARENA.with_borrow(|a|Op::$op.eval(&[$(&a[$arg as usize]),+]));
-            store(value.expect("invalid generated operation"))
+            match value {
+                Ok(value) => store(value),
+                Err(code) => {
+                    // Hand-built IR can be structurally valid but divide by zero.
+                    // Never unwind across the native ABI.
+                    output(io::stdout().flush());
+                    let _ = writeln!(io::stderr().lock(), "Kakoi runtime error: {code}");
+                    std::process::exit(1)
+                }
+            }
         }
     };
 }
@@ -97,4 +106,37 @@ pub extern "C" fn koi_v1_line() {
 pub extern "C" fn koi_v1_finish() {
     ARENA.with_borrow_mut(Vec::clear);
     output(io::stdout().flush())
+}
+
+// An arithmetic failure terminates the native process. Isolate it so a
+// panic, successful return or signal is distinguishable from the contract.
+#[test]
+fn zero_divisor_stops_the_native_process() {
+    const MODE: &str = "KAKOI_TEST_ZERO_DIVISOR";
+    if let Ok(mode) = std::env::var(MODE) {
+        let one = store(Value::Int(1.into()));
+        let zero = store(Value::Int(0.into()));
+        koi_v1_print(one, 0);
+        koi_v1_line();
+        if mode == "div" {
+            koi_v1_div(one, zero);
+        } else {
+            koi_v1_rem(one, zero);
+        }
+        panic!("arithmetic failure returned to generated code");
+    }
+    for mode in ["div", "rem"] {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "zero_divisor_stops_the_native_process",
+                "--nocapture",
+            ])
+            .env(MODE, mode)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.ends_with(b"1\n"));
+        assert_eq!(result.stderr, b"Kakoi runtime error: ZeroDivisor\n");
+    }
 }

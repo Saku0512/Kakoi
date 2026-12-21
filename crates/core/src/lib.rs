@@ -115,11 +115,12 @@ pub fn check(bytes: &[u8]) -> Result<ir::Program> {
 
 /// Check one executable. No partial program escapes on failure.
 pub fn check_all(bytes: &[u8]) -> std::result::Result<ir::Program, Vec<Diagnostic>> {
-    let tokens = scan(bytes).map_err(|e| vec![e])?;
+    let source = lex::decode(bytes).map_err(|e| vec![e])?;
+    let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
     let file = parse::file(&tokens).map_err(|e| vec![e])?;
     let program = check::lower(file)?;
     program
-        .verify()
+        .verify_source(source)
         .map_err(|message| vec![Span(0, 0).error("InternalError", message)])?;
     Ok(program)
 }

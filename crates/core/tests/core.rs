@@ -169,7 +169,7 @@ fn resource_limits() {
 #[test]
 fn verifier_rejects_malformed_ir() {
     let step = |ty, inst| Step {
-        span: Span(0, 0),
+        span: Span(0, 1),
         ty,
         inst,
     };

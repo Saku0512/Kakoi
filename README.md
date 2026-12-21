@@ -33,11 +33,14 @@ The Rust compiler targets x86-64 Linux with glibc. Install Rust 1.85 or later, L
 ```sh
 sh scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
+kakoi doctor
 kakoi check examples/clock.koi
 kakoi build examples/clock.koi -o clock
 ./clock
 kakoi run examples/clock.koi
 ```
+
+`kakoi doctor` checks the native toolchain and links a test program. Native builds and runs support [optimization levels](docs/compiler.md#optimization-levels) from `-O0` to `-O3`.
 
 Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi --interpret` to run the same program through the IR interpreter. The [compiler guide](docs/compiler.md#follow-a-write-through-the-compiler) explains how to inspect the typed IR, LLVM IR, assembly and object file.
 

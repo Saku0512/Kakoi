@@ -1,16 +1,18 @@
 //! The only crate that invokes LLVM. Use text IR and pinned command-line
 //! tools to avoid passing pointers or LLVM-owned resources across Rust FFI.
 #![forbid(unsafe_code)]
+mod elf;
+mod toolchain;
 use kakoi_core::ir::{Inst, Op, Program, Type};
 use std::{
     collections::BTreeSet,
-    env,
-    ffi::OsStr,
     fmt::Write,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+pub use toolchain::doctor;
+use toolchain::{linker, llvm, runtime};
 
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const LLVM: &str = "19.1.7";
@@ -120,40 +122,6 @@ fn run(cmd: &mut Command) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
-fn llvm(name: &str) -> Result<Command, String> {
-    let tool = match env::var_os("KAKOI_LLVM_BIN") {
-        Some(dir) => PathBuf::from(dir).join(name),
-        None => PathBuf::from(format!("{name}-19")),
-    };
-    let version = run(Command::new(&tool).arg("--version"))?;
-    if !version
-        .lines()
-        .any(|l| l.contains("LLVM version") && l.split_whitespace().any(|word| word == LLVM))
-    {
-        return Err(format!(
-            "{}: expected LLVM {LLVM}, found {}",
-            tool.display(),
-            version.lines().next().unwrap_or("unknown")
-        ));
-    }
-    Ok(Command::new(tool))
-}
-
-fn runtime() -> Result<PathBuf, String> {
-    let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let bin = exe.parent().ok_or("cannot locate compiler directory")?;
-    let archive = "libkakoi_runtime.a";
-    let paths = match env::var_os("KAKOI_RUNTIME") {
-        Some(p) => vec![PathBuf::from(p)],
-        None => vec![bin.join(archive), bin.join("../lib/kakoi").join(archive)],
-    };
-    paths
-        .into_iter()
-        .find(|p| p.is_file())
-        .and_then(|p| p.canonicalize().ok())
-        .ok_or("missing Kakoi runtime archive, build the workspace or set KAKOI_RUNTIME".into())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Emit {
     Kir,
@@ -163,40 +131,96 @@ pub enum Emit {
     Exe,
 }
 
-/// All intermediate files live in the caller's private scratch directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Optimization {
+    #[default]
+    O0,
+    O1,
+    O2,
+    O3,
+}
+
+impl Optimization {
+    fn level(self) -> &'static str {
+        match self {
+            Self::O0 => "O0",
+            Self::O1 => "O1",
+            Self::O2 => "O2",
+            Self::O3 => "O3",
+        }
+    }
+}
+
+/// Preserve the unoptimized API for callers that do not select a level.
 pub fn emit(ir: &Program, kind: Emit, dir: &Path) -> Result<PathBuf, String> {
-    ir.verify()?;
+    emit_with(ir, kind, dir, Optimization::default())
+}
+
+/// All intermediate files live in the caller's private scratch directory.
+pub fn emit_with(
+    ir: &Program,
+    kind: Emit,
+    dir: &Path,
+    optimization: Optimization,
+) -> Result<PathBuf, String> {
     let result = dir.join("output");
     if kind == Emit::Kir {
+        ir.verify()?;
         fs::write(&result, ir.to_string()).map_err(|e| e.to_string())?;
         return Ok(result);
     }
+    // lower verifies the entire KIR before creating even the first file.
+    let raw = dir.join("input.ll");
+    fs::write(&raw, lower(ir)?).map_err(|e| e.to_string())?;
     let module = dir.join("module.ll");
-    fs::write(&module, lower(ir)?).map_err(|e| e.to_string())?;
-    run(llvm("opt")?
+    let opt = llvm("opt")?;
+    let level = optimization.level();
+    // A stable input basename keeps private build paths out of ModuleID
+    // and source_filename, even when dumping at different destinations.
+    run(Command::new(&opt)
+        .current_dir(dir)
+        .arg(format!("-passes=verify,default<{level}>,verify"))
+        .args(["-verify-each", "-S", "-o", "module.ll", "input.ll"]))?;
+    toolchain::check_output(&module, Emit::Llvm)?;
+    // Verify the serialized artifact that llc or the caller will consume.
+    run(Command::new(opt)
         .args(["-passes=verify", "-disable-output"])
         .arg(&module))?;
+    toolchain::check_text(&module, Emit::Llvm)?;
     if kind == Emit::Llvm {
         return Ok(module);
     }
-    let obj = dir.join("module.o");
-    let flag = if kind == Emit::Asm {
-        "-filetype=asm"
+    let (flag, filename) = if kind == Emit::Asm {
+        ("-filetype=asm", "module.s")
     } else {
-        "-filetype=obj"
+        ("-filetype=obj", "module.o")
     };
-    run(llvm("llc")?
-        .args([flag, "-relocation-model=pic", "-O0", "-o"])
+    let obj = dir.join(filename);
+    run(Command::new(llvm("llc")?)
+        .args([flag, "-relocation-model=pic"])
+        .arg(format!("-{level}"))
+        .arg("-o")
         .arg(&obj)
         .arg(&module))?;
+    toolchain::check_output(
+        &obj,
+        if kind == Emit::Asm {
+            Emit::Asm
+        } else {
+            Emit::Obj
+        },
+    )?;
+    if kind == Emit::Asm {
+        toolchain::check_text(&obj, kind)?;
+    }
     if kind != Emit::Exe {
         return Ok(obj);
     }
-    let cc = env::var_os("CC").unwrap_or_else(|| OsStr::new("cc").to_owned());
-    run(Command::new(cc)
+    run(Command::new(linker()?)
         .arg(obj)
         .arg(runtime()?)
         .args(["-ldl", "-lpthread", "-lm", "-o"])
         .arg(&result))?;
+    toolchain::check_output(&result, Emit::Exe)?;
     Ok(result)
 }
