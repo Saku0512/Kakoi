@@ -64,7 +64,9 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 
 **Release checks**
 
-- [ ] On a clean machine, run the [opening program](docs/language-specification.md#source-and-execution) unchanged through all three commands. The linked executable prints exactly `Saku 0` followed by LF.
+[Debian 13 x86-64 verification run](https://github.com/Saku0512/Kakoi/actions/runs/50764565059) · [Test workflow](.github/workflows/compiler.yml)
+
+- [x] On a clean machine, run the [opening program](docs/language-specification.md#source-and-execution) unchanged through all three commands. The linked executable prints exactly `Saku 0` followed by LF.
 - [x] Compare interpreted and native output. Inspect the emitted IR and assembly for the clock. Exercise wraparound in both directions, integer arithmetic beyond 64 bits, multibyte string lengths and invalid UTF-8.
 - [x] A write of 24 to strict `int[0..23]` fails at the destination. A failed build cannot cause `run` to execute an older binary.
 
