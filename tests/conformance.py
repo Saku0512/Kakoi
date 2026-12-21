@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "proofs"))
-from source_input import example, attack
+from source_input import example, attack, programs
 
 
 class Conformance(unittest.TestCase):
@@ -33,6 +33,107 @@ class Conformance(unittest.TestCase):
         self.src.write_text(src, encoding="utf-8")
         for mode in [("--interpret",), ()]:
             self.assertEqual(self.cli("kakoi", "run", self.src, *mode), expected)
+
+    def assert_rejected(self, src, status, code, token):
+        data = src.encode()
+        self.src.write_bytes(data)
+        at = data.index(token.encode()) if token else len(data)
+        span = f"{code} [bytes {at}..{at+len(token.encode())}]".encode()
+        for action in ["check", "build", "run"]:
+            with self.subTest(action=action, source=src):
+                error = self.cli("kakoi", action, self.src, status=status)
+                self.assertIn(span, error)
+                self.assertFalse(self.src.with_suffix("").exists())
+
+    def test_pattern_constraint(self):
+        self.assert_rejected(
+            'type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'
+            'fn main() { let p: ProductCode = "ABC-1234"; }',
+            3, "UnsupportedCore", "pattern")
+        self.assert_rejected(
+            'type T = string[pattern: /abc\n]; fn main() {}',
+            1, "InvalidToken", "/abc")
+
+    def test_contextual_syntax(self):
+        self.assert_rejected("fn main(){ let x: int[bad] = 1; }",
+                             1, "SyntaxError", "bad")
+        self.assert_rejected("fn main(){ let x = 1 & 2; }",
+                             1, "SyntaxError", "&")
+        self.assert_rejected("type T = int[1..5] & int[3..8]; fn main(){}",
+                             3, "UnsupportedCore", "&")
+
+    def test_other_complete_spec_programs(self):
+        status, ownership = programs()
+        for source, code in [(status, b"UnsupportedCore"),
+                             (ownership, b"UnsupportedExtension")]:
+            with self.subTest(code=code):
+                self.src.write_bytes(source)
+                self.assertIn(code, self.cli("kakoi", "check", self.src, status=3))
+
+    def test_parse_before_feature_and_entry_errors(self):
+        self.assert_rejected("type T=string[pattern:/a/]", 1, "SyntaxError", "")
+        self.assert_rejected("fn main(){if(true){print(1 & 2);}}",
+                             1, "SyntaxError", "&")
+        self.assert_rejected("fn main(x:int){if (true) {", 1, "SyntaxError", "")
+        self.assert_rejected("fn main(){print(?int[bad]);}",
+                             1, "SyntaxError", "bad")
+        self.assert_rejected("fn main(){if(false){let n=odds{true};}}",
+                             3, "UnsupportedExtension", "odds")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/full")
+    def test_cli_output_errors(self):
+        for tool in ("kakoi", "kakoic"):
+            for option in ("--help", "--version"):
+                with self.subTest(tool=tool, option=option), open("/dev/full", "wb") as sink:
+                    self.assertTrue(self.cli(tool, option).endswith(b"\n"))
+                    result = subprocess.run([tool, option], cwd=self.dir, stdout=sink,
+                                            stderr=subprocess.PIPE, timeout=30)
+                    self.assertEqual(result.returncode, 5, result.stderr)
+                    self.assertIn(b"os error 28", result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+            with self.subTest(tool=tool), open("/dev/full", "wb") as sink:
+                result = subprocess.run([tool], cwd=self.dir, stdout=subprocess.PIPE,
+                                        stderr=sink, timeout=30)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+
+    def test_main_signature(self):
+        self.assert_rejected("fn main( { }", 1, "SyntaxError", "{")
+        self.assert_rejected("fn main() ->", 1, "SyntaxError", "")
+        self.assert_rejected("fn main(x: int) {}", 1, "InvalidEntry", "main")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/full")
+    def test_output_errors(self):
+        self.src.write_bytes(example())
+        exe = self.dir / "linked-clock"
+        self.cli("kakoi", "build", self.src, "-o", exe)
+        for args in [(exe,), ("kakoi", "run", self.src),
+                     ("kakoi", "run", self.src, "--interpret")]:
+            with self.subTest(args=args), open("/dev/full", "wb") as sink:
+                result = subprocess.run(args, cwd=self.dir, stdout=sink,
+                                        stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual(result.returncode, 5, result.stderr)
+                self.assertIn(b"Kakoi output error:", result.stderr)
+                self.assertIn(b"os error 28", result.stderr)
+            self.assertEqual(self.cli(*args), b"Saku 0\n")
+        self.assert_rejected("fn main(){let n=;}", 1, "SyntaxError", ";")
+
+    def test_closed_output_pipe(self):
+        self.src.write_bytes(example())
+        exe = self.src.with_suffix("")
+        self.cli("kakoi", "build", self.src)
+        for args in [(exe,), ("kakoi", "run", self.src),
+                     ("kakoi", "run", self.src, "--interpret")]:
+            with self.subTest(args=args):
+                # Close the reader before starting the program to avoid a race.
+                reader, writer = os.pipe()
+                os.close(reader)
+                with os.fdopen(writer, "wb") as sink:
+                    result = subprocess.run(args, cwd=self.dir, stdout=sink,
+                                            stderr=subprocess.PIPE, timeout=30)
+                self.assertEqual(result.returncode, 5, result.stderr)
+                self.assertIn(b"Kakoi output error:", result.stderr)
+                self.assertIn(b"os error 32", result.stderr)
 
     def test_clock_and_artifacts(self):
         data = example()

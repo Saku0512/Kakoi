@@ -62,10 +62,26 @@ export!(koi_v1_wrap, Wrap, x, lo, hi);
 
 fn output(result: io::Result<()>) {
     if let Err(e) = result {
-        eprintln!("Kakoi output error: {e}");
-        std::process::exit(1)
+        let (code, message) = kakoi_core::output_failure(e);
+        // Reporting is best effort. A second I/O failure must not unwind
+        // through the native ABI or replace the original exit status.
+        let _ = writeln!(io::stderr().lock(), "{message}");
+        std::process::exit(code.into())
     }
 }
+
+/// Native programs enter through the generated C main, bypassing Rust's
+/// normal SIGPIPE setup. Let writes report EPIPE just as the interpreter does.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_init() {
+    // SAFETY: called once by main before any program output or threads.
+    // SIG_IGN is a system disposition, with no Rust callback or borrowed data.
+    // It remains in effect for the lifetime of this standalone executable.
+    if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
+        output(Err(io::Error::last_os_error()));
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_print(id: u64, space: u8) {
     ARENA.with_borrow(|a| {

@@ -39,12 +39,13 @@ pub fn lower(ir: &Program) -> Result<String, String> {
     ir.verify()?;
     let mut header = format!(
         "target triple = \"{TARGET}\"\n\
+        declare void @koi_v1_init()\n\
         declare i64 @koi_v1_literal(ptr, i64, i8 zeroext)\n\
         declare void @koi_v1_print(i64, i8 zeroext)\n\
         declare void @koi_v1_line()\n\
         declare void @koi_v1_finish()\n"
     );
-    let mut body = String::from("\ndefine i32 @main() {\nentry:\n");
+    let mut body = String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
     let mut declared = BTreeSet::new();
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();

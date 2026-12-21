@@ -4,6 +4,7 @@ use std::{
     env,
     ffi::OsString,
     fs, io,
+    io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::{self, Command, ExitCode},
@@ -123,7 +124,8 @@ fn execute(opts: Options) -> Result<u8, Error> {
         return Ok(0);
     }
     if opts.interpret {
-        ir.interpret(io::stdout().lock()).map_err(failed)?;
+        ir.interpret(io::stdout().lock())
+            .map_err(kakoi_core::output_failure)?;
         return Ok(0);
     }
     if opts.command == "run" {
@@ -161,28 +163,32 @@ fn execute(opts: Options) -> Result<u8, Error> {
     Ok(0)
 }
 
-pub fn main_run(tool: &str) -> ExitCode {
+fn dispatch(tool: &str) -> Result<u8, Error> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage = if tool == "kakoi" { DRIVER } else { COMPILER };
-    if args == ["--version"] {
-        println!(
-            "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {TARGET} | LLVM {LLVM} (required)",
-            env!("CARGO_PKG_VERSION")
-        );
-        return ExitCode::SUCCESS;
+    if args == ["--version"] || args == ["--help"] {
+        let mut out = io::stdout().lock();
+        let line = if args == ["--version"] {
+            writeln!(
+                out,
+                "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {TARGET} | LLVM {LLVM} (required)",
+                env!("CARGO_PKG_VERSION")
+            )
+        } else {
+            writeln!(out, "{usage}")
+        };
+        line.and_then(|_| out.flush())
+            .map_err(kakoi_core::output_failure)?;
+        return Ok(0);
     }
-    if args == ["--help"] {
-        println!("{usage}");
-        return ExitCode::SUCCESS;
-    }
-    let Some(options) = parse(tool, args) else {
-        eprintln!("{usage}");
-        return ExitCode::from(2);
-    };
-    match execute(options) {
+    execute(parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?)
+}
+
+pub fn main_run(tool: &str) -> ExitCode {
+    match dispatch(tool) {
         Ok(code) => ExitCode::from(code),
         Err((code, msg)) => {
-            eprintln!("{msg}");
+            let _ = writeln!(io::stderr().lock(), "{msg}");
             ExitCode::from(code)
         }
     }

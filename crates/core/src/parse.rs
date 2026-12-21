@@ -1,3 +1,5 @@
+mod declarations;
+mod types;
 use crate::{
     BigInt, Diagnostic, Kind, Result, Span, Token,
     ir::{Op, Value},
@@ -32,6 +34,7 @@ pub struct Expr<'a> {
 }
 pub enum Node<'a> {
     Lit(Value),
+    Unsupported(Span, &'static str),
     Read(Name<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
     Apply(Op, Span, Vec<Expr<'a>>),
@@ -40,6 +43,10 @@ pub enum Node<'a> {
 struct Parser<'a> {
     tokens: Vec<&'a Token<'a>>,
     pos: usize,
+    // Grammar failures propagate immediately. These later-phase diagnostics
+    // must never prevent a syntax check of the remaining tokens.
+    deferred: Option<Diagnostic>,
+    disabled: Option<Diagnostic>,
 }
 fn reserved(name: &str) -> bool {
     matches!(
@@ -80,6 +87,8 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
     let mut p = Parser {
         tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
         pos: 0,
+        deferred: None,
+        disabled: None,
     };
     let mut f = File {
         decls: vec![],
@@ -89,57 +98,31 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
     };
     while p.peek().kind != Kind::End {
         if p.take("type") {
-            let name = p.name()?;
-            p.expect("=")?;
-            let ty = p.ty()?;
-            let wrap = if p.take("=>") {
-                let policy = p.peek();
-                match policy.raw {
-                    "wrap" => {
-                        p.pos += 1;
-                        Some(policy.span)
-                    }
-                    "strict" => {
-                        p.pos += 1;
-                        None
-                    }
-                    "clamp" | "bounce" | "random" | "respawn" | "{" => {
-                        return Err(policy.span.gap("boundary policy"));
-                    }
-                    "die" | "evolve" => {
-                        return Err(policy
-                            .span
-                            .error("UnsupportedExtension", "extension policy is disabled"));
-                    }
-                    _ => return Err(p.syntax("expected a boundary policy")),
-                }
-            } else {
-                None
-            };
-            p.expect(";")?;
-            f.decls.push(Decl { name, ty, wrap });
+            if let Some(decl) = p.type_decl()? {
+                f.decls.push(decl);
+            }
+        } else if p.peek().raw == "family" {
+            p.family_decl()?;
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
+            let valid_entry = p.signature()?;
             if name != "main" {
-                return Err(span.gap("user-defined function"));
+                p.defer(span.gap("user-defined function"));
+            } else if f.main.replace(span).is_some() {
+                p.defer(span.error("DuplicateBinding", "duplicate main"));
+            } else if !valid_entry {
+                p.defer(span.error("InvalidEntry", "expected fn main() with a void result"));
             }
-            if f.main.replace(span).is_some() {
-                return Err(span.error("DuplicateBinding", "duplicate main"));
-            }
-            p.expect("(")?;
-            if !p.take(")") || (p.take("->") && !p.take("void")) {
-                return Err(span.error("InvalidEntry", "expected fn main() with a void result"));
-            }
-            p.expect("{")?;
-            while !p.take("}") {
-                f.body.push(p.stmt()?);
-                p.expect(";")?;
-            }
+            f.body = p.body(0)?;
         } else {
             return Err(p.syntax("expected type or fn"));
         }
     }
-    Ok(f)
+    // Syntax-only productions never reach type checking or code generation.
+    match p.disabled.or(p.deferred) {
+        Some(diagnostic) => Err(diagnostic),
+        None => Ok(f),
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -154,15 +137,17 @@ impl<'a> Parser<'a> {
         true
     }
     fn syntax(&self, why: &str) -> Diagnostic {
-        let t = self.peek();
-        match t.raw {
-            "odds" | "family" | "typeof" => {
-                t.span.error("UnsupportedExtension", "feature is disabled")
-            }
-            "array" | "struct" | "enum" | "if" | "for" | "return" | "where" | "in" | "[" | "."
-            | "::" | "{" | "|" | "&" | "\\" => t.span.gap(t.raw),
-            _ => t.span.error("SyntaxError", why),
-        }
+        self.peek().span.error("SyntaxError", why)
+    }
+    fn defer(&mut self, diagnostic: Diagnostic) {
+        self.deferred.get_or_insert(diagnostic);
+    }
+    fn extension(&mut self) {
+        self.disable_at(self.peek().span);
+    }
+    fn disable_at(&mut self, span: Span) {
+        self.disabled
+            .get_or_insert_with(|| span.error("UnsupportedExtension", "feature is disabled"));
     }
     fn expect(&mut self, s: &str) -> Result<()> {
         if self.take(s) {
@@ -190,71 +175,61 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(t.raw.parse().unwrap())
     }
-    fn bound(&mut self) -> Result<BigInt> {
-        if matches!(self.peek().raw, ".." | "true" | "false")
-            || matches!(self.peek().kind, Kind::Text(_))
-        {
-            return Err(self.peek().span.gap("non-integer or open bound"));
+    fn body(&mut self, depth: usize) -> Result<Vec<Stmt<'a>>> {
+        if depth >= 64 {
+            return Err(self.peek().span.limit());
         }
-        let sign = self.take("-");
-        let n = self.number()?;
-        Ok(if sign { -n } else { n })
-    }
-    fn ty(&mut self) -> Result<TypeExpr<'a>> {
-        let t = self.peek();
-        if other_scalar(t.raw) || t.raw == "(" {
-            return Err(t.span.gap(t.raw));
-        }
-        let base = match t.raw {
-            "int" | "bool" | "string" => {
-                self.pos += 1;
-                Name(t.raw, t.span)
-            }
-            "void" => {
-                return Err(t
-                    .span
-                    .error("InvalidDeclaration", "void is not a value type"));
-            }
-            _ => self.name()?,
-        };
-        if self.peek().raw == "(" {
-            return Err(self.peek().span.gap("open range"));
-        }
-        let bounds = if self.take("[") {
-            let len = self.take("len");
-            if len {
-                self.expect(":")?
-            } else if self.peek().kind == Kind::Word {
-                return Err(self.peek().span.gap("other constraints"));
-            }
-            let lo = self.bound()?;
-            let hi = if self.take("..") {
-                if matches!(self.peek().raw, "]" | ")") {
-                    return Err(self.peek().span.gap("open range"));
+        let mut statements = Vec::new();
+        while !self.take("}") {
+            let token = self.peek();
+            if self.take("if") {
+                self.defer(token.span.gap("if"));
+                loop {
+                    self.expect("(")?;
+                    self.expr(0, 0)?;
+                    self.expect(")")?;
+                    self.block(depth + 1)?;
+                    if !self.take("else") {
+                        break;
+                    }
+                    if !self.take("if") {
+                        self.block(depth + 1)?;
+                        break;
+                    }
                 }
-                self.bound()?
+            } else if self.take("for") {
+                self.defer(token.span.gap("for"));
+                self.expect("(")?;
+                self.name()?;
+                self.expect("in")?;
+                self.ty()?;
+                self.expect(")")?;
+                self.block(depth + 1)?;
             } else {
-                lo.clone()
-            };
-            if matches!(self.peek().raw, "step" | ")" | "," | "/") {
-                return Err(self.peek().span.gap("extended constraint"));
+                if self.take("return") {
+                    self.defer(token.span.gap("return"));
+                    if self.peek().raw != ";" {
+                        self.expr(0, 0)?;
+                    }
+                } else {
+                    statements.push(self.stmt()?);
+                }
+                self.expect(";")?;
             }
-            self.expect("]")?;
-            Some((len, lo, hi))
-        } else {
-            None
-        };
-        Ok(TypeExpr { base, bounds })
+        }
+        Ok(statements)
     }
+    fn block(&mut self, depth: usize) -> Result<()> {
+        self.expect("{")?;
+        self.body(depth)?;
+        Ok(())
+    }
+
     fn stmt(&mut self) -> Result<Stmt<'a>> {
         let mutable = self.take("var");
         if mutable || self.take("let") {
             let name = self.name()?;
-            let ty = if self.take(":") {
-                Some(self.ty()?)
-            } else {
-                None
-            };
+            let ty = if self.take(":") { self.ty()? } else { None };
             self.expect("=")?;
             return Ok(Stmt::Bind(mutable, name, ty, self.expr(0, 0)?));
         }
@@ -278,8 +253,15 @@ impl<'a> Parser<'a> {
     }
     fn callee(&mut self) -> Result<Name<'a>> {
         let t = self.peek();
+        if t.raw == "typeof" {
+            self.extension();
+            self.pos += 1;
+            return Ok(Name(t.raw, t.span));
+        }
         if other_scalar(t.raw) {
-            return Err(t.span.gap(t.raw));
+            self.defer(t.span.gap(t.raw));
+            self.pos += 1;
+            return Ok(Name(t.raw, t.span));
         }
         if matches!(t.raw, "int" | "bool" | "string" | "base") {
             self.pos += 1;
@@ -301,14 +283,92 @@ impl<'a> Parser<'a> {
         }
         Ok(args)
     }
+    // Aggregate and extension syntax is checked, but no values are
+    // constructed. Only parenthesized draws may be followed by selectors.
+    fn aggregate(&mut self, depth: usize) -> Result<()> {
+        let record = self.take("{");
+        let close = if record {
+            "}"
+        } else {
+            self.expect("[")?;
+            "]"
+        };
+        if self.take(close) {
+            return Ok(());
+        }
+        loop {
+            if record {
+                self.name()?;
+                self.expect(":")?;
+            }
+            self.expr(0, depth + 1)?;
+            if !self.take(",") {
+                break;
+            }
+        }
+        self.expect(close)
+    }
+
+    fn odds(&mut self, depth: usize) -> Result<()> {
+        self.extension();
+        self.expect("odds")?;
+        self.expect("{")?;
+        while self.take("let") {
+            self.name()?;
+            if self.take(":") {
+                self.ty()?;
+            }
+            self.expect("=")?;
+            self.expr(0, depth + 1)?;
+            self.expect(";")?;
+        }
+        self.expr(0, depth + 1)?;
+        self.expect("}")
+    }
+
     fn expr(&mut self, min: u8, depth: usize) -> Result<Expr<'a>> {
         use Op::*;
         let t = self.peek();
         if depth >= 64 {
             return Err(t.span.limit());
         }
-        let node = match &t.kind {
-            Kind::Integer => Node::Lit(Value::Int(self.number()?)),
+        let mut draw = false;
+        let mut node = match &t.kind {
+            Kind::Float | Kind::Char => {
+                self.pos += 1;
+                Node::Unsupported(
+                    t.span,
+                    if t.kind == Kind::Float {
+                        "float"
+                    } else {
+                        "char"
+                    },
+                )
+            }
+            Kind::Integer => {
+                let n = self.number()?;
+                if self.peek().raw == "?" && t.span.1 == self.peek().span.0 {
+                    self.pos += 1;
+                    self.draw_type()?;
+                    draw = true;
+                    Node::Unsupported(t.span, "counted draw")
+                } else {
+                    Node::Lit(Value::Int(n))
+                }
+            }
+            _ if self.take("?") => {
+                self.draw_type()?;
+                draw = true;
+                Node::Unsupported(t.span, "draw")
+            }
+            _ if matches!(t.raw, "[" | "{") => {
+                self.aggregate(depth)?;
+                Node::Unsupported(t.span, "aggregate literal")
+            }
+            _ if t.raw == "odds" => {
+                self.odds(depth)?;
+                Node::Unsupported(t.span, "odds")
+            }
             Kind::Text(s) => {
                 self.pos += 1;
                 Node::Lit(Value::String(s.as_str().into()))
@@ -326,7 +386,14 @@ impl<'a> Parser<'a> {
             ),
             _ => {
                 let name = self.callee()?;
-                if self.take("(") {
+                let op = self.peek();
+                if !matches!(name.0, "base" | "typeof") && self.take("::") {
+                    if !matches!(self.peek().raw, "min" | "max" | "size") {
+                        return Err(self.syntax("expected min, max or size"));
+                    }
+                    self.pos += 1;
+                    Node::Unsupported(op.span, "type metadata")
+                } else if self.take("(") {
                     Node::Call(name, self.args(depth)?)
                 } else if reserved(name.0) {
                     return Err(self.syntax("expected '('"));
@@ -335,6 +402,19 @@ impl<'a> Parser<'a> {
                 }
             }
         };
+        if !draw && matches!(self.peek().raw, "[" | ".") {
+            node = Node::Unsupported(self.peek().span, "selector");
+            loop {
+                if self.take(".") {
+                    self.name()?;
+                } else if self.take("[") {
+                    self.expr(0, depth + 1)?;
+                    self.expect("]")?;
+                } else {
+                    break;
+                }
+            }
+        }
         // Nested groups can hide long left-associative spines. Bound the
         // actual tree as well as parser recursion, including on error paths.
         let height = match &node {
@@ -387,6 +467,20 @@ impl<'a> Parser<'a> {
                 span: Span(t.span.0, right.span.1),
                 node: Node::Apply(op, token.span, vec![left, right]),
             }
+        }
+        if min <= 1 && !comparison && self.peek().raw == "in" {
+            let span = self.peek().span;
+            self.pos += 1;
+            self.membership_type()?;
+            left.node = Node::Unsupported(span, "membership");
+            left.span.1 = self.tokens[self.pos - 1].span.1;
+        }
+        if min == 0 && matches!(self.peek().raw, "&&" | "||") {
+            let span = self.peek().span;
+            while self.take("&&") || self.take("||") {
+                left.span.1 = self.expr(1, depth + 1)?.span.1;
+            }
+            left.node = Node::Unsupported(span, "short-circuit logic");
         }
         Ok(left)
     }
