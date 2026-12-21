@@ -2,10 +2,13 @@
 
 **Proof status.** [Draft 0.2](language-specification.md) has a machine-checked safety theorem for a structured language of resolved programs. Its expressions, statements, calls, ownership operations and exceptions to normal execution share one operational model. The result starts from a typing derivation for that language. The [last section](#7-scope-of-the-result) lists what still separates the theorem from safety for every well-typed Draft 0.2 source file.
 
-For actual source text, [`SourceFiles.file_safety`](../proofs/SourceFiles.v) connects a restricted integer file to the common machine. Related results start with conditional function and transition family declarations. The principal results for structured programs are [`Language.source_safety`](../proofs/Language.v) and [`Scheduling.timed_safety`](../proofs/Scheduling.v). The latter handles arbitrary finite schedules, including expiry while a caller is suspended. [`Showcase.v`](../proofs/Showcase.v) supplies a typing derivation for a translation of the five-turn attack example. [`Integration.v`](../proofs/Integration.v) includes non-tail recursion, family re-entry and failure after a completed output line.
+For actual source text, [`Bindings.checked_source`](../proofs/Bindings.v) derives a register schema, checks mixed scalar bindings and proves safety for every schedule. [`SourceFiles.file_safety`](../proofs/SourceFiles.v) connects a restricted integer file to the common machine. Related results start with conditional function and transition family declarations. The principal results for structured programs are [`Language.source_safety`](../proofs/Language.v) and [`Scheduling.timed_safety`](../proofs/Scheduling.v). The latter handles arbitrary finite schedules, including expiry while a caller is suspended. [`Showcase.v`](../proofs/Showcase.v) supplies a typing derivation for a translation of the five-turn attack example. [`Integration.v`](../proofs/Integration.v) includes non-tail recursion, family re-entry and failure after a completed output line.
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
+| `checked_source`, `constructed`, `body_checked` | Derive typing, storage and execution invariants from a successful check of a scalar binding file. | [Bindings.v](../proofs/Bindings.v) |
+| `recognized_file`, `depth_sufficient`, `source_match` | Connect a byte string to the EBNF, scalar literal types and regular-language membership. | [Scanning.v](../proofs/Scanning.v), [Escapes.v](../proofs/Escapes.v) |
+| `decimal_conversion`, `round_spec`, `global_nearest` | Round an exact scaled magnitude over the binary64 grid and characterize overflow. | [Literals.v](../proofs/Literals.v), [Binary64.v](../proofs/Binary64.v) |
 | `file_safety`, `function_file_safe`, `family_file_safe` | Check a source string as a single-cell interval program, a conditional function or a family bundle. The three entry points have different result guarantees. | [SourceFiles.v](../proofs/SourceFiles.v) |
 | `compile_expression`, `compile_statement`, `module_links` | Source derivations yield typed stack code for every defined function, including recursive calls. | [Language.v](../proofs/Language.v) |
 | `preservation`, `every_prefix` | Each step preserves active and suspended frames or stops with a typed result or a diagnostic. | [Calls.v](../proofs/Calls.v) |
@@ -44,9 +47,34 @@ The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) ma
 
 A token can carry several legal terminal labels, including contextual keywords. Recognition does not choose a unique tree, resolve a context or construct the semantic program.
 
-### From bytes to execution
+### From UTF-8 to mixed scalar bindings
 
-[Lexing.v](../proofs/Lexing.v) starts with a Coq byte string and validates UTF-8. It scans ASCII identifiers, decimal integers, punctuation, policy and result arrows, adjacent counts, whitespace, line comments and non-nested block comments for the supported fragments. The index of a word's first occurrence identifies the word. `different_interned_names` proves that two words present in the stream cannot share an index unless they are equal. A comment can separate two tokens but cannot join two pieces of an operator. The scanner rejects unsupported syntax. It does not yet cover quoted literals, patterns, decimal points or the array closing-delimiter rule.
+[Scanning.v](../proofs/Scanning.v) reads the terminal alphabet of both EBNF blocks. It keeps identifiers and data separate from their grammar labels. It tracks open array types for the closing delimiter rule, tests adjacency for durations and counted draws, and recognizes a pattern before scanning comments in a pattern position. [Escapes.v](../proofs/Escapes.v) decodes quotes, Unicode escapes, character classes, escaped delimiters and counted repetitions. The input to `source_match` is a delimited pattern and a text string, both encoded in UTF-8. The result characterizes successful matching by the language of the parsed expression.
+
+`recognized_file` recovers the decoded scalar stream, the result of scanning, an EBNF derivation and the domain of each accepted literal. `depth_sufficient` starts with a successful scan and a grammar derivation. It proves existence of a sufficient search depth. Neither theorem establishes that these lexical and contextual choices agree with all of the prose rules. For instance, the attack example has a successful syntax check, but its proof of execution still starts from a manually resolved tree.
+
+[Bindings.v](../proofs/Bindings.v) consumes that scanner's output. One accepted program is
+
+```text
+type Code = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];
+type Hour = int[0..23];
+fn main() {
+    let code: Code = "ABC-0512";
+    var hour: Hour = 9;
+    let rate: float = 0.5;
+    let active: bool = true;
+    hour = 10;
+    print(code, hour, rate, active);
+}
+```
+
+A file may declare any number of nonnegative closed integer intervals and string patterns before a single parameterless `main`. A binding requires an explicit type and a literal initializer. The primitive choices are integer, float, boolean, character and string. Reassignments take literals. Output arguments are local names. The body is straight-line code with an optional final bare return.
+
+`slots` builds the layout, and `ready` relates the initialized indices to the actual machine registers. An initialized index contains a value satisfying its declared predicate. Every other index is vacant. `reads_typed` requires each output argument to be initialized. `store_sound` requires a vacant slot for initialization and a mutable occupied slot for replacement. `ready_after` proves the invariant for the new set of initialized indices. `constructed` derives a well-formed module. Consequently `checked_source` needs only the successful return of the executable loader as its premise. Every schedule preserves the machine invariant and excludes a stuck state. Any successful exit returns the internal unit value. The output test uses the value trace before formatting.
+
+### Interval programs and declaration fragments
+
+[Lexing.v](../proofs/Lexing.v) starts with a Coq byte string and validates UTF-8. It scans ASCII identifiers, decimal integers, punctuation, policy and result arrows, adjacent counts, whitespace, line comments and non-nested block comments for the supported fragments. The index of a word's first occurrence identifies the word. `different_interned_names` proves that two words present in the stream cannot share an index unless they are equal. A comment can separate two tokens but cannot join two pieces of an operator. This smaller scanner is specific to the earlier token representation. The mixed scalar checker above uses the wider scanner.
 
 [SourceFiles.v](../proofs/SourceFiles.v) runs two checks on the same lexical stream. The generic recognizer consumes all the terminal labels, and a specialized parser consumes the tokens with their identifiers and numbers. `read_sound` recovers a valid decoded scalar sequence and an EBNF derivation. The executable examples include this complete input.
 
@@ -387,7 +415,7 @@ The [attack program](../proofs/Showcase.v) models the [example in the draft](lan
 | File | Result | Input boundary |
 | --- | --- | --- |
 | [Literals.v](../proofs/Literals.v) | UTF-8 decoding produces scalar strings. Integer rounding minimizes absolute error and chooses even on a tie. Every accepted decimal encoding is finite and passes `valid_binary`. | Decimal coefficient, number of places and sign are supplied. The conversion uses the cross-grid rounding theorem in [Binary64.v](../proofs/Binary64.v). |
-| [Patterns.v](../proofs/Patterns.v) | A parser handles grouping, alternatives, anchors, classes and quantifiers. Bounded repetition agrees with a decomposition into matching words. Accepted matches agree with the resulting regular language. | Escapes, intervals and quantifier tokens have been decoded. |
+| [Patterns.v](../proofs/Patterns.v) | A parser handles grouping, alternatives, anchors, classes and quantifiers. Bounded repetition agrees with a decomposition into matching words. Accepted matches agree with the resulting regular language. | [Escapes.v](../proofs/Escapes.v) supplies the token stream from decoded text. |
 | [Refinements.v](../proofs/Refinements.v) | A checked topological rank excludes dependency cycles. Lookup agrees at all sufficient depths. Additional results cover nested component identity, strict destinations, membership narrowing, product intervals and text checks. | Dependency lists for helpers, normalized structural keys and predicates must already be supplied. |
 | [Comparisons.v](../proofs/Comparisons.v) | Recursive compatibility precedes payload inspection. A compatible comparison on conforming values produces an answer. Record lookup respects names. | Canonical field descriptors and non-NaN evidence for ordered floating-point components are inputs. |
 | [Sampling.v](../proofs/Sampling.v) | For a nonempty ticket list, enumerating a uniform input word yields complete copies of the list followed by rejected words. Weighted boolean experiments preserve a reused binding and skip unselected branches. | Rejection sampling assumes a uniform input range and needs enough words. The abstract machine consumes supplied ticket indices. Its arbitrary input stream alone gives no probability guarantee. |
@@ -398,8 +426,8 @@ The theorem quantifies over the language defined by `Language.expression`, `Lang
 
 | Area | Remaining work for a whole-draft theorem |
 | --- | --- |
-| Source and static checking | Extend the fragment lexer and verify contextual disambiguation, then translate every source tree, declaration and scope into the checked language. Enforce nominal and structural compatibility at every destination and derive the required diagnostics, including skipped constant errors and loop flow facts. |
-| Values and constraints | Verify correspondence of exceptional cases and comparisons with IEEE 754. Complete pattern tokenization, canonical keys, all named conditions, custom actions, and inference of predicate purity and dependencies from bodies. |
+| Source and static checking | Verify lexical and contextual disambiguation against the prose, then translate every source tree, declaration and scope into the checked language. Enforce nominal and structural compatibility at every destination and derive the required diagnostics, including skipped constant errors and loop flow facts. |
+| Values and constraints | Verify correspondence of exceptional cases and comparisons with IEEE 754. Prove independent lexical correctness for patterns. Derive canonical keys, all named conditions, custom actions, predicate purity and dependencies from bodies. |
 | Statements and calls | Relate all surface finalization contexts to the emitted operations, including implicit observations, dynamic loops and early exits. Connect the trace of values to exact text formatting and failure diagnostics. |
 | Ownership and time | Derive every read, transfer, borrow, path layout and declared restriction from source syntax. Prove that ownership and the supplied activation histories stay correct across every combination of selection, correction and replacement. |
 | Sets, sampling and transitions | Derive canonical representatives, weights and correlated choice trees from arbitrary expressions. Connect the entropy source to the rejection sampler and derive family origins, inherited constraints and activation schedules from declarations. |

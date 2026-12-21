@@ -30,7 +30,7 @@ fn main() {
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
-The [Coq proofs](docs/type-safety.md) establish type safety for a structured subset of Draft 0.2, including recursive calls, stored values, write limits and deadlines. The [source-file proof](proofs/SourceFiles.v) covers a restricted interval program from UTF-8 bytes to execution. The [attack example](proofs/Showcase.v) has a checked derivation. The proof for all source programs remains open. Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later.
+The [Coq proofs](docs/type-safety.md) establish type safety for a structured subset of Draft 0.2, including recursive calls, stored values, write limits and deadlines. The [scalar binding checker](proofs/Bindings.v) and [interval checker](proofs/SourceFiles.v) connect restricted UTF-8 source files to the execution model. The proofs also cover [binary64 representation and rounding](proofs/Binary64.v). The [attack example](proofs/Showcase.v) has a checked derivation. The proof for all source programs remains open. Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
 
