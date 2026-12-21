@@ -6,7 +6,7 @@ Open Scope string_scope.
 Open Scope list_scope.
 Open Scope nat_scope.
 Set Implicit Arguments.
-Require Export Values.
+Require Export Values Verdicts.
 Definition identityRule (a b:ty) (H:forall v, meaning a v -> meaning b v) :=
   @coerce a b H.
 Definition asInner d e :=
@@ -19,11 +19,16 @@ Definition inferItem x :=
   if noVoid x then
     if anonymous (label x) && integral (label x) then Some (payload x) else observe x
   else None.
-Definition makeArray d xs :=
-  let? vs := traverse (finalizeAt d) xs in
+Definition assembleArray d vs :=
   let u := inner d in
   let e := fold_right (fun v => pushArray u (asInner d (tree v))) (nilArray u) vs in
-  Some (Expr (arrayD d) false e (option_map Array (traverse known vs))).
+  Expr (arrayD d) false e (option_map Array (traverse known vs)).
+Definition makeArray d xs :=
+  option_map (assembleArray d) (traverse (finalizeAt d) xs).
+Fixpoint arrayWrites d i xs :=
+  match xs with [] => Accepted []
+  | v::tail => let! a := withinSite (ElementSite i) (checkWrite false d v) in
+    let! rest := arrayWrites d (S i) tail in Accepted (a::rest) end.
 Definition commonItem xs :=
   match xs with
   | [] => None
@@ -37,8 +42,9 @@ Definition commonItem xs :=
       | None => Some d end
     else None end.
 Definition arrayLiteral dst xs :=
-  let? d := match dst with Some t => lookup (children t) "" | None => commonItem xs end in
-  makeArray d xs.
+  let! d := demand InvalidAggregate
+    (match dst with Some t => lookup (children t) "" | None => commonItem xs end) in
+  let! vs := arrayWrites d 0 xs in Accepted (assembleArray d vs).
 (* Evaluate the original list, tagging each component with its canonical
    index. Only the completed data is permuted, never the computations. *)
 Definition component := (nat * desc * expr)%type.
@@ -65,22 +71,23 @@ Proof.
   destruct (inhabits _ _) eqn:E;[apply inhabits_ok;exact E|exact Logic.I].
 Qed.
 Definition recordLiteral dst (entries:list (string*expr)) :=
-  let? fs := match dst with
+  let! fs := demand InvalidAggregate (match dst with
     | Some t => if recordTy (kind t) then Some (children t) else None
     | None => option_map canonicalFields
-        (traverse (fun p => let? v := inferItem (snd p) in Some (fst p,label v)) entries) end in
+        (traverse (fun p => let? v := inferItem (snd p) in Some (fst p,label v)) entries) end) in
   if Nat.eqb (List.length fs) (List.length entries) then
     let ids := seq 0 (List.length fs) in
     let slots := List.combine ids fs in
-    let? vs := traverse (fun p =>
-      let? (i,(_,d)) := find (fun row => String.eqb (fst p) (fst (snd row))) slots in
-      let? v := finalizeAt d (snd p) in Some (i,d,v)) entries in
-    let? (r,e) := sourceLayout vs in let t := shapeFields 0 fs in
+    let! vs := visit (fun p => withinSite (FieldSite (fst p))
+      (let! (i,(_,d)) := demand InvalidAggregate
+          (find (fun row => String.eqb (fst p) (fst (snd row))) slots) in
+       let! v := checkWrite false d (snd p) in Accepted (i,d,v))) entries in
+    let! (r,e) := demand InvalidAggregate (sourceLayout vs) in let t := shapeFields 0 fs in
     let fact := let? xs := traverse (fun row => let? a := known (snd row) in
       Some (fst (fst row),a)) vs in resultValue (rearrange t ids (RecordData xs)) in
-    Some (Expr (recordD fs) false
+    Accepted (Expr (recordD fs) false
       (MapOne (@project r t (rearrange t ids) (@rearrange_safe r t ids)) e) fact)
-  else None.
+  else refusal InvalidAggregate.
 Fixpoint selectField i fs name e :=
   match fs with
   | [] => None

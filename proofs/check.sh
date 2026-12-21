@@ -11,7 +11,7 @@ fi
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Direct PathLaws StaticReads Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings SpecProgram Spans SpanLaws ModuleCheck RankLaws Judgments Rules Permissions Schema DrawLaws SourceTypes Values BoundLaws Aggregates Models Inline Contracts Expressions ValueLaws Declarations Formatting DecimalLaws Modules Attack ModuleTests ExtendedTests Regression Coverage Correspondence Conformance Diagnostics"
+units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Direct PathLaws StaticReads Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings SpecProgram Spans SpanLaws ModuleCheck RankLaws Judgments Rules Permissions Schema DrawLaws SourceTypes Values BoundLaws Verdicts WriteLaws TicketLaws Aggregates Models Inline Contracts Expressions ValueLaws Declarations Formatting DecimalLaws Modules Attack ModuleTests ExtendedTests Regression Coverage Correspondence Conformance Diagnostics DiagnosticTests GrammarLaws CreditLaws IterationLaws OddsLaws DeclarationLaws SourceLaws FailureLaws ArgumentLaws"
 python3 grammar.py --check
 for file in *.v; do
   case " $units " in
@@ -28,7 +28,7 @@ coqc -v
 for unit in $units; do
   if ! coqc -q "$unit.v"; then
     if [ "$unit" = SourceAudit ] && [ "$#" = 1 ]; then
-      echo "Cannot certify input. Check syntax, types, supported operations and recognition depth." >&2
+      printf 'Cannot certify %s. See the diagnostic above.\n' "$1" >&2
     fi
     exit 1
   fi

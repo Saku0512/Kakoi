@@ -157,7 +157,7 @@ Definition resolvedAt depth src fs :=
 Theorem resolution_exact depth src fs :
   loadModule depth src = Some fs <-> resolvedAt depth src fs.
 Proof.
-  unfold loadModule,resolvedAt.
+  rewrite load_equation. unfold resolvedAt.
   rewrite <- module_exact,<- (forallb_forall (fun f => budgetsOK (code f)) fs).
   destruct (recognizeFile _ _) as [ts|].
   - destruct (resolve depth ts) as [p|] eqn:R.

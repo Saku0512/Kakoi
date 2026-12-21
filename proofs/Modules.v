@@ -17,7 +17,7 @@ Record fragment := Frag {
 Definition empty d := Frag d true (fun k => k).
 Definition followed f g :=
   Frag (allocated g) (falls f && falls g) (fun k => emit f (emit g k)).
-Definition walker := scopes -> layout -> tokens -> option fragment.
+Definition walker := scopes -> layout -> tokens -> diagnosed fragment.
 Definition parameterScope (ps : fields) :=
   map (fun p => (fst (snd p), Local (fst p) (snd (snd p)) false None))
       (List.combine (seq 0 (List.length ps)) ps).
@@ -64,17 +64,18 @@ Definition bindLocal env d x mut v :=
             ((x,l)::frame)::outer)
     else None end.
 Definition bindSource ds parse env d x mut ts :=
-  let? (annotation,r) :=
+  let! (annotation,r) :=
     match ts with
-    | Mark ":"::more => let? (t,rest) := readType ds more in Some (Some t,rest)
-    | _ => Some (None,ts) end in
-  let? rhs := mark "=" r in
-  let? (a,tail) := parseDestination annotation parse rhs in
-  let? after := mark ";" tail in
-  let? v := match annotation with Some t => finalizeAt t a
+    | Mark ":"::more => let! (t,rest) := demand UnknownType (readType ds more) in Accepted (Some t,rest)
+    | _ => Accepted (None,ts) end in
+  let! rhs := requireMark "=" r in
+  let! (a,tail) := parseDestination annotation parse rhs in
+  let! after := requireMark ";" tail in
+  let! v := match annotation with Some t => checkWrite false t a
     | _ => if mut && anonymous (label a) && integral (label a) && pending a then
-          Some (payload a) else observe a end in
-  let? (f,next) := bindLocal env d x mut v in Some (f,next,after).
+          Accepted (payload a) else checkObservation a end in
+  let! (f,next) := demand (if noVoid v then DuplicateBinding else WrongType)
+                           (bindLocal env d x mut v) in Accepted (f,next,after).
 (* A conditional invalidation borrows the computed operand in place. No
    speculative write, second evaluation or second user read is needed. *)
 Definition fatalAction a := match a with Invalidate => true | _ => false end.
@@ -105,14 +106,14 @@ Definition mayInvalidate dst a bounds :=
                                       ((snd p <=? hi)%Z || handled h)) xs
       | _ => handled l && handled h end
     | _ => false end end.
-Definition assignSource (parse : reader expr) env d x op ts :=
-  let? l := local env x in
+Definition assignSource (parse : reportReader expr) env d x op ts :=
+  let! l := demand UnknownName (local env x) in
   if mutable l then
-    let? (a,tail) := parseDestination (Some (localType l)) parse ts in let? after := mark ";" tail in
-    let? candidate := match op with
+    let! (a,tail) := parseDestination (Some (localType l)) parse ts in let! after := requireMark ";" tail in
+    let! candidate := demand InvalidOperation (match op with
       | "=" => Some a | "+=" => infix (Math Add) (variable l) a
       | "-=" => infix (Math Sub) (variable l) a
-      | _ => None end in
+      | _ => None end) in
     let dest := localType l in
     let i := index l in
     let compatible := (anonymous (label candidate) ||
@@ -122,135 +123,174 @@ Definition assignSource (parse : reader expr) env d x op ts :=
       | Some w => compatible && match deathDecision dest w with Some true => true | _ => false end
       | _ => false end in
     if dies then
-      Some (Frag d true (fun k => Discard (tree candidate) (EndLife i k)),withFact env i None,after)
+      Accepted (Frag d true (fun k => Discard (tree candidate) (EndLife i k)),withFact env i None,after)
     else match finalizeAt dest candidate with
-      | Some v => Some (Frag d true (install env i v),withFact env i (known v),after)
+      | Some v => Accepted (Frag d true (install env i v),withFact env i (known v),after)
       | None =>
         let bounds := match op with
           | "+=" => plainSpan (inferred Add (variable l) a)
           | "-=" => plainSpan (inferred Sub (variable l) a)
           | _ => rangeOf candidate end in
         if mayInvalidate dest candidate bounds then
-          Some (Frag d true (MayEnd i (raw candidate) (assignmentRule dest)),withFact env i None,after)
-        else None end
-  else None.
-Fixpoint printed xs :=
+          Accepted (Frag d true (MayEnd i (raw candidate) (assignmentRule dest)),withFact env i None,after)
+        else Rejected (writeIssue dest candidate bounds) end
+  else refusal NotMutable.
+Fixpoint printed i xs :=
   match xs with
-  | [] => Some Nil
-  | a::tail => if noVoid a then
-      let? v := if eqTy (kind (label a)) Boolean then Some a else observe a in let? rest := printed tail in Some (Arg (tree v) rest)
-    else None end.
+  | [] => Accepted Nil
+  | a::tail =>
+    let! v := withinSite (PrintSite i)
+      (if noVoid a then
+         if eqTy (kind (label a)) Boolean then Accepted a else checkObservation a
+       else refusal WrongType) in
+    let! rest := printed (S i) tail in Accepted (Arg (tree v) rest) end.
 Definition callStatement fuel ds fs parse env d x ts :=
-  let? (args,r) := callArgs fuel ds fs x parse ts in
-  let? tail := mark ";" r in
+  let! (args,r) := withinSite (CallSite x) (callArgs fuel ds fs x parse ts) in
+  let! tail := requireMark ";" r in
   if String.eqb x "print" then
     match local env x with
-    | Some _ => None
-    | _ => let? es := printed args in Some (Frag d true (OutputLine (renderLine (map label args)) es),env,tail) end
-  else let? v := call ds fs env x args in
+    | Some _ => refusal BindingConflict
+    | _ => let! es := printed 1 args in
+      Accepted (Frag d true (OutputLine (renderLine (map label args)) es),env,tail) end
+  else let! v := call ds fs env x args in
     let discard := Frag d true (Discard (tree v)) in
     let action := match tree v with
       | Invoke id (Arg a Nil) => match sourceOwner env a with
         | Some i => Frag (d++[(kind (label v),true)]) true (PassOwner i id (List.length d))
         | None => discard end
       | _ => discard end in
-    Some (action,env,tail).
-Definition returnSource env out (parse : reader expr) d ts :=
+    Accepted (action,env,tail).
+Definition returnSource env out (parse : reportReader expr) d ts :=
   match ts,kind out with
   | Mark ";"::tail,Nothing =>
-    Some (Frag d false (fun _ => ExitWith (Lit Nothing Unit)),tail)
-  | _,Nothing => None
-  | _,_ => let? (a,rest) := parseDestination (Some out) parse ts in let? tail := mark ";" rest in
-    let? v := finalizeAt out a in
+    Accepted (Frag d false (fun _ => ExitWith (Lit Nothing Unit)),tail)
+  | _,Nothing => refusal WrongType
+  | _,_ => let! (a,rest) := parseDestination (Some out) parse ts in
+    let! tail := requireMark ";" rest in
+    let! v := checkWrite false out a in
     let code := match sourceOwner env (tree v) with
       | Some i => ReturnOwner i | None => ExitWith (tree v) end in
-    Some (Frag d false (fun _ => code),tail) end.
+    Accepted (Frag d false (fun _ => code),tail) end.
 
-Fixpoint conditional fuel ds (parse : reader expr) (walk : walker) env d ts
-  : option (fragment*tokens) :=
+Fixpoint conditional fuel ds (parse : reportReader expr) (walk : walker) env d ts
+  : diagnosed (fragment*tokens)%type :=
   match fuel with
-  | 0 => None
+  | 0 => refusal DepthLimit
   | S k =>
-    let? start := mark "(" ts in let? (guard,r) := parse start in
-    let? more := mark ")" r in
+    let! start := requireMark "(" ts in let! (guard,r) := withinSite GuardSite (parse start) in
+    let! more := requireMark ")" r in
     if sameTy (kind (label guard)) Boolean then
-      let? (yes,tail) := blockTokens more in
+      let! (yes,tail) := demand InvalidStatement (blockTokens more) in
       let test := firstn (List.length start - List.length r) start in
-      let? y := walk ([]::refineGuard ds env true test) d yes in
-      let? (n,after) :=
+      let! y := withinSite ThenSite (walk ([]::refineGuard ds env true test) d yes) in
+      let! (n,after) :=
         match tail with
-        | Name "else"::Name "if"::rest => conditional k ds parse walk env (allocated y) rest
-        | Name "else"::rest => let? (no,suffix) := blockTokens rest in
-          let? g := walk ([]::refineGuard ds env false test) (allocated y) no in Some (g,suffix)
-        | _ => Some (empty (allocated y),tail) end in
-      Some (Frag (allocated n) (falls y || falls n)
+        | Name "else"::Name "if"::rest => withinSite ElseSite (conditional k ds parse walk env (allocated y) rest)
+        | Name "else"::rest => let! (no,suffix) := demand InvalidStatement (blockTokens rest) in
+          let! g := withinSite ElseSite (walk ([]::refineGuard ds env false test) (allocated y) no) in Accepted (g,suffix)
+        | _ => Accepted (empty (allocated y),tail) end in
+      Accepted (Frag (allocated n) (falls y || falls n)
         (fun c => Cond (tree guard) (emit y c) (emit n c)),after)
-    else None end.
+    else refusal WrongType end.
 
 (* Scratch registers can be reinitialized after a back edge. Source
    mutability is determined separately by the lexical environment. *)
 Definition loopSource ds (walk:walker) env (d:layout) ts :=
   match ts with
   | Mark "("::Name x::Name "in"::r =>
-    let? (t,more) := readType ds r in let? domain := enumSeries t in
-    let? rest := mark ")" more in let? (xs,tail) := blockTokens rest in
+    let! (t,more) := demand UnknownType (readType ds r) in let! domain := demand InvalidDomain (enumSeries t) in
+    let! rest := requireMark ")" more in let! (xs,tail) := demand InvalidStatement (blockTokens rest) in
     let i := List.length d in
     let inside := [(x,Local i t false None)]::forgetFacts env in
-    let? one := walk inside (d++[(kind t,true)]) xs in
+    let! one := walk inside (d++[(kind t,true)]) xs in
     let code := fun k => Iterate i domain (limits (info t)) (emit one (Back i)) k in
-    let? f := if falls one then Some (Frag (allocated one) true code)
+    let! f := if falls one then Accepted (Frag (allocated one) true code)
       else match count domain with
-      | Z0 | Zneg _ => Some (Frag (allocated one) true code)
-      | Zpos _ => let? e := assertValue (kind t) (atRank domain 0%Z) in
-        Some (Frag (allocated one) false (fun _ => StoreIn i (addLimits (kind t) (limits (info t)) e) (emit one (Back i)))) end in
-    Some (f,forgetFacts env,tail)
-  | _ => None end.
+      | Z0 | Zneg _ => Accepted (Frag (allocated one) true code)
+      | Zpos _ => let! e := demand InvalidDomain (assertValue (kind t) (atRank domain 0%Z)) in
+        Accepted (Frag (allocated one) false (fun _ => StoreIn i (addLimits (kind t) (limits (info t)) e) (emit one (Back i)))) end in
+    Accepted (f,forgetFacts env,tail)
+  | _ => refusal InvalidStatement end.
 Definition nextStatement fuel ds fs out walk env d ts :=
-  let parse := parseExpr fuel ds fs env 1 in
+  let parse := readExpression fuel ds fs env 1 in
   match ts with
-  | Name "return"::r => let? (v,tail) := returnSource env out parse d r in Some (v,env,tail)
-  | Name "if"::r => let? (v,tail) := conditional fuel ds parse walk env d r in Some (v,forgetFacts env,tail)
-  | Name "for"::r => loopSource ds walk env d r
-  | Name "let"::Name x::r => bindSource ds parse env d x false r
-  | Name "var"::Name x::r => bindSource ds parse env d x true r
+  | Name "return"::r => let! (v,tail) := withinSite ReturnSite (returnSource env out parse d r) in Accepted (v,env,tail)
+  | Name "if"::r => let! (v,tail) := conditional fuel ds parse walk env d r in Accepted (v,forgetFacts env,tail)
+  | Name "for"::r => withinSite LoopSite (loopSource ds walk env d r)
+  | Name "let"::Name x::r => withinSite (LocalSite x) (bindSource ds parse env d x false r)
+  | Name "var"::Name x::r => withinSite (LocalSite x) (bindSource ds parse env d x true r)
   | Name x::Mark "("::r => callStatement fuel ds fs parse env d x r
-  | Name x::Mark op::r => assignSource parse env d x op r
-  | _ => None end.
-Fixpoint buildBlock fuel ds fs out env d ts : option fragment :=
+  | Name x::Mark op::r => withinSite (LocalSite x) (assignSource parse env d x op r)
+  | _ => refusal InvalidStatement end.
+Fixpoint buildBlock fuel ds fs out pos env d ts : diagnosed fragment :=
   match ts,fuel with
-  | [],_ => Some (empty d)
-  | _,0 => None
+  | [],_ => Accepted (empty d)
+  | _,0 => refusal DepthLimit
   | _,S n =>
-    let walk := buildBlock n ds fs out in
-    let? (current,after,suffix) := nextStatement fuel ds fs out walk env d ts in
-    let? rest := walk after (allocated current) suffix in
-    Some (followed current rest) end.
+    let walk := buildBlock n ds fs out 1 in
+    let! (current,after,suffix) := withinSite (StatementSite pos) (nextStatement fuel ds fs out walk env d ts) in
+    let! rest := buildBlock n ds fs out (S pos) after (allocated current) suffix in
+    Accepted (followed current rest) end.
 Definition functionOf fuel ds fs h :=
   let inputs := map (fun p => kind (snd p)) (formals h) in
   let result := kind (returns h) in
-  let? block := buildBlock fuel ds fs (returns h) [parameterScope (formals h)]
+  let! block := buildBlock fuel ds fs (returns h) 1 [parameterScope (formals h)]
                     (map (fun t => (t,false)) inputs) (sourceBody h) in
   if (negb (falls block)) || (if sameTy result Nothing then true else false) then
-    Some (ProcDef (numberOf h) inputs result (skipn (List.length inputs) (allocated block))
+    Accepted (ProcDef (numberOf h) inputs result (skipn (List.length inputs) (allocated block))
            (emit block (ExitWith (Lit Nothing Unit))))
-  else None.
+  else refusal MissingReturn.
 Fixpoint functions fuel ds fs (hs : headers) :=
   match hs with
-  | [] => Some []
-  | (_,h)::tail => let? f := functionOf fuel ds fs h in
-      let? more := functions fuel ds fs tail in Some (f::more) end.
-Definition resolve fuel ts :=
-  let? (ds,fs) := Declarations.collect fuel ts in
-  let? ps := functions fuel ds fs fs in if contracts fs ps then Some ps else None.
-Definition loadModule depth source :=
-  let? ts := recognizeFile depth source in
-  let? fs := resolve depth ts in
-  if checkModule fs && prefixOK (map lower fs) && forallb (fun f => budgetsOK (code f)) fs then Some fs else None.
+  | [] => Accepted []
+  | (name,h)::tail => let! f := withinSite (FunctionSite name) (functionOf fuel ds fs h) in
+      let! more := functions fuel ds fs tail in Accepted (f::more) end.
+Definition resolveDetailed fuel ts :=
+  let! (ds,fs) := demand BadDeclaration (Declarations.collect fuel ts) in
+  let! ps := functions fuel ds fs fs in
+  if contracts fs ps then Accepted ps else refusal DeniedAccess.
+Definition resolve fuel ts := projectResult (resolveDetailed fuel ts).
+Definition hasRestrictions ts :=
+  existsb (fun t => match t with Mark "@" => true | _ => false end) ts.
+Definition protect ts err :=
+  if hasRestrictions ts then
+    Issue (cause err) (Verdicts.location err) (expectedName err) (expectedSet err) None
+  else err.
+Definition invalidModule fs :=
+  match callee fs 0 with
+  | Some f => match params f,resultTy f with [],Nothing => InvalidFlow | _,_ => InvalidEntry end
+  | None => InvalidEntry end.
+Definition inspect depth source :=
+  match recognizeFile depth source with
+  | None => match scanFile source with
+    | None => refusal ScanFailure
+    | Some _ => refusal (SyntaxOrDepth depth) end
+  | Some ts =>
+    match resolveDetailed depth ts with
+    | Rejected err => Rejected (protect ts err)
+    | Accepted fs =>
+      if checkModule fs then
+        if prefixOK (map lower fs) && forallb (fun f => budgetsOK (code f)) fs
+          then Accepted fs else refusal DeniedAccess
+      else refusal (invalidModule fs) end end.
+Definition loadModule depth source := projectResult (inspect depth source).
+Lemma load_equation depth source : loadModule depth source =
+  (let? ts := recognizeFile depth source in
+   let? fs := resolve depth ts in
+   if checkModule fs && prefixOK (map lower fs) && forallb (fun f => budgetsOK (code f)) fs
+   then Some fs else None).
+Proof.
+  unfold loadModule,inspect,resolve. destruct (recognizeFile _ _) as [ts|].
+  - destruct (resolveDetailed _ _) as [fs|];[|reflexivity].
+    cbn [projectResult]. destruct (checkModule fs), (prefixOK (map lower fs));reflexivity ||
+      (cbn [andb];destruct (forallb _ _);reflexivity).
+  - destruct (scanFile source);reflexivity.
+Qed.
 Theorem source_sound depth source fs :
   loadModule depth source = Some fs ->
   (exists ts, recognized source ts /\ resolve depth ts = Some fs) /\ moduleSafe fs.
 Proof.
-  unfold loadModule. destruct (recognizeFile _ _) eqn:R;[|discriminate].
+  rewrite load_equation. destruct (recognizeFile _ _) eqn:R;[|discriminate].
   destruct (resolve _ _) eqn:E;[|discriminate]. destruct (_ && _) eqn:W;inversion 1;subst. apply andb_true_iff in W as [W _]. apply andb_true_iff in W as [W _].
   split;[eexists;split;[eapply recognized_file;exact R|exact E]|apply module_sound;assumption].
 Qed.
@@ -264,8 +304,7 @@ Proof.
   intros _. eexists. split;[exact L|exact (proj2 (source_sound depth source L))].
 Qed.
 
-(* Type checking never forces lowering. The separate equivalence proof
-   relates a successful check to the exact module used by the evaluator. *)
+(* The evaluator and both verdict interfaces share the same module. *)
 Definition checkedProgram depth source :=
   option_map (map lower) (loadModule depth source).
 Definition typeCheck := acceptsModule.
@@ -317,17 +356,17 @@ Proof.
   rewrite (proj2 (String.eqb_neq y x) ltac:(congruence)). reflexivity.
 Qed.
 Theorem assigned_local_is_mutable parse env d x op ts f after rest :
-  assignSource parse env d x op ts = Some (f,after,rest) ->
+  assignSource parse env d x op ts = Accepted (f,after,rest) ->
   exists l, local env x = Some l /\ mutable l = true.
 Proof.
   unfold assignSource. destruct (local _ _) as [l|] eqn:L;[|discriminate].
-  destruct (mutable l) eqn:M;[|discriminate].
+  cbn [demand]. destruct (mutable l) eqn:M;[|discriminate].
   intros _. exists l. auto.
 Qed.
 Theorem checked_budgets depth source fs : loadModule depth source = Some fs ->
   forall f, In f fs -> budgetsOK (code f) = true.
 Proof.
-  unfold loadModule. destruct (recognizeFile _ _);[|discriminate].
+  rewrite load_equation. destruct (recognizeFile _ _);[|discriminate].
   destruct (resolve _ _);[|discriminate]. destruct (_ && _) eqn:W;inversion 1;subst.
   apply andb_true_iff in W as [_ W]. exact (proj1 (forallb_forall _ _) W).
 Qed.
@@ -338,15 +377,15 @@ Theorem source_certificate depth source :
   typeCheck depth source = true ->
   exists ts ds hs fs,
     recognized source ts /\ Declarations.collect depth ts = Some (ds,hs) /\
-    functions depth ds hs hs = Some fs /\ contracts hs fs = true /\
+    functions depth ds hs hs = Accepted fs /\ contracts hs fs = true /\
     (forall f, In f fs -> budgetsOK (code f) = true) /\
     checkedProgram depth source = Some (map lower fs) /\
     safeExecution (map lower fs).
 Proof.
   intro E. destruct (checker_sound depth source E) as [fs [L S]].
   destruct (source_sound depth source L) as [[ts [R G]] _].
-  unfold resolve in G. destruct (Declarations.collect _ _) as [[ds hs]|] eqn:C;[|discriminate].
-  destruct (functions _ _ _ _) as [ps|] eqn:F;[|discriminate].
+  unfold resolve,resolveDetailed in G. destruct (Declarations.collect _ _) as [[ds hs]|] eqn:C;[|discriminate].
+  cbn [demand] in G. destruct (functions _ _ _ _) as [ps|] eqn:F;[|discriminate].
   destruct (contracts hs ps) eqn:K;inversion G;subst.
   exists ts,ds,hs,fs. split;[exact R|]. split;[exact C|]. split;[exact F|].
   split;[exact K|]. split;[apply (checked_budgets depth source L)|].
@@ -357,6 +396,7 @@ Qed.
    Use a source-dependent budget for the file and execution interfaces.
    The soundness theorem above is independent of this choice. *)
 Definition inputBudget (s:string) := 64 * S (String.length s).
+Definition checkFileDetailed (s:string) := inspect (inputBudget s) s.
 Definition checkFile (s:string) := typeCheck (inputBudget s) s.
 Theorem checkFile_sound s : checkFile s = true -> fileSafe (inputBudget s) s.
 Proof. apply typecheck_sound. Qed.

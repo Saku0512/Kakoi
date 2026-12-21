@@ -9,24 +9,29 @@ Set Implicit Arguments.
 Require Export Inline.
 Fixpoint parametersFor (ps : fields) xs :=
   match ps,xs with
-  | [],[] => Some Nil
-  | (_,t)::tail,a::more =>
-    let? v := finalizeAt t a in let? rest := parametersFor tail more in Some (Arg (tree v) rest)
-  | _,_ => None end.
+  | [],[] => Accepted Nil
+  | (name,t)::tail,a::more =>
+    let! v := withinSite (ParameterSite name) (checkWrite false t a) in
+    let! rest := parametersFor tail more in Accepted (Arg (tree v) rest)
+  | _,_ => refusal WrongArity end.
 Definition call ds fs env x args :=
-  match local env x with
-  | Some _ => None
+  withinSite (CallSite x)
+  (match local env x with
+  | Some _ => refusal BindingConflict
   | None =>
     if String.eqb x "base" then match args with
-    | [a] => if noVoid a then Some (payload a) else None | _ => None end
+    | [a] => if noVoid a then Accepted (payload a) else refusal WrongType
+    | _ => refusal WrongArity end
     else match lookup fs x with
-    | Some h => let? es := parametersFor (formals h) args in
-      Some (Expr (returns h) false (Invoke (numberOf h) es) None)
+    | Some h => let! es := parametersFor (formals h) args in
+      Accepted (Expr (returns h) false (Invoke (numberOf h) es) None)
     | None => match args with
-      | [a] => if String.eqb x "typeof" then typeofExpr a else
-         if String.eqb x "rational" && integral (label a) then toRatio a else
-         let? ty := typeOf ds x in finishAt true ty a
-      | _ => None end end end.
+      | [a] => if String.eqb x "typeof" then demand WrongType (typeofExpr a) else
+         if String.eqb x "rational" && integral (label a) then demand WrongType (toRatio a) else
+         let! ty := demand UnknownName (typeOf ds x) in checkWrite true ty a
+      | _ => if String.eqb x "typeof" then refusal WrongArity else
+          match typeOf ds x with Some _ => refusal WrongArity | None => refusal UnknownName end
+      end end end).
 
 Definition infixInfo s :=
   match s with
@@ -37,132 +42,150 @@ Definition infixInfo s :=
   | "+" => Some (4,Math Add) | "-" => Some (4,Math Sub)
   | "*" => Some (5,Math Mul) | "/" => Some (5,Math Div) | "%" => Some (5,Math Rem)
   | _ => None end.
-Fixpoint readArgs fuel (parse : reader expr) ts :=
+(* Look ahead only across a direct candidate. Parsing the candidate still
+   checks every delimiter and distinguishes a constructor or a selection. *)
+Fixpoint balancedEnd depth (ts:tokens) :=
+  match ts with
+  | [] => None
+  | Mark "["::r | Mark "("::r | Mark "{"::r => balancedEnd (S depth) r
+  | Mark "]"::r | Mark ")"::r | Mark "}"::r =>
+    match depth with 0 => Some r | S k => balancedEnd k r end
+  | _::r => balancedEnd depth r end.
+Fixpoint literalEnd (ts:tokens) :=
+  match ts with
+  | Mark "["::r | Mark "{"::r => balancedEnd 0 r
+  | Mark "("::r => let? more := literalEnd r in mark ")" more
+  | _ => None end.
+Fixpoint readArgs fuel (parse : reportReader expr) ts :=
   match fuel with
-  | 0 => None
+  | 0 => refusal DepthLimit
   | S n =>
-    let? (a,rest) := parse ts in
+    let! (a,rest) := parse ts in
     match rest with
-    | Mark ")"::tail => Some ([a],tail)
+    | Mark ")"::tail => Accepted ([a],tail)
     | Mark ","::tail =>
-      let? (es,more) := readArgs n parse tail in Some (a::es,more)
-    | _ => None end end.
+      let! (es,more) := readArgs n parse tail in Accepted (a::es,more)
+    | _ => refusal InvalidAggregate end end.
 Definition argsAfterOpen fuel parse ts :=
-  match ts with Mark ")"::tail => Some ([],tail) | _ => readArgs fuel parse ts end.
-Fixpoint many fuel (parse:reader expr) ts :=
+  match ts with Mark ")"::tail => Accepted ([],tail) | _ => readArgs fuel parse ts end.
+Fixpoint many fuel (parse:reportReader expr) i ts :=
   match fuel with
-  | 0 => None
+  | 0 => refusal DepthLimit
   | S k =>
-    let? (a,r) := parse ts in
+    let! (a,r) := withinSite (ElementSite i) (parse ts) in
     match r with
-    | Mark "]"::rest => Some ([a],rest)
-    | Mark ","::more => let? (xs,rest) := many k parse more in Some (a::xs,rest)
-    | _ => None end end.
-Fixpoint entries fuel (parse:string -> reader expr) acc ts :=
+    | Mark "]"::rest => Accepted ([a],rest)
+    | Mark ","::more => let! (xs,rest) := many k parse (S i) more in Accepted (a::xs,rest)
+    | _ => refusal InvalidAggregate end end.
+Fixpoint entries fuel (parse:string -> reportReader expr) acc ts :=
   match fuel,ts with
   | S k,Name x::Mark ":"::more =>
-    if absent acc x then let? (v,r) := parse x more in
+    if absent acc x then let! (v,r) := withinSite (FieldSite x) (parse x more) in
       match r with
-      | Mark "}"::tail => Some (rev ((x,v)::acc),tail)
+      | Mark "}"::tail => Accepted (rev ((x,v)::acc),tail)
       | Mark ","::tail => entries k parse ((x,v)::acc) tail
-      | _ => None end else None
-  | _,_ => None end.
-Fixpoint aggregate fuel (parse:reader expr) dst ts : option (expr*tokens) :=
+      | _ => refusal InvalidAggregate end else refusal DuplicateBinding
+  | _,_ => refusal InvalidAggregate end.
+Fixpoint aggregate fuel (parse:reportReader expr) dst ts : diagnosed (expr*tokens)%type :=
   match fuel with
-  | 0 => None
+  | 0 => refusal DepthLimit
   | S n =>
     let child := fun name xs =>
-      match dst,xs with
-      | Some d,Mark "["::_ | Some d,Mark "{"::_ | Some d,Mark "("::_ =>
+      match dst, literalEnd xs with
+      | Some d,Some (Mark s::_) =>
         match lookup (children d) name with
-        | Some u => match aggregate n parse (Some u) xs with
-          | Some (v,Mark s::tail) => if existsb (String.eqb s) [",";"]";"}"]
-            then Some (v,Mark s::tail) else parse xs
-          | _ => parse xs end
+        | Some u => if existsb (String.eqb s) [",";"]";"}"]
+            then aggregate n parse (Some u) xs else parse xs
         | _ => parse xs end
       | _,_ => parse xs end in
     match ts with
-    | Mark "("::rest => let? (v,r) := aggregate n parse dst rest in
-      let? tail := mark ")" r in Some (v,tail)
+    | Mark "("::rest => let! (v,r) := aggregate n parse dst rest in
+      let! tail := requireMark ")" r in Accepted (v,tail)
     | Mark "["::rest =>
-      let? (args,r) := match rest with
-        | Mark "]"::tail => Some ([],tail) | _ => many fuel (child "") rest end in
-      let? a := arrayLiteral dst args in Some (a,r)
+      let! (args,r) := match rest with
+        | Mark "]"::tail => Accepted ([],tail) | _ => many fuel (child "") 0 rest end in
+      let! a := arrayLiteral dst args in Accepted (a,r)
     | Mark "{"::rest =>
-      let? (args,r) := match rest with
-        | Mark "}"::tail => Some ([],tail) | _ => entries fuel child [] rest end in
-      let? a := recordLiteral dst args in Some (a,r)
-    | _ => None end end.
+      let! (args,r) := match rest with
+        | Mark "}"::tail => Accepted ([],tail) | _ => entries fuel child [] rest end in
+      let! a := recordLiteral dst args in Accepted (a,r)
+    | _ => refusal InvalidAggregate end end.
 Definition nextSlot (env:scopes) :=
   fold_right (fun p k => Nat.max (S (index (snd p))) k) 0 (List.concat env).
-Fixpoint typedArguments fuel (parse:reader expr) (ps:fields) ts :=
+Definition contextual fuel (parse:reportReader expr) dst endings ts :=
+  match literalEnd ts with
+  | Some (Mark s::_) => if existsb (String.eqb s) endings then
+      aggregate fuel parse (Some dst) ts else parse ts
+  | _ => parse ts end.
+Fixpoint typedArguments fuel (parse:reportReader expr) (ps:fields) ts :=
   match fuel,ps with
-  | _,[] => let? r := mark ")" ts in Some ([],r)
-  | S k,(_,dst)::tail =>
-    let? (v,r) := match ts with
-      | Mark "{"::_ | Mark "["::_ | Mark "("::_ =>
-        match aggregate fuel parse (Some dst) ts with
-        | Some (v,Mark s::rest) => if String.eqb s ")" || String.eqb s ","
-          then Some (v,Mark s::rest) else parse ts
-        | _ => parse ts end
-      | _ => parse ts end in
+  | _,[] => let! r := demand WrongArity (mark ")" ts) in Accepted ([],r)
+  | S k,(name,dst)::tail =>
+    match ts with
+    | Mark ")"::_ => refusal WrongArity
+    | _ =>
+    let! (v,r) := withinSite (ParameterSite name) (contextual fuel parse dst [")";","] ts) in
     match tail with
-    | [] => let? more := mark ")" r in Some ([v],more)
-    | _ => let? more := mark "," r in let? (xs,suffix) := typedArguments k parse tail more in
-           Some (v::xs,suffix) end
-  | _,_ => None end.
+    | [] => let! more := demand WrongArity (mark ")" r) in Accepted ([v],more)
+    | _ => let! more := demand WrongArity (mark "," r) in
+           let! (xs,suffix) := typedArguments k parse tail more in Accepted (v::xs,suffix) end end
+  | _,_ => refusal DepthLimit end.
 Definition callArgs fuel ds fs x parse ts :=
   match lookup fs x with
   | Some h => typedArguments fuel parse (formals h) ts
   | None => match lookup ds x with
     | Some d => typedArguments fuel parse [("",d)] ts
     | _ => argsAfterOpen fuel parse ts end end.
-Fixpoint oddsBlock fuel ds (parse:scopes -> reader expr) outer frame next bs ts : option (expr*tokens) :=
+Fixpoint oddsBlock fuel ds (parse:scopes -> reportReader expr) outer frame next bs ts : diagnosed (expr*tokens)%type :=
   match fuel with
-  | 0 => None
+  | 0 => refusal DepthLimit
   | S k =>
     let allowed := permittedIndex outer (nextSlot outer) next in
     let readAt := parse (frame::outer) in
     match ts with
     | Name "let"::Name x::rest =>
-      let? (dst,r) := match rest with Mark ":"::more =>
-        let? (d,tail) := readType ds more in Some (Some d,tail)
-      | _ => Some (None,rest) end in
-      let? rhs := mark "=" r in let? (a,more) := readAt rhs in let? tail := mark ";" more in
-      let? v := match dst with Some d => finalizeAt d a | None => inferItem a end in
+      let! (dst,r) := match rest with Mark ":"::more =>
+        let! (d,tail) := demand UnknownType (readType ds more) in Accepted (Some d,tail)
+      | _ => Accepted (None,rest) end in
+      let! rhs := requireMark "=" r in let! (a,more) := withinSite (LocalSite x) (readAt rhs) in let! tail := requireMark ";" more in
+      let! v := withinSite (LocalSite x) (match dst with Some d => checkWrite false d a | None => demand BadOdds (inferItem a) end) in
       if absent frame x && pureTerm allowed true (tree v) && nonTimed (limits (info (label v))) then
         oddsBlock k ds parse outer ((x,Local next (label v) false None)::frame)
-          (S next) ((next,v)::bs) tail else None
+          (S next) ((next,v)::bs) tail else refusal BadOdds
     | _ =>
-      let? (a,tail) := readAt ts in let? rest := mark "}" tail in
+      let! (a,tail) := readAt ts in let! rest := requireMark "}" tail in
       if eqTy (kind (label a)) Boolean && pureTerm allowed true (tree a) then
-        let? p := exactOdds outer (rev bs) (tree a) in Some (constantD (simple Fraction) (Ratio p),rest)
-      else None end end.
-Definition primary fuel ds fs env (parse : scopes -> nat -> reader expr) : reader expr := fun ts =>
+        let! p := demand BadOdds (exactOdds outer (rev bs) (tree a)) in Accepted (constantD (simple Fraction) (Ratio p),rest)
+      else refusal BadOdds end end.
+Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) : reportReader expr := fun ts =>
   let readE := parse env in
   match ts with
-  | Mark "("::rest => let? (a,more) := readE 1 rest in
-    let? tail := mark ")" more in Some (a,tail)
+  | Mark "("::rest => let! (a,more) := readE 1 rest in
+    let! tail := requireMark ")" more in Accepted (a,tail)
   | Mark s::rest =>
-    if String.eqb s "-" || String.eqb s "!" then let? (a,tail) := readE 6 rest in let? r := unaryExpr (String.eqb s "-") a in Some (r,tail)
-    else if String.eqb s "?" then let? (t,tail) := readAtom ds rest in let? v := drawExpr t in Some (v,tail)
+    if String.eqb s "-" || String.eqb s "!" then let! (a,tail) := readE 6 rest in let! r := demand WrongType (unaryExpr (String.eqb s "-") a) in Accepted (r,tail)
+    else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := demand InvalidDomain (drawExpr t) in Accepted (v,tail)
     else aggregate fuel (readE 1) None ts
   | Constant (Int n)::Mark "?"::rest =>
-    let? (t,tail) := readAtom ds rest in let? v := counted n t in Some (v,tail)
+    let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := demand InvalidDomain (counted n t) in Accepted (v,tail)
   | Name "odds"::Mark "{"::rest =>
-    oddsBlock fuel ds (pureCalls ds fs (fun g => parse g 1)) env [] (nextSlot env) [] rest
+    let pure := fun g ts => let! (a,r) := parse g 1 ts in
+      let expand := unfoldHelper (List.length fs) ds fs (fun h xs => projectResult (parse h 1 xs)) in
+      let! e := demand BadOdds (inline expand (fun i => Some (Get i)) (tree a)) in
+      Accepted (Expr (label a) (pending a) e (known a),r) in
+    withinSite OddsSite (oddsBlock fuel ds pure env [] (nextSlot env) [] rest)
   | Name x::Mark "::"::Name m::rest =>
-    let? d := typeOf ds x in let? a := metaValue d m in Some (a,rest)
+    let! d := demand UnknownType (typeOf ds x) in let! a := demand InvalidDomain (metaValue d m) in Accepted (a,rest)
   | Name x::Mark "("::rest =>
-    let? (args,tail) := callArgs fuel ds fs x (readE 1) rest in
-    let? r := call ds fs env x args in Some (r,tail)
-  | Name "true"::tail => Some (constantD boolD (Truth true),tail)
-  | Name "false"::tail => Some (constantD boolD (Truth false),tail)
-  | Name x::tail => match local env x with Some v => Some (variable v,tail) | None =>
+    let! (args,tail) := withinSite (CallSite x) (callArgs fuel ds fs x (readE 1) rest) in
+    let! r := call ds fs env x args in Accepted (r,tail)
+  | Name "true"::tail => Accepted (constantD boolD (Truth true),tail)
+  | Name "false"::tail => Accepted (constantD boolD (Truth false),tail)
+  | Name x::tail => match local env x with Some v => Accepted (variable v,tail) | None =>
       match tail with Mark "."::Name y::rest =>
-        let? d := lookup ds x in let? a := enumValue d y in Some (a,rest)
-      | _ => None end end
-  | Constant v::tail => let? e := literal v in Some (e,tail)
+        let! d := demand UnknownName (lookup ds x) in let! a := demand UnknownName (enumValue d y) in Accepted (a,rest)
+      | _ => refusal UnknownName end end
+  | Constant v::tail => let! e := demand InvalidExpression (literal v) in Accepted (e,tail)
   | _ => aggregate fuel (readE 1) None ts end.
 (* Guards only change the type of a subsequent read. localType remains the
    declared destination and every assignment discards the temporary hint. *)
@@ -217,63 +240,52 @@ Definition refineGuard ds env (yes:bool) ts :=
   | _ => match signed ts with
     | Some (z,[Mark op;Name x]) => restrictLocal env x (comparisonFact yes true op z)
     | _ => env end end.
-(* Look ahead only across a direct candidate. Parsing the candidate still
-   checks every delimiter and distinguishes a constructor or a selection. *)
-Fixpoint balancedEnd depth (ts:tokens) :=
-  match ts with
-  | [] => None
-  | Mark "["::r | Mark "("::r | Mark "{"::r => balancedEnd (S depth) r
-  | Mark "]"::r | Mark ")"::r | Mark "}"::r =>
-    match depth with 0 => Some r | S k => balancedEnd k r end
-  | _::r => balancedEnd depth r end.
-Fixpoint literalEnd (ts:tokens) :=
-  match ts with
-  | Mark "["::r | Mark "{"::r => balancedEnd 0 r
-  | Mark "("::r => let? more := literalEnd r in mark ")" more
-  | _ => None end.
-Definition rawCandidate fuel ds (parse:reader expr) ts :=
-  let? r := literalEnd ts in
+Definition checkedInfix op a b :=
+  let why := match op with Math ar => if zeroDivisor ar b then ZeroDivisor else InvalidOperation
+                       | _ => InvalidOperation end in
+  demand why (infix op a b).
+Definition rawCandidate fuel ds (parse:reportReader expr) ts :=
+  let! r := demand InvalidExpression (literalEnd ts) in
   match r with
   | Name "in"::more =>
-    let? (d,tail) := readType ds more in
-    let read := fun t => let? (v,rest) := parse t in Some (payload v,rest) in
-    let? (v,rest) := aggregate fuel read (Some (payloadDomain d)) ts in
-    match rest with Name "in"::_ => let? b := membership v d in Some (b,tail)
-    | _ => None end
-  | _ => None end.
-Fixpoint parseExpr fuel ds fs env minP ts : option (expr*tokens) :=
+    let! (d,tail) := demand UnknownType (readType ds more) in
+    let read := fun t => let! (v,rest) := parse t in Accepted (payload v,rest) in
+    let! (v,rest) := aggregate fuel read (Some (payloadDomain d)) ts in
+    match rest with Name "in"::_ => let! b := demand WrongType (membership v d) in Accepted (b,tail)
+    | _ => refusal InvalidExpression end
+  | _ => refusal InvalidExpression end.
+Fixpoint readExpression fuel ds fs env minP ts : diagnosed (expr*tokens)%type :=
   match fuel with
-  | 0 => None
+  | 0 => refusal DepthLimit
   | S k =>
-    let parse := parseExpr k ds fs in
-    let? (lhs,r) := match literalEnd ts with
+    let parse := readExpression k ds fs in
+    let! (lhs,r) := match literalEnd ts with
       | Some (Name "in"::_) => if minP <=? 3 then rawCandidate k ds (parse env 1) ts
                                else primary k ds fs env parse ts
       | _ => primary k ds fs env parse ts end in
     let fix loop n a xs :=
       match n,xs with
-      | S m,Mark "."::Name f::more => let? b := fieldOf a f in loop m b more
-      | S m,Mark "["::more => let? (i,r) := parse env 1 more in let? tail := mark "]" r in
-        let? v := selectAt a i in loop m v tail
+      | S m,Mark "."::Name f::more => let! b := demand InvalidAggregate (fieldOf a f) in loop m b more
+      | S m,Mark "["::more => let! (i,r) := parse env 1 more in let! tail := requireMark "]" r in
+        let! v := demand InvalidIndex (selectAt a i) in loop m v tail
       | S m,Name "in"::more => if minP <=? 3 then
-        let? (t,suffix) := readType ds more in
-        let? b := membership a t in loop m b suffix else Some (a,xs)
+        let! (t,suffix) := demand UnknownType (readType ds more) in
+        let! b := demand WrongType (membership a t) in loop m b suffix else Accepted (a,xs)
       | S m,Mark s::more =>
         match infixInfo s with
         | Some (p,op) => if minP <=? p then
           let test := firstn (List.length ts - List.length xs) ts in
           let next := match op with Both => refineGuard ds env true test
             | Either => refineGuard ds env false test | _ => env end in
-          let? (rhs,suffix) := parse next (S p) more in
-          let? b := infix op a rhs in loop m b suffix
-          else Some (a,xs)
-        | _ => Some (a,xs) end
-      | _,_ => Some (a,xs) end in
+          let! (rhs,suffix) := parse next (S p) more in
+          let! b := withinSite (OperatorSite s) (checkedInfix op a rhs) in loop m b suffix
+          else Accepted (a,xs)
+        | _ => Accepted (a,xs) end
+      | _,_ => Accepted (a,xs) end in
     loop k lhs r end.
-Definition parseDestination dst parse ts :=
-  match dst,ts with
-  | Some d,Mark "["::_ | Some d,Mark "{"::_ | Some d,Mark "("::_ =>
-    match aggregate (S (List.length ts)) parse (Some d) ts with
-    | Some (v,Mark ";"::tail) => Some (v,Mark ";"::tail)
-    | _ => parse ts end
-  | _,_ => parse ts end.
+Definition parseExpr fuel ds fs env minP ts :=
+  projectResult (readExpression fuel ds fs env minP ts).
+Definition parseDestination dst (parse:reportReader expr) ts :=
+  match dst with
+  | Some d => contextual (S (List.length ts)) parse d [";"] ts
+  | None => parse ts end.

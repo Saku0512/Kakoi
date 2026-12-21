@@ -51,6 +51,12 @@ Definition rangeOf a :=
   match known a with Some (Int z) => Some [(z,z)]
   | _ => if pending a && negb (anonymous (label a)) then None else plainSpan (label a) end.
 Definition subset x y := match diffZ x y with [] => true | _ => false end.
+(* The ticket list already exists for a finite lottery. Do not expand
+   symbolic integer ranges, or infer a support from a pending operation. *)
+Definition ticketsPass dst a :=
+  match tree a with
+  | @Lottery ((_::_) as vs) _ _ _ => forallb (admits dst) vs
+  | _ => false end.
 Definition covered a dst :=
   let src := label a in
   let pass := (negb (pending a) || match kind dst,extra (info dst) with Finite _,_ | _,Some _ => false | _,_ => true end) && eqTy (kind src) (kind dst) &&
@@ -60,7 +66,7 @@ Definition covered a dst :=
                 Nat.eqb (identity (info src)) (identity (info dst)) end in
   match known a with
   | Some v => admits dst v
-  | _ => pass || match rangeOf a,plainSpan dst with Some x,Some y => subset x y | _,_ => false end end.
+  | _ => pass || match rangeOf a,plainSpan dst with Some x,Some y => subset x y | _,_ => ticketsPass dst a end end.
 Definition actionFor d v :=
   let i := info d in
   let lo := belowAct i in let hi := aboveAct i in
