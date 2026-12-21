@@ -36,7 +36,7 @@ Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later. To include a f
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
-The [type checker](proofs/Modules.v) supports integer and boolean expressions, user-defined functions, recursion, nested scopes, branches and finite loops. The [soundness proof](docs/type-safety.md) covers programs the checker accepts. Support for the full draft remains open.
+The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production. Some combinations of language rules remain [outside the proof](docs/type-safety.md#7-scope-of-the-result).
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
 

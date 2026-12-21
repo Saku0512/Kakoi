@@ -4,6 +4,8 @@ import argparse
 from pathlib import Path
 import re
 
+from grammar import parse_rules
+
 SPEC = Path(__file__).resolve().parent.parent / "docs" / "language-specification.md"
 
 
@@ -29,6 +31,21 @@ def attack():
     return blocks[0]
 
 
+def programs():
+    """Require an explicit expectation for every complete example."""
+    blocks = re.findall(rb"^```text\n(.*?)^```$", SPEC.read_bytes(),
+                        re.DOTALL | re.MULTILINE)
+    sources = [b for b in blocks if re.search(rb"^fn main\(", b, re.MULTILINE)]
+    if len(sources) != 4:
+        raise SystemExit("Update expectations for the complete draft examples")
+    opening, status, battle, ownership = sources
+    if (opening != example() or battle != attack()
+            or b"type Status =" not in status or b"fn derive(" not in ownership
+            or b"fn select(" not in ownership):
+        raise SystemExit("Complete draft examples changed order or identity")
+    return status, ownership
+
+
 def emit_input(name, data):
     # Emit only numbers derived from bytes. User text never becomes Coq syntax.
     print(f"Definition {name} := string_of_list_ascii (map ascii_of_nat [")
@@ -42,23 +59,41 @@ def main():
     parser.add_argument("source", type=Path, nargs="?")
     args = parser.parse_args()
     print("""From Coq Require Import Ascii String List.
-Require Import Bindings SpecProgram Modules Attack.
+Require Import Bindings SpecProgram Modules Attack ModuleTests Coverage.
 Import ListNotations.""")
+    rules = list(parse_rules(SPEC.read_text(encoding="utf-8")))
+    if not all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*", name) for name in rules):
+        raise SystemExit("Unexpected EBNF rule name")
+    print("Open Scope string_scope.")
+    print('Definition draftRules := ["' + '";"'.join(rules) + '"].')
+    print("""Example all_productions_exercised : covers draftRules = true.
+Proof. vm_compute. reflexivity. Qed.""")
     emit_input("fromDraft", example())
     print("""Example exact_source_bytes : fromDraft = firstProgram.
 Proof. vm_compute. reflexivity. Qed.
 Theorem draft_program_safe : Bindings.fileSafe 120 fromDraft.
-Proof. rewrite exact_source_bytes. exact first_safe. Qed.""")
+Proof. rewrite exact_source_bytes. exact first_safe. Qed.
+Theorem draft_opening_module_safe : Modules.fileSafe 120 fromDraft.
+Proof. apply Modules.typecheck_sound. vm_compute. reflexivity. Qed.""")
     emit_input("fromStatements", attack())
     print("""Example exact_attack_bytes : fromStatements = attackSource.
 Proof. vm_compute. reflexivity. Qed.
 Theorem draft_attack_safe : Modules.fileSafe 120 fromStatements.
 Proof. rewrite exact_attack_bytes. exact attack_file_safe. Qed.""")
+    status, ownership = programs()
+    emit_input("fromNames", status)
+    print("""Theorem draft_status_safe : Modules.fileSafe 120 fromNames.
+Proof. apply Modules.typecheck_sound. vm_compute. reflexivity. Qed.""")
+    emit_input("fromReturning", ownership)
+    print("""Example draft_invalid_return_reads : rejects fromReturning = true.
+Proof. vm_compute. reflexivity. Qed.""")
     if args.source:
-        emit_input("fromFile", args.source.read_bytes())
-        print("""Example input_accepted : Modules.typeCheck 120 fromFile = true.
+        data = args.source.read_bytes()
+        emit_input("fromFile", data)
+        print("Definition inputDepth := Modules.inputBudget fromFile.")
+        print("""Example input_accepted : Modules.typeCheck inputDepth fromFile = true.
 Proof. vm_compute. reflexivity. Qed.
-Theorem input_safe : Modules.fileSafe 120 fromFile.
+Theorem input_safe : Modules.fileSafe inputDepth fromFile.
 Proof. apply Modules.typecheck_sound, input_accepted. Qed.""")
 
 

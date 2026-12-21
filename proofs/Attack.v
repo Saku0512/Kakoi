@@ -41,7 +41,7 @@ Proof. apply checker_sound,attack_accepted. Qed.
 Theorem attack_file_safe : Modules.fileSafe 120 attackSource.
 Proof. apply Modules.typecheck_sound. vm_compute. reflexivity. Qed.
 Definition runSource source entropy steps :=
-  match checkedProgram 120 source with
+  match checkedProgram (inputBudget source) source with
   | None => None
   | Some defs =>
     let w := World (fun _ => 0) 0 0 entropy [] in

@@ -65,22 +65,31 @@ Definition unaryItem u p v :=
   | _ => Item v (rows p) (history p) end.
 Definition pairItem op p q v :=
   match op with
-  | Compare _ => Item v [timer (rows p);timer (rows q)] []
+  | Compare _ | CompareBy _ _ => Item v [timer (rows p);timer (rows q)] []
+  | PrependField i => joinItems v (mapPaths (cons i) p) q
   | Cons => joinItems v (mapPaths (cons 0) p) (mapPaths shift q)
   | Index =>
     let i := match content q with Int z => Z.to_nat z | _ => 0 end in
     let r := selectItem i p v in Item v (timer (rows q)::rows r) (history r)
-  | NumOp _ => joinItems v p q end.
+  | ComputeBy _ | NumOp _ => joinItems v p q end.
 Lemma unary_content u p v : content (unaryItem u p v) = v.
 Proof. destruct u; reflexivity. Qed.
 Lemma binary_content op p q v : content (pairItem op p q v) = v.
 Proof. destruct op; reflexivity. Qed.
 
 (* Above a call, the temporary stack holds the last argument first. *)
+Definition releaseFrom n (m:Runtime.locals) : Runtime.locals :=
+  fun i => if Nat.ltb i n then m i else Vacant.
+Definition released n (K:context) : context :=
+  fun m => exists old, K old /\ m = releaseFrom n old.
 Inductive instruction :=
+| CheckDeath (p : Sets.pred datum)
+| ReleaseFrom (n:nat)
 | Push (v : datum) | Drop | Peek (x : nat) | IndexAt (x : nat) | Take (x : nat)
 | WriteTo (x : nat) (limits : list request) | Invalidate (x : nat) | ObserveTop
 | Decorate (rs : list request) | Unary (u : unary) | Binary (op : pairOp)
+| RandomFix (test:Sets.pred datum) (pick:nat -> datum)
+| Generate (pick : nat -> datum)
 | Sample (xs : list datum) | Probability (tree : Chance.tree)
 | Tick (delta : nat) | Line (arity : nat)
 | FirstTag (rs : list row) (check : Z -> bool) (rules : nat -> list request)
@@ -123,9 +132,34 @@ Qed.
 
 Definition liftItem m vs r :=
   bind r (fun z => ok (Frame m (fst z::vs) (snd z))).
+(* Counter charging depends on membership, not multiplicity. A loop such as
+   n += i must not double its inherited receipts on every replacement. *)
+Definition rowDec (a b : entry) : {a=b}+{a<>b}.
+Proof.
+  decide equality; try apply list_eq_dec,Nat.eq_dec.
+  decide equality; try apply list_eq_dec,Nat.eq_dec. decide equality;apply Nat.eq_dec.
+Defined.
+Definition requestDec (a b : request) : {a=b}+{a<>b}.
+Proof. decide equality;auto using Nat.eq_dec,kindDec. apply list_eq_dec,Nat.eq_dec. Defined.
+Definition compact p := Item (content p) (nodup rowDec (rows p)) (nodup requestDec (history p)).
+Lemma compact_rows p e : In e (rows (compact p)) <-> In e (rows p).
+Proof. apply nodup_In. Qed.
+Lemma compact_requests p e : In e (history (compact p)) <-> In e (history p).
+Proof. apply nodup_In. Qed.
+Lemma compact_deadlines p n : before n (deadline (rows (compact p))) = true <->
+                               before n (deadline (rows p)) = true.
+Proof. rewrite !deadline_exact. setoid_rewrite compact_rows. reflexivity. Qed.
+Lemma compact_gather p f path i :
+  In i (gather f path (rows (compact p))) <-> In i (gather f path (rows p)).
+Proof. rewrite !gather_exact. setoid_rewrite compact_rows. reflexivity. Qed.
 Definition stepOp (ins : instruction) f : result frame :=
   let '(Frame m vs w) := f in
   match ins, vs with
+  | CheckDeath test,p::rest =>
+    if alive w p then match test (content p) with
+    | Some b => ok (Frame m (plain (Truth b)::p::rest) w)
+    | None => fail PredicateFailed end else fail DeadlineReached
+  | ReleaseFrom n,_ => ok (Frame (releaseFrom n m) vs w)
   | Push v,_ => ok (Frame m (plain v::vs) w)
   | Drop,_::rest => ok (Frame m rest w)
   | Peek x,_ =>
@@ -152,7 +186,7 @@ Definition stepOp (ins : instruction) f : result frame :=
     | _ => stuck end
   | WriteTo x rs,p::rest =>
     bind (commitWith w (m x) p rs) (fun z =>
-      ok (Frame (update m x (Occupied (fst z))) rest (snd z)))
+      ok (Frame (update m x (Occupied (compact (fst z)))) rest (snd z)))
   | Invalidate x,_ =>
     match m x with
     | Occupied p =>
@@ -174,6 +208,14 @@ Definition stepOp (ins : instruction) f : result frame :=
     if alive w p && alive w q then bind (pairEval o (content p) (content q))
       (fun v => ok (Frame m (pairItem o p q v::rest) w))
     else fail DeadlineReached
+  | RandomFix test g,p::rest =>
+    if alive w p then
+      match test (content p) with
+      | Some true => ok (Frame m (p::rest) w)
+      | Some false => ok (Frame m (Item (g (entropy w 0)) (rows p) (history p)::rest) (consume w))
+      | None => fail PredicateFailed end
+    else fail DeadlineReached
+  | Generate g,_ => ok (Frame m (plain (g (entropy w 0))::vs) (consume w))
   | Sample xs,_ =>
     match choose xs (entropy w 0) with
     | Some v => ok (Frame m (plain v::vs) (consume w))
@@ -208,6 +250,8 @@ Definition canPut D x (K : context) := forall m, K m ->
   m x <> Invalidated /\ (m x = Vacant \/ mutableAt D x = true).
 Inductive effect (D : declarations) :
     context -> list sort -> instruction -> context -> list sort -> Prop :=
+| DeathTest K s A test : effect D K (A::s) (CheckDeath test) K (bools::A::s)
+| Release K s n : effect D K s (ReleaseFrom n) (released n K) s
 | Const K s v (A : sort) : A v -> effect D K s (Push v) K (A::s)
 | Discard K s A : effect D K (A::s) Drop K s
 | Read K s x A : holdsAt K x A -> effect D K s (Peek x) K (A::s)
@@ -224,6 +268,10 @@ Inductive effect (D : declarations) :
 | One K s A B u : signature1 u A B -> effect D K (A::s) (Unary u) K (B::s)
 | Two K s A B C o : signature2 o A B C ->
     effect D K (B::A::s) (Binary o) K (C::s)
+| ReplaceRandom K s test g (A B:sort) :
+    (forall v, A v -> test v = Some true -> B v) -> (forall n, B (g n)) ->
+    effect D K (A::s) (RandomFix test g) K (B::s)
+| Generated K s g (A : sort) : (forall n, A (g n)) -> effect D K s (Generate g) K (A::s)
 | Random K s xs A : xs <> [] -> Forall A xs ->
     effect D K s (Sample xs) K (A::s)
 | Exact K s t : Chance.total t -> effect D K s (Probability t) K (ratios::s)
@@ -277,6 +325,10 @@ Theorem instruction_preservation D K s op J us :
 Proof.
   induction 1; intros [m vs w] [W F]; cbn in W,F;
     repeat unstack; cbn [stepOp global].
+  - destruct (alive _ _);[|exact Logic.I].
+    destruct (test _) as [b|];[|exact Logic.I].
+    split;[split;[exact W|constructor;[exists b;reflexivity|constructor;assumption]]|apply extends_refl].
+  - split; [split;[exists m;auto|exact F]|apply extends_refl].
   - split; [split; [exact W|constructor; [exact H|exact F]]|apply extends_refl].
   - split; [split; assumption|apply extends_refl].
   - destruct (H m W) as [v [V P]]. rewrite V. eapply lift_safe; eauto using observed_safe.
@@ -290,7 +342,7 @@ Proof.
   - destruct (H m W) as [v [V P]]. rewrite V. destruct (alive _ _); [|exact Logic.I].
     split; [split; [exists m,v; auto|constructor; assumption]|apply extends_refl].
   - eapply bind_safe; [apply Runtime.commit_safe; [apply (proj1 (H m W))|exact head]|].
-    intros [v t] [V X]. split; [split; [exists m,v; auto|exact tail]|exact X].
+    intros [v t] [V X]. split; [split; [exists m,(compact v);split;[exact W|split;[exact V|reflexivity]]|exact tail]|exact X].
   - destruct (H m W) as [v [V P]]. rewrite V. destruct (alive _ _); [|exact Logic.I].
     destruct (charge _ _) eqn:C; [|exact Logic.I].
     split; [split; [exists m; auto|exact F]|eapply debit_extends; eauto].
@@ -307,6 +359,11 @@ Proof.
     eapply bind_safe; [eapply pair_safe; [exact H|eassumption|eassumption]|].
     intros v V. split; [|apply extends_refl]. split; [exact W|].
     constructor; [unfold fits; rewrite binary_content; exact V|assumption].
+  - destruct (alive _ _);[|exact Logic.I].
+    destruct (test (content p)) as [[]|] eqn:E;try exact Logic.I.
+    + split;[split;[exact W|constructor;[eapply H;eauto|exact tail]]|apply extends_refl].
+    + split;[split;[exact W|constructor;[apply H0|exact tail]]|apply draw_extends].
+  - split; [split; [exact W|constructor; [apply H|exact F]]|apply draw_extends].
   - destruct (choice_valid (entropy w 0) H H0) as [v [E V]]. rewrite E.
     split; [split; [exact W|constructor; [exact V|exact F]]|apply draw_extends].
   - apply Chance.exact_paths in H as [a C]. unfold Chance.odds. rewrite C.
@@ -333,7 +390,7 @@ Proof.
 Qed.
 Lemma register_change op m vs w f :
   stepOp op (Frame m vs w) = ok f ->
-  regs f = m \/
+  (exists n, regs f = releaseFrom n m) \/ regs f = m \/
   (exists x p, m x = Occupied p /\ regs f = update m x (vacate p)) \/
   (exists x, regs f = update m x Invalidated) \/
   (exists x rs, op = WriteTo x rs).
@@ -350,7 +407,8 @@ Theorem registers_preserved D K s op J t m vs w f :
   stepOp op (Frame m vs w) = ok f -> resident D (regs f).
 Proof.
   intros T H V R E. destruct (register_change op m vs w E) as
-    [->|[[x [p [X ->]]]|[[x ->]|[x [rs ->]]]]]; auto.
+    [[n ->]|[->|[[x [p [X ->]]]|[[x ->]|[x [rs ->]]]]]]; auto.
+  - intros i p C. unfold releaseFrom in C. destruct (Nat.ltb _ _) eqn:U;[exact (R i p C)|discriminate].
   - apply replace_resident; auto. unfold vacate. destruct (restrictedItem p);
       intros v Y; inversion Y; subst; eauto.
   - apply replace_resident; auto. discriminate.

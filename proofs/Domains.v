@@ -236,7 +236,9 @@ Fixpoint lexCompare (a b : list nat) :=
 Definition inBounds {A} (xs : list A) (i : Z) (f : A -> datum) : result datum :=
   if Z.ltb i 0 then fail BadIndex else
   match nth_error xs (Z.to_nat i) with Some v => ok (f v) | _ => fail BadIndex end.
-Inductive pairOp := NumOp (op : arith) | Compare (op : comparisonOp) | Index | Cons.
+Inductive pairOp := NumOp (op : arith) | Compare (op : comparisonOp) | Index | Cons
+| ComputeBy (f : datum -> datum -> result datum)
+| PrependField (id : nat) | CompareBy (op : comparisonOp) (ord : datum -> datum -> option comparison).
 Definition pairEval op x y : result datum :=
   match op, x, y with
   | NumOp a, Int i, Int j =>
@@ -252,6 +254,9 @@ Definition pairEval op x y : result datum :=
   | Compare a, Str i, Str j => ok (Truth (cmp a (Some (lexCompare i j))))
   | Index, Array xs, Int i => inBounds xs i (fun v => v)
   | Index, Str s, Int i => inBounds s i Rune
+  | ComputeBy f,v,w => f v w
+  | PrependField i,v,RecordData fs => ok (RecordData ((i,v)::fs))
+  | CompareBy op c,v,w => ok (Truth (cmp op (c v w)))
   | Cons, v, Array xs => ok (Array (v::xs))
   | _,_,_ => stuck
   end.
@@ -267,7 +272,14 @@ Inductive signature2 : pairOp -> sort -> sort -> sort -> Prop :=
 | StrCmp a : signature2 (Compare a) strings strings bools
 | ReadRune : signature2 Index strings ints runes
 | ReadItem T : signature2 Index (vector T) ints T
-| AddItem T : signature2 Cons T (vector T) (vector T).
+| AddItem T : signature2 Cons T (vector T) (vector T)
+| RecordItem i (A B C : sort) :
+    (forall x y, A x -> B y -> safe C (pairEval (PrependField i) x y)) ->
+    signature2 (PrependField i) A B C
+| Computation f (A B C : sort) :
+    (forall x y, A x -> B y -> safe C (f x y)) ->
+    signature2 (ComputeBy f) A B C
+| Structural op c A B : signature2 (CompareBy op c) A B bools.
 Lemma index_safe {A} (T : A -> Prop) xs i (f : A -> datum) (P : sort) :
   Forall T xs -> (forall v, T v -> P (f v)) -> safe P (inBounds xs i f).
 Proof.
@@ -295,10 +307,13 @@ Proof.
     intros v V. exists v. auto.
   - intros [s [-> H]] [i ->]. eapply index_safe; eauto.
   - intros V [xs [-> F]]. exists (x::xs). split; [reflexivity|constructor; auto].
+  - exact (H x y).
+  - exact (H x y).
+  - intros. eexists;reflexivity.
 Qed.
 
-
 Inductive unary :=
+| Project (f : datum -> result datum)
 | Minus | Not | ToQ | Matches (r : Pattern.regex)
 | Field (k : nat) | Member (p : Sets.pred datum)
 | Finalize (p : Sets.pred datum) (repair : option (datum -> option datum)).
@@ -320,6 +335,7 @@ Definition finalize (p : Sets.pred datum) (repair : option (datum -> option datu
   end.
 Definition unaryEval op x : result datum :=
   match op,x with
+  | Project f,v => f v
   | Minus,Int z => ok (Int (-z))
   | Minus,Ratio q => ok (Ratio (Qcopp q))
   | Minus,Float f => ok (Float (SFopp f))
@@ -335,6 +351,7 @@ Definition unaryEval op x : result datum :=
   | _,_ => stuck
   end.
 Inductive signature1 : unary -> sort -> sort -> Prop :=
+| Projection f (A B : sort) : (forall x, A x -> safe B (f x)) -> signature1 (Project f) A B
 | IntMinus : signature1 Minus ints ints
 | RatMinus : signature1 Minus ratios ratios
 | FloatMinus : signature1 Minus floats floats
@@ -352,6 +369,7 @@ Theorem unary_safe op A R x :
   signature1 op A R -> A x -> safe R (unaryEval op x).
 Proof.
   intros T. destruct T.
+  - exact (H x).
   - intros [z ->]. eexists; reflexivity.
   - intros [z ->]. eexists; reflexivity.
   - intros [z [-> V]]. eexists; split; [reflexivity|apply opp_valid;assumption].

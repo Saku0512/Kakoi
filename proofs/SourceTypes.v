@@ -1,108 +1,135 @@
-(* Register finite integer types and function signatures before resolving
-   lexical addresses. A named type carries its identity independently of
-   its admissible values and its boundary policy. *)
-From Coq Require Import List Bool String Arith ZArith Lia.
+From Coq Require Import List Bool String Ascii Arith ZArith Lia QArith.QArith QArith.Qcanon Floats.SpecFloat.
 Require Import Kakoi Domains Effects Paths Runtime Actions Calls Language Integration
-  Scheduling Scanning Bindings ModuleCheck.
+  Scheduling Scanning Bindings Spans FamilyCheck ModuleCheck Rules.
 Import ListNotations.
 Open Scope string_scope.
 Open Scope list_scope.
 Open Scope nat_scope.
 Set Implicit Arguments.
-
-Notation "'let?' x ':=' a 'in' b" := (match a with Some x => b | None => None end)
-  (at level 200, x pattern, a at level 100, b at level 200, right associativity).
-Definition tokens := list lexeme.
-Definition reader A := tokens -> option (A * tokens).
-Definition lookup {A} (xs : list (string*A)) x :=
-  option_map snd (find (fun p => String.eqb x (fst p)) xs).
-Definition absent {A} (xs : list (string*A)) x :=
-  match lookup xs x with None => true | _ => false end.
-Definition mark s xs := match xs with
-  | Mark a::rest => if String.eqb s a then Some rest else None
-  | _ => None end.
-Definition decimalRange lo hi :=
-  if (lo <=? hi)%Z && (hi-lo <? 4096)%Z
-  then Some (map (fun n => (lo+Z.of_nat n)%Z) (seq 0 (Z.to_nat (hi-lo+1)))) else None.
-Definition rangeTokens : reader (Z*Z) := fun ts =>
-  let? more := mark "[" ts in
-  let? (a,tail) := signed more in
-  match tail with
-  | Mark "]"::rest => Some ((a,a),rest)
-  | Mark ".."::xs => let? (b,ys) := signed xs in
-    let? rest := mark "]" ys in Some ((a,b),rest)
-  | _ => None end.
-Record desc := Desc { nominal : string; kind : ty; policy : option (Z -> Z) }.
-Definition simple t := Desc "" t None.
-Definition intD := simple Integer.
-Definition boolD := simple Boolean.
-Definition unitD := simple Nothing.
-Definition types := list (string*desc).
-Definition typeOf (ds : types) x :=
-  match x with
-  | "int" => Some intD | "bool" => Some boolD | "string" => Some (simple Text)
-  | _ => lookup ds x end.
-Definition elements t := match kind t with Finite zs => Some zs | _ => None end.
-Definition bounded lo hi action :=
-  let? zs := decimalRange lo hi in Some (Desc "" (Finite zs) action).
-Definition readType ds : reader desc := fun ts =>
+Require Export Schema. Require Refinements.
+Fixpoint containsText pat xs :=
+  prefix pat xs || match xs with [] => false | _::tail => containsText pat tail end.
+Definition countOK s := forallb (fun v => match v with
+  | Some (Int n) => (0 <=? n)%Z | None => true | _ => false end) [low s;high s].
+Definition countTest (bytes:bool) s v :=
+  let f := fun n => inRange s (Int (Z.of_nat n)) in
+  match v with
+  | Array xs => f (List.length xs)
+  | Str xs => f (if bytes then Refinements.utf8length xs else List.length xs)
+  | _ => false end.
+Definition strOnly (p:list nat->bool) v := match v with Str cs => p cs | _ => false end.
+Definition arrOnly (p:list datum->bool) v := match v with Array xs => p xs | _ => false end.
+Definition filterRule := (string * (datum -> bool) * option spanSpec * option desc)%type.
+Definition condition (parse:reader desc) t k xs : option (filterRule*tokens) :=
+  let basic := fun p r => Some ((k,p,None,None),r) in
+  match k,t,xs with
+  | "len",Text,_ | "len",Vector _,_ | "bytes",Text,_ =>
+    let? (s,tail) := oneRange Integer true xs in
+    if countOK s then Some ((k,countTest (String.eqb k "bytes") s,
+      if String.eqb k "len" then Some s else None,None),tail) else None
+  | "chars",Text,_ => let? (d,r) := parse xs in
+    if eqTy (kind d) Character then
+      Some ((k,strOnly (forallb (fun c => admits d (Rune c))),None,Some d),r) else None
+  | "pattern",Text,Reg re::r => basic (strOnly (Pattern.matches re)) r
+  | "prefix",Text,Constant (Str pat)::r => basic (strOnly (prefix pat)) r
+  | "suffix",Text,Constant (Str pat)::r => basic (strOnly (fun s => prefix (rev pat) (rev s))) r
+  | "contains",Text,Constant (Str pat)::r => basic (strOnly (containsText pat)) r
+  | "lex",Text,_ => let? (s,tail) := oneRange Text true xs in basic (inRange s) tail
+  | "unique",Vector u,Name b::r =>
+    if String.eqb b "false" then basic (fun _ => true) r
+    else if comparable false u then basic (arrOnly (distinctValues u)) r else None
+  | "sorted",Vector u,Name b::r =>
+    if comparable true u then basic (arrOnly (sortedValues u
+      (if String.eqb b "asc" then AtMost else AtLeast))) r else None
+  | _,_,_ => None end.
+Fixpoint conditions fuel parse t seen ts :=
+  match fuel,ts with
+  | S n,Name key::Mark ":"::xs =>
+    if existsb (String.eqb key) seen then None else
+    let? (f,r) := condition parse t key xs in
+    match r with
+    | Mark "]"::tail => Some ([f],tail)
+    | Mark ","::tail => let? (fs,more) := conditions n parse t (key::seen) tail in Some (f::fs,more)
+    | _ => None end
+  | _,_ => None end.
+Fixpoint product {A:Type} (xs:list A) n :=
+  match n with 0 => [[]] | S k =>
+    let rest := product xs k in flat_map (fun a => map (cons a) rest) xs end.
+Definition wordsOf d (fs:list filterRule) : option supply :=
+  let? (_,len,_) := find (fun f => String.eqb (fst (fst (fst f))) "len") fs in
+  let? s := len in
+  let? lens := intSpan Integer (match low s with
+    | None => Span (Some (Int 0)) (high s) true true 1 | _ => s end) in
+  let? el := match kind d with
+    | Text => let? f := find (fun f => String.eqb (fst (fst (fst f))) "chars") fs in snd f
+    | _ => lookup (children d) "" end in
+  let? alphabet := finitePool el in
+  Some (fun u => let xs := alphabet u in
+    flat_map (fun n => map (fun vs => match kind d with
+      | Text => Str (map (fun v => match v with Rune c => c | _ => 0 end) vs)
+      | _ => Array vs end) (product xs (Z.to_nat n))) (expandZ lens)).
+Definition constraintOf fuel parse d ts :=
   match ts with
-  | Name "int"::Mark "["::rest =>
-    let? ((a,b),tail) := rangeTokens (Mark "["::rest) in
-    let? t := bounded a b None in Some (t,tail)
-  | Name x::rest => let? t := typeOf ds x in Some (t,rest)
-  | _ => None end.
-Definition inclZ z xs := existsb (Z.eqb z) xs.
-Definition setOp op xs ys :=
-  match op with
-  | "|" => Some (xs ++ filter (fun z => negb (inclZ z xs)) ys)
-  | "&" => Some (filter (fun z => inclZ z ys) xs)
-  | "DIFF" => Some (filter (fun z => negb (inclZ z ys)) xs)
-  | _ => None end.
-Definition setPrec op := match op with "|" => 1 | "&" | "DIFF" => 2 | _ => 0 end.
-Fixpoint readSet fuel ds minP (ts : tokens) : option (list Z * tokens) :=
+  | Mark "["::Name _::Mark ":"::_ =>
+    let? (fs,r) := conditions fuel parse (kind d) [] (List.tl ts) in
+    Some (restrict d (fun v => Some (forallb (fun f => snd (fst (fst f)) v) fs))
+           (match wordsOf d fs with Some f => Some f | _ => finitePool d end),r)
+  | Mark ("[" as s)::xs | Mark ("(" as s)::xs =>
+    let? (alts,r) := alternatives fuel (eraseWidth (kind d)) (String.eqb s "[") xs in
+    Some (constrain d alts,r)
+  | _ => Some (d,ts) end.
+Fixpoint readFields fuel (parse:reader desc) stop sep (acc:types) ts :=
+  match fuel,ts with
+  | S n,Name x::Mark ":"::more =>
+    if absent acc x then
+      let? (t,rest) := parse more in let updated := (x,t)::acc in
+      match rest with
+      | Mark s::tail =>
+        if String.eqb stop s && String.eqb sep "," then Some (rev updated,tail) else
+        if String.eqb s sep then readFields n parse stop sep updated tail else None
+      | _ => None end else None
+  | _,Mark s::tail => if String.eqb stop s && (String.eqb sep ";" ||
+      (match acc with [] => true | _ => false end)) then Some (rev acc,tail) else None
+  | _,_ => None end.
+Fixpoint enumItems fuel (acc:list (string*nat)) ts :=
+  match fuel,ts with
+  | S n,Name x::more =>
+    if absent acc x then
+      let? (w,r) := match more with
+        | Mark "@"::Name "weight"::Mark "("::Constant (Int (Zpos p))::Mark ")"::tail =>
+          Some (Pos.to_nat p,tail)
+        | _ => Some (1,more) end in
+      let updated := (x,w)::acc in
+      match r with Mark "}"::rest | Mark ","::Mark "}"::rest => Some (rev updated,rest)
+      | Mark ","::tail => enumItems n updated tail | _ => None end
+    else None
+  | _,_ => None end.
+Fixpoint readSpec fuel id ds minP ts : option (desc*tokens) :=
   match fuel with
   | 0 => None
-  | S k =>
-    let? (lhs,rest) :=
+  | S n =>
+    let parse := readSpec n id ds 1 in
+    let? (d,r) :=
       match ts with
-      | Mark "("::more => let? (s,r) := readSet k ds 1 more in
-        let? after := mark ")" r in Some (s,after)
-      | _ => let? (t,r) := readType ds ts in let? zs := elements t in
-        match r with
-        | Mark "["::_ => let? ((a,b),tail) := rangeTokens r in
-          if (a <=? b)%Z then Some (filter (fun z => ((a <=? z) && (z <=? b))%Z) zs,tail)
-          else None
-        | _ => Some (zs,r) end end in
-    let fix next left n xs :=
-      match n,xs with
-      | S m,Mark op::tail =>
-        if minP <=? setPrec op then
-          let? (rhs,suffix) := readSet k ds (S (setPrec op)) tail in
-          let? combined := setOp op left rhs in next combined m suffix
-        else Some (left,xs)
-      | _,_ => Some (left,xs) end in
-    next lhs k rest end.
-Definition finiteDecl fuel ds name xs :=
-  let? (zs,tail) := readSet fuel ds 1 xs in
-  let? (mode,rest) := readPolicy tail in
-  let? action :=
-    match mode with
-    | Source.Require => Some None
-    | _ => match xs with
-      | Name "int"::more =>
-        let? ((lo,hi),r) := rangeTokens more in
-        match r with
-        | Mark "=>"::_ => match mode with
-          | Source.Wrap => Some (Some (Intervals.wrap lo hi))
-          | Source.Clamp => Some (Some (Intervals.clamp lo hi))
-          | Source.Bounce => Some (Some (Intervals.bounce lo hi))
-          | _ => None end
-        | _ => None end
-      | _ => None end end in
-  Some (Desc name (Finite zs) action,rest).
-
-(* Keep bodies as complete balanced blocks until all signatures exist. *)
+      | Mark "("::more => let? (d,r) := parse more in let? tail := mark ")" r in Some (d,tail)
+      | Name "array"::Mark "<"::more =>
+        let? (u,r) := parse more in let? tail := mark ">" r in constraintOf n parse (arrayD u) tail
+      | Name "struct"::Mark "{"::more =>
+        let? (cs,tail) := readFields n parse "}" ";" [] more in Some (finiteRecord cs,tail)
+      | Name "enum"::Mark "{"::more =>
+        let? (vs,r) := enumItems n [] more in
+        Some (D "" (Variant id) (Opt None None vs Strict Strict [] id) [],r)
+      | Name x::more => let? t := typeOf ds x in constraintOf n parse t more
+      | _ => None end in
+    let fix next m lhs rest :=
+      match m,rest with
+      | S k,Mark op::tail => if minP <=? setPrec op then
+        let? (rhs,suffix) := readSpec n id ds (S (setPrec op)) tail in
+        let? merged := combineSet op lhs rhs in next k merged suffix else Some (lhs,rest)
+      | _,_ => Some (lhs,rest) end in
+    next n d r end.
+Definition readType ds ts := readSpec (S (List.length ts)) 0 ds 1 ts.
+Definition readAtom ds ts := readSpec (S (List.length ts)) 0 ds 3 ts.
 Fixpoint matching (depth : nat) (xs : tokens) : option (tokens*tokens) :=
   match xs with
   | [] => None
@@ -115,39 +142,15 @@ Fixpoint matching (depth : nat) (xs : tokens) : option (tokens*tokens) :=
     | _,_ => more depth end end.
 Definition blockTokens ts := let? xs := mark "{" ts in matching 0 xs.
 Definition fields := list (string*desc).
-Fixpoint readParams fuel ds (acc : fields) ts :=
-  match fuel,ts with
-  | S n,Name x::Mark ":"::more =>
-    if absent acc x then
-      let? (t,rest) := readType ds more in
-      let updated := (x,t)::acc in
-      match rest with
-      | Mark ")"::tail => Some (rev updated,tail)
-      | Mark ","::tail => readParams n ds updated tail
-      | _ => None end
-    else None
-  | _,_ => None end.
 Record headerInfo := Header {
   numberOf : nat; formals : fields; returns : desc; sourceBody : tokens }.
 Definition headers := list (string*headerInfo).
 Definition readFunction fuel ds i xs :=
   let? (ps,r) := match xs with
     | Mark ")"::more => Some ([],more)
-    | _ => readParams fuel ds [] xs end in
+    | _ => readFields fuel (readType ds) ")" "," [] xs end in
   let? (t,more) := match r with
     | Mark "->"::Name "void"::rest => Some (unitD,rest)
     | Mark "->"::rest => readType ds rest
     | _ => Some (unitD,r) end in
   let? (bs,tail) := blockTokens more in Some (Header i ps t bs,tail).
-Fixpoint collect fuel (ds : types) (fs : headers) ts :=
-  let fresh := fun x => negb (String.eqb x "print") && absent ds x && absent fs x in
-  match fuel,ts with
-  | _,[] => Some (ds,rev fs)
-  | S k,Name "type"::Name x::Mark "="::more =>
-    if fresh x then let? (t,rest) := finiteDecl k ds x more in collect k ((x,t)::ds) fs rest
-    else None
-  | S k,Name "fn"::Name x::Mark "("::more =>
-    let i := if String.eqb x "main" then 0 else S (List.length fs) in
-    if fresh x then let? (f,rest) := readFunction k ds i more in collect k ds ((x,f)::fs) rest
-    else None
-  | _,_ => None end.

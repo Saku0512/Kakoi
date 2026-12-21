@@ -7,6 +7,7 @@ Set Implicit Arguments.
 
 Inductive block :=
 | Return
+| Delay (next : unit -> block)
 | Do (op : instruction) (k : block)
 | If (yes no : block)
 | Invoke (id arity : nat) (k : block)
@@ -57,6 +58,7 @@ Inductive checks (P : program) (D : declarations) (R : sort) :
 | Call K s i f k : nth_error P i = Some f ->
     checks P D R K (returns f::s) k ->
     checks P D R K (parameters f ++ s) (Invoke i (length (parameters f)) k)
+| Delayed K s f : (forall u, checks P D R K s (f u)) -> checks P D R K s (Delay f)
 | Weaken (K J : context) s t k :
     (forall m, K m -> J m) ->
     Forall2 (fun A B : sort => forall v, A v -> B v) s t ->
@@ -116,6 +118,7 @@ Definition step (P : program) a :=
   match c with
   | Run k m vs cs =>
     match k with
+    | Delay f => Machine (Run (f tt) m vs cs) w
     | Return => match vs with [v] => resume v cs w | _ => Machine Stuck w end
     | Do op next =>
       match stepOp op (Frame m vs w) with
@@ -207,6 +210,7 @@ Proof.
     eapply Running; [exact (proj2 (L _ _ H))|eexists; split; [exact U|reflexivity]|constructor| |].
     + eapply entry_resident; [exact (proj1 (L _ _ H))|eexists; split; [exact U|reflexivity]].
     + eapply Waiting; eauto.
+  - split;[eapply Running;eauto|apply extends_refl].
   - apply IHC; eauto using widen.
 Qed.
 Theorem preservation P T a : linked P -> invariant P T (pc a) ->

@@ -8,7 +8,8 @@ Open Scope nat_scope.
 Set Implicit Arguments.
 
 Definition trace s := runSource s (fun _ => 0) 500.
-Definition rejects s := syntaxOK s && negb (Modules.typeCheck 120 s).
+Definition rejects s := match recognizeFile (inputBudget s) s with
+ | Some _ => negb (Modules.checkFile s) | None => false end.
 
 Example both_frontends : Modules.typeCheck 120 firstProgram = true /\
   Modules.typeCheck 120 attackSource = true.
