@@ -31,7 +31,7 @@ The last two commands each print `Saku 0` followed by LF. The linked executable 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `PREFIX` | `$HOME/.local` | Install both tools under `bin` and the static runtime under `lib/kakoi`. |
-| `CARGO_TARGET_DIR` | `target` | Workspace build directory. Use `cargo build --workspace --locked` for a local debug build including the runtime. |
+| `CARGO_TARGET_DIR` | `target` | Workspace build directory. The installer explicitly selects `x86_64-unknown-linux-gnu` and reads the corresponding target subdirectory even with a configured Cargo build target. Use `cargo build --workspace --locked` for a local debug build including the runtime. |
 | `KAKOI_LLVM_BIN` | Search `PATH` for `opt-19` and `llc-19` | Override with a directory containing `opt` and `llc`. Both must report LLVM **19.1.7**. |
 | `CC` | `cc` | Native linker driver executable. Pass a path or command name without extra arguments. |
 | `KAKOI_RUNTIME` | `libkakoi_runtime.a` next to the compiler or under `../lib/kakoi` | Override with the matching static archive from the same build. |

@@ -19,6 +19,14 @@ from source_input import emit_input, example
 BASELINE = ROOT / "tests/coq-differences.json"
 
 
+def fingerprint(rows):
+    # A regression can also remove a previously matching case. Pin the whole
+    # shared input and diagnostic contract, independently of known exceptions.
+    data = sorted((r.name, r.clause, r.mode, r.extensions, r.source.hex(), r.verdict,
+                   r.diagnostics) for r in rows)
+    return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
+
+
 def inventory():
     clock = example()
     if clock != (ROOT / "examples/clock.koi").read_bytes():
@@ -31,6 +39,9 @@ def inventory():
         raise ValueError("duplicate fixture name")
     if any((row.mode, row.extensions) != ("executable", ()) for row in rows):
         raise ValueError("unmapped language profile")
+    digest = fingerprint(rows)
+    if digest != json.loads(BASELINE.read_text("utf-8"))["inventory_sha256"]:
+        raise ValueError(f"review changes to shared fixture inventory (SHA-256 {digest})")
     return rows
 
 
@@ -107,27 +118,58 @@ def classify(r, c):
     return "match"
 
 
-def compare(rows, answers, directory):
-    if len(rows) != len(answers):
-        raise ValueError("incomplete checker results")
-    results = {}
-    for row, coq in zip(rows, answers):
-        decision, records = rust(row, directory)
-        results[row.name] = {
-            "clause": row.clause, "bytes_hex": row.source.hex(),
-            "expected": [row.verdict, row.diagnostics],
-            "rust": decision, "rust_diagnostics": records, "coq": coq,
-            "rust_expected": (decision[0], records) == (row.verdict, row.diagnostics),
-            "comparison": classify(decision, coq),
-        }
-    return results
+def result(row, decision, records, coq):
+    return {
+        "clause": row.clause, "bytes_hex": row.source.hex(),
+        "expected": [row.verdict, row.diagnostics],
+        "rust": decision, "rust_diagnostics": records, "coq": coq,
+        "rust_expected": (decision[0], records) == (row.verdict, row.diagnostics),
+        "comparison": classify(decision, coq),
+    }
 
 
-def exceptions(results):
-    # Bind each known difference to these exact bytes and original judgment.
-    return {name: [r["clause"], hashlib.sha256(bytes.fromhex(r["bytes_hex"])).hexdigest(),
-                   r["rust"], r["coq"]] for name, r in results.items()
-            if r["comparison"] != "match"}
+def report(rows, cases):
+    counts = dict(Counter(r["comparison"] for r in cases.values()))
+    return {"mode": "executable", "extensions": [], "inventory_sha256": fingerprint(rows),
+            "counts": counts, "cases": cases}
+
+
+def expected_report():
+    """Reconstruct the exact allowed report without running either checker."""
+    rows = inventory()
+    known = json.loads(BASELINE.read_text("utf-8"))["differences"]
+    cases = {}
+    for row in rows:
+        primary = row.diagnostics[0][1:] if row.diagnostics else ()
+        decision = record(row.verdict, *primary)
+        coq = decision
+        if row.name in known:
+            clause, digest, rust_record, coq = known.pop(row.name)
+            if (clause != row.clause or digest != hashlib.sha256(row.source).hexdigest()
+                    or rust_record != decision or classify(decision, coq) in ("match", "verdict")):
+                raise ValueError(f"invalid baseline difference for {row.name}")
+        elif row.verdict in ("limit", "unsupported"):
+            raise ValueError(f"missing baseline for {row.name}")
+        cases[row.name] = result(row, decision, row.diagnostics, coq)
+    if known:
+        raise ValueError(f"unknown baseline fixtures {sorted(known)}")
+    return report(rows, cases)
+
+
+def verify_report(actual):
+    expected = expected_report()
+    if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        cases = actual.get("cases", {})
+        changes = [name for name in sorted(set(expected["cases"]) | set(cases))
+                   if json.dumps(cases.get(name), sort_keys=True) !=
+                   json.dumps(expected["cases"].get(name), sort_keys=True)]
+        raise ValueError(f"unexpected comparison summary or changed cases {changes}")
+
+
+def write_report(path, data):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(data, stream, indent=2)
+        stream.write("\n")
 
 
 def main(scratch, output):
@@ -135,19 +177,14 @@ def main(scratch, output):
     generate(rows, scratch / "SharedCases.v")
     run = subprocess.run(["coqc", "-q", "SharedCases.v"], cwd=scratch, check=True,
                          stdout=subprocess.PIPE, text=True, timeout=300)
+    answers = parse_coq(run.stdout, rows)
     with tempfile.TemporaryDirectory() as tmp:
-        results = compare(rows, parse_coq(run.stdout, rows), Path(tmp))
-    counts = dict(Counter(r["comparison"] for r in results.values()))
-    report = {"mode": "executable", "extensions": [], "counts": counts, "cases": results}
-    output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("Rust / Coq:", counts)
-    expected = json.loads(BASELINE.read_text("utf-8"))
-    observed = exceptions(results)
-    changes = [name for name in sorted(set(expected) | set(observed))
-               if expected.get(name) != observed.get(name)]
-    failed = [k for k, r in results.items() if not r["rust_expected"]]
-    if failed or changes or counts.get("verdict"):
-        sys.exit(f"Rust expectation failures {failed}, changed comparisons {changes}. See {output}")
+        cases = {row.name: result(row, *rust(row, Path(tmp)), answer)
+                 for row, answer in zip(rows, answers)}
+    actual = report(rows, cases)
+    write_report(output, actual)
+    print("Rust / Coq:", actual["counts"])
+    verify_report(actual)
 
 
 if __name__ == "__main__":

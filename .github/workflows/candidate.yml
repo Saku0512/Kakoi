@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-24.04
     container: debian:13
     timeout-minutes: 60
+    outputs:
+      verified_sums: ${{ steps.candidate.outputs.verified_sums }}
     steps:
       - name: Install build and proof tools
         run: |
@@ -26,9 +28,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify the checked-out revision
+        id: candidate
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh scripts/candidate.sh "$RUNNER_TEMP/candidate"
+          digest=$(sha256sum "$RUNNER_TEMP/candidate/SHA256SUMS")
+          echo "verified_sums=${digest%% *}" >> "$GITHUB_OUTPUT"
       - name: Retain evidence even on failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -75,5 +80,6 @@ jobs:
       - name: Check live refs and create a new release
         env:
           TAG: ${{ inputs.publish_tag }}
+          KAKOI_VERIFIED_SUMS: ${{ needs.verify.outputs.verified_sums }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"

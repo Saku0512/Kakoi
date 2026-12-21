@@ -31,13 +31,14 @@ run() {
     opt-19 --version
     llc-19 --version
 } >"$out/versions.log" 2>&1
-run compiler.log sh scripts/check.sh
-PREFIX="$prefix" sh scripts/install.sh >>"$out/versions.log" 2>&1
-PATH="$prefix/bin:$PATH"
+installed="$prefix/installed"
+run compiler.log sh scripts/check.sh --keep-install "$installed"
+(cd "$installed" && sha256sum bin/kakoi bin/kakoic lib/kakoi/libkakoi_runtime.a) >"$out/installation.sha256"
+PATH="$installed/bin:$PATH"
 export PATH
 kakoi doctor >>"$out/versions.log" 2>&1
 kakoic --version >>"$out/versions.log"
 run proofs.log sh proofs/check.sh --compare "$out/compare.json"
-run package.log python3 scripts/package.py "$out"
+run package.log python3 scripts/package.py "$out" --installed "$installed"
 python3 scripts/release.py seal "$out" "$sha"
 (cd "$out" && sha256sum -c SHA256SUMS)

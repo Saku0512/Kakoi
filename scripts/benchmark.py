@@ -46,12 +46,17 @@ def measure(args, expected, repeats, work, verify=None):
         for rss in ([False, True] if i else [False]):
             if verify:
                 verify[0].unlink(missing_ok=True)
+            if rss:
+                memory.unlink(missing_ok=True)
             prefix = ["time", "-o", memory, "-f", "%M"] if rss else []
             elapsed = checked(prefix + args, expected)
             if verify:
                 checked([verify[0]], verify[1])
             if rss:
-                peaks.append(int(memory.read_text()))
+                peak = int(memory.read_text())
+                if peak <= 0:
+                    raise ValueError("missing or invalid GNU time peak RSS")
+                peaks.append(peak)
             elif i:
                 samples.append(elapsed)
     return statistics.median(samples), min(samples), max(samples), max(peaks)

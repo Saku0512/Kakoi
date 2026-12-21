@@ -4,6 +4,10 @@ set -eu
 comparison=
 if [ "$#" = 2 ] && [ "$1" = --compare ] && [ -n "$2" ]; then
   case "$2" in /*) comparison=$2 ;; *) comparison="$PWD/$2" ;; esac
+  if [ -e "$comparison" ] || [ -L "$comparison" ]; then
+    echo "Refusing to overwrite $comparison" >&2
+    exit 2
+  fi
   set --
 elif [ "$#" -gt 1 ] || [ "${1:-}" = --compare ]; then
   echo "Usage: $0 [source.koi | --compare REPORT.json]" >&2

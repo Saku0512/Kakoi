@@ -1,10 +1,18 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+if [ "$#" = 0 ]; then
+    prefix=$(mktemp -d)
+    trap 'rm -rf "$prefix"' EXIT
+elif [ "$#" = 2 ] && [ "$1" = --keep-install ]; then
+    mkdir "$2"
+    prefix=$(cd "$2" && pwd -P)
+else
+    echo "Usage: sh scripts/check.sh [--keep-install NEW_DIRECTORY]" >&2
+    exit 2
+fi
 cargo fmt --all -- --check
 cargo test --locked --workspace
-prefix=$(mktemp -d)
-trap 'rm -rf "$prefix"' EXIT
 PREFIX="$prefix" sh scripts/install.sh
 KAKOI_RUNTIME="$prefix/lib/kakoi/libkakoi_runtime.a" TMPDIR="$prefix" \
     cargo test --locked -p kakoi-llvm --test boundaries -- --ignored

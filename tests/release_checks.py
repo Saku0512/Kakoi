@@ -1,5 +1,8 @@
 """Offline boundary tests. No remote, release, or tag is created."""
 import json
+import os
+import subprocess
+import hashlib
 import re
 from pathlib import Path
 import tarfile
@@ -51,6 +54,100 @@ class Comparison(unittest.TestCase):
             benchmark.checked([sys.executable, "-c", "print(1)"], b"2\n")
 
 
+    def test_matching_cases_cannot_disappear_or_change_silently(self):
+        rows = compare.inventory()
+        with patch.object(compare, "CASES", [c for c in compare.CASES if c.name != "scalar-length"]):
+            with self.assertRaises(ValueError):
+                compare.inventory()
+        from dataclasses import replace
+        changed = [replace(c, source=c.source + b" ") if c.name == "nominal" else c
+                   for c in compare.CASES]
+        with patch.object(compare, "CASES", changed), self.assertRaises(ValueError):
+            compare.inventory()
+        self.assertEqual(rows, compare.inventory())
+
+    def test_report_preserves_differences_and_their_expected_diagnostics(self):
+        for field in ("missing", "span", "code", "counts", "secondary", "verdict"):
+            data = compare.expected_report()
+            cases = data["cases"]
+            if field == "missing":
+                del cases["clock"]
+            elif field == "span":
+                cases["strict-write"]["coq"] = ["reject", "ConstraintViolation", 0, 1]
+            elif field == "code":
+                cases["unknown-type"]["coq"] = cases["unknown-type"]["rust"]
+            elif field == "counts":
+                data["counts"]["match"] += 1
+            elif field == "secondary":
+                cases["phase-order"]["rust_diagnostics"] = cases["phase-order"]["rust_diagnostics"][:1]
+            else:
+                cases["clock"]["coq"] = ["reject", "WrongType", 0, 1]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                compare.verify_report(data)
+
+    def test_rss_samples_must_be_fresh(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(benchmark, "checked", return_value=1):
+            work = Path(tmp)
+            (work / "rss").write_text("123")
+            with self.assertRaises((FileNotFoundError, ValueError)):
+                benchmark.measure(["unused"], b"", 1, work)
+
+    def test_comparison_never_overwrites_a_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "result.json"
+            path.write_bytes(b"previous")
+            with self.assertRaises(FileExistsError):
+                compare.write_report(path, {})
+            result = subprocess.run(["sh", "proofs/check.sh", "--compare", path],
+                                    cwd=compare.ROOT, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(path.read_bytes(), b"previous")
+
+
+class Packaging(unittest.TestCase):
+    def test_stale_host_output_is_never_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "custom target"
+            prefix = root / "prefix"
+            tools = root / "tools"
+            tools.mkdir()
+            # A configured target moves Cargo's products into a triple subdirectory.
+            for subdir, data in [("release", b"stale"), (package.TARGET + "/release", b"current")]:
+                dest = target / subdir
+                dest.mkdir(parents=True)
+                for name in ("kakoi", "kakoic", "libkakoi_runtime.a"):
+                    (dest / name).write_bytes(data)
+            cargo = tools / "cargo"
+            cargo.write_text('#!/bin/sh\nexit 0\n')
+            cargo.chmod(0o755)
+            env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"],
+                       PREFIX=str(prefix), CARGO_BUILD_TARGET=package.TARGET, CARGO_TARGET_DIR=str(target))
+            subprocess.run(["sh", "scripts/install.sh"], cwd=package.ROOT, env=env, check=True)
+            for name in package.BIN | {package.RUNTIME}:
+                self.assertEqual((prefix / name).read_bytes(), b"current")
+
+    def test_failed_smoke_does_not_publish_or_block_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            installed, out = root / "installed", root / "out"
+            for name in package.BIN | {package.RUNTIME}:
+                path = installed / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"build")
+            with patch.object(package, "smoke", side_effect=RuntimeError("failed")):
+                with self.assertRaises(RuntimeError):
+                    package.package(out, installed)
+            self.assertEqual(list(out.iterdir()), [])
+            with patch.object(package, "smoke", return_value=package.REQUIRED):
+                package.package(out, installed)
+                original = {p.name: p.read_bytes() for p in out.iterdir()}
+                self.assertEqual(len(original), 2)
+                with self.assertRaises(FileExistsError):
+                    package.package(out, installed)
+                self.assertEqual(original, {p.name: p.read_bytes() for p in out.iterdir()})
+
+
 class Release(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -78,6 +175,9 @@ class Release(unittest.TestCase):
             (self.root / "docs" / name).write_text("@SHA@ @VERSION@")
         for name in release.EVIDENCE:
             (self.out / name).write_text("fixture " + name)
+        (self.out / "compare.json").write_text(json.dumps(compare.expected_report()))
+        self.tested = "".join(package.checksum(self.root / name, name)
+                              for name in sorted(package.BIN | {package.RUNTIME}))
         self.prepare()
         self.main = self.sha
         self.tag_sha = self.sha
@@ -85,10 +185,14 @@ class Release(unittest.TestCase):
         self.calls = []
 
     def prepare(self):
+        for name in ("candidate.json", "SHA256SUMS", *release.DOCUMENTS):
+            (self.out / name).unlink(missing_ok=True)
+        (self.out / "installation.sha256").write_text(self.tested)
         self.archive.unlink(missing_ok=True)
         package.archive(self.root, self.version, self.archive)
         self.archive.with_suffix(".sha256").write_text(package.checksum(self.archive))
         release.seal(self.out, self.sha)
+        self.env["KAKOI_VERIFIED_SUMS"] = hashlib.sha256((self.out / "SHA256SUMS").read_bytes()).hexdigest()
 
     def gh(self, *args):
         if args[:2] == ("release", "create"):
@@ -151,6 +255,27 @@ class Release(unittest.TestCase):
         self.reject()
         with self.assertRaises(ValueError):
             release.seal(self.out, "b" * 40)
+
+    def test_seal_rejects_missing_cases_and_mixed_binaries(self):
+        report = self.out / "compare.json"
+        original = report.read_bytes()
+        report.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "unexpected comparison"):
+            self.prepare()
+        report.write_bytes(original)
+        (self.root / "bin/kakoi").write_bytes(b"another build")
+        with self.assertRaisesRegex(ValueError, "tested installation"):
+            self.prepare()
+
+    def test_substituted_manifest_and_evidence_do_not_change_verified_digest(self):
+        self.reject(KAKOI_VERIFIED_SUMS="")
+        (self.out / "compiler.log").write_text("different build")
+        (self.out / "SHA256SUMS").write_text(release.inventory(release.assets(self.out, self.version)))
+        self.reject()
+
+    def test_candidate_cannot_be_resealed(self):
+        with self.assertRaises((FileExistsError, ValueError)):
+            release.seal(self.out, self.sha)
 
     def test_archive_layout_and_duplicate_publication(self):
         with self.assertRaises(FileExistsError):

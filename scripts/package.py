@@ -33,12 +33,12 @@ def basename(version):
     return f"kakoi-{version}-{TARGET}"
 
 
-def checksum(path):
+def checksum(path, name=None):
     with path.open("rb") as stream:
         digest = hashlib.sha256()
         for chunk in iter(lambda: stream.read(1024**2), b""):
             digest.update(chunk)
-    return f"{digest.hexdigest()}  {path.name}\n"
+    return f"{digest.hexdigest()}  {name or path.name}\n"
 
 
 def verify_checksum(path):
@@ -132,26 +132,43 @@ def smoke(path, version):
         return members
 
 
-def package(out):
+def package(out, installed=None):
     if platform.system() != "Linux" or platform.machine() != "x86_64" or platform.libc_ver()[0] != "glibc":
         raise ValueError(f"packaging requires {TARGET}")
     version = compiler_version()
     out.mkdir(parents=True, exist_ok=True)
     path = out / (basename(version) + ".tar.gz")
-    with tempfile.TemporaryDirectory() as tmp:
-        env = {**os.environ, "PREFIX": tmp}
-        subprocess.run(["sh", "scripts/install.sh"], cwd=ROOT, env=env, check=True)
-        prefix = Path(tmp)
+    sidecar = path.with_suffix(".sha256")
+    if path.exists() or sidecar.exists():
+        raise FileExistsError(f"refusing to replace existing output for {path.name}")
+    # Keep both files private through the smoke test. Hard links publish
+    # without replacing any existing file, including a concurrent build.
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        stage = Path(tmp)
+        prefix = stage / "prefix"
+        if installed is None:
+            env = {**os.environ, "PREFIX": str(prefix)}
+            subprocess.run(["sh", "scripts/install.sh"], cwd=ROOT, env=env, check=True)
+        else:
+            for name in BIN | {RUNTIME}:
+                (prefix / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(installed / name, prefix / name)
         shutil.copyfile(ROOT / "docs/install.md", prefix / "INSTALL.md")
         (prefix / "examples").mkdir()
         shutil.copyfile(ROOT / "examples/clock.koi", prefix / "examples/clock.koi")
         for notice in NOTICES:
             if (ROOT / notice).is_file():
                 shutil.copyfile(ROOT / notice, prefix / notice)
-        archive(prefix, version, path)
-    with path.with_suffix(".sha256").open("x", encoding="ascii") as out_hash:
-        out_hash.write(checksum(path))
-    members = smoke(path, version)
+        candidate = stage / path.name
+        archive(prefix, version, candidate)
+        (stage / sidecar.name).write_text(checksum(candidate), encoding="ascii")
+        members = smoke(candidate, version)
+        os.link(stage / sidecar.name, sidecar)
+        try:
+            os.link(candidate, path)
+        except OSError:
+            sidecar.unlink()
+            raise
     if NOTICES - members:
         print("Private candidate only. Distribution requires approved license and notices (#18).")
 
@@ -159,4 +176,6 @@ def package(out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    package(parser.parse_args().directory.resolve())
+    parser.add_argument("--installed", type=Path, help="reuse the installation tested by check.sh")
+    args = parser.parse_args()
+    package(args.directory.resolve(), args.installed)

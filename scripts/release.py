@@ -1,15 +1,20 @@
 """Seal verified candidate files, or publish after an explicit main-branch dispatch."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import sys
 
-from package import ROOT, NOTICES, TARGET, basename, checksum, compiler_version, unpack, verify_checksum
+from package import BIN, ROOT, RUNTIME, NOTICES, TARGET, basename, checksum, compiler_version, unpack, verify_checksum
 
-EVIDENCE = ("versions.log", "compiler.log", "proofs.log", "compare.json", "package.log")
+sys.path.insert(0, str(ROOT / "tests"))
+from compare import verify_report
+
+EVIDENCE = ("versions.log", "compiler.log", "proofs.log", "compare.json", "package.log", "installation.sha256")
 DOCUMENTS = ("RELEASE_NOTES.md", "KNOWN_LIMITS.md")
 STABLE = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
@@ -43,18 +48,44 @@ def inventory(paths):
     return "".join(map(checksum, paths))
 
 
+def verify_bundle(out, version, distribution):
+    archive = archive_path(out, version)
+    verify_checksum(archive)
+    verify_report(json.loads((out / "compare.json").read_text("utf-8")))
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = Path(tmp)
+        members = unpack(archive, version, prefix)
+        actual = "".join(checksum(prefix / name, name) for name in sorted(BIN | {RUNTIME}))
+        require(actual == (out / "installation.sha256").read_text("ascii"),
+                "archive differs from the tested installation")
+        if distribution:
+            require(NOTICES <= members, "approved distribution notices required (#18)")
+            for name in NOTICES:
+                expected = (ROOT / name).read_bytes()
+                require(expected.strip() and (prefix / name).read_bytes() == expected,
+                        f"missing or changed {name}")
+
+
+def candidate_files(version, sha):
+    metadata = {"revision": sha, "compiler": version, "target": TARGET,
+                "language": "0.3.0", "profile": "release", "extensions": []}
+    yield "candidate.json", json.dumps(metadata, indent=2) + "\n"
+    for name in DOCUMENTS:
+        text = (ROOT / "docs" / name).read_text("utf-8")
+        yield name, text.replace("@VERSION@", version).replace("@SHA@", sha)
+
+
 def seal(out, sha):
     require(revision() == sha, "checkout changed during verification")
     version = compiler_version()
-    verify_checksum(archive_path(out, version))
-    metadata = {"revision": sha, "compiler": version, "target": TARGET,
-                "language": "0.3.0", "profile": "release", "extensions": []}
-    (out / "candidate.json").write_text(json.dumps(metadata, indent=2) + "\n", "utf-8")
-    for name in DOCUMENTS:
-        text = (ROOT / "docs" / name).read_text("utf-8")
-        (out / name).write_text(text.replace("@VERSION@", version).replace("@SHA@", sha), "utf-8")
+    require(not (out / "SHA256SUMS").exists(), "candidate already sealed")
+    verify_bundle(out, version, distribution=False)
+    for name, contents in candidate_files(version, sha):
+        with (out / name).open("x", encoding="utf-8") as dest:
+            dest.write(contents)
     contents = inventory(assets(out, version))
-    (out / "SHA256SUMS").write_text(contents, "ascii")
+    with (out / "SHA256SUMS").open("x", encoding="ascii") as dest:
+        dest.write(contents)
     print("Checked candidate", sha, version, TARGET)
 
 
@@ -63,19 +94,11 @@ def validate(out, sha, tag):
     version = tag[1:]
     require(compiler_version() == version, "tag differs from the locked compiler version")
     files = assets(out, version)
-    metadata = json.loads((out / "candidate.json").read_text("utf-8"))
-    require(metadata["revision"] == sha and metadata["compiler"] == version
-            and metadata["target"] == TARGET, "revision, target or version mismatch")
     sums = out / "SHA256SUMS"
     require(sums.read_text("ascii") == inventory(files), "candidate evidence has changed")
-    verify_checksum(files[0])
-    with tempfile.TemporaryDirectory() as tmp:
-        members = unpack(files[0], version, Path(tmp))
-        require(NOTICES <= members, "approved distribution notices required (#18)")
-        for name in NOTICES:
-            expected = (ROOT / name).read_bytes()
-            require(expected.strip() and (Path(tmp) / name).read_bytes() == expected,
-                    f"missing or changed {name}")
+    for name, contents in candidate_files(version, sha):
+        require((out / name).read_text("utf-8") == contents, f"wrong revision or contents in {name}")
+    verify_bundle(out, version, distribution=True)
     return [*files, sums]
 
 
@@ -88,6 +111,11 @@ def publish(out, tag, env, gh=github):
             "only an explicit dispatch on main can publish")
     sha = env["GITHUB_SHA"]
     require(revision() == sha, "checkout differs from dispatched revision")
+    # This digest travels as a job output, independently of the downloaded files.
+    sums = out / "SHA256SUMS"
+    require(sums.is_file() and not sums.is_symlink() and
+            hashlib.sha256(sums.read_bytes()).hexdigest() == env.get("KAKOI_VERIFIED_SUMS"),
+            "bundle does not match the verification job")
     files = validate(out, sha, tag)
     repo = env["GITHUB_REPOSITORY"]
     api = f"repos/{repo}"

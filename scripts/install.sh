@@ -3,7 +3,11 @@ set -eu
 cd "$(dirname "$0")/.."
 prefix=${PREFIX:-"$HOME/.local"}
 target=${CARGO_TARGET_DIR:-target}
-cargo build --locked --workspace --release --target-dir "$target"
+# An implicit target from Cargo configuration changes the output layout.
+# Select the supported target explicitly and copy from that same location.
+triple=x86_64-unknown-linux-gnu
+cargo build --locked --workspace --release --target "$triple" --target-dir "$target"
+products="$target/$triple/release"
 install -d "$prefix/bin" "$prefix/lib/kakoi"
-install -m 644 "$target/release/libkakoi_runtime.a" "$prefix/lib/kakoi/"
-install -m 755 "$target/release/kakoi" "$target/release/kakoic" "$prefix/bin/"
+install -m 644 "$products/libkakoi_runtime.a" "$prefix/lib/kakoi/"
+install -m 755 "$products/kakoi" "$products/kakoic" "$prefix/bin/"
