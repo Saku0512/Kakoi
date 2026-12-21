@@ -1,0 +1,8 @@
+type SourceId = int[1..999];
+type TargetId = int[1..99];
+
+fn main() {
+    let source = SourceId(42);
+    let target = TargetId(base(source));
+    print(source, target);
+}

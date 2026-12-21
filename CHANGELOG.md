@@ -1,0 +1,24 @@
+# Changelog
+
+Compiler versions follow [Semantic Versioning](https://semver.org/). The [language specification](docs/language-specification.md) has its own version and release history.
+
+## Unreleased
+
+The compiler is currently `0.1.0-dev`. It implements a subset of language **v0.3.0** with no extensions enabled.
+
+### Compiler and runtime
+
+- Check straight-line programs with `fn main()`, named types, initialized bindings, reassignment, scalar expressions and `print`. Support integer intervals, strict writes, explicit wrap, `base` conversion and Unicode scalar length constraints.
+- Use arbitrary-precision integers, division toward zero and length-delimited UTF-8 strings. Preserve embedded NUL bytes and output order.
+- Run `kakoi check`, `build`, `run`, `run --interpret` and `doctor`. Emit KIR, LLVM IR, assembly, objects or executables with `kakoic`. Native optimization levels range from `-O0` (default) through `-O3`.
+- Report English source diagnostics and versioned JSON Lines records with byte spans, related locations and constraint evidence. Distinguish [source errors, unsupported features and work limits](docs/compiler.md#results-and-limits).
+
+### Installation and verification
+
+- Target Linux x86-64 with glibc. A [source build](docs/compiler.md#install-from-source) requires Rust 1.85 or newer and Cargo. Native compilation uses LLVM 19.1.7 and a system C linker driver. Debian 13 is the tested baseline.
+- Provide a [tutorial](docs/tutorial.md), [benchmarks](docs/benchmarks.md), a relocatable archive with the matching runtime and [candidate checks](docs/release.md) with checksums and per-revision evidence.
+- Test the installed tools, generated arithmetic, malformed IR, checked examples, native optimization levels and shared Rust/Coq inputs. Coq 8.20.1 and Python are used for verification. Linked programs need neither.
+
+### Known limits
+
+General functions, control flow, aggregates, patterns, lifetime features and probability are outside the [compiler subset](docs/compiler.md#supported-source). Work budgets can stop checking without a source verdict. The shared checker suite records differences in diagnostic codes and spans. The [proofs](docs/type-safety.md#proof-boundaries) concern formal models. End-to-end correctness of Rust, LLVM and generated machine code remains open.

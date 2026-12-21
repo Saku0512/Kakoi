@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 import sys
 
-from package import BIN, ROOT, RUNTIME, NOTICES, TARGET, basename, checksum, compiler_version, unpack, verify_checksum
+from package import (BIN, ROOT, RUNTIME, TARGET, basename, checksum, compiler_version,
+                     unpack, verify_checksum, verify_packaged_sources)
 
 sys.path.insert(0, str(ROOT / "tests"))
 from compare import verify_report
@@ -48,22 +49,17 @@ def inventory(paths):
     return "".join(map(checksum, paths))
 
 
-def verify_bundle(out, version, distribution):
+def verify_bundle(out, version):
     archive = archive_path(out, version)
     verify_checksum(archive)
     verify_report(json.loads((out / "compare.json").read_text("utf-8")))
     with tempfile.TemporaryDirectory() as tmp:
         prefix = Path(tmp)
-        members = unpack(archive, version, prefix)
+        unpack(archive, version, prefix)
         actual = "".join(checksum(prefix / name, name) for name in sorted(BIN | {RUNTIME}))
         require(actual == (out / "installation.sha256").read_text("ascii"),
                 "archive differs from the tested installation")
-        if distribution:
-            require(NOTICES <= members, "approved distribution notices required (#18)")
-            for name in NOTICES:
-                expected = (ROOT / name).read_bytes()
-                require(expected.strip() and (prefix / name).read_bytes() == expected,
-                        f"missing or changed {name}")
+        verify_packaged_sources(prefix, ROOT)
 
 
 def candidate_files(version, sha):
@@ -79,7 +75,7 @@ def seal(out, sha):
     require(revision() == sha, "checkout changed during verification")
     version = compiler_version()
     require(not (out / "SHA256SUMS").exists(), "candidate already sealed")
-    verify_bundle(out, version, distribution=False)
+    verify_bundle(out, version)
     for name, contents in candidate_files(version, sha):
         with (out / name).open("x", encoding="utf-8") as dest:
             dest.write(contents)
@@ -98,7 +94,7 @@ def validate(out, sha, tag):
     require(sums.read_text("ascii") == inventory(files), "candidate evidence has changed")
     for name, contents in candidate_files(version, sha):
         require((out / name).read_text("utf-8") == contents, f"wrong revision or contents in {name}")
-    verify_bundle(out, version, distribution=True)
+    verify_bundle(out, version)
     return [*files, sums]
 
 

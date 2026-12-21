@@ -1,0 +1,9 @@
+type Hour = int[0..23] => wrap;
+
+fn main() {
+    var hour: Hour = 23;
+    hour += 1;
+    print(hour);
+    hour -= 1;
+    print(hour);
+}

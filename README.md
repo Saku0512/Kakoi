@@ -44,6 +44,26 @@ kakoi run examples/clock.koi
 
 Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi --interpret` to run the same program through the IR interpreter. The [compiler guide](docs/compiler.md#follow-a-write-through-the-compiler) explains how to inspect the typed IR, LLVM IR, assembly and object file.
 
+## Try the constraints
+
+The [tutorial](docs/tutorial.md) explains how one edit fixes each rejected example. The files in the last column deliberately fail with exit status 1.
+
+| Topic | Runnable | Expected rejection |
+| --- | --- | --- |
+| Wrap in both directions | [wrap.koi](examples/scalars/wrap.koi) | [`InvalidPolicy`](examples/scalars/rejected/wrap.koi) |
+| Strict range | [strict.koi](examples/scalars/strict.koi) | [`ConstraintViolation`](examples/scalars/rejected/strict.koi) |
+| Named conversion with `base` | [nominal.koi](examples/scalars/nominal.koi) | [`WrongType`](examples/scalars/rejected/nominal.koi) |
+| Integers beyond 64 bits | [big-int.koi](examples/scalars/big-int.koi) | [`ZeroDivisor`](examples/scalars/rejected/big-int.koi) |
+| Unicode scalar length | [unicode.koi](examples/scalars/unicode.koi) | [`ConstraintViolation`](examples/scalars/rejected/unicode.koi) |
+
+```sh
+kakoi run examples/scalars/wrap.koi --interpret
+kakoi run examples/scalars/wrap.koi -O3
+kakoi check examples/scalars/rejected/strict.koi
+```
+
+Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. The compiler currently runs straight-line scalar programs. User-defined functions beyond `main`, branches, loops, aggregates and probability features remain unsupported.
+
 ## Check the example in Coq
 
 Coq checks the exact UTF-8 source of [the program above](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
@@ -65,6 +85,12 @@ The [0.1.0-dev compiler](docs/compiler.md#supported-source) runs the clock above
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
+
+## Contributing and licensing
+
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+The [MIT license](LICENSE) covers all original Kakoi work, including code, proofs, documentation, examples, the logo and the mascot. Third-party materials retain their own terms.
 
 <p align="center">
   <img src="assets/mascot.png" width="200" height="200" alt="Kakoi’s hermit crab mascot">
