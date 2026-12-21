@@ -2,9 +2,9 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Planning the first compiler release. No compiler version has shipped.
+**Status** · [Compiler 0.1.0-dev](docs/compiler.md) is available from source. No compiler version has shipped.
 
-Kakoi will use **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
+Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
 
 | Compiler | What users can do | Release demonstration |
 | --- | --- | --- |
@@ -53,6 +53,8 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 
 ### First native release
 
+[Install the development build](docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Conformance runner](tests/conformance.py)
+
 **Deliverable** · An installable Linux x86-64 toolchain and a walkthrough from source to executable.
 
 - Set up the Rust workspace, build and test automation, a pinned LLVM toolchain and a documented linker and runtime configuration.
@@ -63,8 +65,8 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 **Release checks**
 
 - [ ] On a clean machine, run the [opening program](docs/language-specification.md#source-and-execution) unchanged through all three commands. The linked executable prints exactly `Saku 0` followed by LF.
-- [ ] Compare interpreted and native output. Inspect the emitted IR and assembly for the clock. Exercise wraparound in both directions, integer arithmetic beyond 64 bits, multibyte string lengths and invalid UTF-8.
-- [ ] A write of 24 to strict `int[0..23]` fails at the destination. A failed build cannot cause `run` to execute an older binary.
+- [x] Compare interpreted and native output. Inspect the emitted IR and assembly for the clock. Exercise wraparound in both directions, integer arithmetic beyond 64 bits, multibyte string lengths and invalid UTF-8.
+- [x] A write of 24 to strict `int[0..23]` fails at the destination. A failed build cannot cause `run` to execute an older binary.
 
 ## v0.2.0
 

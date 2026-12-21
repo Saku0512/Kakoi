@@ -1,0 +1,9 @@
+type Hour = int[0..23] => wrap;
+type Name = string[len: 1..16];
+
+fn main() {
+    let name: Name = "Saku";
+    var hour: Hour = 23;
+    hour += 1;
+    print(name, hour);  // Saku 0
+}

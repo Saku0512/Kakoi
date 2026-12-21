@@ -1,0 +1,13 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.dependencies]
+kakoi-core = { path = "crates/core" }
+kakoi-llvm = { path = "crates/llvm" }
+num-bigint = "0.4"

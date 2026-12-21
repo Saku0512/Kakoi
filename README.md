@@ -26,6 +26,21 @@ fn main() {
 
 `Hour` wraps from 23 to 0. `Name` accepts strings of 1 to 16 Unicode scalar values. The goal is to catch constraint violations at compile time wherever possible and require explicit checks when validity depends on runtime input.
 
+## Run the clock on Linux
+
+The Rust compiler targets x86-64 Linux with glibc. Install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). From the repository root, run the following commands.
+
+```sh
+sh scripts/install.sh
+export PATH="$HOME/.local/bin:$PATH"
+kakoi check examples/clock.koi
+kakoi build examples/clock.koi -o clock
+./clock
+kakoi run examples/clock.koi
+```
+
+Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi --interpret` to run the same program through the IR interpreter. The [compiler guide](docs/compiler.md#follow-a-write-through-the-compiler) explains how to inspect the typed IR, LLVM IR, assembly and object file.
+
 ## Check the example in Coq
 
 Coq checks the exact UTF-8 source of [the program above](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
@@ -42,7 +57,7 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 [Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. The compiler has its own release cycle and has no published version yet.
 
-The [Rust + LLVM roadmap](ROADMAP.md) starts with a native build of the clock above in compiler v0.1.0. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
+The [0.1.0-dev compiler](docs/compiler.md#supported-source) runs the clock above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 
