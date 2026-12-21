@@ -1,0 +1,154 @@
+"""Compare the installed Rust checker and the audited Coq executable interface."""
+from collections import Counter
+from contextlib import redirect_stdout
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from scalar import diagnostics
+from scalar_cases import CASES, Case
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "proofs"))
+from source_input import emit_input, example
+
+BASELINE = ROOT / "tests/coq-differences.json"
+
+
+def inventory():
+    clock = example()
+    if clock != (ROOT / "examples/clock.koi").read_bytes():
+        raise ValueError("clock bytes differ from the specification")
+    rows = [Case("clock", "Source and execution", clock, "accept", stdout=b"Saku 0\n", exit_status=0),
+            *CASES, Case("depth-limit", "Conformance and limits",
+                         b"fn main(){let a=" + b"!" * 64 + b"true;}", "limit",
+                         ((None, "ResourceLimit", 80, 84),))]
+    if len({row.name for row in rows}) != len(rows):
+        raise ValueError("duplicate fixture name")
+    if any((row.mode, row.extensions) != ("executable", ()) for row in rows):
+        raise ValueError("unmapped language profile")
+    return rows
+
+
+def generate(rows, path):
+    with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
+        print("""From Coq Require Import Ascii String List.
+Require Import Verdicts Modules Checking.
+Import ListNotations.
+Open Scope string_scope.
+Set Printing Width 10000.
+Definition summary s :=
+  match check03 Executable core None s with
+  | Ready _ => "accept"
+  | Refused d span => stableCode (cause d) ++ " " ++ positionText span
+  | Incomplete c span _ _ => stableCode c ++ " " ++ positionText span
+  | CheckedFragment => "unexpected-fragment"
+  end.""")
+        for i, row in enumerate(rows):
+            emit_input(f"input{i}", row.source)
+            print(f'Eval vm_compute in ("{i}:" ++ summary input{i}).')
+
+
+def record(verdict, code=None, start=None, end=None):
+    return [verdict, code, start, end]
+
+
+def parse_coq(text, rows):
+    answers = []
+    pattern = r'\s*= "(\d+):(accept|[A-Z][A-Za-z0-9]* \[\d+,\d+\))"\s*: string'
+    for line in re.split(r'(?<=: string)\s*\n', text.strip()):
+        match = re.fullmatch(pattern, line)
+        if not match or int(match[1]) != len(answers) or len(answers) >= len(rows):
+            raise ValueError(f"unexpected Coq result {line!r}")
+        if match[2] == "accept":
+            answers.append(record("accept"))
+        else:
+            code, start, end = re.fullmatch(r'(\w+) \[(\d+),(\d+)\)', match[2]).groups()
+            if not 0 <= int(start) <= int(end) <= len(rows[len(answers)].source):
+                raise ValueError("Coq span outside input")
+            status = {"ResourceLimit": "limit", "UnsupportedExtension": "unsupported"}
+            answers.append(record(status.get(code, "reject"), code, int(start), int(end)))
+    if len(answers) != len(rows):
+        raise ValueError("incomplete Coq output")
+    return answers
+
+
+def rust(row, directory):
+    path = directory / "input.koi"
+    path.write_bytes(row.source)
+    p = subprocess.run(["kakoi", "check", path.name, "--diagnostic-format=json"],
+                       cwd=directory, capture_output=True, timeout=30)
+    if p.stdout or p.returncode not in (0, 1, 3, 4):
+        raise ValueError(f"{row.name}: checker failed {p!r}")
+    if p.returncode == 0:
+        if p.stderr:
+            raise ValueError(f"{row.name}: unexpected diagnostics")
+        return record("accept"), ()
+    records = diagnostics(p.stderr, path.name, len(row.source))
+    return record({1: "reject", 3: "unsupported", 4: "limit"}[p.returncode],
+                  *records[0][1:]), records
+
+
+def classify(r, c):
+    if "limit" in (r[0], c[0]):
+        return "limit"
+    if "unsupported" in (r[0], c[0]):
+        return "unsupported"
+    if r[0] != c[0]:
+        return "verdict"
+    if r[1] != c[1]:
+        return "code"
+    if r[2:] != c[2:]:
+        return "span"
+    return "match"
+
+
+def compare(rows, answers, directory):
+    if len(rows) != len(answers):
+        raise ValueError("incomplete checker results")
+    results = {}
+    for row, coq in zip(rows, answers):
+        decision, records = rust(row, directory)
+        results[row.name] = {
+            "clause": row.clause, "bytes_hex": row.source.hex(),
+            "expected": [row.verdict, row.diagnostics],
+            "rust": decision, "rust_diagnostics": records, "coq": coq,
+            "rust_expected": (decision[0], records) == (row.verdict, row.diagnostics),
+            "comparison": classify(decision, coq),
+        }
+    return results
+
+
+def exceptions(results):
+    # Bind each known difference to these exact bytes and original judgment.
+    return {name: [r["clause"], hashlib.sha256(bytes.fromhex(r["bytes_hex"])).hexdigest(),
+                   r["rust"], r["coq"]] for name, r in results.items()
+            if r["comparison"] != "match"}
+
+
+def main(scratch, output):
+    rows = inventory()
+    generate(rows, scratch / "SharedCases.v")
+    run = subprocess.run(["coqc", "-q", "SharedCases.v"], cwd=scratch, check=True,
+                         stdout=subprocess.PIPE, text=True, timeout=300)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = compare(rows, parse_coq(run.stdout, rows), Path(tmp))
+    counts = dict(Counter(r["comparison"] for r in results.values()))
+    report = {"mode": "executable", "extensions": [], "counts": counts, "cases": results}
+    output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print("Rust / Coq:", counts)
+    expected = json.loads(BASELINE.read_text("utf-8"))
+    observed = exceptions(results)
+    changes = [name for name in sorted(set(expected) | set(observed))
+               if expected.get(name) != observed.get(name)]
+    failed = [k for k, r in results.items() if not r["rust_expected"]]
+    if failed or changes or counts.get("verdict"):
+        sys.exit(f"Rust expectation failures {failed}, changed comparisons {changes}. See {output}")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]), Path(sys.argv[2]))

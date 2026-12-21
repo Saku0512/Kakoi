@@ -1,0 +1,7 @@
+# Kakoi compiler @VERSION@
+
+Tested revision `@SHA@`. Language edition v0.3.0, scalar subset, no extensions.
+
+This Linux x86-64 build includes the Kakoi driver, compiler and matching static runtime. It supports nominal scalar types, checked ranges, explicit wrap policies, arbitrary-precision integers and UTF-8 strings. Use `kakoi doctor` to verify prerequisites and `kakoi run examples/clock.koi` from the extracted directory to check the example.
+
+Verify the archive against its SHA-256 file before extracting it. Read INSTALL.md in the archive for the tested system and upgrade instructions. See KNOWN_LIMITS.md for compatibility and proof boundaries. The attached candidate manifest, logs and shared fixture report identify the tested revision and results.

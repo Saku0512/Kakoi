@@ -1,0 +1,58 @@
+# Verifying and releasing the Linux compiler
+
+Start with a clean checkout on Debian 13 x86-64. Follow the [source build prerequisites](compiler.md#install-from-source) and install Coq 8.20.1 with its standard library and GNU time. Use an executable temporary filesystem outside the checkout. Run these commands from the repository root.
+
+## Verify a candidate
+
+```sh
+out=$(mktemp -d)/candidate
+sh scripts/candidate.sh "$out"
+(cd "$out" && sha256sum -c SHA256SUMS)
+```
+
+The output directory must be new. This local dry run has no publication step. It records HEAD, compiler and language versions, platform, extension profile, Rust, LLVM, C and Coq versions. It runs the installed suite, the complete Coq audit and shared comparison, then packages and tests a locked release build. A failed step exits unsuccessfully and leaves its log for inspection. Only use results from a successful run. Each change requires a fresh run.
+
+The [candidate workflow](../.github/workflows/candidate.yml) runs on PRs targeting a release branch or main, pushes to release branches and manual dispatches. A PR verifies the test merge SHA. A release verifies the actual main SHA. Evidence includes the manifest, version and test logs, fixture results, notes, limits and checksums. GitHub Actions retains evidence for 30 days, subject to repository retention limits. Routine verification does not upload compiler binaries. Timing measurements are independent of release checks.
+
+## Shared checker evidence
+
+To repeat the comparison without packaging, use a fresh installation and the same checkout for both checkers.
+
+```sh
+work=$(mktemp -d)
+PREFIX="$work" sh scripts/install.sh
+PATH="$work/bin:$PATH" sh proofs/check.sh --compare "$work/compare.json"
+```
+
+The command runs the normal [proof audit](type-safety.md), including the assumption count and coqchk. It then runs [the comparison](../tests/compare.py) against those compiled modules. The [scalar inventory](../tests/scalar_cases.py), the exact specification clock and a depth-limit probe use executable mode with no extensions. The Rust process reads the original bytes. Coq receives the same bytes as decimal ASCII values via `source_input.emit_input` and evaluates `Checking.check03 Executable core None`. The malformed UTF-8 fixture is intentional. No source text becomes Coq syntax.
+
+Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
+
+| Initial comparison | Cases | Interpretation |
+| --- | ---: | --- |
+| Identical primary result | 36 | Includes clock, strict write, nominal mismatch and Unicode length |
+| Different verdict | 0 | Both checkers agree on acceptance or rejection for 49 comparable inputs |
+| Different diagnostic code | 4 | Coq reports InvalidDeclaration for two unresolved types and unbounded wrap, and InvalidOperation for the nominal comparison |
+| Only the span differs | 9 | Includes token extent, name location, constructor boundaries and selection among multiple errors |
+| Unsupported | 3 | Control flow, pattern constraints and the probability extension |
+| Resource limit | 1 | Rust stops at its nesting budget, Coq accepts |
+
+[Known differences](../tests/coq-differences.json) bind the clause, input SHA-256 and exact primary results. A changed or missing difference, a new difference, a verdict disagreement or drift from the Rust fixtures fails verification. Review the clause and both results before changing a baseline, even for an improvement. Keep the original source and expected judgment. These observations neither resolve the diagnostic discrepancies nor prove correctness of Rust or LLVM.
+
+## Package and measure separately
+
+```sh
+python3 scripts/package.py "$(mktemp -d)"
+python3 scripts/benchmark.py --repeats 5 --level 0
+```
+
+Packaging uses the existing source installer. The [archive instructions](install.md) describe the consumer environment. The test checks the SHA-256, unpacks into a Unicode path with spaces, restricts PATH to the packaged binaries and native tools, checks versions and doctor, executes the clock, emits four intermediate formats and runs the linked binary after removing the compiler. The [benchmark report](benchmarks.md) records the workloads and measurements. Timings depend on load and hardware and have no pass threshold.
+
+## Publication
+
+1. The release maintainer reviews the candidate, resolves distribution terms in #18 and includes the approved nonempty `LICENSE` and `THIRD_PARTY_NOTICES.md` files at the repository root. Review the [notes](RELEASE_NOTES.md) and [limits](KNOWN_LIMITS.md). Set the stable compiler version and update Cargo.lock in the release PR. Merge `release/vX.Y.Z` into main only after verification.
+2. Configure the GitHub environment `compiler-release` with required reviewers and protection for main before enabling releases. This repository does not configure environment reviewers. A maintainer creates a protected compiler tag `vX.Y.Z` at the approved main revision. Specification tags use `spec-vX.Y.Z` and never publish compiler builds.
+3. In Actions, manually dispatch **Compiler candidate** on main with the existing compiler tag. Leave the tag blank for verification only. The read-only job reruns all checks, validates the stable version and notices and transfers that exact bundle for seven days. The publisher uses the GitHub-hosted Ubuntu runner's GitHub CLI and Cargo. Only the publish job requests contents write access. It checks the manifest, checksums, checkout, tag target, live main head and absence of an existing release or draft before creating the release. The archive is never rebuilt by the publisher.
+4. On failure, inspect the evidence and any draft left by GitHub. A retry must use the full workflow and unchanged approved revision. Resolve an incomplete draft explicitly before retrying. Never overwrite published assets, move a released tag or reuse a version for changed bytes. Issue a new patch release for corrections.
+
+The development archive is for local verification until distribution terms are approved. The workflow checks presence and byte identity of notices. Their approval remains a maintainer decision.

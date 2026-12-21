@@ -1,0 +1,26 @@
+# Installing Kakoi on Linux
+
+The tested baseline is Debian 13 on x86-64 with glibc 2.41. Install the external LLVM 19.1.7 tools, GCC, binutils and glibc development files. The package supplies both commands and the matching static Kakoi runtime. Consumers need neither Cargo nor Coq. Executables still depend on system libraries, including glibc and libgcc.
+
+```sh
+sudo apt-get install llvm-19 gcc binutils libc6-dev
+```
+
+In a directory containing the archive and its matching checksum from the release, set the version to the compiler version you downloaded. The following example uses the development candidate.
+
+```sh
+version=0.1.0-dev
+name="kakoi-$version-x86_64-unknown-linux-gnu"
+sha256sum -c "$name.tar.sha256"
+mkdir -p "$HOME/.local/opt"
+test ! -e "$HOME/.local/opt/$name" && tar -xzf "$name.tar.gz" -C "$HOME/.local/opt"
+prefix="$HOME/.local/opt/$name"
+export PATH="$prefix/bin:$PATH"
+unset KAKOI_RUNTIME
+kakoi doctor
+kakoi run "$prefix/examples/clock.koi"
+```
+
+Expect `Saku 0` and a newline. Keep `bin` and `lib/kakoi` together. If needed, point `KAKOI_LLVM_BIN` at a directory containing `opt` and `llc`, and set `CC` to a C compiler executable.
+
+To upgrade, verify and unpack a fresh version into its own directory. Switch the PATH entry after the new doctor and clock checks succeed. Restore the previous PATH to roll back. To uninstall, remove the PATH entry from your shell profile and delete only that version's directory under `$HOME/.local/opt`. Existing linked programs do not need that directory.

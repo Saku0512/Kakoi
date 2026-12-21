@@ -1,14 +1,19 @@
 #!/bin/sh
 # Run from any directory. Keep all generated proof objects in a fresh directory.
 set -eu
-if [ "$#" -gt 1 ]; then
-  echo "Usage: $0 [source.koi]" >&2
+comparison=
+if [ "$#" = 2 ] && [ "$1" = --compare ] && [ -n "$2" ]; then
+  case "$2" in /*) comparison=$2 ;; *) comparison="$PWD/$2" ;; esac
+  set --
+elif [ "$#" -gt 1 ] || [ "${1:-}" = --compare ]; then
+  echo "Usage: $0 [source.koi | --compare REPORT.json]" >&2
   exit 2
 fi
 if [ "$#" = 1 ]; then
   case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
 fi
 cd "$(dirname "$0")"
+proofs=$PWD
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 # Compile independent specifications in the empty directory first.
@@ -23,7 +28,7 @@ for file in *.v; do
   esac
 done
 for unit in $units; do cp "$unit.v" "$scratch"/; done
-python3 source_input.py "$@" > "$scratch/SourceAudit.v"
+python3 -B source_input.py "$@" > "$scratch/SourceAudit.v"
 units="$units SourceAudit"
 cd "$scratch"
 coqc -v
@@ -56,3 +61,6 @@ fi
 coqchk -silent $units
 echo "Passed $actual assumption checks and coqchk."
 if [ "$#" = 1 ]; then echo "Verified input file: $1"; fi
+if [ -n "$comparison" ]; then
+  python3 -B "$proofs/../tests/compare.py" "$PWD" "$comparison"
+fi

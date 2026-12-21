@@ -46,6 +46,8 @@ The checker produces a resolved module. [Language.v](../proofs/Language.v) compi
 
 ## Reproduce the proofs
 
+The [shared Rust and Coq check](release.md#shared-checker-evidence) compares the primary diagnostic on byte-identical inputs. It records known differences separately.
+
 Use Coq 8.20.1 with its standard library, Python 3.9 or later, a POSIX shell and awk. From the repository root run
 
 ```sh
