@@ -146,7 +146,8 @@ def expected_report():
         if row.name in known:
             clause, digest, rust_record, coq = known.pop(row.name)
             if (clause != row.clause or digest != hashlib.sha256(row.source).hexdigest()
-                    or rust_record != decision or classify(decision, coq) in ("match", "verdict")):
+                    or rust_record != decision or row.verdict not in ("limit", "unsupported")
+                    or classify(decision, coq) != row.verdict):
                 raise ValueError(f"invalid baseline difference for {row.name}")
         elif row.verdict in ("limit", "unsupported"):
             raise ValueError(f"missing baseline for {row.name}")

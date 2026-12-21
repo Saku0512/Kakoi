@@ -62,13 +62,16 @@ Definition install env i v :=
   | Invoke id (Arg a Nil) => match sourceOwner env a with
     | Some x => PassOwner x id i | None => StoreIn i (tree v) end
   | _ => StoreIn i (tree v) end.
+(* Flow-dependent evidence follows immutable aliases without granting write access. *)
+Definition boundLocal env i mut v :=
+  Bind i (label v) mut (known v) None (mut || mutableRead env v).
 Definition bindLocal env d x mut v :=
   match env with
   | [] => None
   | frame::outer =>
     if absent frame x && noVoid v then
       let i := List.length d in
-      let l := Local i (label v) mut (known v) in
+      let l := boundLocal env i mut v in
       Some (Frag (d++[(kind (label v),true)]) true (install env i v),
             ((x,l)::frame)::outer)
     else None end.
@@ -166,7 +169,7 @@ Definition callStatement fuel ds fs parse env d x ts :=
     | Some _ => refusal BindingConflict
     | _ => let! es := printed 1 args in
       Accepted (Frag d true (OutputLine (renderLine (map label args)) es),env,tail) end
-  else let! v := call ds fs env x args in
+  else let! v := call (CallSite x) ds fs env x args in
     let discard := Frag d true (Discard (tree v)) in
     let action := match tree v with
       | Invoke id (Arg a Nil) => match sourceOwner env a with
@@ -228,7 +231,7 @@ Definition joinedFacts (env left right:scopes) :=
     (fst p,if mutable l then
       match read i left,read i right,limits (info t) with
       | Some a,Some b,[] =>
-        Bind i t true None (Some (narrowed t (simple (Finite (unionZ a b)))))
+        Bind i t true None (Some (narrowed t (simple (Finite (unionZ a b))))) true
       | _,_,_ => Local i t true None end
     else l))) env.
 Fixpoint branchFacts n ds env yes ts :=
@@ -417,7 +420,7 @@ Definition nextStatement fuel ds fs out walk env d ts :=
    predecessor. Emit two continuations only if both are certified. Each
    branch keeps its own layout and evaluation still takes a single arm. *)
 Definition sameSites (a b:list contextPart) : {a=b}+{a<>b}.
-Proof. decide equality. decide equality;auto using Nat.eq_dec,Z.eq_dec,string_dec. Defined.
+Proof. decide equality. decide equality;auto using Nat.eq_dec,Z.eq_dec,string_dec,Bool.bool_dec. Defined.
 Definition onAlternatives (walk:walker) current env suffix original : diagnosed fragment :=
   match cause original,splitExit current with
   | MissingEvidence,Some branches =>
@@ -498,7 +501,7 @@ Definition phase r :=
 Definition priority (e:diagnostic) :=
   match cause e with
   | ZeroDivisor | InvalidIndex | PredicateError | InvalidCorrection | ConstraintViolation | MissingEvidence =>
-    if existsb (fun c => match c with RankSite _ => true | _ => false end) (location e)
+    if existsb (fun c => match c with RankSite _ | OperatorSite _ _ true => true | _ => false end) (location e)
     then 7 else phase (cause e)
   | r => phase r end.
 Definition prefer (a b:diagnostic) := if priority a <=? priority b then a else b.
@@ -679,7 +682,7 @@ Lemma nested_lookup env x : local ([]::env) x = local env x.
 Proof. reflexivity. Qed.
 Lemma binding_shadows env d x mut v f next :
   bindLocal env d x mut v = Some (f,next) ->
-  local next x = Some (Local (List.length d) (label v) mut (known v)).
+  local next x = Some (boundLocal env (List.length d) mut v).
 Proof.
   destruct env as [|frame rest];[discriminate|].
   unfold bindLocal. destruct (_ && _);inversion 1;subst.

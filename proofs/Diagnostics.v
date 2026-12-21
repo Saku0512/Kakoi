@@ -115,12 +115,13 @@ Definition placeName c :=
   match c with
   | FunctionSite x => "fn " ++ x | StatementSite n => "statement " ++ decimalNat n
   | LocalSite x => "binding " ++ x | ParameterSite x => "parameter " ++ x
-  | CallSite x => "call " ++ x | ReturnSite => "return"
+  | CallSite x | CallAt x _ => "call " ++ x | ReturnSite => "return"
   | PrintSite n => "print argument " ++ decimalNat n | FieldSite x => "field " ++ x
   | ElementSite n => "element " ++ decimalNat n | ThenSite => "then" | ElseSite => "else"
   | LoopSite => "loop" | GuardSite => "condition" | OddsSite => "odds"
   | RankSite j => "rank " ++ decimalText j | NameSite x => "name " ++ x
-  | OperatorSite op => "operator " ++ op end%string.
+  | OperatorSite op _ _ => "operator " ++ op
+  | ClauseSite x _ _ => "declaration " ++ x end%string.
 Definition intervalText (p:Z*Z) :=
   if Z.eqb (fst p) (snd p) then decimalText (fst p)
   else (decimalText (fst p) ++ ".." ++ decimalText (snd p))%string.
