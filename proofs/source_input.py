@@ -59,7 +59,7 @@ def main():
     parser.add_argument("source", type=Path, nargs="?")
     args = parser.parse_args()
     print("""From Coq Require Import Ascii String List.
-Require Import Bindings SpecProgram Modules Attack ModuleTests Coverage Correspondence Diagnostics SourceLaws.
+Require Import Bindings SpecProgram Modules Attack ModuleTests Coverage Correspondence Diagnostics SourceLaws Checking CheckingLaws ModelReport.
 Import ListNotations.""")
     rules = list(parse_rules(SPEC.read_text(encoding="utf-8")))
     if not all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*", name) for name in rules):
@@ -95,13 +95,16 @@ Proof. apply checker_agreement. vm_compute. reflexivity. Qed.""")
         emit_input("fromFile", data)
         print("Definition inputDepth := Modules.inputBudget fromFile.")
         print("""Set Printing Width 10000.
-Eval vm_compute in Diagnostics.message fromFile.
+Eval vm_compute in diagnose03 fromFile.
 Example input_accepted : Modules.typeCheck inputDepth fromFile = true.
 Proof. vm_compute. first [ reflexivity | fail 1 "Input rejected by Kakoi" ]. Qed.
 Theorem input_no_diagnostic : Diagnostics.explain fromFile = None.
 Proof. apply Diagnostics.verdict_exact. exact input_accepted. Qed.
 Theorem input_derivation : exists! fs, sourceDerivation inputDepth fromFile fs.
 Proof. destruct (derive_or_diagnose fromFile) as [H|[_ [e [E _]]]];[exact H|rewrite input_no_diagnostic in E;discriminate]. Qed.
+Theorem input_ready : exists! fs, checkProgram fromFile = Ready fs.
+Proof. destruct input_derivation as [fs [D U]].
+  exists fs. split;[apply default_exact,D|intros g H;apply U,default_exact,H]. Qed.
 Theorem input_safe : Modules.fileSafe inputDepth fromFile.
 Proof. apply Modules.typecheck_sound, input_accepted. Qed.
 Theorem input_agreement : agreement inputDepth fromFile.

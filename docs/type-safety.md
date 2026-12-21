@@ -1,11 +1,13 @@
 # Type safety of Kakoi
 
-**Proof status.** Coq characterizes [acceptance and rejection](#source-judgments-at-a-fixed-depth) at a fixed recognition depth. It proves [soundness for accepted files](../proofs/Modules.v), [equivalence of two resolved typing judgments](../proofs/Judgments.v) and [agreement of direct and compiled execution](../proofs/Correspondence.v). [Independent rules](#independent-rules-and-their-correspondence-proofs) now cover parts of all five areas. [A source example](#why-proof-capabilities-matter) shows why an equivalence theorem must specify the available proof capabilities. The checker and its existing proofs target Draft 0.2. [Draft 0.3](language-specification.md) fixes the reference analysis and the primary diagnostic. Full source correspondence remains open for both versions. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
+**Proof status.** Coq characterizes [acceptance and rejection](#source-judgments-at-a-fixed-depth) at a fixed recognition depth. It proves [soundness for accepted files](../proofs/Modules.v), [equivalence of two resolved typing judgments](../proofs/Judgments.v) and [agreement of direct and compiled execution](../proofs/Correspondence.v). [Independent rules](#independent-rules-and-their-correspondence-proofs) now cover parts of all five areas. [A source example](#why-proof-capabilities-matter) shows why an equivalence theorem must specify the available proof capabilities. The [Draft 0.3 interface](#draft-03-checking) distinguishes executable and fragment checks, exposes byte locations and supports a rank limit. Full source correspondence remains open. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
 
 The checker produces a resolved module. [Language.v](../proofs/Language.v) compiles its typed expressions, statements and calls, and [Scheduling.v](../proofs/Scheduling.v) proves safety for every finite schedule, including expiry while a caller is suspended. [SourceFiles.v](../proofs/SourceFiles.v) separately handles restricted integer programs with write limits and declaration fragments.
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
+| `executable_exact`, `fragment_input_exact`, `executable_failure_exact` | Characterize acceptance in both modes and negative executable results after the front-end checks. | [CheckingLaws.v](../proofs/CheckingLaws.v) |
+| `rank_order_exact`, `progression_exact` | Relate binary traversal to successive ranks and the closed sum to the actual interval selector. | [DecisionBridge.v](../proofs/DecisionBridge.v) |
 | `Modules.typecheck_sound`, `source_certificate`, `program_sound` | Successful checking supplies a safe executable module. The same input has an EBNF derivation. | [Modules.v](../proofs/Modules.v) |
 | `source_derivation_exact`, `failure_derivation_exact` | Characterize the resolved output and the first diagnostic, with shared scanning and elaboration operations. | [SourceLaws.v](../proofs/SourceLaws.v), [FailureLaws.v](../proofs/FailureLaws.v) |
 | `strict_write_exact`, `strict_constant_exact` | Relate strict integer writes to inclusion, disjointness and partial overlap. | [WriteLaws.v](../proofs/WriteLaws.v) |
@@ -58,7 +60,7 @@ To check another UTF-8 file, pass its path as the only argument.
 sh proofs/check.sh path/to/program.koi
 ```
 
-For an optional input, Coq prints `Diagnostics.message fromFile`. Acceptance supplies a unique resolved module satisfying `sourceDerivation`, absence of a diagnostic, `Modules.fileSafe` and `agreement`. Rejection prints the first issue and exits unsuccessfully. A syntax failure at one depth does not establish failure at every depth. The [supported syntax](#checking-function-modules) and [diagnostic limitations](#diagnostic-results) apply.
+For an optional input, Coq prints `ModelReport.diagnose03 fromFile`. Acceptance supplies a unique resolved module satisfying `sourceDerivation`, absence of a diagnostic, `Modules.fileSafe` and `agreement`. The generated certificate includes `input_ready` for the default executable interface. A failed certification prints the diagnostic and exits unsuccessfully. A syntax failure at one depth does not establish failure at every depth. The [supported syntax](#checking-function-modules) and [diagnostic limitations](#diagnostic-results) apply.
 
 The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) matches the specification, rejects unlisted proof files, compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all listed modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
 
@@ -100,7 +102,7 @@ Theorem failure_derivation_exact n s e :
 | --- | --- | --- |
 | [Recognition](../proofs/GrammarLaws.v) | UTF-8 decoding, legal tokens and a complete parse of height at most the supplied depth. Quantification over depths recovers the unbounded EBNF judgment. | The scanner's `walk`, terminal labels and generated grammar. |
 | [Declarations](../proofs/DeclarationLaws.v) | A sequence of strictly growing rounds, unique type names, family obligations and a signature for every function. `type_rounds_exact` proves that one round per definition suffices for any successful derivation. | Declaration splitting, the individual resolution pass, family membership and signature reader. |
-| [Bodies](../proofs/SourceLaws.v) | Source order, the incoming and outgoing scopes and layouts, continuation composition, return requirements and the first failing statement or function. | `nextStatement` and its nested block callback, including expression resolution. The negative function rule uses `functionOf`. |
+| [Bodies](../proofs/SourceLaws.v) | Source order, the incoming and outgoing scopes and layouts, continuation composition, return requirements and the first failing statement or function. | `nextStatement` and its nested block callback, including expression resolution. The block judgment uses `onAlternatives` on a failed continuation. The negative function rule uses `functionOf` and `primaryFailure` to prioritize candidate issues after failure. |
 | [Permissions](../proofs/CreditLaws.v) | Inequalities for activated credits, branches, iterations and stored call results. A denial in the entry prefix is a finite sequence of deterministic operations and live Boolean choices ending in a refused operation. | The estimates `costFrom` and `spentBy`, extracted restrictions, the reachable deterministic prefix and the primitive machine step. |
 
 These are statements about the checker at explicit boundaries. A shared operation can make the same mistake on both sides. For example, no proof here identifies every contextual token interpretation directly from the source text.
@@ -189,11 +191,11 @@ For a strict `Digit` destination declared as `int[0..9]`, the following checks g
 
 [DiagnosticTests.v](../proofs/DiagnosticTests.v) checks assignments, arguments, returns, nested arrays and records, loops, `odds`, policies, finite draws and skipped constant errors. `verdict_loses_evidence` proves that a consumer given only the Boolean cannot reconstruct the reasons.
 
-Locations use function names, one-based statement numbers, field names and zero-based element indices where available. There are no line and column offsets. The checker reports the first failure in checking order. Some declaration, operation, control-flow and permission failures still have group-level reasons. The scanner and recognizer distinguish token failure from failure to parse at the selected depth. The latter can indicate invalid syntax or insufficient depth.
+The lower-level diagnostic uses function names, one-based statement numbers, field names, zero-based ranks and element indices where available. [Checking.v](../proofs/Checking.v) adds half-open UTF-8 byte spans and compares candidate diagnostics. `render03` prints the stable code and the structural description. Some declaration, operation, control-flow and permission failures still have group-level reasons. The scanner and recognizer distinguish token failure from failure to parse at the selected depth. The latter can indicate invalid syntax or insufficient depth.
 
 For files containing an attribute marker `@`, the checker conservatively suppresses expected, inferred and outside intervals throughout the file, including unrelated bindings. It retains the expected name when available. [ReportBridge.v](../proofs/ReportBridge.v) proves `inspected_redaction` and `blocked_opaque`. With a declared zero read limit on the binding and all other descriptor and narrowing information fixed, changing the stored constant cannot change the variable expression produced by `Values.variable`.
 
-For instance, `print(1/(x-1729))` used to report a constant zero divisor for one initializer of an unreadable `x` and a permission error for another. Both now give the permission error. The conservative treatment also loses some constant evidence. Passing `base(x)` from a zero-read integer into a strict digit destination now reports missing evidence for both 1 and 1729. This does not establish full diagnostic noninterference, especially for nested limits, a positive allowance exhausted by earlier reads, or derived facts at a control-flow join.
+For instance, `print(1/(x-1729))` used to report a constant zero divisor for one initializer of an unreadable `x` and a permission error for another. Both now give the permission error. The conservative treatment also loses some constant evidence. Passing `base(x)` from a zero-read integer into a strict digit destination now reports missing evidence for both 1 and 1729. For a binding with a read limit, `read_fact_erasure` proves that the post-statement environment drops the cached value and hint when the statement charges a positive read cost. The `exhausted_initializer` regression checks the same denial after an earlier read of either 5 or 6. This conservative rule can lose a fact even if another read is possible. Shared identities, nested limits and multiple reads within one expression still require a general noninterference proof.
 
 #### From tokens to functions
 
@@ -218,7 +220,7 @@ An intermediate family computation uses `Unrouted`. The proof of `origin_result`
 
 [Spans.v](../proofs/Spans.v) represents ordinary closed integer intervals by binary endpoints. There is no fixed maximum cardinality or loop count. `cardinality_exact` relates the sum of interval widths to enumeration length, `enumeration_exact` relates enumeration to membership, and `select_ok` proves membership of every in-bounds rank. `sample_ok` proves membership for every seed. Uniformity depends on the distribution of the input tickets. [SpanLaws.v](../proofs/SpanLaws.v) proves the membership equivalences for union, intersection and difference. The union result assumes each input interval has ordered endpoints. The empty list represents the empty set.
 
-A loop checks its body once, even over an empty domain. The checker verifies that the back edge restores the required outer variables. `segment_safe` proves by induction on a positive binary count that splitting a sequence of ranks preserves that invariant. `series_safe` covers zero iterations too. [Language.v](../proofs/Language.v) and [Calls.v](../proofs/Calls.v) defer construction of the next segment until it is reached. An early return skips the remainder. For the separate pure helper evaluator, [IterationLaws.v](../proofs/IterationLaws.v) equates binary traversal with the linear list of ranks. It proves that evaluation stops at the first return or failure and falls through exactly when every iteration does. `LeaveScope` releases local registers between iterations. [Actions.v](../proofs/Actions.v) removes duplicate permission rows and activation records on storage. The proofs cover row and request membership, deadlines and the identities charged by a path read.
+Empty loops retain structural and closed checks without emitting body effects. For positive counts the checker can emit individual iterations or use a reusable body. Only a reusable body needs the invariant at its back edge. `segment_safe` proves by induction on a positive binary count that splitting a sequence of ranks preserves that invariant. `series_safe` covers zero iterations too. [Language.v](../proofs/Language.v) and [Calls.v](../proofs/Calls.v) defer construction of the next segment until it is reached. An early return skips the remainder. For the separate pure helper evaluator, [IterationLaws.v](../proofs/IterationLaws.v) equates binary traversal with the linear list of ranks. It proves that evaluation stops at the first return or failure and falls through exactly when every iteration does. `LeaveScope` releases local registers between iterations. [Actions.v](../proofs/Actions.v) removes duplicate permission rows and activation records on storage. The proofs cover row and request membership, deadlines and the identities charged by a path read.
 
 [ExtendedTests.v](../proofs/ExtendedTests.v) verifies an actual 129-iteration sum of 8,385, the cardinality of `u64`, and the first 15 outputs of a loop over a domain of size 10²⁰. It also tests rational and floating-point arithmetic, weighted odds, short-circuiting, moves, `die`, `typeof`, family transitions and narrowing. [Regression.v](../proofs/Regression.v) exercises additional positive and negative cases.
 
@@ -673,27 +675,62 @@ Subtraction of the two intervals yields `[-9..9]`. That interval intersects the 
 
 [ProfileBridge.v](../proofs/ProfileBridge.v) computes the actual source diagnostic, including the binding, the target and the inferred interval. The checker reports `MissingEvidence`. The theorem `not_all_permitted_outcomes` refutes equality between this deterministic result and the union of the two permitted decisions on this example. This refutation concerns one obligation under Draft 0.2. Draft 0.3 requires the interval decision here. The theorem `checker_profile` confirms that choice on this example. It does not establish the new diagnostic ordering, incomplete outcome, or equivalence of the full checker to Draft 0.3.
 
-### Draft 0.3 implementation differences
+### Draft 0.3 checking
 
-The [decision cases](language-specification.md#draft-03-decision-cases) specify what a conforming implementation must do. The Coq checker predates these rules. For example, its behavior on the following inputs differs from the new requirements. These are observations from `Diagnostics.message` at commit [dd6552f](https://github.com/Saku0512/Kakoi/commit/dd6552f02764aacdfd7f21105b2d6982ecc6d67d).
+[Checking.v](../proofs/Checking.v) accepts a mode, a feature set, an optional per-loop rank limit and a source string. Use `checkProgram` or `checkDeclarations` for all extensions with no configured rank limit. A fragment returns no executable procedures. Only `Ready fs` supplies code.
 
-| Complete input | Draft 0.3 | Existing checker |
+```coq
+From Coq Require Import String ZArith.
+Require Import Checking CheckingLaws ModelReport.
+Open Scope string_scope.
+
+Eval vm_compute in diagnose03 "fn main(){print(1/0);print(unknown);}".
+Eval vm_compute in render03 (checkDeclarations "type Digit=int[0..9];").
+Eval vm_compute in render03 (check03 Executable core None
+  "fn main(){if(false){print(odds {true});}}").
+Eval vm_compute in render03 (check03 Executable allFeatures (Some 1%Z)
+  "fn main(){for(i in int[1..2]){print(i);}}").
+```
+
+The results are `UnknownName` at bytes `[27,34)`, successful fragment checking, `UnsupportedExtension` at `[26,30)` and `Incomplete ResourceLimit` at `[10,13)`. The last example needs two ranks. The optional limit is an admission check on resolvable loop domains after parsing and extension checks. It does not approximate a large loop by a shorter one. The rank cap does not bound the work of constructing domains. The recognizer still uses `64 × (1 + bytes)` as its depth. The public mapping of recognition failure to `SyntaxError` is provisional until sufficiency of that depth is proved. Host memory or stack exhaustion can still interrupt Coq itself.
+
+[DecisionTests.v](../proofs/DecisionTests.v) checks the [30 decision cases](language-specification.md#draft-03-decision-cases) using 31 complete inputs, with separate programs for both protected initializers. The file contains 84 examples in total. Additional checks cover locations, results, limits, negative cases and behavior after a move. The five original discrepancies have these regression checks.
+
+| Obligation | Observed result | Regression |
 | --- | --- | --- |
-| `fn main(){print(1/0);print(unknown);}` | `UnknownName` precedes closed arithmetic errors | Reports the constant zero divisor first |
-| `type T=int @uses(1);fn main(){let t:T=1;for(i in int[1]){let y=t;}}` | Accept the single transfer with no later use | Rejects with a combined control flow, type or binding state error |
-| `type T=int @uses(1);fn main(){let t:T=1;for(i in int[1..2]){let y=t;}}` | `InvalidState` on the second transfer | Rejects with the same combined error |
-| `type OnlyZero=int where value == 0;fn main(){print(OnlyZero::size);}` | `MissingEvidence` because the predicate alone supplies no finite cover | Groups this case with invalid domains |
-| `type T=int @uses(1);fn main(){var x:T=1;x=x;}` | `OwnershipConflict` on the attempted move from the reserved target | Reports a combined control flow, type or binding state error |
+| Independent errors in successive statements | The declaration-phase failure at `unknown` wins over the earlier division by zero. | `case_order`, `later_unresolved` |
+| One transfer of an outer binding | The final rank can move the value without restoring it. The executable completes. | `case_loop1`, `one_move_runs` |
+| A second transfer without reinitialization | The second use of `t` fails with `InvalidState` at rank 1. Reinitializing a mutable binding permits another move. | `second_move`, `reinitialized` |
+| An unbounded filtered base with no finite cover | `OnlyZero::size` yields `MissingEvidence`. An explicit cover yields 1. | `case_noCover`, `finite_count` |
+| Moving a reserved assignment target | `x = x` on a restricted binding yields `OwnershipConflict` at the right-hand occurrence. | `case_move`, `reserved_read` |
 
-The implementation uses structural locations and a depth parameter. It has no extension selection switch. Its acceptance predicate alone cannot distinguish a proven refusal from an interrupted analysis. The existing two-way theorems for a fixed depth retain their original statements.
+#### Correlated branch results
+
+Consider a strict destination `let z: int[0] = x-y;` after a conditional assigning two mutable integers. In the first two rows, projecting the pair onto independent intervals gives the same domains for both variables. Subtracting those intervals yields `[-1..1]` in both cases.
+
+| Values on the two paths | Differences | Decision |
+| --- | --- | --- |
+| `(1,1)`, `(2,2)` | 0 | Accept |
+| `(1,2)`, `(2,1)` | −1, 1 | `ConstraintViolation` |
+| `(1,1)`, `(2,1)` | 0, 1 | `MissingEvidence` |
+
+When a joined continuation lacks evidence, `onAlternatives` can check the remaining statements under the two incoming environments. `alternatives_exact` proves that successful specialization requires successful checks on both predecessors and emits the corresponding continuation on each arm. The examples `paired_join`, `crossed_join`, `mixed_join` and `paired_run` check all three decisions and execute both arms of the first case. This refinement is local to a conditional. It does not establish the full reference rules for arbitrary nested joins, shared budgets or recursive calls.
+
+#### Proof boundaries
+
+- [DraftDecisions.v](../proofs/DraftDecisions.v) defines sequential visits with a normal, returned or failed state. [DecisionBridge.v](../proofs/DecisionBridge.v) proves that binary subdivision has the same result for every step function, including early termination. It also proves the closed sum of a single integer interval equals the sum obtained by selecting each rank. The emitter retains operational reads and writes. `parameter_credits_exact` relates the input check to the declared inequalities on the estimated body cost. Correctness of every symbolic summary, cost estimate and environment update remains a separate obligation.
+- [Located.v](../proofs/Located.v) proves that erasing coordinates recovers the ordinary scanner and that scalar widths sum to the length of a well-formed UTF-8 encoding. These results do not identify the correct primary construct for every error.
+- [DraftOrder.v](../proofs/DraftOrder.v) defines lexicographic precedence and proves uniqueness of the minimum key. [CheckingLaws.v](../proofs/CheckingLaws.v) proves that selection yields exactly that key over the supplied diagnostics. Keys compare phase, byte start, byte end, outer-to-inner ranks and code. This theorem requires a candidate list. It does not prove that the producer finds every independent error, recovers every prerequisite or always assigns the right phase or span.
+- [ModelReport.v](../proofs/ModelReport.v) gives a first-failure witness for the path list of a closed model, including zero divisors from integer draws. A preceding unavailable result suppresses the note. Files containing an attribute marker receive no path note. Arbitrary captures, user-defined calls and local budgets require a more general trace correspondence.
+- [CheckingLaws.v](../proofs/CheckingLaws.v) relates successful executable checks to `sourceDerivation`, successful fragments to declaration and body checks without the entry requirement, and negative executable outcomes after admission to `rejectedAt` and the diagnostic projection. `any_ready_safe` transfers safety and execution agreement. Both judgments still share elaboration operations with the checker.
 
 ### Remaining obligations
 
-The [source judgments](#source-judgments-at-a-fixed-depth) share scanning and elaboration operations. The [resolved typing theorem](#equivalence-after-resolution) starts after surface choices have been made. Neither theorem identifies a complete source program with an independent derivation for the whole draft.
+The [source judgments](#source-judgments-at-a-fixed-depth) share scanning and elaboration operations. In particular, checking a continuation on two predecessors after missing evidence does not retain every predecessor correlation through nested blocks and calls. The resolver only handles some dependency cycles and the diagnostics can use an enclosing construct or the end of the file when the exact source occurrence is unavailable. The [resolved typing theorem](#equivalence-after-resolution) starts after surface choices have been made. Neither theorem identifies a complete source program with an independent derivation for the whole draft.
 
 | Area | Open obligations for source-level equivalence |
 | --- | --- |
-| Source and static checking | Compose the lexical rules with contextual mode selection, disambiguation, declaration collection, scope resolution and all destinations. Derive the prescribed diagnostic at each failure, including skipped errors and loop flow facts, under the Draft 0.3 reference analysis. Separate incomplete checks from rejection and prove primary diagnostic selection. |
+| Source and static checking | Compose the lexical rules with contextual mode selection, disambiguation, declaration collection, scope resolution and all destinations. Derive the prescribed diagnostic at each failure, including skipped errors and loop flow facts, under the Draft 0.3 reference analysis. Prove that all resource interruptions and recognition failures are classified correctly. Show completeness of the candidate set and correctness of all ranking keys. |
 | Values and constraints | Prove pattern decoding and parsing for arbitrary source text. Derive canonical keys, dependencies, predicate purity, custom actions and all component constraints from declarations. Connect the mathematical numeric rules to every surface operation and conversion. |
 | Statements and calls | Derive all finalization points, argument effects, dynamic loops and early exits from source. Show that decimal grid selection yields the required shortest significant digits in the final bytes and that every aggregate is supplied with correct descriptors and prepared leaves. |
 | Ownership and time | Derive path layouts, implicit observations, transfers, corrections, activation histories and remaining counters across all source paths. Prove end-to-end absence of payload disclosure on forbidden observations. |

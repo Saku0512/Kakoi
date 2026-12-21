@@ -18,7 +18,7 @@ Example diag_later : why
   "type D=int[0..9];fn main(){let x=10;let d:D=x;}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_loop : why
-  "type D=int[0..9];fn main(){for(i in int[0..11]){let d:D=i;}}" = Some MissingEvidence.
+  "type D=int[0..9];fn main(){for(i in int[0..11]){let d:D=i;}}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_assign : why
   "type D=int[0..9];fn main(){var d:D=2;d=?int[8..11];}" = Some MissingEvidence.
@@ -122,9 +122,9 @@ Example redacted_report :
   message "type T=int @uses(0);type D=int[0..9];fn main(){let x:T=1729;let d:D=base(x);}" =
   "fn main / statement 2 / binding d  Cannot prove constraint  expected D".
 Proof. vm_compute. reflexivity. Qed.
-Example first_error :
+Example earlier_phase_in_later_function :
   why "fn bad(){let d:int[0..9]=?int[0..10];print(1/0);}fn main(){print(noSuchName);}" =
-  Some MissingEvidence.
+  Some UnknownName.
 Proof. vm_compute. reflexivity. Qed.
 Example malformed_token : why "fn main(){#}" = Some ScanFailure.
 Proof. vm_compute. reflexivity. Qed.

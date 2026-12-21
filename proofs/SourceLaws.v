@@ -14,7 +14,7 @@ Variables (ds:types) (hs:headers) (out:desc).
 Definition oneStep n :=
   nextStatement (S n) ds hs out (buildBlock n ds hs out 1).
 Inductive sequenceAt : nat -> nat -> scopes -> layout -> tokens -> diagnosed fragment -> Prop :=
-| DoneHere n p env d : sequenceAt n p env d [] (Accepted (empty d))
+| DoneHere n p env d : sequenceAt n p env d [] (Accepted (finished env d))
 | NoDepth p env d t ts : sequenceAt 0 p env d (t::ts) (refusal DepthLimit)
 | ErrorHere n p env d t ts e :
     oneStep n env d (t::ts) = Rejected e ->
@@ -22,7 +22,8 @@ Inductive sequenceAt : nat -> nat -> scopes -> layout -> tokens -> diagnosed fra
 | ErrorLater n p env d t ts a env' rest e :
     oneStep n env d (t::ts) = Accepted (a,env',rest) ->
     sequenceAt n (S p) env' (allocated a) rest (Rejected e) ->
-    sequenceAt (S n) p env d (t::ts) (Rejected e)
+    sequenceAt (S n) p env d (t::ts)
+      (onAlternatives (buildBlock n ds hs out (S p)) a env' rest e)
 | SequenceOK n p env d t ts a env' rest b :
     oneStep n env d (t::ts) = Accepted (a,env',rest) ->
     sequenceAt n (S p) env' (allocated a) rest (Accepted b) ->
@@ -53,6 +54,7 @@ Definition sourceProcedure n ds hs h f :=
     sequenceAt ds hs (returns h) n 1 [parameterScope (formals h)]
       (map (fun t => (t,false)) (argumentsOf h)) (sourceBody h) (Accepted b) /\
     (falls b = false \/ kind (returns h) = Nothing) /\
+    inputsFunded h (emit b (ExitWith (Lit Nothing Unit))) = true /\
     f = ProcDef (numberOf h) (argumentsOf h) (kind (returns h))
       (skipn (List.length (argumentsOf h)) (allocated b)) (emit b (ExitWith (Lit Nothing Unit))).
 Theorem procedure_exact n ds hs h f :
@@ -63,8 +65,9 @@ Proof.
   destruct (buildBlock _ _ _ _ _ _ _ _) as [b|e].
   - split.
     + destruct (falls b) eqn:F, (sameTy (kind (returns h)) Nothing) as [T|T];
-        cbn [negb orb];inversion 1;subst;exists b;auto.
-    + intros [b' [H [R ->]]]. injection H as H. subst b'.
+        cbn [negb orb];try discriminate;
+        destruct (inputsFunded _ _) eqn:P;inversion 1;subst;exists b;auto.
+    + intros [b' [H [R [P ->]]]]. injection H as H. subst b'. rewrite P.
       destruct (falls b),(sameTy (kind (returns h)) Nothing);try reflexivity;intuition congruence.
   - split;[discriminate|intros [? [H _]];discriminate].
 Qed.

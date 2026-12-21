@@ -14,12 +14,15 @@ Inductive reason :=
 | WrongType | WrongArity | InvalidExpression | InvalidStatement | InvalidAggregate
 | InvalidIndex | InvalidOperation | ZeroDivisor | InvalidDomain | BadOdds
 | ConstraintViolation | MissingEvidence | PredicateError | InvalidCorrection
-| MissingReturn | InvalidEntry | InvalidFlow | DeniedAccess | BindingConflict.
+| MissingReturn | InvalidEntry | InvalidFlow | DeniedAccess | BindingConflict
+| InvalidState | OwnershipConflict | InvalidOrigin | InvalidEffect | InvalidPolicy
+| InvalidEncoding | InvalidToken | SyntaxError | UnsupportedExtension | DependencyCycle
+| ResourceLimit.
 Inductive contextPart :=
 | FunctionSite (name:string) | StatementSite (ordinal:nat)
 | LocalSite (name:string) | ParameterSite (name:string) | CallSite (name:string)
 | ReturnSite | PrintSite (position:nat) | FieldSite (name:string) | ElementSite (i:nat)
-| ThenSite | ElseSite | LoopSite | GuardSite | OddsSite | OperatorSite (op:string).
+| RankSite (rank:Z) | NameSite (name:string) | ThenSite | ElseSite | LoopSite | GuardSite | OddsSite | OperatorSite (op:string).
 Record diagnostic := Issue {
   cause : reason; location : list contextPart; expectedName : string;
   expectedSet : option spans; possibleSet : option spans }.
@@ -40,6 +43,15 @@ Definition withinSite {A} s (v:diagnosed A) :=
   match v with Accepted a => Accepted a | Rejected e => Rejected (pushSite s e) end.
 Definition reportReader A := tokens -> diagnosed (A*tokens).
 Definition requireMark s ts := demand InvalidStatement (mark s ts).
+(* Lack of a finite cover for a filtered base supplies no proof
+   of infinitude. The primitive, unfiltered domain is a different case. *)
+Definition domainReason d :=
+  match pool (info d),extra (info d),kind d with
+  | None,Some _,Integer | None,Some _,Fraction | None,Some _,Text
+  | None,Some _,Vector _ => MissingEvidence
+  | _,_,_ => InvalidDomain end.
+Definition domainCheck {A} d (answer:option A) : diagnosed A :=
+  demand (domainReason d) answer.
 Definition strictDestination d :=
   match belowAct (info d),aboveAct (info d) with Strict,Strict => true | _,_ => false end.
 Definition ordinaryMatch d a :=

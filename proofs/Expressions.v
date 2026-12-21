@@ -164,10 +164,10 @@ Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) :
     let! tail := requireMark ")" more in Accepted (a,tail)
   | Mark s::rest =>
     if String.eqb s "-" || String.eqb s "!" then let! (a,tail) := readE 6 rest in let! r := demand WrongType (unaryExpr (String.eqb s "-") a) in Accepted (r,tail)
-    else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := demand InvalidDomain (drawExpr t) in Accepted (v,tail)
+    else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := domainCheck t (drawExpr t) in Accepted (v,tail)
     else aggregate fuel (readE 1) None ts
   | Constant (Int n)::Mark "?"::rest =>
-    let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := demand InvalidDomain (counted n t) in Accepted (v,tail)
+    let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := domainCheck t (counted n t) in Accepted (v,tail)
   | Name "odds"::Mark "{"::rest =>
     let pure := fun g ts => let! (a,r) := parse g 1 ts in
       let expand := unfoldHelper (List.length fs) ds fs (fun h xs => projectResult (parse h 1 xs)) in
@@ -175,7 +175,7 @@ Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) :
       Accepted (Expr (label a) (pending a) e (known a),r) in
     withinSite OddsSite (oddsBlock fuel ds pure env [] (nextSlot env) [] rest)
   | Name x::Mark "::"::Name m::rest =>
-    let! d := demand UnknownType (typeOf ds x) in let! a := demand InvalidDomain (metaValue d m) in Accepted (a,rest)
+    let! d := demand UnknownType (typeOf ds x) in let! a := domainCheck d (metaValue d m) in Accepted (a,rest)
   | Name x::Mark "("::rest =>
     let! (args,tail) := withinSite (CallSite x) (callArgs fuel ds fs x (readE 1) rest) in
     let! r := call ds fs env x args in Accepted (r,tail)
@@ -184,7 +184,7 @@ Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) :
   | Name x::tail => match local env x with Some v => Accepted (variable v,tail) | None =>
       match tail with Mark "."::Name y::rest =>
         let! d := demand UnknownName (lookup ds x) in let! a := demand UnknownName (enumValue d y) in Accepted (a,rest)
-      | _ => refusal UnknownName end end
+      | _ => withinSite (NameSite x) (refusal UnknownName) end end
   | Constant v::tail => let! e := demand InvalidExpression (literal v) in Accepted (e,tail)
   | _ => aggregate fuel (readE 1) None ts end.
 (* Guards only change the type of a subsequent read. localType remains the

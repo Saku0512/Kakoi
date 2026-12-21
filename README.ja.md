@@ -34,11 +34,13 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 
 Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、仕様書の原文との一致と証明を再検証できます。[検査器の対応範囲](docs/type-safety.md#checking-function-modules)で書いた別のファイルは `sh proofs/check.sh path/to/program.koi` で検証できます。
 
-検査に失敗すると[英語の診断](docs/type-safety.md#diagnostic-results)が表示されます。厳格な `int[0..9]` に `10` を代入すると **Constraint violation**（制約違反）、`?int[0..10]` を代入すると **Cannot prove constraint**（証明不足）になります。Coq では `Modules.checkFileDetailed` で結果を取得できます。指定した深さでの受理と拒否の両方について、[形式化した判定規則との一致](docs/type-safety.md#source-judgments-at-a-fixed-depth)を証明しています。
+検査に失敗すると[英語の診断](docs/type-safety.md#diagnostic-results)が表示されます。厳格な `int[0..9]` に `10` を代入すると **Constraint violation**（制約違反）、`?int[0..10]` を代入すると **Cannot prove constraint**（証明不足）になります。Coq では実行用のファイルを [`Checking.checkProgram`](proofs/Checking.v)、宣言断片を `Checking.checkDeclarations` で検査できます。指定した深さでの受理と拒否の両方について、[形式化した判定規則との一致](docs/type-safety.md#source-judgments-at-a-fixed-depth)を証明しています。
 
 名前解決後のモジュールについて、[宣言的な型付け規則](proofs/Judgments.v)と型検査器の判定が一致することを証明しました。同じモジュールを[直接解釈した結果](proofs/Direct.v)とコンパイル後の実行結果も、任意の有限の実行スケジュールで、出力バイト列やエラーを含めて[一致します](proofs/Correspondence.v)。ソースコードの解釈を含む [Draft 0.3 全体との一致](docs/type-safety.md#7-scope-of-the-result)は未証明です。
 
 [検査器から独立した Coq の規則](docs/type-safety.md#independent-rules-and-their-correspondence-proofs)を定義し、通常のトークン、binary64 演算、範囲、正規表現、関数呼び出し、出力、操作権限、状態遷移、重み付き抽選について、規則ごとに実装との対応を証明しました。Draft 0.3 では[受理判定に使える根拠](docs/language-specification.md#static-checking)を定めました。[`x - x` の検証例](docs/type-safety.md#why-proof-capabilities-matter)では、最適化で結果がゼロだと証明できても、受理判定には区間演算の結果を使います。
+
+Draft 0.3 の判定表全30行を[回帰テスト](proofs/DecisionTests.v)にしました。拡張機能の選択、反復回数の上限に達した場合の検査未完了、診断位置の扱いを含む[証明範囲](docs/type-safety.md#proof-boundaries)を公開しています。
 
 ## 開発状況
 

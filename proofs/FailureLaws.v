@@ -60,14 +60,15 @@ Inductive bodyFailure n ds hs : diagnostic -> Prop :=
     hs = (prefix ++ (name,h)::tail)%list ->
     procedureList n ds hs prefix earlier ->
     functionOf n ds hs h = Rejected problem ->
-    bodyFailure n ds hs (pushSite (FunctionSite name) problem)
+    bodyFailure n ds hs (primaryFailure n ds hs (pushSite (FunctionSite name) problem))
 | FailedTransfer fs : procedureList n ds hs hs fs -> ~returnsOK hs fs ->
     bodyFailure n ds hs (blank DeniedAccess)
 | InvalidProgram fs e : procedureList n ds hs hs fs -> returnsOK hs fs ->
     failedChecks fs e -> bodyFailure n ds hs e.
 Definition inspectBodies n ds hs :=
-  let! fs := functions n ds hs hs in
-  if contracts hs fs then afterTyping fs else refusal DeniedAccess.
+  match functions n ds hs hs with
+  | Rejected e => Rejected (primaryFailure n ds hs e)
+  | Accepted fs => if contracts hs fs then afterTyping fs else refusal DeniedAccess end.
 Theorem bodies_fail n ds hs e :
   inspectBodies n ds hs = Rejected e <-> bodyFailure n ds hs e.
 Proof.

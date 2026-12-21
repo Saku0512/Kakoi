@@ -12,11 +12,20 @@ Open Scope nat_scope.
 Set Implicit Arguments.
 
 Definition layout := list (ty*bool).
-Record fragment := Frag {
-  allocated : layout; falls : bool; emit : body -> body }.
+Record exits := Exits {
+  trueExit : scopes; falseExit : scopes; splitCode : body -> body -> body }.
+Record fragment := FlowResult {
+  allocated : layout; falls : bool; emit : body -> body; outgoing : option scopes; splitExit : option exits }.
+Definition BlockResult d f e o := FlowResult d f e o None.
+Definition Frag d f e := BlockResult d f e None.
+Definition finished env d := BlockResult d true (fun k => k) (Some env).
+Definition afterBlock env f := match outgoing f with Some g => g | None => env end.
+Definition closeBlock env f :=
+  BlockResult (allocated f) (falls f) (emit f)
+    (Some (tl (afterBlock ([]::env) f))).
 Definition empty d := Frag d true (fun k => k).
 Definition followed f g :=
-  Frag (allocated g) (falls f && falls g) (fun k => emit f (emit g k)).
+  BlockResult (allocated g) (falls f && falls g) (fun k => emit f (emit g k)) (outgoing g).
 Definition walker := scopes -> layout -> tokens -> diagnosed fragment.
 Definition parameterScope (ps : fields) :=
   map (fun p => (fst (snd p), Local (fst p) (snd (snd p)) false None))
@@ -125,7 +134,12 @@ Definition assignSource (parse : reportReader expr) env d x op ts :=
     if dies then
       Accepted (Frag d true (fun k => Discard (tree candidate) (EndLife i k)),withFact env i None,after)
     else match finalizeAt dest candidate with
-      | Some v => Accepted (Frag d true (install env i v),withFact env i (known v),after)
+      | Some v =>
+        let conflict := match install env i v (Back i) with
+          | Relocate x _ _ | PassOwner x _ _ _ => Nat.eqb i x
+          | _ => false end in
+        if conflict then refusal OwnershipConflict else
+        Accepted (Frag d true (install env i v),withFact env i (known v),after)
       | None =>
         let bounds := match op with
           | "+=" => plainSpan (inferred Add (variable l) a)
@@ -172,7 +186,69 @@ Definition returnSource env out (parse : reportReader expr) d ts :=
       | Some i => ReturnOwner i | None => ExitWith (tree v) end in
     Accepted (Frag d false (fun _ => code),tail) end.
 
-Fixpoint conditional fuel ds (parse : reportReader expr) (walk : walker) env d ts
+(* A skipped block still has to resolve names and check closed writes.
+   A nonconstant, compatible initializer in a dead arm supplies a type for
+   the rest of the block but no runtime value or proof of membership. *)
+Definition dormantBinding ds parse env d x mut ts :=
+  let! (annotation,r) := match ts with
+    | Mark ":"::more => let! (t,rest) := demand UnknownType (readType ds more) in Accepted (Some t,rest)
+    | _ => Accepted (None,ts) end in
+  let! rhs := requireMark "=" r in
+  let! (a,tail) := parseDestination annotation parse rhs in
+  let! after := requireMark ";" tail in
+  match annotation,known a,env with
+  | Some t,None,frame::outer =>
+    if ordinaryMatch t a && noVoid a then
+      if absent frame x then
+        Accepted (((x,Local (List.length d) t mut None)::frame)::outer,d++[(kind t,true)],after)
+      else refusal DuplicateBinding
+    else refusal WrongType
+  | _,_,_ =>
+    let! (f,next,rest) := bindSource ds parse env d x mut ts in Accepted (next,allocated f,rest) end.
+Fixpoint dormant fuel ds fs (walk:walker) pos env d ts : diagnosed fragment :=
+  match fuel,ts with
+  | S k,Name kw::Name x::r =>
+      if String.eqb kw "let" || String.eqb kw "var" then
+        let! (next,d',tail) := withinSite (StatementSite pos) (withinSite (LocalSite x)
+          (dormantBinding ds (readExpression fuel ds fs env 1) env d x (String.eqb kw "var") r)) in
+        dormant k ds fs walk (S pos) next d' tail
+      else walk env d ts
+  | _,_ => walk env d ts end.
+Definition checkArm fuel ds fs walk reachable env d ts :=
+  if reachable : bool then walk env d ts
+  else let! _ := dormant fuel ds fs walk 1 (forgetFacts env) d ts in Accepted (finished env d).
+(* Retain the union of integer facts at a join without changing the
+   assignment type. Identify outer bindings by slot, even under shadowing. *)
+Definition joinedFacts (env left right:scopes) :=
+  let read := fun i g =>
+    let? (_,l) := find (fun p => Nat.eqb i (index (snd p))) (List.concat g) in
+    rangeOf (variable l) in
+  map (map (fun p =>
+    let l := snd p in let i := index l in let t := localType l in
+    (fst p,if mutable l then
+      match read i left,read i right,limits (info t) with
+      | Some a,Some b,[] =>
+        Bind i t true None (Some (narrowed t (simple (Finite (unionZ a b)))))
+      | _,_,_ => Local i t true None end
+    else l))) env.
+Fixpoint branchFacts n ds env yes ts :=
+  match n,ts with
+  | S k,Mark "!"::r => branchFacts k ds env (negb yes) r
+  | S k,Mark "("::r =>
+    match balancedEnd 0 r with
+    | Some [] => branchFacts k ds env yes (firstn (Nat.pred (List.length r)) r)
+    | _ => refineGuard ds env yes ts end
+  | _,_ => refineGuard ds env yes ts end.
+(* No later inference can inspect the old value through a spent read.
+   The credit checker retains responsibility for static denial. *)
+Definition afterReads (f:fragment) (env:scopes) :=
+  map (map (fun p => let l := snd p in let t := localType l in
+    (fst p,if existsb (fun r => match Runtime.kind r with
+      | ReadLimit => true | _ => false end) (limits (info t)) then
+      if (0 <? fst (costFrom (index l) (emit f (Back 0))))%Z
+        then Local (index l) t (mutable l) None else l
+    else l))) env.
+Fixpoint conditional fuel ds fs (parse : reportReader expr) (walk : walker) env d ts
   : diagnosed (fragment*tokens)%type :=
   match fuel with
   | 0 => refusal DepthLimit
@@ -182,73 +258,337 @@ Fixpoint conditional fuel ds (parse : reportReader expr) (walk : walker) env d t
     if sameTy (kind (label guard)) Boolean then
       let! (yes,tail) := demand InvalidStatement (blockTokens more) in
       let test := firstn (List.length start - List.length r) start in
-      let! y := withinSite ThenSite (walk ([]::refineGuard ds env true test) d yes) in
+      let check := fun yes => checkArm fuel ds fs walk
+        (match known guard with Some (Truth b) => Bool.eqb b yes | _ => true end) in
+      let! y := withinSite ThenSite (check true ([]::branchFacts fuel ds env true test) d yes) in
       let! (n,after) :=
         match tail with
-        | Name "else"::Name "if"::rest => withinSite ElseSite (conditional k ds parse walk env (allocated y) rest)
+        | Name "else"::Name "if"::rest => withinSite ElseSite (conditional k ds fs parse walk env (allocated y) rest)
         | Name "else"::rest => let! (no,suffix) := demand InvalidStatement (blockTokens rest) in
-          let! g := withinSite ElseSite (walk ([]::refineGuard ds env false test) (allocated y) no) in Accepted (g,suffix)
-        | _ => Accepted (empty (allocated y),tail) end in
-      Accepted (Frag (allocated n) (falls y || falls n)
-        (fun c => Cond (tree guard) (emit y c) (emit n c)),after)
+          let! g := withinSite ElseSite (check false ([]::branchFacts fuel ds env false test) (allocated y) no) in Accepted (closeBlock env g,suffix)
+        | _ => Accepted (finished (branchFacts fuel ds env false test) (allocated y),tail) end in
+      let y := closeBlock env y in
+      (* Both arms have been checked. Keep evaluation of the guard,
+         including its reads, even when only one successor is possible. *)
+      let chosen := fun arm =>
+        BlockResult (allocated n) (falls arm)
+          (fun c => Discard (tree guard) (emit arm c)) (outgoing arm) in
+      let branch := match known guard with
+        | Some (Truth b) => chosen (if b then y else n)
+        | _ => FlowResult (allocated n) (falls y || falls n)
+          (fun c => Cond (tree guard) (emit y c) (emit n c))
+          (if negb (falls n) then outgoing y else
+           if negb (falls y) then outgoing n else
+             Some (joinedFacts env (afterBlock env y) (afterBlock env n)))
+          (if falls y && falls n then Some (Exits (afterBlock env y) (afterBlock env n)
+              (fun u v => Cond (tree guard) (emit y u) (emit n v))) else None) end in
+      Accepted (branch,after)
     else refusal WrongType end.
 
-(* Scratch registers can be reinitialized after a back edge. Source
-   mutability is determined separately by the lexical environment. *)
-Definition loopSource ds (walk:walker) env (d:layout) ts :=
+(* A back edge is permitted only for a reusable body. Track outer slots
+   vacated by a transfer along normal exits. A replacement restores a slot.
+   Returned paths do not enter a later rank. *)
+Fixpoint vacancies (bound:nat) (xs:list nat) (b:body) : option (list nat) :=
+  match b with
+  | Back _ => Some xs
+  | ReturnOwner x => if seen xs x then None else Some []
+  | ExitWith _ => Some []
+  | Relocate x i k | PassOwner x _ i k =>
+      if seen xs x then None else
+      vacancies bound (removeSlot i (if x <? bound then x::xs else xs)) k
+  | EndLife x k | MayEnd x _ _ k =>
+      if seen xs x then None else vacancies bound (if x <? bound then x::xs else xs) k
+  | StoreIn i _ k => vacancies bound (removeSlot i xs) k
+  | Cond _ y n =>
+      let? a := vacancies bound xs y in
+      let? c := vacancies bound xs n in Some (a++c)
+  | Iterate _ _ _ _ k | Discard _ k | OutputLine _ _ k => vacancies bound xs k
+  end.
+
+(* Binary recursion over the actual cardinality. Stop on a rejected
+   iteration or unconditional return, never on an expansion threshold. *)
+Definition rankState := (fragment * list nat)%type.
+Definition stepRank := Z -> rankState -> diagnosed rankState.
+Definition advance (p:diagnosed rankState) (next:rankState -> diagnosed rankState) :=
+  let! s := p in if falls (fst s) then next s else Accepted s.
+Fixpoint ranks (run:stepRank) (n:positive) (j:Z) (s:rankState) : diagnosed rankState :=
+  match n with
+  | xH => run j s
+  | xO m => advance (ranks run m j s) (ranks run m (j+Zpos m))
+  | xI m => advance (ranks run m j s) (fun a =>
+      advance (ranks run m (j+Zpos m) a) (run (j+2*Zpos m)%Z))
+  end.
+Definition forRank (walk:walker) env bound x t domain xs : stepRank :=
+  fun j s =>
+    let '(previous,missing) := s in
+    let d := allocated previous in
+    let i := List.length d in
+    let v := atRank domain j in
+    let incoming := afterBlock env previous in
+    let inside := [(x,Local i t false (Some v))]::incoming in
+    withinSite (RankSite j) (
+      let! one := walk inside (d++[(kind t,true)]) xs in
+      let! e := demand InvalidDomain (assertValue (kind t) v) in
+      let! after :=
+        match vacancies bound missing (emit one (Back i)) with
+        | Some states => Accepted states
+        | None =>
+          match find (fun p => seen missing (index (snd p)) &&
+            match vacancies bound [index (snd p)] (emit one (Back i)) with
+            | Some _ => false | None => true end) (List.concat incoming) with
+          | Some (name,_) => withinSite (NameSite name) (refusal InvalidState)
+          | None => refusal InvalidState end end in
+      let code := fun k => StoreIn i (addLimits (kind t) (limits (info t)) e) (emit one k) in
+      Accepted (followed previous (BlockResult (allocated one) (falls one) code (outgoing (closeBlock incoming one))),after)).
+Fixpoint writesOuter bound b :=
+  match b with
+  | Back _ | ReturnOwner _ | ExitWith _ => false
+  | StoreIn i _ k | EndLife i k | MayEnd i _ _ k | Relocate _ i k | PassOwner _ _ i k =>
+      (i <? bound) || writesOuter bound k
+  | Cond _ y n | Iterate _ _ _ y n => writesOuter bound y || writesOuter bound n
+  | Discard _ k | OutputLine _ _ k => writesOuter bound k end.
+(* Closed form for the outgoing fact of a plain integer accumulator.
+   Retain Iterate for execution, including every read and write. *)
+Definition progression (lo n:Z) := (n * (2*lo+n-1) / 2)%Z.
+Definition accumulateFacts env x t xs :=
+  match xs,plainSpan t with
+  | [Name dest;Mark op;Name y;Mark ";"],Some [(lo,hi)] =>
+    let? l := local env dest in
+    let d := localType l in
+    match kind d,extra (info d),limits (info d),limits (info t) with
+    | Integer,None,[],[] =>
+      if String.eqb y x && negb (String.eqb dest x) &&
+         (String.eqb op "+=" || String.eqb op "-=") && mutable l then
+        let delta := progression lo (Spans.width (lo,hi)) in
+        let v := match fact l with
+          | Some (Int z) => Some (Int (if String.eqb op "+=" then z+delta else z-delta)%Z)
+          | _ => None end in
+        Some (withFact env (index l) v)
+      else None
+    | _,_,_,_ => None end
+  | _,_ => None end.
+Definition loopSource fuel ds fs (walk:walker) env (d:layout) ts :=
   match ts with
   | Mark "("::Name x::Name "in"::r =>
-    let! (t,more) := demand UnknownType (readType ds r) in let! domain := demand InvalidDomain (enumSeries t) in
+    let! (t,more) := demand UnknownType (readType ds r) in
+    let! domain := domainCheck t (enumSeries t) in
     let! rest := requireMark ")" more in let! (xs,tail) := demand InvalidStatement (blockTokens rest) in
     let i := List.length d in
-    let inside := [(x,Local i t false None)]::forgetFacts env in
-    let! one := walk inside (d++[(kind t,true)]) xs in
-    let code := fun k => Iterate i domain (limits (info t)) (emit one (Back i)) k in
-    let! f := if falls one then Accepted (Frag (allocated one) true code)
-      else match count domain with
-      | Z0 | Zneg _ => Accepted (Frag (allocated one) true code)
-      | Zpos _ => let! e := demand InvalidDomain (assertValue (kind t) (atRank domain 0%Z)) in
-        Accepted (Frag (allocated one) false (fun _ => StoreIn i (addLimits (kind t) (limits (info t)) e) (emit one (Back i)))) end in
-    Accepted (f,forgetFacts env,tail)
+    let outer := forgetFacts env in
+    let uniform := fun (_:unit) => walk ([(x,Local i t false None)]::outer) (d++[(kind t,true)]) xs in
+    let expand := fun n =>
+      let! (f,_) := ranks (forRank walk env i x t domain xs) n 0%Z (empty d,[]) in
+      Accepted (f,afterBlock outer f,tail) in
+    match count domain with
+    | Z0 | Zneg _ => let! _ := dormant fuel ds fs walk 1 ([(x,Local i t false None)]::outer) (d++[(kind t,true)]) xs in Accepted (empty d,env,tail)
+    | Zpos xH => expand xH
+    | Zpos n =>
+      match uniform tt with
+      | Accepted one =>
+        let b := emit one (Back i) in
+        match falls one,vacancies i [] b with
+        | true,Some [] =>
+          let code := Frag (allocated one) true (Iterate i domain (limits (info t)) b) in
+          if writesOuter i b then
+            match accumulateFacts env x t xs with
+            | Some after => Accepted (code,after,tail)
+            | None => expand n end
+          else Accepted (code,env,tail)
+        | _,_ => expand n end
+      | Rejected _ => expand n end end
   | _ => refusal InvalidStatement end.
-Definition nextStatement fuel ds fs out walk env d ts :=
+Definition statementCode fuel ds fs out walk env d ts :=
   let parse := readExpression fuel ds fs env 1 in
   match ts with
-  | Name "return"::r => let! (v,tail) := withinSite ReturnSite (returnSource env out parse d r) in Accepted (v,env,tail)
-  | Name "if"::r => let! (v,tail) := conditional fuel ds parse walk env d r in Accepted (v,forgetFacts env,tail)
-  | Name "for"::r => withinSite LoopSite (loopSource ds walk env d r)
+  | Name "return"::r => let! (v,tail) := withinSite ReturnSite (returnSource env out parse d r) in
+    let! _ := dormant fuel ds fs walk 2 (forgetFacts env) d tail in
+    Accepted (v,env,[])
+  | Name "if"::r => let! (v,tail) := conditional fuel ds fs parse walk env d r in Accepted (v,afterBlock (forgetFacts env) v,tail)
+  | Name "for"::r => withinSite LoopSite (loopSource fuel ds fs walk env d r)
   | Name "let"::Name x::r => withinSite (LocalSite x) (bindSource ds parse env d x false r)
   | Name "var"::Name x::r => withinSite (LocalSite x) (bindSource ds parse env d x true r)
   | Name x::Mark "("::r => callStatement fuel ds fs parse env d x r
   | Name x::Mark op::r => withinSite (LocalSite x) (assignSource parse env d x op r)
   | _ => refusal InvalidStatement end.
+Definition nextStatement fuel ds fs out walk env d ts :=
+  let! (v,next,rest) := statementCode fuel ds fs out walk env d ts in
+  Accepted (v,afterReads v next,rest).
+(* At a failed proof over joined facts, retry the continuation on each
+   predecessor. Emit two continuations only if both are certified. Each
+   branch keeps its own layout and evaluation still takes a single arm. *)
+Definition sameSites (a b:list contextPart) : {a=b}+{a<>b}.
+Proof. decide equality. decide equality;auto using Nat.eq_dec,Z.eq_dec,string_dec. Defined.
+Definition onAlternatives (walk:walker) current env suffix original : diagnosed fragment :=
+  match cause original,splitExit current with
+  | MissingEvidence,Some branches =>
+    let start := allocated current in
+    let arm := fun before d => walk (afterReads current before) d suffix in
+    match arm (trueExit branches) start with
+    | Accepted y =>
+      match arm (falseExit branches) (allocated y) with
+      | Accepted n =>
+        let after := if negb (falls y) then outgoing n else if negb (falls n) then outgoing y else
+          Some (joinedFacts env (afterBlock env y) (afterBlock env n)) in
+        Accepted (BlockResult (allocated n) (falls y || falls n)
+          (fun k => splitCode branches (emit y k) (emit n k)) after)
+      | Rejected _ => Rejected original end
+    | Rejected a =>
+      match arm (falseExit branches) start with
+      | Rejected b =>
+        match cause a,cause b with
+        | ConstraintViolation,ConstraintViolation =>
+          if sameSites (location a) (location original) then
+            if sameSites (location b) (location original) then
+              let ranges := match possibleSet a,possibleSet b with
+                | Some l,Some r => Some (unionZ l r) | _,_ => None end in
+              Rejected (Issue ConstraintViolation (location original)
+                         (expectedName original) (expectedSet original) ranges)
+            else Rejected original
+          else Rejected original
+        | _,_ => Rejected original end
+      | _ => Rejected original end end
+  | _,_ => Rejected original end.
 Fixpoint buildBlock fuel ds fs out pos env d ts : diagnosed fragment :=
   match ts,fuel with
-  | [],_ => Accepted (empty d)
+  | [],_ => Accepted (finished env d)
   | _,0 => refusal DepthLimit
   | _,S n =>
     let walk := buildBlock n ds fs out 1 in
     let! (current,after,suffix) := withinSite (StatementSite pos) (nextStatement fuel ds fs out walk env d ts) in
-    let! rest := buildBlock n ds fs out (S pos) after (allocated current) suffix in
-    Accepted (followed current rest) end.
+    let next := buildBlock n ds fs out (S pos) in
+    match next after (allocated current) suffix with
+    | Accepted rest => Accepted (followed current rest)
+    | Rejected e => onAlternatives next current after suffix e end end.
+Definition inputsFunded h b :=
+  forallb (fun p =>
+    let l := snd p in forallb (within (costFrom (index l) b)) (limits (info (localType l))))
+    (parameterScope (formals h)).
 Definition functionOf fuel ds fs h :=
   let inputs := map (fun p => kind (snd p)) (formals h) in
   let result := kind (returns h) in
   let! block := buildBlock fuel ds fs (returns h) 1 [parameterScope (formals h)]
                     (map (fun t => (t,false)) inputs) (sourceBody h) in
   if (negb (falls block)) || (if sameTy result Nothing then true else false) then
-    Accepted (ProcDef (numberOf h) inputs result (skipn (List.length inputs) (allocated block))
-           (emit block (ExitWith (Lit Nothing Unit))))
+    let body := emit block (ExitWith (Lit Nothing Unit)) in
+    if inputsFunded h body then
+      Accepted (ProcDef (numberOf h) inputs result (skipn (List.length inputs) (allocated block)) body)
+    else refusal DeniedAccess
   else refusal MissingReturn.
 Fixpoint functions fuel ds fs (hs : headers) :=
   match hs with
   | [] => Accepted []
   | (name,h)::tail => let! f := withinSite (FunctionSite name) (functionOf fuel ds fs h) in
       let! more := functions fuel ds fs tail in Accepted (f::more) end.
+(* Replay independent statements after failure. No failed initializer
+   supplies a value or layout slot. Suppress statements referring to such
+   a binding until a fresh scope is checked. *)
+Definition phase r :=
+  match r with
+  | ScanFailure | InvalidEncoding | InvalidToken => 1
+  | SyntaxError | SyntaxOrDepth _ => 2
+  | UnsupportedExtension => 3
+  | DuplicateBinding | InvalidEntry | UnknownType | UnknownName
+  | DependencyCycle | BadDeclaration => 4
+  | WrongArity | NotMutable | WrongType | InvalidOperation | InvalidPolicy
+  | InvalidEffect | InvalidExpression | InvalidStatement | InvalidAggregate | BindingConflict => 5
+  | ZeroDivisor | InvalidIndex | PredicateError | InvalidCorrection
+  | InvalidDomain | BadOdds | ConstraintViolation | MissingEvidence => 6
+  | DepthLimit | ResourceLimit => 0
+  | _ => 7 end.
+Definition priority (e:diagnostic) :=
+  match cause e with
+  | ZeroDivisor | InvalidIndex | PredicateError | InvalidCorrection | ConstraintViolation | MissingEvidence =>
+    if existsb (fun c => match c with RankSite _ => true | _ => false end) (location e)
+    then 7 else phase (cause e)
+  | r => phase r end.
+Definition prefer (a b:diagnostic) := if priority a <=? priority b then a else b.
+Fixpoint afterCompound fuel ts : option tokens :=
+  match fuel,ts with
+  | S k,Name _::Mark "("::body =>
+      let? r := balancedEnd 0 body in let? (_,tail) := blockTokens r in
+      match tail with
+      | Name "else"::(Name "if"::_ as more) => afterCompound k more
+      | Name "else"::r => option_map snd (blockTokens r)
+      | _ => Some tail end
+  | _,_ => None end.
+Definition resumeStatement fuel ts :=
+  match ts with
+  | Name "if"::_ | Name "for"::_ => afterCompound fuel ts
+  | _ => option_map snd (splitDecl false 0 ts) end.
+Definition suppress ts blocked :=
+  match ts with
+  | Name "var"::Name x::_ | Name "let"::Name x::_ => x::blocked
+  | _ => blocked end.
+Fixpoint siblingFailures (parse:reportReader expr) depth (ts:tokens) :=
+  match ts with
+  | [] => []
+  | Mark "["::r | Mark "("::r | Mark "{"::r => siblingFailures parse (S depth) r
+  | Mark "]"::r | Mark ")"::r | Mark "}"::r =>
+      match depth with 0 => [] | S k => siblingFailures parse k r end
+  | Mark ","::r =>
+      let more := siblingFailures parse depth r in
+      match depth with
+      | 0 => match parse r with Rejected e => e::more | _ => more end
+      | _ => more end
+  | _::r => siblingFailures parse depth r end.
+Fixpoint collectFailures fuel ds hs out pos env d blocked ts : list diagnostic :=
+  match fuel,ts with
+  | S n,_::_ =>
+    let walk := buildBlock n ds hs out 1 in
+    match nextStatement fuel ds hs out walk env d ts with
+    | Accepted (a,next,rest) => collectFailures n ds hs out (S pos) next (allocated a) blocked rest
+    | Rejected e =>
+      let rest := match resumeStatement fuel ts with Some r => r | None => [] end in
+      let here := firstn (List.length ts - List.length rest) ts in
+      let later := collectFailures n ds hs out (S pos) env d (suppress ts blocked) rest in
+      if existsb (fun t => match t with
+        | Name x => existsb (String.eqb x) blocked | _ => false end) here then later
+      else
+        let siblings := match here with
+        | Name "print"::Mark "("::r =>
+          map (pushSite (CallSite "print")) (siblingFailures (readExpression fuel ds hs env 1) 0 r)
+        | _ => [] end in
+        let nested := match here with
+        | Name "if"::Mark "("::start =>
+          match balancedEnd 0 start with
+          | Some rest => match blockTokens rest with
+            | Some (yes,tail) =>
+              let test := firstn (List.length start - S (List.length rest)) start in
+              let branch := fun b part body =>
+                map (pushSite part) (collectFailures n ds hs out 1
+                  ([]::refineGuard ds env b test) d blocked body) in
+              branch true ThenSite yes ++
+              match tail with
+              | Name "else"::r => match blockTokens r with
+                | Some (no,_) => branch false ElseSite no | None => [] end
+              | _ => [] end
+            | _ => [] end
+          | _ => [] end
+        | _ => [] end in
+        map (pushSite (StatementSite pos)) (e::siblings++nested) ++ later
+    end
+  | _,_ => [] end.
+Definition candidates fuel ds hs :=
+  flat_map (fun p =>
+    let h := snd p in
+    map (pushSite (FunctionSite (fst p)))
+      (collectFailures fuel ds hs (returns h) 1 [parameterScope (formals h)]
+        (map (fun a => (kind (snd a),false)) (formals h)) [] (sourceBody h))) hs.
+(* A replay with a joined environment can return a weaker answer at
+   the very site already checked on both predecessors. Keep the refined
+   finding and compare it only with independent alternatives. *)
+Definition reconcile e d :=
+  match cause e,cause d with
+  | ConstraintViolation,MissingEvidence =>
+      if sameSites (location e) (location d) then e else d
+  | _,_ => d end.
+Definition primaryFailure fuel ds hs e :=
+  fold_right prefer e (map (reconcile e) (candidates fuel ds hs)).
 Definition resolveDetailed fuel ts :=
   let! (ds,fs) := demand BadDeclaration (Declarations.collect fuel ts) in
-  let! ps := functions fuel ds fs fs in
-  if contracts fs ps then Accepted ps else refusal DeniedAccess.
+  match functions fuel ds fs fs with
+  | Rejected e => Rejected (primaryFailure fuel ds fs e)
+  | Accepted ps => if contracts fs ps then Accepted ps else refusal DeniedAccess end.
 Definition resolve fuel ts := projectResult (resolveDetailed fuel ts).
 Definition hasRestrictions ts :=
   existsb (fun t => match t with Mark "@" => true | _ => false end) ts.

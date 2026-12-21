@@ -98,6 +98,17 @@ Definition heading r :=
   | PredicateError => "Constraint evaluation failed" | InvalidCorrection => "Invalid correction"
   | MissingReturn => "Missing return" | InvalidEntry => "Invalid main signature"
   | InvalidFlow => "Invalid control flow, type or binding state"
+  | InvalidState => "Binding is not live"
+  | OwnershipConflict => "Conflicting ownership transfer"
+  | InvalidOrigin => "Unproven family origin"
+  | InvalidPolicy => "Invalid boundary policy"
+  | InvalidEffect => "Forbidden effect"
+  | InvalidEncoding => "Invalid UTF-8"
+  | InvalidToken => "Invalid token"
+  | SyntaxError => "Syntax error"
+  | UnsupportedExtension => "Disabled extension"
+  | DependencyCycle => "Cyclic dependency"
+  | ResourceLimit => "Resource limit reached"
   | DeniedAccess => "Permission check failed" | BindingConflict => "Name is not callable"
   end%string.
 Definition placeName c :=
@@ -108,6 +119,7 @@ Definition placeName c :=
   | PrintSite n => "print argument " ++ decimalNat n | FieldSite x => "field " ++ x
   | ElementSite n => "element " ++ decimalNat n | ThenSite => "then" | ElseSite => "else"
   | LoopSite => "loop" | GuardSite => "condition" | OddsSite => "odds"
+  | RankSite j => "rank " ++ decimalText j | NameSite x => "name " ++ x
   | OperatorSite op => "operator " ++ op end%string.
 Definition intervalText (p:Z*Z) :=
   if Z.eqb (fst p) (snd p) then decimalText (fst p)
