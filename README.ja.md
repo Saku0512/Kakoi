@@ -38,6 +38,8 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 
 名前解決後のモジュールについて、[宣言的な型付け規則](proofs/Judgments.v)と型検査器の判定が一致することを証明しました。同じモジュールを[直接解釈した結果](proofs/Direct.v)とコンパイル後の実行結果も、任意の有限の実行スケジュールで、出力バイト列やエラーを含めて[一致します](proofs/Correspondence.v)。ソースコードの解釈を含む [Draft 0.2 全体との一致](docs/type-safety.md#7-scope-of-the-result)は未証明です。
 
+[検査器から独立した Coq の規則](docs/type-safety.md#independent-rules-and-their-correspondence-proofs)を定義し、通常のトークン、binary64 演算、範囲、正規表現、関数呼び出し、出力、操作権限、状態遷移、重み付き抽選について、規則ごとに実装との対応を証明しました。[`x-x` の検証例](docs/type-safety.md#why-proof-capabilities-matter)では、健全な解析でも利用する情報によって受理と拒否が分かれることを示しています。
+
 ## 開発状況
 
 [言語仕様書（英語）](docs/language-specification.md) に、設計中の規則とコード例をまとめています。コンパイラはまだリリースしていません。

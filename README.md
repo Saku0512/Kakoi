@@ -36,6 +36,8 @@ The checker prints an [English diagnostic](docs/type-safety.md#diagnostic-result
 
 Coq proves that the [declarative typing rules](proofs/Judgments.v) and the checker agree on resolved modules. For every finite schedule the [direct interpreter](proofs/Direct.v) and compiled machine also [agree](proofs/Correspondence.v) on execution, including output bytes and failures. Both operate on the same resolved program. [Source-level conformance](docs/type-safety.md#7-scope-of-the-result) remains open.
 
+The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-correspondence-proofs) cover ordinary tokens, binary64 arithmetic, range and pattern semantics, calls, output, permissions, transitions and weighted sampling. A [checked example](docs/type-safety.md#why-proof-capabilities-matter) shows how two sound analyses can make different decisions about `x-x`.
+
 ## Project status
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.

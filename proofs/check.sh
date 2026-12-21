@@ -11,7 +11,10 @@ fi
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Direct PathLaws StaticReads Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings SpecProgram Spans SpanLaws ModuleCheck RankLaws Judgments Rules Permissions Schema DrawLaws SourceTypes Values BoundLaws Verdicts WriteLaws TicketLaws Aggregates Models Inline Contracts Expressions ValueLaws Declarations Formatting DecimalLaws Modules Attack ModuleTests ExtendedTests Regression Coverage Correspondence Conformance Diagnostics DiagnosticTests GrammarLaws CreditLaws IterationLaws OddsLaws DeclarationLaws SourceLaws FailureLaws ArgumentLaws"
+# Compile independent specifications in the empty directory first.
+# A dependency on any checker or bridge .vo must fail at this point.
+specs="DraftText DraftNumbers DraftEffects DraftChoices DraftRanges DraftReports DraftPatterns DraftOutput DraftProfiles DraftLimits DraftControl DraftLexemes DraftQuotes DraftTokens"
+units="$specs Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Direct PathLaws StaticReads Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings SpecProgram Spans SpanLaws ModuleCheck RankLaws Judgments Rules Permissions Schema DrawLaws SourceTypes Values BoundLaws Verdicts WriteLaws TicketLaws Aggregates Models Inline Contracts Expressions ValueLaws Declarations Formatting DecimalLaws Modules Attack ModuleTests ExtendedTests Regression Coverage Correspondence Conformance Diagnostics DiagnosticTests GrammarLaws CreditLaws IterationLaws OddsLaws DeclarationLaws SourceLaws FailureLaws ArgumentLaws NumberBridge EffectBridge BandBridge SamplingBridge TextBridge RangeBridge ReportBridge PatternBridge OutputBridge ProfileBridge LimitBridge ControlBridge LexemeBridge QuoteBridge TokenBridge"
 python3 grammar.py --check
 for file in *.v; do
   case " $units " in

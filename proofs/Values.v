@@ -92,11 +92,17 @@ Proof.
   destruct (finishValue _ _ _ _) as [w| |];try exact Logic.I.
   destruct (inhabits _ _) eqn:E;[apply inhabits_ok;exact E|exact Logic.I].
 Defined.
+(* A zero read limit is public. Do not let propagation of a binding's
+   initializer choose a diagnostic before permission checking runs. *)
+Definition blockedFact t :=
+  existsb (fun r => match Runtime.kind r with
+    | ReadLimit => Nat.eqb (amount r) 0 | _ => false end) (limits (info t)).
+Definition visibleFact v := if blockedFact (localType v) then None else fact v.
 Definition variable v :=
-  let t := localType v in let direct := Expr t false (Get (index v)) (fact v) in
+  let t := localType v in let direct := Expr t false (Get (index v)) (visibleFact v) in
   match hint v with None => direct | Some u =>
     Expr u false (MapOne (validateRule (eraseWidth (kind t)) (kind u)
-        (predicate u) (fun _ => None)) (raw direct)) (fact v) end.
+        (predicate u) (fun _ => None)) (raw direct)) (visibleFact v) end.
 Definition corrects a := match a with Repair _ | ClampTo _ => true | _ => false end.
 Definition allowPolicy dst a :=
   let i := info dst in

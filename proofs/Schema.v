@@ -266,7 +266,7 @@ Definition inRange s v :=
   | _,Float S754_nan => false | _,_ => true end.
 Definition intSpan t s :=
   let min := match t with Finite ((a,_)::_) => Some a | _ => None end in
-  let max := match t with Finite (_::_ as xs) => Some (snd (last xs (0%Z,0%Z))) | _ => None end in
+  let max := match t with Finite ((_::_) as xs) => Some (snd (last xs (0%Z,0%Z))) | _ => None end in
   let? a := match low s with Some (Int z) => Some (if lowClosed s then z else (z+1)%Z)
                        | _ => min end in
   let? b := match high s with Some (Int z) => Some (if highClosed s then z else (z-1)%Z)

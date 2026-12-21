@@ -69,7 +69,7 @@ Example diag_quota : why
   "type T=int @uses(0);fn main(){let x:T=1;print(x);}" = Some DeniedAccess.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_secret : why
-  "type T=int @uses(0);type D=int[0..9];fn main(){let x:T=1729;let d:D=base(x);}" = Some ConstraintViolation.
+  "type T=int @uses(0);type D=int[0..9];fn main(){let x:T=1729;let d:D=base(x);}" = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_signed : why
   "type D=int[-10..10];fn main(){let x:D=?int[-20..-11];}" = Some ConstraintViolation.
@@ -120,7 +120,7 @@ Example nested_report :
 Proof. vm_compute. reflexivity. Qed.
 Example redacted_report :
   message "type T=int @uses(0);type D=int[0..9];fn main(){let x:T=1729;let d:D=base(x);}" =
-  "fn main / statement 2 / binding d  Constraint violation  expected D  allowed [0..9]".
+  "fn main / statement 2 / binding d  Cannot prove constraint  expected D".
 Proof. vm_compute. reflexivity. Qed.
 Example first_error :
   why "fn bad(){let d:int[0..9]=?int[0..10];print(1/0);}fn main(){print(noSuchName);}" =
@@ -169,4 +169,23 @@ Example undefined_nullary :
 Proof. vm_compute. reflexivity. Qed.
 Example undefined_binary :
   why "fn main(){missing(1,2);}" = Some UnknownName.
+Proof. vm_compute. reflexivity. Qed.
+
+(* Constant propagation cannot use an unreadable initializer to select
+   a different error, even if the payload never appeared in the text. *)
+Example no_divisor_oracle : forall z, z = "1729" \/ z = "1728" ->
+  message ("type T=int @uses(0);fn main(){let x:T=" ++ z ++ ";print(1/(x-1729));}") =
+  "Permission check failed".
+Proof. intros z [-> | ->];vm_compute;reflexivity. Qed.
+Example no_refinement_oracle :
+  explain "type T=int @uses(0);type D=int[0..9];fn main(){let x:T=1;let d:D=base(x);}" =
+  explain "type T=int @uses(0);type D=int[0..9];fn main(){let x:T=1729;let d:D=base(x);}".
+Proof. vm_compute. reflexivity. Qed.
+Example observable_violation : message
+  "type T=int @uses(1);type D=int[0..9];fn main(){let x:T=1729;let d:D=base(x);}" =
+  "fn main / statement 2 / binding d  Constraint violation  expected D".
+Proof. vm_compute. reflexivity. Qed.
+Example odd_comment : message "/*a*/fn main(){/**/ /*abc*/}" = "Accepted".
+Proof. vm_compute. reflexivity. Qed.
+Example unterminated_comment : why "/*ab*fn main(){}" = Some ScanFailure.
 Proof. vm_compute. reflexivity. Qed.

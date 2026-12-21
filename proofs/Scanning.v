@@ -75,7 +75,7 @@ Definition one angles : reader lexeme := fun xs =>
 Fixpoint commentLine (xs : Escapes.input) :=
   match xs with [] => [] | c::rest => if c =? 10 then rest else commentLine rest end.
 Fixpoint commentBlock (xs : Escapes.input) : option Escapes.input :=
-  match xs with c::(d::more as tail) =>
+  match xs with c::((d::more) as tail) =>
     if (c =? 42) && (d =? 47) then Some more else commentBlock tail
   | _ => None end.
 Fixpoint inConstraint depth prev :=

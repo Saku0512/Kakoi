@@ -254,7 +254,7 @@ Definition hasRestrictions ts :=
   existsb (fun t => match t with Mark "@" => true | _ => false end) ts.
 Definition protect ts err :=
   if hasRestrictions ts then
-    Issue (cause err) (Verdicts.location err) (expectedName err) (expectedSet err) None
+    Issue (cause err) (Verdicts.location err) (expectedName err) None None
   else err.
 Definition invalidModule fs :=
   match callee fs 0 with
