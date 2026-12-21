@@ -111,7 +111,7 @@ Proof.
 Qed.
 Inductive bin := Math (op : arith) | Rel (op : comparisonOp) | Both | Either.
 Inductive term :=
-| Lit (t : ty) (v : datum) | Get (x : nat)
+| Lit (t : ty) (v : datum) | Get (x : nat) | GetView (x:nat)
 | Forget (a : term)
 | Negate (a : term) | Invert (a : term)
 | Bin (op : bin) (a b : term)
@@ -132,7 +132,7 @@ Definition binary op x y :=
   | Both => conjunction x y | Either => disjunction x y end.
 Fixpoint erase e :=
   match e with
-  | Lit _ v => Literal v | Get i => ReadVar i
+  | Lit _ v => Literal v | Get i => ReadVar i | GetView i => ViewVar i
   | Forget a => erase a | Negate a => Apply Minus (erase a)
   | Invert a => Apply Not (erase a)
   | Bin op a b => binary op (erase a) (erase b)
@@ -155,7 +155,7 @@ Record writeRule := WriteRule {
 Inductive body :=
 | ExitWith (e : term)
 | StoreIn (i : nat) (e : term) (k : body)
-| OutputLine (args : actuals) (k : body)
+| OutputLine (render:formatter) (args : actuals) (k : body)
 | Discard (e : term) (k : body)
 | Cond (g : term) (yes no : body)
 | Iterate (i : nat) (domain : series) (rs:list request) (inner k : body)
@@ -169,7 +169,7 @@ Fixpoint eraseBody b :=
   match b with
   | ExitWith e => Result (erase e)
   | StoreIn i e k => Sequence (Put i (erase e)) (eraseBody k)
-  | OutputLine es k => Sequence (Print (eraseArgs es)) (eraseBody k)
+  | OutputLine render es k => Sequence (Language.Display render (eraseArgs es)) (eraseBody k)
   | Discard e k => Sequence (Eval (erase e)) (eraseBody k)
   | Cond g y n => Branch (erase g) (eraseBody y) (eraseBody n)
   | Back n => LeaveScope n
@@ -202,7 +202,7 @@ Definition callee fs id :=
 Fixpoint infer fs f live e : option ty :=
   match e with
   | Lit t v => if acceptsDatum t v then Some t else None
-  | Get i => if seen live i then Some (fst (atSlot f i)) else None
+  | Get i | GetView i => if seen live i then Some (fst (atSlot f i)) else None
   | Forget a => match infer fs f live a with
     | Some Integer | Some (Finite _) => Some Integer | _ => None end
   | Negate a => expect (infer fs f live a) Integer Integer
@@ -255,6 +255,7 @@ Proof.
   apply terms_ind; cbn [infer inferArgs erase eraseArgs]; intros.
   - destruct (acceptsDatum _ _) eqn:E;inversion H;subst. apply Value,datum_ok;exact E.
   - destruct (seen live x) eqn:E;inversion H;subst. apply Lookup,use_var;assumption.
+  - destruct (seen live x) eqn:E;inversion H;subst. apply ViewLive,use_var;assumption.
   - destruct (infer _ _ _ _) as [u|] eqn:E;[destruct u|];inversion H0;subst.
     + apply H;reflexivity.
     + eapply Relax;[apply H;reflexivity|intros v [V _];exact V|auto].
@@ -316,7 +317,7 @@ Fixpoint checkFlow fs f live dead after b :=
   | StoreIn i e k =>
     mayWrite f live dead i && isType (check e) (fst (atSlot f i)) &&
     checkFlow fs f (i::live) dead after k
-  | OutputLine es k =>
+  | OutputLine _ es k =>
     match inferArgs fs f live es with Some _ => checkFlow fs f live dead after k | _ => false end
   | Discard e k => match check e with Some _ => checkFlow fs f live dead after k | _ => false end
   | Cond g y n => isType (check g) Boolean && checkFlow fs f live dead after y && checkFlow fs f live dead after n

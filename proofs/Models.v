@@ -34,7 +34,7 @@ Definition nonTimed rs := forallb (fun r => match Runtime.kind r with
   | Duration => false | _ => true end) rs.
 Definition reduce1 u v :=
   match build1 u (Literal v) with
-  | Literal x => Some x
+  | Literal x | Observed (Literal x) => Some x
   | Apply op (Literal x) => resultValue (unaryEval op x)
   | Decorated rs (Literal x) => if nonTimed rs then Some x else None
   | _ => None end.
@@ -53,7 +53,7 @@ Fixpoint model (env:modelEnv) e (s:budgets) : dist datum :=
   let run := model env in
   match e with
   | Lit _ v | @Witness _ v _ => single v s
-  | Get i => let? b := spend i s in lift (env i) b
+  | Get i | GetView i => let? b := spend i s in lift (env i) b
   | Forget a => run a s
   | Negate a => chain (run a s) (fun v => lift (resultValue (unaryEval Minus v)))
   | Invert a => chain (run a s) (fun v => lift (resultValue (unaryEval Not v)))
@@ -69,7 +69,7 @@ Fixpoint model (env:modelEnv) e (s:budgets) : dist datum :=
 Fixpoint pureTerm (allowed:nat->bool) draws e :=
   match e with
   | Lit _ _ | @Witness _ _ _ => true
-  | Get i => allowed i
+  | Get i | GetView i => allowed i
   | Forget a | Negate a | Invert a => pureTerm allowed draws a
   | MapOne u a => pureTerm allowed draws a && match build1 u (Literal Unit) with
     | RandomRepair _ _ _ => false | Decorated rs _ => draws && nonTimed rs | _ => true end

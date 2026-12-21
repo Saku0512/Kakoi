@@ -59,7 +59,7 @@ def main():
     parser.add_argument("source", type=Path, nargs="?")
     args = parser.parse_args()
     print("""From Coq Require Import Ascii String List.
-Require Import Bindings SpecProgram Modules Attack ModuleTests Coverage.
+Require Import Bindings SpecProgram Modules Attack ModuleTests Coverage Correspondence.
 Import ListNotations.""")
     rules = list(parse_rules(SPEC.read_text(encoding="utf-8")))
     if not all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*", name) for name in rules):
@@ -87,6 +87,9 @@ Proof. apply Modules.typecheck_sound. vm_compute. reflexivity. Qed.""")
     emit_input("fromReturning", ownership)
     print("""Example draft_invalid_return_reads : rejects fromReturning = true.
 Proof. vm_compute. reflexivity. Qed.""")
+    for name in ("fromDraft", "fromStatements", "fromNames"):
+        print(f"""Theorem agreement_{name} : agreement 120 {name}.
+Proof. apply checker_agreement. vm_compute. reflexivity. Qed.""")
     if args.source:
         data = args.source.read_bytes()
         emit_input("fromFile", data)
@@ -94,7 +97,9 @@ Proof. vm_compute. reflexivity. Qed.""")
         print("""Example input_accepted : Modules.typeCheck inputDepth fromFile = true.
 Proof. vm_compute. reflexivity. Qed.
 Theorem input_safe : Modules.fileSafe inputDepth fromFile.
-Proof. apply Modules.typecheck_sound, input_accepted. Qed.""")
+Proof. apply Modules.typecheck_sound, input_accepted. Qed.
+Theorem input_agreement : agreement inputDepth fromFile.
+Proof. apply checker_agreement, input_accepted. Qed.""")
 
 
 if __name__ == "__main__":

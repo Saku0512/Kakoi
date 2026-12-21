@@ -32,11 +32,13 @@ Coq checks the exact UTF-8 source of [the program above](proofs/SpecProgram.v) a
 
 Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later. To include a file in the [supported subset](docs/type-safety.md#checking-function-modules), run `sh proofs/check.sh path/to/program.koi`.
 
+Coq proves that the [declarative typing rules](proofs/Judgments.v) and the checker agree on resolved modules. For every finite schedule the [direct interpreter](proofs/Direct.v) and compiled machine also [agree](proofs/Correspondence.v) on execution, including output bytes and failures. Both operate on the same resolved program. [Source-level conformance](docs/type-safety.md#7-scope-of-the-result) remains open.
+
 ## Project status
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
-The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production. Some combinations of language rules remain [outside the proof](docs/type-safety.md#7-scope-of-the-result).
+The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
 

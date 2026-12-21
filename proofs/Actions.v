@@ -85,13 +85,13 @@ Definition released n (K:context) : context :=
 Inductive instruction :=
 | CheckDeath (p : Sets.pred datum)
 | ReleaseFrom (n:nat)
-| Push (v : datum) | Drop | Peek (x : nat) | IndexAt (x : nat) | Take (x : nat)
+| Push (v : datum) | Drop | Peek (x : nat) | Borrow (x:nat) | IndexAt (x : nat) | Take (x : nat)
 | WriteTo (x : nat) (limits : list request) | Invalidate (x : nat) | ObserveTop
 | Decorate (rs : list request) | Unary (u : unary) | Binary (op : pairOp)
 | RandomFix (test:Sets.pred datum) (pick:nat -> datum)
 | Generate (pick : nat -> datum)
 | Sample (xs : list datum) | Probability (tree : Chance.tree)
-| Tick (delta : nat) | Line (arity : nat)
+| Tick (delta : nat) | Line (render:formatter) (arity : nat)
 | FirstTag (rs : list row) (check : Z -> bool) (rules : nat -> list request)
 | OffsetTag (subtract : bool)
 | CheckReceiver (x : nat)
@@ -166,6 +166,10 @@ Definition stepOp (ins : instruction) f : result frame :=
     match m x with
     | Occupied p => liftItem m vs (observe w p)
     | _ => stuck end
+  | Borrow x,_ =>
+    match m x with
+    | Occupied p => if alive w p then ok (Frame m (p::vs) w) else fail DeadlineReached
+    | _ => stuck end
   | CheckReceiver x,_ =>
     match m x with
     | Occupied p => if alive w p then ok (Frame m vs w) else fail DeadlineReached
@@ -224,10 +228,10 @@ Definition stepOp (ins : instruction) f : result frame :=
     match Chance.odds t with
     | Some q => ok (Frame m (plain (Ratio q)::vs) w) | None => stuck end
   | Tick n,_ => ok (Frame m vs (elapse w n))
-  | Line n,_ =>
+  | Line render n,_ =>
     if n <=? length vs then
       if forallb (alive w) (firstn n vs) then
-        ok (Frame m (skipn n vs) (outputLine w (rev (map content (firstn n vs)))))
+        ok (Frame m (skipn n vs) (outputLine w (rev (map content (firstn n vs))) render))
       else fail DeadlineReached
     else stuck
   | FirstTag rs test rules,p::rest =>
@@ -255,6 +259,7 @@ Inductive effect (D : declarations) :
 | Const K s v (A : sort) : A v -> effect D K s (Push v) K (A::s)
 | Discard K s A : effect D K (A::s) Drop K s
 | Read K s x A : holdsAt K x A -> effect D K s (Peek x) K (A::s)
+| BorrowLive K s x A : holdsAt K x A -> effect D K s (Borrow x) K (A::s)
 | Receiver K s x A : holdsAt K x A -> effect D K s (CheckReceiver x) K s
 | ReadIndex K s x A B : holdsAt K x A -> signature2 Index A ints B ->
     effect D K (ints::s) (IndexAt x) K (B::s)
@@ -276,7 +281,7 @@ Inductive effect (D : declarations) :
     effect D K s (Sample xs) K (A::s)
 | Exact K s t : Chance.total t -> effect D K s (Probability t) K (ratios::s)
 | Wait K s n : effect D K s (Tick n) K s
-| Print K s ts : effect D K (ts++s) (Line (length ts)) K s
+| Print K s ts render : effect D K (ts++s) (Line render (length ts)) K s
 | Tag K s rs test rules : familyOK rs = true ->
     effect D K (ints::s) (FirstTag rs test rules) K (tagged (router rs test)::s)
 | ArithmeticTag K s rs test sub :
@@ -300,7 +305,7 @@ Proof.
   intros H F R. unfold liftItem. eapply bind_safe; [exact R|].
   intros [p u] [P U]. split; [split; [exact H|constructor; assumption]|exact U].
 Qed.
-Lemma output_extends w xs : extends w (outputLine w xs).
+Lemma output_extends w xs render : extends w (outputLine w xs render).
 Proof. unfold extends, outputLine. cbn; repeat split; eauto. Qed.
 Lemma time_extends w n : extends w (elapse w n).
 Proof.
@@ -332,6 +337,8 @@ Proof.
   - split; [split; [exact W|constructor; [exact H|exact F]]|apply extends_refl].
   - split; [split; assumption|apply extends_refl].
   - destruct (H m W) as [v [V P]]. rewrite V. eapply lift_safe; eauto using observed_safe.
+  - destruct (H m W) as [v [V P]]. rewrite V. destruct (alive _ _); [|exact Logic.I].
+    split; [split;[exact W|constructor;assumption]|apply extends_refl].
   - destruct (H m W) as [v [V P]]. rewrite V. destruct (alive _ _); [|exact Logic.I].
     split; [split;assumption|apply extends_refl].
   - destruct (H m W) as [v [V P]]. rewrite V.

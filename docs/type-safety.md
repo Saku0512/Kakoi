@@ -1,13 +1,15 @@
 # Type safety of Kakoi
 
-**Proof status.** The [source checker](../proofs/Modules.v) has a machine-checked soundness theorem for accepted [Draft 0.2](language-specification.md) programs. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
+**Proof status.** Coq proves [soundness for accepted files](../proofs/Modules.v), [equivalence of two resolved typing judgments](../proofs/Judgments.v) and [agreement of direct and compiled execution](../proofs/Correspondence.v). The full correspondence between [Draft 0.2](language-specification.md) source text and the resolved program remains open. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
 
 The checker produces a resolved module. [Language.v](../proofs/Language.v) compiles its typed expressions, statements and calls, and [Scheduling.v](../proofs/Scheduling.v) proves safety for every finite schedule, including expiry while a caller is suspended. [SourceFiles.v](../proofs/SourceFiles.v) separately handles restricted integer programs with write limits and declaration fragments.
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
 | `Modules.typecheck_sound`, `source_certificate`, `program_sound` | Successful checking supplies a safe executable module. The same input has an EBNF derivation. | [Modules.v](../proofs/Modules.v) |
-| `infer_sound`, `block_sound`, `module_sound` | Verify expression types, function signatures, local storage and control flow before erasing annotations. | [ModuleCheck.v](../proofs/ModuleCheck.v) |
+| `terms_exact`, `body_exact`, `module_exact` | The executable checker accepts precisely the declaratively typable resolved terms, bodies and modules. | [Judgments.v](../proofs/Judgments.v) |
+| `direct_correct`, `trace_agreement`, `checker_agreement` | Each finite schedule produces equal observations in the direct and compiled evaluators. The file theorem includes the resolver and permission premises. | [Correspondence.v](../proofs/Correspondence.v) |
+| `infer_sound`, `flow_sound`, `module_sound` | Verify expression types, function signatures, local storage and control flow before erasing annotations. | [ModuleCheck.v](../proofs/ModuleCheck.v) |
 | `attack_safe`, `attack_file_safe` | Derive safety for the exact source of the example in [Statements](language-specification.md#statements). | [Attack.v](../proofs/Attack.v) |
 | `first_safe`, `first_terminates` | Prove safety and normal execution of the opening program in [Source and execution](language-specification.md#source-and-execution) from its source text. | [SpecProgram.v](../proofs/SpecProgram.v) |
 | `Bindings.typecheck_sound`, `checked_source`, `constructed`, `body_checked` | Derive typing, storage and execution invariants from a successful check of a scalar binding file. | [Bindings.v](../proofs/Bindings.v) |
@@ -51,7 +53,7 @@ To check another UTF-8 file, pass its path as the only argument.
 sh proofs/check.sh path/to/program.koi
 ```
 
-The same audit also checks `Modules.typeCheck inputDepth fromFile = true` and derives `Modules.fileSafe inputDepth fromFile`. The optional file has no required output. The [supported syntax](#checking-function-modules) is intentionally limited. A failed check can mean a syntax or type error, unsupported syntax or insufficient recognition depth.
+The same audit also checks `Modules.typeCheck inputDepth fromFile = true` and derives both `Modules.fileSafe inputDepth fromFile` and `agreement inputDepth fromFile`. The optional file has no required output. The [supported syntax](#checking-function-modules) is intentionally limited. A failed check can mean a syntax or type error, unsupported syntax or insufficient recognition depth.
 
 The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) matches the specification, rejects unlisted proof files, compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all listed modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
 
@@ -76,6 +78,69 @@ Theorem typecheck_sound depth source :
 
 For every initial world, including every entropy stream, and every finite schedule, the compiled machine preserves its invariant, avoids `Stuck`, returns unit on normal completion of `main` and extends the initial shared state. A diagnostic such as division by an unknown zero divisor is a defined outcome. Neither termination nor freedom from runtime diagnostics follows.
 
+#### Equivalence after resolution
+
+[Judgments.v](../proofs/Judgments.v) specifies expression typing by propositions over types, live slots, declared operator signatures and the callee table. A binary expression requires witnesses for its two operand types. A call requires derivations for arguments in parameter order. The proof of `terms_exact` eliminates those witnesses in both directions by mutual induction. A term has at most one type.
+
+`validBody` tracks live and unavailable slots separately. It requires write permission, both branch derivations, a valid loop back edge and the proper ownership transitions at moves and returns. `validModule` requires distinct identifiers, a derivation for every body and a nullary entry point returning unit.
+
+```coq
+Theorem module_exact fs : checkModule fs = true <-> validModule fs.
+```
+
+The judgment shares representation choices such as literal recognition, slot lookup, resolved types and certified primitive signatures. It does not call the inference algorithm. A surface feature already lost during resolution is absent from both sides.
+
+#### Execution agreement
+
+[Direct.v](../proofs/Direct.v) interprets expressions and statements by keeping the unevaluated syntax on a continuation stack. It looks up a function by name and suspends its caller with the current locals, operands and remaining work. The compiler in [Language.v](../proofs/Language.v) instead emits blocks and resolves calls to addresses.
+
+```coq
+Theorem direct_correct M id w ds :
+  image M (direct M id w ds) = timed M id w ds.
+```
+
+[Correspondence.v](../proofs/Correspondence.v) maps a syntax continuation to its residual code. The proof first commutes expression and statement decomposition with compilation, then proves equality for one timed step and inducts over the schedule. This applies to every resolved module, initial world and finite list of delays. Each prefix distinguishes continuing execution, a returned item, a specific fault and an undefined step. The world includes output bytes, raw output events, the remaining entropy stream, counters, allocation frontier and clock. Taking every prefix covers an ongoing computation without assuming termination.
+
+Both semantics use the same primitive transitions in [Actions.v](../proofs/Actions.v). Agreement tests the order of these transitions, calls and resumptions. An incorrect primitive can be shared by both evaluators.
+
+`checker_agreement` connects the results. At a fixed depth, acceptance is equivalent to the existence of a recognized and resolved module satisfying `validModule`, the prefix and budget checks, and execution agreement with the safety guarantees for `main`. The reverse implication uses the explicit static premises. Equal execution alone cannot imply typability. The audit derives this result from the bytes of each of the three accepted specification programs and the optional input file.
+
+#### Component laws and limits
+
+| Area | Machine-checked result | Boundary |
+| --- | --- | --- |
+| Integer bounds | [BoundLaws.v](../proofs/BoundLaws.v) proves enclosure under addition, subtraction and multiplication. `subset_exact` and `evidence_exact` distinguish inclusion, disjointness and partial overlap on well-formed intervals. | The arithmetic theorem assumes the operands lie in the supplied hulls. The evidence classifier operates on intervals. The file API returns a Boolean. |
+| Guards and constraints | [ValueLaws.v](../proofs/ValueLaws.v) characterizes both outcomes and operand orders for the six integer comparisons. It also characterizes successful validation with at most one repair and successful component checks. | A descriptor and its predicate are inputs. The proof does not derive arbitrary predicates from prose. |
+| Iteration | [RankLaws.v](../proofs/RankLaws.v) equates indexed lookup to list enumeration and proves that a binary segment expands to the ordered ranks with no omissions. | This specifies expansion. An early return can stop before all ranks execute. |
+| Draws | [DrawLaws.v](../proofs/DrawLaws.v) connects `drawOf` to its ticket sequence for every input word. Complete blocks repeat that sequence exactly. A word accepted by the rejection sampler gives the same machine value. | The machine expects preselected words. A raw bounded generator can introduce modulo bias. The proof assumes no probability law for an arbitrary entropy stream. |
+| Selection | [PathLaws.v](../proofs/PathLaws.v) proves equality of the pending read lists for nested selections and the original full path. Each distinct affected counter is charged once on success. | Source elaboration must choose the correct receiver and path. |
+| Definite denial | [StaticReads.v](../proofs/StaticReads.v) proves that rejection by the additional check yields a finite execution reaching `PermissionDenied` from a fresh world. | The analysis follows deterministic instructions and known branches from entry. It stops at calls, deferred loops, guarded dispatch and random choices. |
+| Output | [Formatting.v](../proofs/Formatting.v) proves integer round trips, exact byte append and suppression on an expired argument. [DecimalLaws.v](../proofs/DecimalLaws.v) verifies the binary64 coefficient search. | Relating decimal grids to the significant digits of the rendered text remains open. |
+
+[Conformance.v](../proofs/Conformance.v) checks observable output bytes, including LF, UTF-8, field names, special floats and exact fractions. A direct aggregate candidate of `in` uses payload types before recursive validation. With hour 23, `[h+1] in array<Hour>` is false while `[Hour(24)] in array<Hour>` is true. Record expressions run in source order. The completed layout and printed fields use ASCII name order. These are regression cases.
+
+#### Binary64 decimal selection
+
+For any valid finite nonzero value, `decimal_selection` proves that the actual 18-step search succeeds. Among all positive integer coefficients and integer exponents that round back to the same magnitude in the model, it chooses the largest exponent. At that exponent it minimizes absolute distance and breaks ties by an even coefficient. The proof handles negative inputs through their magnitudes. The sign, exceptional strings and final punctuation belong to the renderer.
+
+The key steps are as follows.
+
+1. `cell_closed` and `candidate_complete` justify testing only the two neighbours of the exact magnitude on each decimal grid. The interval need not be symmetric.
+2. `grid_gap` bounds the distance to any other binary grid point, including across a change of exponent. `eighteen_grids` uses that bound to guarantee a successful decimal coefficient.
+3. `decimal_places` bounds a positive integer by the number of digits in its actual decimal rendering. `starting_bound` and `grid_ceiling` prove that the initial exponent both permits the 18-step bound and skips no coarser solution.
+4. `candidate_best` and `candidate_even_tie` establish the two tie-breaking conditions. The theorem identifies the string returned by `magnitudeText` with `displayGrid` on the selected pair. A separate textual specification would have to characterize the printed digits and decimal point.
+
+#### Information lost in a Boolean verdict
+
+[Diagnostics.v](../proofs/Diagnostics.v) exhibits two complete modules that pass recognition and fail checking. Each declares `type Digit=int[0..9];`. The bodies of `main` differ in one initializer.
+
+| First statement | Possible values | Evidence for writing to `Digit` |
+| --- | --- | --- |
+| `let d:Digit=10;` | 10 | Disjoint. The write violates the constraint. |
+| `let d:Digit=?int[0..10];` | 0 through 10 | Partial overlap. The write lacks proof. |
+
+`verdict_loses_evidence` proves that no function of `checkFile`'s Boolean result alone can recover these reports. This is an information loss at the interface. It does not preclude a checker that retains the reasons during elaboration. `leadingEvidence` reads the source and examines an initial annotated `let` or `var` with a strict integer interval destination. `leading_exact` relates the report to the extracted intervals, assuming well-formed source spans. It supplies no classification of failures elsewhere in the function.
+
 #### From tokens to functions
 
 | Step | Implementation and evidence |
@@ -93,7 +158,7 @@ For a possible `die` assignment the machine evaluates the candidate once. `Check
 
 An intermediate family computation uses `Unrouted`. The proof of `origin_result` preserves the starting tag when the integer operand occurs on either side. Arithmetic does not activate a new member until `RoutePending`. For example, with an initial value of 5 and an upper clamp of 19, the chain `x + 30 - 29` finishes at 6. Observing `x + 30` alone routes it to the clamped value. `base(x + 30)` exposes 35.
 
-`set_outer_limits` proves that ordinary set operators introduce no outer limits from either operand. A declaration can add its own limits. Existing values can still carry active counters. `stable_scalar` checks the equality of the two zero membership results for a scalar float operand. Finite records are enumerated by ASCII field name and then rearranged into the declared layout.
+`set_outer_limits` proves that ordinary set operators introduce no outer limits from either operand. A declaration can add its own limits. Existing values can still carry active counters. `stable_scalar` checks the equality of the two zero membership results for a scalar float operand. Finite records use ASCII field name order for enumeration and payload layout.
 
 #### Large ranges and loops
 
@@ -522,14 +587,14 @@ The compiler also observes arithmetic and comparison operands before moving to t
 
 ## 7. Scope of the result
 
-The source theorem quantifies over files accepted by the executable checker. The resolved-language theorem quantifies over typing derivations in [Language.v](../proofs/Language.v). Neither establishes that every well-typed Draft 0.2 program is accepted or that all source rules are implemented faithfully. In particular, the resolved checker verifies finite domains after nominal names have been processed. Its safety proof does not by itself establish complete source-level nominal compatibility or a simulation of every source effect.
+The two [equivalence results](#equivalence-after-resolution) start after surface choices have been made. A complete source theorem would have to relate an independent interpretation of each Draft 0.2 rule to the checker, including required rejections. The [minimum static checks](language-specification.md#minimum-static-checks) permit stronger sound proofs. A source-level statement therefore also has to specify which proof capabilities and resource limits are fixed. A Boolean refusal alone cannot distinguish missing evidence, a definite violation and exhaustion of recognition depth.
 
 | Area | Remaining work for a whole-draft theorem |
 | --- | --- |
 | Source and static checking | Verify lexical and contextual disambiguation against the prose, then translate every source tree, declaration and scope into the checked language. Enforce nominal and structural compatibility at every destination and derive the required diagnostics, including skipped constant errors and loop flow facts. |
 | Values and constraints | Verify correspondence of exceptional cases and comparisons with IEEE 754. Prove independent lexical correctness for patterns. Derive canonical keys, all named conditions, custom actions, predicate purity and dependencies from bodies. |
-| Statements and calls | Relate all surface finalization contexts to the emitted operations, including implicit observations, dynamic loops and early exits. Connect the trace of values to exact text formatting and failure diagnostics. |
+| Statements and calls | Relate all surface finalization contexts to the emitted operations, including implicit observations, dynamic loops and early exits. Relate the binary64 grid theorem to the significant digits of the final byte string, prove canonical formatting for every aggregate, and verify the required diagnostics. |
 | Ownership and time | Derive every read, transfer, borrow, path layout and declared restriction from source syntax. Prove that ownership and the supplied activation histories stay correct across every combination of selection, correction and replacement. |
-| Sets, sampling and transitions | Derive canonical representatives, weights and correlated choice trees from arbitrary expressions. Connect the entropy source to the rejection sampler and derive family origins, inherited constraints and activation schedules from declarations. |
+| Sets, sampling and transitions | Derive canonical representatives, weights and correlated choice trees from arbitrary expressions. Justify the distribution of the accepted input words and derive family origins, inherited constraints and activation schedules from declarations. |
 
 For example, the structured typing judgment can establish that integer division returns an integer on success while the failure path stops execution. It does not by itself require the front end to reject a constant zero divisor inside an untaken branch. A proof of machine safety therefore cannot certify the draft's diagnostic requirements. The module checker separately rejects constant zero divisors and tests skipped expressions in the regression suite.

@@ -73,7 +73,7 @@ Fixpoint aggregate fuel (parse:reader expr) dst ts : option (expr*tokens) :=
   | S n =>
     let child := fun name xs =>
       match dst,xs with
-      | Some d,Mark "["::_ | Some d,Mark "{"::_ =>
+      | Some d,Mark "["::_ | Some d,Mark "{"::_ | Some d,Mark "("::_ =>
         match lookup (children d) name with
         | Some u => match aggregate n parse (Some u) xs with
           | Some (v,Mark s::tail) => if existsb (String.eqb s) [",";"]";"}"]
@@ -82,6 +82,8 @@ Fixpoint aggregate fuel (parse:reader expr) dst ts : option (expr*tokens) :=
         | _ => parse xs end
       | _,_ => parse xs end in
     match ts with
+    | Mark "("::rest => let? (v,r) := aggregate n parse dst rest in
+      let? tail := mark ")" r in Some (v,tail)
     | Mark "["::rest =>
       let? (args,r) := match rest with
         | Mark "]"::tail => Some ([],tail) | _ => many fuel (child "") rest end in
@@ -98,7 +100,7 @@ Fixpoint typedArguments fuel (parse:reader expr) (ps:fields) ts :=
   | _,[] => let? r := mark ")" ts in Some ([],r)
   | S k,(_,dst)::tail =>
     let? (v,r) := match ts with
-      | Mark "{"::_ | Mark "["::_ =>
+      | Mark "{"::_ | Mark "["::_ | Mark "("::_ =>
         match aggregate fuel parse (Some dst) ts with
         | Some (v,Mark s::rest) => if String.eqb s ")" || String.eqb s ","
           then Some (v,Mark s::rest) else parse ts
@@ -215,12 +217,39 @@ Definition refineGuard ds env (yes:bool) ts :=
   | _ => match signed ts with
     | Some (z,[Mark op;Name x]) => restrictLocal env x (comparisonFact yes true op z)
     | _ => env end end.
+(* Look ahead only across a direct candidate. Parsing the candidate still
+   checks every delimiter and distinguishes a constructor or a selection. *)
+Fixpoint balancedEnd depth (ts:tokens) :=
+  match ts with
+  | [] => None
+  | Mark "["::r | Mark "("::r | Mark "{"::r => balancedEnd (S depth) r
+  | Mark "]"::r | Mark ")"::r | Mark "}"::r =>
+    match depth with 0 => Some r | S k => balancedEnd k r end
+  | _::r => balancedEnd depth r end.
+Fixpoint literalEnd (ts:tokens) :=
+  match ts with
+  | Mark "["::r | Mark "{"::r => balancedEnd 0 r
+  | Mark "("::r => let? more := literalEnd r in mark ")" more
+  | _ => None end.
+Definition rawCandidate fuel ds (parse:reader expr) ts :=
+  let? r := literalEnd ts in
+  match r with
+  | Name "in"::more =>
+    let? (d,tail) := readType ds more in
+    let read := fun t => let? (v,rest) := parse t in Some (payload v,rest) in
+    let? (v,rest) := aggregate fuel read (Some (payloadDomain d)) ts in
+    match rest with Name "in"::_ => let? b := membership v d in Some (b,tail)
+    | _ => None end
+  | _ => None end.
 Fixpoint parseExpr fuel ds fs env minP ts : option (expr*tokens) :=
   match fuel with
   | 0 => None
   | S k =>
     let parse := parseExpr k ds fs in
-    let? (lhs,r) := primary k ds fs env parse ts in
+    let? (lhs,r) := match literalEnd ts with
+      | Some (Name "in"::_) => if minP <=? 3 then rawCandidate k ds (parse env 1) ts
+                               else primary k ds fs env parse ts
+      | _ => primary k ds fs env parse ts end in
     let fix loop n a xs :=
       match n,xs with
       | S m,Mark "."::Name f::more => let? b := fieldOf a f in loop m b more
@@ -243,7 +272,7 @@ Fixpoint parseExpr fuel ds fs env minP ts : option (expr*tokens) :=
     loop k lhs r end.
 Definition parseDestination dst parse ts :=
   match dst,ts with
-  | Some d,Mark "["::_ | Some d,Mark "{"::_ =>
+  | Some d,Mark "["::_ | Some d,Mark "{"::_ | Some d,Mark "("::_ =>
     match aggregate (S (List.length ts)) parse (Some d) ts with
     | Some (v,Mark ";"::tail) => Some (v,Mark ";"::tail)
     | _ => parse ts end

@@ -33,7 +33,10 @@ Definition raw a := if pending a then
   | FamilyOf rs => MapOne (stripRule rs) (tree a) | _ => tree a end.
 Definition payload a :=
   let s := label a in
-  Expr (D "" (eraseWidth (kind s)) defaults (children s)) false (raw a)
+  let base := match kind s with
+    | Variant id => Opt None None (variants (info s)) Strict Strict [] id
+    | _ => defaults end in
+  Expr (D "" (eraseWidth (kind s)) base (children s)) false (raw a)
     (match known a with Some (FamilyData _ z) => Some (Int z) | other => other end).
 Definition merge x y :=
   if anonymous x then Some y else
@@ -55,9 +58,9 @@ Definition covered a dst :=
     | None => true
     | Some _ => negb (anonymous dst) && String.eqb (nominal src) (nominal dst) &&
                 Nat.eqb (identity (info src)) (identity (info dst)) end in
-  pass || match known a with
+  match known a with
   | Some v => admits dst v
-  | _ => match rangeOf a,plainSpan dst with Some x,Some y => subset x y | _,_ => false end end.
+  | _ => pass || match rangeOf a,plainSpan dst with Some x,Some y => subset x y | _,_ => false end end.
 Definition actionFor d v :=
   let i := info d in
   let lo := belowAct i in let hi := aboveAct i in
@@ -240,8 +243,43 @@ Definition infix op x y :=
         Some (Expr dst true (Bin op (tree a) (tree b)) (match known a,known b with
         | Some (Truth u),Some (Truth v) => Some (Truth (match op with Both => u && v | _ => u || v end))
         | _,_ => None end)) else None end else None.
+(* Component identities matter at a write. For a test only field names,
+   enum identities and the recursive payload shapes are relevant. *)
+Fixpoint shape t :=
+  match t with
+  | Named _ u => shape u
+  | Vector u => Vector (shape u)
+  | FieldOf i (Named x u) r => FieldOf i (Named x (shape u)) (shape r)
+  | _ => eraseWidth t end.
+Fixpoint payloadDomain d :=
+  match d with D _ t _ cs =>
+    let fields := map (fun p => (fst p,payloadDomain (snd p))) cs in
+    match t,fields with
+    | Vector _,[(_,u)] => arrayD u
+    | FieldOf _ _ _,_ | EmptyRecord,_ => recordD fields
+    | _,_ => simple (eraseWidth t) end end.
+Fixpoint checkItems (p:check) xs :=
+  match xs with [] => Some true | v::tail =>
+    match p v with Some true => checkItems p tail | b => b end end.
+Fixpoint checkFields (ps:list check) (xs:list (nat*datum)) :=
+  match ps,xs with
+  | [],[] => Some true
+  | p::more,(_,x)::rest => match p x with
+      | Some true => checkFields more rest | b => b end
+  | _,_ => Some false end.
+Fixpoint validation d : check :=
+  match d with D _ t _ cs =>
+    let ps := map (fun p => validation (snd p)) cs in
+    let pieces := fun v => match t,ps,v with
+      | Vector _,[p],Array xs => checkItems p xs
+      | FieldOf _ _ _,_,RecordData xs => checkFields ps xs
+      | _,_,_ => Some true end in
+    Sets.inter pieces (predicate (asSet d)) end.
 Definition membership a d :=
   let src := payload a in let t := kind (label src) in
-  if eqTy t (eraseWidth (kind d)) then
-    Some (Expr boolD false (MapOne (memberRule t (predicate d)) (tree src))
-      (let? v := known src in option_map Truth (predicate d v))) else None.
+  if eqTy (shape t) (shape (kind d)) then
+    let test := validation d in
+    let? fact := match known src with
+      | Some v => let? b := test v in Some (Some (Truth b))
+      | None => Some None end in
+    Some (Expr boolD false (MapOne (memberRule t test) (tree src)) fact) else None.

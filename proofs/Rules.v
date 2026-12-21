@@ -61,7 +61,17 @@ Defined.
 Definition firstField v := match v with RecordData ((_,x)::_) => ok x | _ => stuck end.
 Definition restFields v := match v with RecordData (_::xs) => ok (RecordData xs) | _ => stuck end.
 Definition headRule (i:nat) (t r:ty) : unaryRule.
-Proof. refine (@project (FieldOf i t r) t firstField _). intros x [a [b [-> [H _]]]]. exact H. Defined.
+Proof.
+  refine (@UOp (FieldOf i t r) t (Apply (Field i)) _ _);[|reflexivity].
+  intros M K e E. eapply Prefix;[|apply SelectField].
+  eapply Relax;[exact E| |auto].
+  intros x [a [b [-> [H _]]]]. exists ((i,a)::b),a.
+  cbn. rewrite Nat.eqb_refl. auto.
+Defined.
+Definition observeRule (t:ty) : unaryRule.
+Proof.
+  refine (@UOp t t Observed _ _);[|reflexivity]. intros. now apply Observe.
+Defined.
 Definition tailRule (i:nat) (t r:ty) : unaryRule.
 Proof. refine (@project (FieldOf i t r) r restFields _). intros x [a [b [-> [_ H]]]]. exact H. Defined.
 Definition exactValue t v (H : inhabits t v = true) : term :=

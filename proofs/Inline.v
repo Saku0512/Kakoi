@@ -14,7 +14,7 @@ Definition expander := nat -> list term -> option term.
 Fixpoint inline (expand:expander) (arg:nat -> option term) e : option term :=
   let visit := inline expand arg in
   match e with
-  | Get i => arg i
+  | Get i | GetView i => arg i
   | Negate a => option_map Negate (visit a)
   | Invert a => option_map Invert (visit a)
   | Forget a => option_map Forget (visit a)

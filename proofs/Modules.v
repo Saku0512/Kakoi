@@ -2,6 +2,7 @@
    even across disjoint branches. A fragment's continuation is used only
    on paths that fall through, so a return exits nested loops as well. *)
 From Coq Require Import List Bool String Arith ZArith Lia.
+Require Import Formatting StaticReads.
 Require Import Kakoi Domains Effects Paths Runtime Actions Calls Language Integration
   Scheduling Scanning Bindings ModuleCheck SourceTypes Expressions Spans Rules Declarations Permissions Contracts.
 Import ListNotations.
@@ -26,14 +27,17 @@ Definition forgetFacts (env:scopes) :=
 Definition withFact (env:scopes) i v :=
   map (map (fun p => let l := snd p in
     (fst p,if Nat.eqb (index l) i then Local i (localType l) (mutable l) v else l))) env.
+Fixpoint limited d :=
+  match d with D _ _ i cs =>
+    match limits i with [] => existsb (fun p => limited (snd p)) cs | _ => true end end.
 Definition transferFrom (env:scopes) x d :=
   match find (fun p => Nat.eqb x (index (snd p))) (List.concat env) with
   | Some (_,l) => String.eqb (nominal d) (nominal (localType l)) &&
-    match limits (info (localType l)) with [] => false | _ => true end
+    limited (localType l)
   | None => false end.
 Definition sourceOwner (env:scopes) e :=
   let owner := fun x => match find (fun p => Nat.eqb x (index (snd p))) (List.concat env) with
-    | Some (_,l) => match limits (info (localType l)) with [] => None | _ => Some x end
+    | Some (_,l) => if limited (localType l) then Some x else None
     | None => None end in
   match e with Get x => owner x
   | MapOne u (Get x) => match build1 u (Literal Unit) with
@@ -134,7 +138,7 @@ Fixpoint printed xs :=
   match xs with
   | [] => Some Nil
   | a::tail => if noVoid a then
-      let? v := observe a in let? rest := printed tail in Some (Arg (tree v) rest)
+      let? v := if eqTy (kind (label a)) Boolean then Some a else observe a in let? rest := printed tail in Some (Arg (tree v) rest)
     else None end.
 Definition callStatement fuel ds fs parse env d x ts :=
   let? (args,r) := callArgs fuel ds fs x parse ts in
@@ -142,9 +146,15 @@ Definition callStatement fuel ds fs parse env d x ts :=
   if String.eqb x "print" then
     match local env x with
     | Some _ => None
-    | _ => let? es := printed args in Some (Frag d true (OutputLine es),env,tail) end
+    | _ => let? es := printed args in Some (Frag d true (OutputLine (renderLine (map label args)) es),env,tail) end
   else let? v := call ds fs env x args in
-    Some (Frag d true (Discard (tree v)),env,tail).
+    let discard := Frag d true (Discard (tree v)) in
+    let action := match tree v with
+      | Invoke id (Arg a Nil) => match sourceOwner env a with
+        | Some i => Frag (d++[(kind (label v),true)]) true (PassOwner i id (List.length d))
+        | None => discard end
+      | _ => discard end in
+    Some (action,env,tail).
 Definition returnSource env out (parse : reader expr) d ts :=
   match ts,kind out with
   | Mark ";"::tail,Nothing =>
@@ -235,13 +245,13 @@ Definition resolve fuel ts :=
 Definition loadModule depth source :=
   let? ts := recognizeFile depth source in
   let? fs := resolve depth ts in
-  if checkModule fs && forallb (fun f => budgetsOK (code f)) fs then Some fs else None.
+  if checkModule fs && prefixOK (map lower fs) && forallb (fun f => budgetsOK (code f)) fs then Some fs else None.
 Theorem source_sound depth source fs :
   loadModule depth source = Some fs ->
   (exists ts, recognized source ts /\ resolve depth ts = Some fs) /\ moduleSafe fs.
 Proof.
   unfold loadModule. destruct (recognizeFile _ _) eqn:R;[|discriminate].
-  destruct (resolve _ _) eqn:E;[|discriminate]. destruct (_ && _) eqn:W;inversion 1;subst. apply andb_true_iff in W as [W _].
+  destruct (resolve _ _) eqn:E;[|discriminate]. destruct (_ && _) eqn:W;inversion 1;subst. apply andb_true_iff in W as [W _]. apply andb_true_iff in W as [W _].
   split;[eexists;split;[eapply recognized_file;exact R|exact E]|apply module_sound;assumption].
 Qed.
 Definition acceptsModule depth source :=

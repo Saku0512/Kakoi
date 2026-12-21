@@ -11,7 +11,7 @@ fi
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings SpecProgram Spans SpanLaws ModuleCheck Rules Permissions Schema SourceTypes Values Aggregates Models Inline Contracts Expressions Declarations Modules Attack ModuleTests ExtendedTests Regression Coverage"
+units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Direct PathLaws StaticReads Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings SpecProgram Spans SpanLaws ModuleCheck RankLaws Judgments Rules Permissions Schema DrawLaws SourceTypes Values BoundLaws Aggregates Models Inline Contracts Expressions ValueLaws Declarations Formatting DecimalLaws Modules Attack ModuleTests ExtendedTests Regression Coverage Correspondence Conformance Diagnostics"
 python3 grammar.py --check
 for file in *.v; do
   case " $units " in

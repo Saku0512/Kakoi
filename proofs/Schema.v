@@ -119,8 +119,12 @@ Definition finitePool d :=
   option_map (fun f => fun u => filter (admits d) (f u)) base.
 Definition plainSpan d := match kind d, extra (info d) with
   | Finite s,None => Some s | _,_ => None end.
-(* Field indices in the payload follow the declared layout. The
-   Cartesian product below varies fields in ASCII name order. *)
+(* One layout for every permutation of the same field names. *)
+Fixpoint insertField (p:string*desc) (fs:list (string*desc)) :=
+  match fs with [] => [p] | h::tail =>
+    match String.compare (fst p) (fst h) with
+    | Lt => p::fs | _ => h::insertField p tail end end.
+Definition canonicalFields := fold_right insertField [].
 Definition slot := (string * (nat * desc))%type.
 Fixpoint insertSlot (a:slot) (xs:list slot) :=
   match xs with [] => [a] | h::tail =>
@@ -132,7 +136,8 @@ Fixpoint recordsOf (xs:list slot) : option (unit -> list (list (nat*datum))) :=
     let? src := finitePool d in let? more := recordsOf tail in
     Some (fun u => let rows := more u in
       flat_map (fun x => map (fun row => (i,x)::row) rows) (src u)) end.
-Definition finiteRecord (fs:list (string*desc)) :=
+Definition finiteRecord (declared:list (string*desc)) :=
+  let fs := canonicalFields declared in
   let ids := seq 0 (List.length fs) in
   let slots := map (fun p => (fst (snd p),(fst p,snd (snd p)))) (List.combine ids fs) in
   let source := option_map (fun f => fun u =>
@@ -181,6 +186,24 @@ Definition asSet d :=
   | _ => d end.
 (* An ordinary set operator discards both declarations' outer limits.
    Existing items still carry their own counters in the machine. *)
+Definition enumerationCompare t a b :=
+  let byLength := fun i j => match Nat.compare i j with
+      | Eq => compareTy t a b | c => Some c end in
+  match a,b with
+  | Str x,Str y => byLength (List.length x) (List.length y)
+  | Array x,Array y => byLength (List.length x) (List.length y)
+  | _,_ => compareTy t a b end.
+Fixpoint mergeValues t xs ys :=
+  match xs with
+  | [] => ys
+  | x::tail =>
+    let fix place zs :=
+      match zs with
+      | [] => xs
+      | y::more => match enumerationCompare t x y with
+        | Some Lt => x::mergeValues t tail zs
+        | Some Eq => x::mergeValues t tail more
+        | _ => y::place more end end in place ys end.
 Definition combineSet op leftType rightType :=
   let a := asSet leftType in let b := asSet rightType in
   let xs := plainSpan a in let ys := plainSpan b in
@@ -195,7 +218,7 @@ Definition combineSet op leftType rightType :=
       let test := (match op with "|" => @Sets.union datum | "&" => @Sets.inter datum
                      | _ => @Sets.diff datum end) (predicate a) (predicate b) in
       let source := match finitePool a,finitePool b,op with
-        | Some x,Some y,"|" => Some (fun u => x u ++ filter (fun v => negb (admits a v)) (y u))
+        | Some x,Some y,"|" => Some (fun u => mergeValues t (x u) (y u))
         | _,_,"|" => None | Some x,_,_ => Some x | _,Some y,"&" => Some y | _,_,_ => None end in
       Some (D "" t (Config (Some test) source (variants (info a)) Strict Strict [] 0 None width false) (children a))
     else None end.
@@ -271,7 +294,7 @@ Definition enumerateSpan s :=
   | _,_ => None end.
 Fixpoint insertValue t v xs :=
   match xs with [] => [v] | h::tail =>
-    match compareTy t v h with Some Eq => xs | Some Lt => v::xs | _ => h::insertValue t v tail end end.
+    match enumerationCompare t v h with Some Eq => xs | Some Lt => v::xs | _ => h::insertValue t v tail end end.
 Definition baseConstraint d alts :=
   let p := fun v => Some (existsb (fun s => inRange s v) alts) in
   let t := kind d in

@@ -6,17 +6,20 @@ Import ListNotations.
 Set Implicit Arguments.
 Open Scope nat_scope.
 
-Record world := World {
+Record world := Snapshot {
   balances : bank ; frontier : nat ; instant : nat ;
-  entropy : nat -> nat ; transcript : list (list datum)
+  entropy : nat -> nat ; transcript : list (list datum) ; bytesOut : list nat
 }.
-Definition pay w b := World b (frontier w) (instant w) (entropy w) (transcript w).
-Definition elapse w n := World (balances w) (frontier w) (instant w+n)
-                               (entropy w) (transcript w).
-Definition consume w := World (balances w) (frontier w) (instant w)
-                            (fun n => entropy w (S n)) (transcript w).
-Definition outputLine w line := World (balances w) (frontier w) (instant w)
-                                      (entropy w) (transcript w ++ [line]).
+Definition World b f t g lines := Snapshot b f t g lines [].
+Definition formatter := list datum -> list nat.
+Definition unformatted : formatter := fun _ => [].
+Definition pay w b := Snapshot b (frontier w) (instant w) (entropy w) (transcript w) (bytesOut w).
+Definition elapse w n := Snapshot (balances w) (frontier w) (instant w+n)
+                               (entropy w) (transcript w) (bytesOut w).
+Definition consume w := Snapshot (balances w) (frontier w) (instant w)
+                            (fun n => entropy w (S n)) (transcript w) (bytesOut w).
+Definition outputLine w line (render:formatter) := Snapshot (balances w) (frontier w) (instant w)
+                                      (entropy w) (transcript w ++ [line]) (bytesOut w ++ render line).
 Definition extends w t :=
   frontier w <= frontier t /\ instant w <= instant t /\
   (forall i, i < frontier w -> balances t i <= balances w i) /\
@@ -56,8 +59,8 @@ Definition paidRow e := Entry (atPath e) (own e) [].
 Definition received p := Item (content p) (map paidRow (rows p)) (history p).
 Definition restrictedItem p := existsb (fun e => restricted (own e)) (rows p).
 Definition freshBank w n :=
-  World (update (balances w) (frontier w) n) (S (frontier w))
-        (instant w) (entropy w) (transcript w).
+  Snapshot (update (balances w) (frontier w) n) (S (frontier w))
+        (instant w) (entropy w) (transcript w) (bytesOut w).
 Definition extendAt p r l := Item (content p)
   (Entry (location r) l (reads l) :: rows p) (r::history p).
 Definition activateOne w p r :=

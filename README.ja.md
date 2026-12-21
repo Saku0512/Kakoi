@@ -34,11 +34,13 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 
 Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、仕様書の原文との一致と証明を再検証できます。[検査器の対応範囲](docs/type-safety.md#checking-function-modules)で書いた別のファイルは `sh proofs/check.sh path/to/program.koi` で検証できます。
 
+名前解決後のモジュールについて、[宣言的な型付け規則](proofs/Judgments.v)と型検査器の判定が一致することを証明しました。同じモジュールを[直接解釈した結果](proofs/Direct.v)とコンパイル後の実行結果も、任意の有限の実行スケジュールで、出力バイト列やエラーを含めて[一致します](proofs/Correspondence.v)。ソースコードの解釈を含む [Draft 0.2 全体との一致](docs/type-safety.md#7-scope-of-the-result)は未証明です。
+
 ## 開発状況
 
 [言語仕様書（英語）](docs/language-specification.md) に、設計中の規則とコード例をまとめています。コンパイラはまだリリースしていません。
 
-[Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。全生成規則をテストしていますが、仕様の各規則を組み合わせた場合には[未証明の範囲](docs/type-safety.md#7-scope-of-the-result)があります。
+[Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。文法の全生成規則をテストしています。
 
 プロジェクトの標準言語は英語です。日本語版の README に加えて、今後はコンパイラの診断メッセージも日本語で表示できるようにする予定です。
 

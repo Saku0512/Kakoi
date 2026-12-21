@@ -8,7 +8,7 @@ Set Implicit Arguments.
 
 Inductive expression :=
 | Literal (v : datum)
-| ReadVar (x : nat) | TransferVar (x : nat)
+| ReadVar (x : nat) | ViewVar (x:nat) | TransferVar (x : nat)
 | Selected (x : nat) (index : expression)
 | Apply (op : unary) (arg : expression)
 | Combine (op : pairOp) (left right : expression)
@@ -48,13 +48,14 @@ Inductive statement :=
 | ResolveWrite (x:nat) (e:expression) (p:Sets.pred datum) (op:unary)
 | Kill (x : nat)
 | Eval (e : expression)
-| Print (es : arguments)
+| Display (render:formatter) (es : arguments)
 | Sequence (a b : statement)
 | Branch (e : expression) (yes no : statement)
 | MemberGuard (x : nat) (p : Sets.pred datum) (yes no : statement)
 | LeaveScope (n:nat)
 | Deferred (f : unit -> statement)
 | Skip.
+Definition Print := Display unformatted.
 Definition Put x e := PutWith x [] e.
 Definition foreach (xs : list datum) (body : datum -> statement) :=
   fold_right (fun v tail => Sequence (body v) tail) Skip xs.
@@ -92,8 +93,9 @@ Definition readsLeft op :=
   match op with ComputeBy _ | NumOp _ | Compare _ | CompareBy _ _ => true | _ => false end.
 Definition readsRight op :=
   match op with Cons | PrependField _ => false | _ => true end.
-Definition readsResult op :=
-  match op with Index => true | _ => false end.
+(* A selection may itself be a receiver. An explicit Observed node at
+   the end of the path performs the single user observation. *)
+Definition readsResult (_:pairOp) := false.
 Lemma observeIf_checked P D R K A s k b :
   checks P D R K (A::s) k -> checks P D R K (A::s) (observeIf b k).
 Proof.
@@ -103,6 +105,7 @@ Fixpoint emit M e k :=
   match e with
   | Literal v => Do (Push v) k
   | ReadVar x => Do (Peek x) k
+  | ViewVar x => Do (Borrow x) k
   | TransferVar x => Do (Take x) k
   | Selected x i =>
     Do (CheckReceiver x) (emit M i (Do ObserveTop (Do (IndexAt x) k)))
@@ -143,7 +146,7 @@ Fixpoint emitStmt M st k :=
                                      (Do (Unary op) (Do (WriteTo x []) k))))
   | Kill x => Do (Invalidate x) k
   | Eval e => emit M e (Do Drop k)
-  | Print es => emitArgs M (observeArgs es) (Do (Line (arity es)) k)
+  | Display render es => emitArgs M (observeArgs es) (Do (Line render (arity es)) k)
   | Sequence a b => emitStmt M a (emitStmt M b k)
   | Branch g y n => emit M (Observed g) (If (emitStmt M y k) (emitStmt M n k))
   | MemberGuard x p y n => Guard x p (emitStmt M y k) (emitStmt M n k)
@@ -158,6 +161,7 @@ Inductive typed (M : module) :
   context -> expression -> sort -> context -> Prop :=
 | Value K v (A : sort) : A v -> typed M K (Literal v) A K
 | Lookup K x A : holdsAt K x A -> typed M K (ReadVar x) A K
+| ViewLive K x A : holdsAt K x A -> typed M K (ViewVar x) A K
 | Move K x A : holdsAt K x A -> typed M K (TransferVar x) A (taken K x)
 | Select K x i J A B :
     holdsAt K x A -> ~In x (transfers i) ->
@@ -227,6 +231,7 @@ Proof.
   apply syntax_ind; intros; cbn [emit emitArgs].
   - eapply Operation; [apply Const; eauto|assumption].
   - eapply Operation; [apply Read; eauto|assumption].
+  - eapply Operation; [apply BorrowLive; eauto|assumption].
   - eapply Operation; [apply Transfer; eauto|assumption].
   - eapply Operation; [eapply Receiver;eauto|]. apply H.
     eapply Operation; [apply See|]. eapply Operation; [eapply ReadIndex; eauto|assumption].
@@ -276,8 +281,8 @@ Inductive flow (M : module) (D : declarations) (R : sort) :
     holdsAt K x A -> mutableAt D x = true ->
     flow M D R K (Kill x) (Some (killed K x))
 | DiscardResult K e A J : typed M K e A J -> flow M D R K (Eval e) (Some J)
-| Output K es ts J : typedArgs M K es ts J ->
-    flow M D R K (Print es) (Some J)
+| Output K es ts J render : typedArgs M K es ts J ->
+    flow M D R K (Display render es) (Some J)
 | Chain K a J b after :
     flow M D R K a (Some J) -> flow M D R J b after ->
     flow M D R K (Sequence a b) after

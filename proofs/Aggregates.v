@@ -39,26 +39,47 @@ Definition commonItem xs :=
 Definition arrayLiteral dst xs :=
   let? d := match dst with Some t => lookup (children t) "" | None => commonItem xs end in
   makeArray d xs.
-Fixpoint makeFields (i:nat) fs vs : option term :=
-  match fs,vs with
-  | [],[] => Some (Lit EmptyRecord (RecordData []))
-  | (x,d)::tail,v::more =>
-    let? rest := makeFields (S i) tail more in let r := shapeFields (S i) tail in
-    let e := MapOne (@identityRule (inner d) (Named x (inner d)) (fun _ p => p))
-             (asInner d (tree v)) in
-    match recordTy r as b return recordTy r = b -> option term with
-    | true => fun H => Some (MapTwo (@fieldRule i (Named x (inner d)) r H) e rest)
+(* Evaluate the original list, tagging each component with its canonical
+   index. Only the completed data is permuted, never the computations. *)
+Definition component := (nat * desc * expr)%type.
+Fixpoint sourceLayout (vs:list component) : option (ty*term) :=
+  match vs with
+  | [] => Some (EmptyRecord,Lit EmptyRecord (RecordData []))
+  | (i,d,v)::more =>
+    let? (r,e) := sourceLayout more in
+    match recordTy r as b return recordTy r = b -> option (ty*term) with
+    | true => fun H => Some (FieldOf i (kind d) r,
+        MapTwo (@fieldRule i (kind d) r H) (tree v) e)
     | false => fun _ => None end eq_refl
-  | _,_ => None end.
+  end.
+Definition rearrange t ids v :=
+  match v with
+  | RecordData xs =>
+    let y := RecordData (map (fun i => (i,match find (fun p => Nat.eqb i (fst p)) xs with
+      | Some (_,a) => a | None => Unit end)) ids) in
+    if inhabits t y then ok y else fail CorrectionFailed
+  | _ => fail CorrectionFailed end.
+Lemma rearrange_safe r t ids x : meaning r x -> safe (meaning t) (rearrange t ids x).
+Proof.
+  intros _. destruct x;try exact Logic.I. unfold rearrange.
+  destruct (inhabits _ _) eqn:E;[apply inhabits_ok;exact E|exact Logic.I].
+Qed.
 Definition recordLiteral dst (entries:list (string*expr)) :=
   let? fs := match dst with
     | Some t => if recordTy (kind t) then Some (children t) else None
-    | None => traverse (fun p => let? v := inferItem (snd p) in Some (fst p,label v)) entries end in
+    | None => option_map canonicalFields
+        (traverse (fun p => let? v := inferItem (snd p) in Some (fst p,label v)) entries) end in
   if Nat.eqb (List.length fs) (List.length entries) then
-    let? vs := traverse (fun p => let? v := lookup entries (fst p) in finalizeAt (snd p) v) fs in
-    let? e := makeFields 0 fs vs in
-    Some (Expr (recordD fs) false e (option_map (fun vals =>
-      RecordData (List.combine (seq 0 (List.length vals)) vals)) (traverse known vs)))
+    let ids := seq 0 (List.length fs) in
+    let slots := List.combine ids fs in
+    let? vs := traverse (fun p =>
+      let? (i,(_,d)) := find (fun row => String.eqb (fst p) (fst (snd row))) slots in
+      let? v := finalizeAt d (snd p) in Some (i,d,v)) entries in
+    let? (r,e) := sourceLayout vs in let t := shapeFields 0 fs in
+    let fact := let? xs := traverse (fun row => let? a := known (snd row) in
+      Some (fst (fst row),a)) vs in resultValue (rearrange t ids (RecordData xs)) in
+    Some (Expr (recordD fs) false
+      (MapOne (@project r t (rearrange t ids) (@rearrange_safe r t ids)) e) fact)
   else None.
 Fixpoint selectField i fs name e :=
   match fs with
@@ -69,23 +90,28 @@ Fixpoint selectField i fs name e :=
       let selected := MapOne (@identityRule t (inner d) (fun _ p => p)) (MapOne (headRule i t r) e) in
       Some (d,asOuter d selected,i)
     else selectField (S i) tail name (MapOne (tailRule i t r) e) end.
+Definition receiver e :=
+  match e with
+  | Get i => GetView i
+  | MapOne u a => match build1 u (Literal Unit) with Observed _ => a | _ => e end
+  | _ => e end.
 Definition fieldOf a name :=
   if recordTy (kind (label a)) then
-    let? (d,e,i) := selectField 0 (children (label a)) name (tree a) in
-    Some (Expr d false e (app1 (Field i) a)) else None.
+    let? (d,e,i) := selectField 0 (children (label a)) name (receiver (tree a)) in
+    Some (Expr d false (MapOne (observeRule (kind d)) e) (app1 (Field i) a)) else None.
 Definition selectAt a b :=
   if anonymous (label b) && integral (label b) then
     let? (d,e) := match kind (label a) with
     | Text => Some (simple Character, MapTwo (@binaryOp Text Integer Character Index ReadRune)
-                   (tree a) (raw b))
+                   (receiver (tree a)) (raw b))
     | Vector t => let? d := lookup (children (label a)) "" in
-        Some (d,asOuter d (MapTwo (itemRule t) (tree a) (raw b)))
+        Some (d,asOuter d (MapTwo (itemRule t) (receiver (tree a)) (raw b)))
     | _ => None end in
     let? fact := match known a,known b with
       | Some x,Some y => let? w := resultValue (pairEval Index x y) in Some (Some w)
       | _,Some (Int i) => if (i <? 0)%Z then None else Some None
       | _,_ => Some None end in
-    Some (Expr d false e fact)
+    Some (Expr d false (MapOne (observeRule (kind d)) e) fact)
   else None.
 Definition enumValue d name :=
   match kind d with
@@ -124,3 +150,14 @@ Definition typeofExpr candidate :=
        | Some (x,_) => asciiCodes x | None => [] end in
     Some (Expr (simple Text) false (MapOne (textOfTag rs text) (tree a)) None)
   | _ => None end.
+Fixpoint makeFields (i:nat) fs vs : option term :=
+  match fs,vs with
+  | [],[] => Some (Lit EmptyRecord (RecordData []))
+  | (x,d)::tail,v::more =>
+    let? rest := makeFields (S i) tail more in let r := shapeFields (S i) tail in
+    let e := MapOne (@identityRule (inner d) (Named x (inner d)) (fun _ p => p))
+             (asInner d (tree v)) in
+    match recordTy r as b return recordTy r = b -> option term with
+    | true => fun H => Some (MapTwo (@fieldRule i (Named x (inner d)) r H) e rest)
+    | false => fun _ => None end eq_refl
+  | _,_ => None end.

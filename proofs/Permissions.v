@@ -18,7 +18,7 @@ Definition writeCost i j := if Nat.eqb i j then (0%Z,1%Z) else zero.
 Definition truth e := match e with Lit _ (Truth b) | @Witness _ (Truth b) _ => Some b | _ => None end.
 Fixpoint readsAt i e : Z :=
   match e with
-  | Get j => if Nat.eqb i j then 1%Z else 0%Z
+  | Get j | GetView j => if Nat.eqb i j then 1%Z else 0%Z
   | Forget a | Negate a | Invert a | Belongs _ a | Correct _ _ a | MapOne _ a => readsAt i a
   | MapTwo _ a b => (readsAt i a + readsAt i b)%Z
   | Bin op a b => match op,truth a with Both,Some false | Either,Some true => readsAt i a
@@ -30,7 +30,7 @@ with argReads i xs :=
 Fixpoint costFrom i b : cost :=
   match b with
   | ExitWith e => (readsAt i e,0%Z)
-  | OutputLine es k => plusCost (argReads i es,0%Z) (costFrom i k)
+  | OutputLine _ es k => plusCost (argReads i es,0%Z) (costFrom i k)
   | Discard a k => plusCost (readsAt i a,0%Z) (costFrom i k)
   | MayEnd j e _ k | StoreIn j e k => plusCost (readsAt i e,if Nat.eqb i j then 1%Z else 0%Z) (costFrom i k)
   | EndLife j k => plusCost (writeCost i j) (costFrom i k)
@@ -53,7 +53,7 @@ Fixpoint budgetsOK b :=
   match b with
   | ExitWith _ | Back _ | ReturnOwner _ => true
   | StoreIn i e k => forallb (within (costFrom i k)) (activated e) && budgetsOK k
-  | MayEnd _ _ _ k | Discard _ k | OutputLine _ k | EndLife _ k | PassOwner _ _ _ k | Relocate _ _ k => budgetsOK k
+  | MayEnd _ _ _ k | Discard _ k | OutputLine _ _ k | EndLife _ k | PassOwner _ _ _ k | Relocate _ _ k => budgetsOK k
   | Cond g a b => match truth g with Some true => budgetsOK a | Some false => budgetsOK b
       | None => budgetsOK a && budgetsOK b end
   | Iterate i s rs a k => (Z.eqb (count s) 0 || (forallb (within (costFrom i a)) rs && budgetsOK a)) && budgetsOK k end.

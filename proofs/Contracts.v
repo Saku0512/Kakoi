@@ -23,7 +23,7 @@ Fixpoint contractOK hs fs b :=
   | StoreIn i (Invoke id _) k | PassOwner _ id i k =>
     callerUse hs fs id i k && contractOK hs fs k
   | MayEnd _ _ _ k | StoreIn _ _ k | Relocate _ _ k | EndLife _ k
-  | Discard _ k | OutputLine _ k => contractOK hs fs k
+  | Discard _ k | OutputLine _ _ k => contractOK hs fs k
   | Cond _ y n | Iterate _ _ _ y n => contractOK hs fs y && contractOK hs fs n
   | _ => true end.
 Definition contracts hs fs := forallb (fun f => contractOK hs fs (code f)) fs.
