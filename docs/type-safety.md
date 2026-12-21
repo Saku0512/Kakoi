@@ -1,13 +1,16 @@
 # Type safety of Kakoi
 
-**Proof status.** [Draft 0.2](language-specification.md) has a machine-checked safety theorem for a structured language of resolved programs. Its expressions, statements, calls, ownership operations and exceptions to normal execution share one operational model. The result starts from a typing derivation for that language. The [last section](#7-scope-of-the-result) lists what still separates the theorem from safety for every well-typed Draft 0.2 source file.
+**Proof status.** The [source checker](../proofs/Modules.v) proves type safety for accepted programs in a subset of [Draft 0.2](language-specification.md). Both the opening example and the complete five-turn `attack` program are checked from the UTF-8 bytes in the specification. The [last section](#7-scope-of-the-result) explains what remains open for the full language.
 
-For actual source text, [`Bindings.checked_source`](../proofs/Bindings.v) derives a register schema, checks mixed scalar bindings and proves safety for every schedule. [`SourceFiles.file_safety`](../proofs/SourceFiles.v) connects a restricted integer file to the common machine. Related results start with conditional function and transition family declarations. The principal results for structured programs are [`Language.source_safety`](../proofs/Language.v) and [`Scheduling.timed_safety`](../proofs/Scheduling.v). The latter handles arbitrary finite schedules, including expiry while a caller is suspended. [`Showcase.v`](../proofs/Showcase.v) supplies a typing derivation for a translation of the five-turn attack example. [`Integration.v`](../proofs/Integration.v) includes non-tail recursion, family re-entry and failure after a completed output line.
+The checker produces a resolved module. [Language.v](../proofs/Language.v) compiles its typed expressions, statements and calls, and [Scheduling.v](../proofs/Scheduling.v) proves safety for every finite schedule, including expiry while a caller is suspended. [SourceFiles.v](../proofs/SourceFiles.v) separately handles restricted integer programs with write limits and declaration fragments.
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
+| `Modules.typecheck_sound`, `program_sound` | Successful checking supplies a safe executable module. The same input has an EBNF derivation. | [Modules.v](../proofs/Modules.v) |
+| `infer_sound`, `block_sound`, `module_sound` | Verify expression types, function signatures, local storage and control flow before erasing annotations. | [ModuleCheck.v](../proofs/ModuleCheck.v) |
+| `attack_safe`, `attack_file_safe` | Derive safety for the exact source of the example in [Statements](language-specification.md#statements). | [Attack.v](../proofs/Attack.v) |
 | `first_safe`, `first_terminates` | Prove safety and normal execution of the opening program in [Source and execution](language-specification.md#source-and-execution) from its source text. | [SpecProgram.v](../proofs/SpecProgram.v) |
-| `typecheck_sound`, `checked_source`, `constructed`, `body_checked` | Derive typing, storage and execution invariants from a successful check of a scalar binding file. | [Bindings.v](../proofs/Bindings.v) |
+| `Bindings.typecheck_sound`, `checked_source`, `constructed`, `body_checked` | Derive typing, storage and execution invariants from a successful check of a scalar binding file. | [Bindings.v](../proofs/Bindings.v) |
 | `recognized_file`, `depth_sufficient`, `source_match` | Connect a byte string to the EBNF, scalar literal types and regular-language membership. | [Scanning.v](../proofs/Scanning.v), [Escapes.v](../proofs/Escapes.v) |
 | `decimal_conversion`, `round_spec`, `global_nearest` | Round an exact scaled magnitude over the binary64 grid and characterize overflow. | [Literals.v](../proofs/Literals.v), [Binary64.v](../proofs/Binary64.v) |
 | `file_safety`, `function_file_safe`, `family_file_safe` | Check a source string as a single-cell interval program, a conditional function or a family bundle. The three entry points have different result guarantees. | [SourceFiles.v](../proofs/SourceFiles.v) |
@@ -40,7 +43,7 @@ Use Coq 8.20.1 with its standard library, Python 3.9 or later, a POSIX shell and
 sh proofs/check.sh
 ```
 
-The default audit reads the fenced program from [Source and execution](language-specification.md#source-and-execution). [source_input.py](../proofs/source_input.py) emits its bytes as decimal numbers in a temporary Coq module. Coq checks equality with `firstProgram`, including the comment and final LF. This catches changes to either copy. The doubled quotes in the Coq string literal encode single quote marks in the Kakoi source.
+The default audit reads the programs in [Source and execution](language-specification.md#source-and-execution) and [Statements](language-specification.md#statements). [source_input.py](../proofs/source_input.py) emits their bytes as decimal numbers in a temporary Coq module. Coq checks equality with `firstProgram` and `attackSource`, including whitespace, comments and the final LF. This catches changes to either copy. The doubled quotes in the Coq string literal encode single quote marks in the Kakoi source.
 
 To check another UTF-8 file, pass its path as the only argument.
 
@@ -48,7 +51,7 @@ To check another UTF-8 file, pass its path as the only argument.
 sh proofs/check.sh path/to/program.koi
 ```
 
-The same audit also checks `typeCheck 120 fromFile = true` and derives `fileSafe 120 fromFile`. The optional file has no required output. The [supported syntax](#from-utf-8-to-mixed-scalar-bindings) is intentionally limited. A failed check can mean a syntax or type error, unsupported syntax or insufficient recognition depth.
+The same audit also checks `Modules.typeCheck 120 fromFile = true` and derives `Modules.fileSafe 120 fromFile`. The optional file has no required output. The [supported syntax](#checking-function-modules) is intentionally limited. A failed check can mean a syntax or type error, unsupported syntax or insufficient recognition depth.
 
 The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) matches the specification, rejects unlisted proof files, compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all listed modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
 
@@ -58,11 +61,43 @@ The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) ma
 
 A token can carry several legal terminal labels, including contextual keywords. Recognition does not choose a unique tree, resolve a context or construct the semantic program.
 
+### Checking function modules
+
+The public checker tries the existing [scalar binding fragment](#from-utf-8-to-mixed-scalar-bindings) first, then the function module checker. These are two accepted subsets. Their features do not compose arbitrarily. Both paths return a module for the same execution model.
+
+```coq
+Theorem typecheck_sound depth source :
+  Modules.typeCheck depth source = true -> Modules.fileSafe depth source.
+```
+
+`fileSafe` identifies the exact module returned by `checkedProgram`. It establishes well-formedness, preservation of the machine invariant, exclusion of `Stuck`, a unit result on normal termination and monotonicity of the shared state. These conclusions hold for every initial world, including every entropy stream, and every finite schedule. A checked runtime failure such as division by an unknown zero divisor is a defined outcome. Safety does not imply termination.
+
+#### From tokens to functions
+
+1. [SourceTypes.v](../proofs/SourceTypes.v) collects declarations and balanced function bodies. Every signature is available before checking any body, including the current function and later functions. Supported types include `int`, `bool`, `string`, finite integer intervals and named finite integer sets. Type references in declarations and signatures must already be available. The parser supports refinements by interval or singleton, union, intersection and difference. It enumerates at most 4,096 elements per literal interval.
+2. [Expressions.v](../proofs/Expressions.v) parses parentheses, prefix negation, integer arithmetic, comparisons, short-circuit logic, membership, `base`, finite draws, constructors and nested calls. Binary operators associate to the left within each precedence level. Named arithmetic keeps its name until a destination or observation. The resolver checks names before dropping them. Ordinary function arguments have a corresponding declared parameter, and pending results are finalized at destinations.
+3. [Modules.v](../proofs/Modules.v) allocates lexical addresses, checks `let` and `var`, and lowers assignments, calls, output, conditionals, returns and finite integer loops. It rejects a value-returning function with a fall-through path. Loop expansion supports nonempty domains of at most 128 elements. Each iteration has a fresh immutable binder and local scope. `binding_shadows` and `other_names_preserved` establish the effect of extending a scope. `assigned_local_is_mutable` proves that a resolved assignment uses the visible mutable binding. A return bypasses the rest of its block and any remaining iterations.
+4. [ModuleCheck.v](../proofs/ModuleCheck.v) independently verifies the resolved instructions. Mutual induction over terms and argument lists gives `infer_sound`. A call checks its actual types against the registered signature. Induction over control flow gives `block_sound`, checking both branches and tracking initialized registers. `module_sound` checks unique function identifiers, every function body and the signature of `main`, then applies the scheduled safety theorem. The proof does not unfold recursive functions or assume a call-depth bound.
+
+The depth parameter bounds recognition and recursive processing of syntax. The command uses 120. Exhausting a bound prevents certification. The checker is conservative about strict destinations when membership cannot be established. Its supported operations exclude general aggregate expressions, user-defined boundary actions and lifetime attributes on function-module declarations. Source name resolution and full conformance to the draft's diagnostic requirements remain separate from the safety theorem.
+
+#### The attack program
+
+[Attack.v](../proofs/Attack.v) computes acceptance of the complete source, including `Damage \ (Critical | Miss)`, the call to `attack` and the five-turn loop. `attack_safe` applies the module theorem with no typing premises. `attack_file_safe` checks the public entry point. The audit's `draft_attack_safe` transfers this result to the bytes extracted directly from the specification. Three reductions check the actual output events.
+
+| Damage rolls | HP after each turn |
+| --- | --- |
+| 5, 5, 5, 5, 5 | 100, 100, 100, 100, 100 |
+| 5, 6, 17, 18, 20 | 100, 94, 77, 41, 1 |
+| 20, 20, 20, 20, 20 | 60, 20, 0, 0, 0 |
+
+[ModuleTests.v](../proofs/ModuleTests.v) includes executable cases for mutual recursion, operand order, shadowing, early returns and skipped effects. Each negative case requires grammar recognition before checking rejection.
+
 ### From UTF-8 to mixed scalar bindings
 
 [Scanning.v](../proofs/Scanning.v) reads the terminal alphabet of both EBNF blocks. It keeps identifiers and data separate from their grammar labels. It tracks open array types for the closing delimiter rule, tests adjacency for durations and counted draws, and recognizes a pattern before scanning comments in a pattern position. [Escapes.v](../proofs/Escapes.v) decodes quotes, Unicode escapes, character classes, escaped delimiters and counted repetitions. The input to `source_match` is a delimited pattern and a text string, both encoded in UTF-8. The result characterizes successful matching by the language of the parsed expression.
 
-`recognized_file` recovers the decoded scalar stream, the result of scanning, an EBNF derivation and the domain of each accepted literal. `depth_sufficient` starts with a successful scan and a grammar derivation. It proves existence of a sufficient search depth. Neither theorem establishes that these lexical and contextual choices agree with all of the prose rules. For instance, the attack example has a successful syntax check, but its proof of execution still starts from a manually resolved tree.
+`recognized_file` recovers the decoded scalar stream, the result of scanning, an EBNF derivation and the domain of each accepted literal. `depth_sufficient` starts with a successful scan and a grammar derivation. It proves existence of a sufficient search depth. Neither theorem establishes that these lexical and contextual choices agree with all of the prose rules.
 
 [Bindings.v](../proofs/Bindings.v) consumes that scanner's output. One accepted program is
 
@@ -441,7 +476,7 @@ The compiler also observes arithmetic and comparison operands before moving to t
 
 ### Executable witnesses
 
-The [attack program](../proofs/Showcase.v) models the [example in the draft](language-specification.md#statements) with resolved addresses and explicit finalization. `game_checked` supplies its typing derivation. `all_rolls_safe` covers every input stream and step count. An independent reduction checks the HP trace 60, 20, 0, 0, 0 when all five rolls are 20. This is a hand-built tree. The named types have been resolved and the loop has been expanded.
+[Attack.v](../proofs/Attack.v) loads and executes the source directly. [Showcase.v](../proofs/Showcase.v) retains the earlier, independently constructed tree with explicit finalization. The source proof does not depend on that tree.
 
 [Integration.v](../proofs/Integration.v) checks a two-parameter recursive multiplication with an addition still pending in the caller. The invocation with 3 and 7 returns 21. The family test changes variants three times. Leaving the second variant uses its one read, and re-entry leaves the balance at zero. The interval bridge translates the clock program with `@writes(3)` into the common machine. The example checks the same final value as the interval interpreter and two remaining credits. `tokens_to_calls` proves the general in-range property. Equality of every run of these two interpreters would require a separate simulation.
 
@@ -457,7 +492,7 @@ The [attack program](../proofs/Showcase.v) models the [example in the draft](lan
 
 ## 7. Scope of the result
 
-The theorem quantifies over the language defined by `Language.expression`, `Language.statement` and their typing judgments. Recognition of the complete EBNF and safety of this language are separate theorems. A proof for the whole draft must connect the same source program to both the required static judgment and the specified execution. For example, the `attack` program has an EBNF derivation in `Scanning.attack_syntax` and a separate checked implementation in `Showcase.game_checked`. The source loader in `Bindings.v` cannot derive that implementation. It accepts neither the set-difference declaration nor the pair of functions in this example. A whole-draft theorem must remove that gap for arbitrary valid modules.
+The source theorem quantifies over files accepted by the executable checker. The resolved-language theorem quantifies over typing derivations in [Language.v](../proofs/Language.v). Neither establishes that every well-typed Draft 0.2 program is accepted or that all source rules are implemented faithfully. In particular, the resolved checker verifies finite domains after nominal names have been processed. Its safety proof does not by itself establish complete source-level nominal compatibility or a simulation of every source effect.
 
 | Area | Remaining work for a whole-draft theorem |
 | --- | --- |

@@ -30,13 +30,15 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 
 ## Coq での検証
 
-[この例の形式証明](proofs/SpecProgram.v)では、入力が仕様書の原文とバイト単位で一致することを確認し、型安全性と、正常終了までに `"Saku"` と `0` を1行分出力することを証明しています。Coq 8.20.1 と Python 3.9 以降を用意し、`sh proofs/check.sh` で再検証できます。[検査器が対応する構文](docs/type-safety.md#from-utf-8-to-mixed-scalar-bindings)で書いたファイルも、`sh proofs/check.sh path/to/program.koi` で検証できます。
+[上の例](proofs/SpecProgram.v)と、[仕様書の攻撃ダメージ計算例](proofs/Attack.v)を UTF-8 の原文から検証しています。前者は `Saku` と `0` を出力して正常終了します。後者は任意の乱数入力に対して型安全で、5回とも最大ダメージなら HP は 60、20、0、0、0 と変化します。
+
+Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、仕様書の原文との一致と証明を再検証できます。[検査器の対応範囲](docs/type-safety.md#checking-function-modules)で書いた別のファイルは `sh proofs/check.sh path/to/program.koi` で検証できます。
 
 ## 開発状況
 
 [言語仕様書（英語）](docs/language-specification.md) に、設計中の規則とコード例をまとめています。コンパイラはまだリリースしていません。
 
-[型安全性の形式証明（英語）](docs/type-safety.md) では、草案 0.2 の一部を表す構文木について、再帰呼び出し、変数の保存値、書き込み回数、有効期限を含む型安全性を Coq で証明しています。[複数のスカラー変数を扱うプログラム](proofs/Bindings.v)と[整数区間型のプログラム](proofs/SourceFiles.v)では、構文を限定して UTF-8 のソースから実行までを検証しています。[binary64 の表現と丸め](proofs/Binary64.v)も検証対象です。[攻撃ダメージの計算例](proofs/Showcase.v) も検証済みです。全ソースプログラムを対象とする証明は未完了です。
+[型検査器](proofs/Modules.v)は、整数演算や論理式、ユーザー定義関数、再帰、ネストしたスコープ、分岐、有限のループなどに対応しています。[健全性の証明](docs/type-safety.md)は検査器が受理したプログラムを対象とします。草案 0.2 全体への対応は未完了です。
 
 プロジェクトの標準言語は英語です。日本語版の README に加えて、今後はコンパイラの診断メッセージも日本語で表示できるようにする予定です。
 

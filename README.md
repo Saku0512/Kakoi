@@ -28,13 +28,15 @@ fn main() {
 
 ## Check the example in Coq
 
-The [source proof](proofs/SpecProgram.v) checks this exact program against the example in the specification. It proves that the program is type safe and finishes with the values `"Saku"` and `0` in one output event. Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later. To include your own file in the [supported subset](docs/type-safety.md#from-utf-8-to-mixed-scalar-bindings), run `sh proofs/check.sh path/to/program.koi`.
+Coq checks the exact UTF-8 source of [the program above](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
+
+Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later. To include a file in the [supported subset](docs/type-safety.md#checking-function-modules), run `sh proofs/check.sh path/to/program.koi`.
 
 ## Project status
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
-The [Coq proofs](docs/type-safety.md) establish type safety for a structured subset of Draft 0.2, including recursive calls, stored values, write limits and deadlines. The [scalar binding checker](proofs/Bindings.v) and [interval checker](proofs/SourceFiles.v) connect restricted UTF-8 source files to the execution model. The proofs also cover [binary64 representation and rounding](proofs/Binary64.v). The [attack example](proofs/Showcase.v) has a checked derivation. The proof for all source programs remains open.
+The [type checker](proofs/Modules.v) supports integer and boolean expressions, user-defined functions, recursion, nested scopes, branches and finite loops. The [soundness proof](docs/type-safety.md) covers programs the checker accepts. Support for the full draft remains open.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
 
