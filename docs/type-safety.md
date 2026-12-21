@@ -1,6 +1,6 @@
 # Type safety of Kakoi
 
-**Proof status.** Two executable checkers have end-to-end safety theorems for different source fragments. A larger set of resolved operations has a proof from a typing derivation. The development does not yet prove type safety for all of [Draft 0.1](language-specification.md). The reference revision is [3bfddd4](https://github.com/Saku0512/Kakoi/blob/3bfddd4b6b082222bf9952d63c88afa31ca255a4/docs/language-specification.md).
+**Proof status.** Two executable checkers have end-to-end safety theorems for different source fragments. A larger set of resolved operations has a proof from a typing derivation. The executable models target resolved fragments of Draft 0.1. Examples here use the [Draft 0.2 syntax](language-specification.md). The proofs do not cover parsing the new syntax or the entire language. The reference revision for the semantics is [3bfddd4](https://github.com/Saku0512/Kakoi/blob/3bfddd4b6b082222bf9952d63c88afa31ca255a4/docs/language-specification.md).
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
@@ -30,9 +30,9 @@ The [script](../proofs/check.sh) compiles a clean copy, generates `Print Assumpt
 ## Why the invariant distinguishes pending results
 
 ```text
-type Hour = int[0..23] @wrap
-var h: Hour = 23
-h += 1
+type Hour = int[0..23] => wrap;
+var h: Hour = 23;
+h += 1;
 ```
 
 At the addition the mathematical value is 24. The carried name is still `Hour`. The write normalizes the value to 0. The assertion that every intermediate integer belongs to the domain of its carried name is therefore false. The proof keeps the name, the possible results of an expression and the allowed stored values separate. See [finalization contexts](language-specification.md#when-a-value-becomes-final).
@@ -43,7 +43,7 @@ At the addition the mathematical value is 24. The carried name is still `Hour`. 
 
 ### Syntax and static judgment
 
-`Source` works after identifier resolution. The initial environment contains initialized integer bindings. The fragment supports integer constants, variables, unary negation, addition, subtraction, `base`, and finite sequences of assignments. An update such as `h += 1` in this fragment is represented by `h = h + 1`. There are no effectful right-hand sides or lifetime annotations here.
+`Source` works after identifier resolution. The initial environment contains initialized integer bindings. The fragment supports integer constants, variables, unary negation, addition, subtraction, `base`, and finite sequences of assignments. An update such as `h += 1;` in this fragment is represented by `h = h + 1;`. There are no effectful right-hand sides or lifetime annotations here.
 
 A declaration at address $x$ supplies an optional nominal identity, a closed interval $[L_x,U_x]$, a policy and a mutability flag. Let $\Gamma$ denote this layout and $m$ a memory mapping addresses to mathematical integers. Define
 

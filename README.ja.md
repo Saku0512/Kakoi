@@ -4,7 +4,7 @@
 
 # Kakoi
 
-[English](README.md) · 日本語 · [言語仕様書（英語・草案 0.1）](docs/language-specification.md)
+[English](README.md) · 日本語 · [言語仕様書（英語・草案 0.2）](docs/language-specification.md)
 
 Kakoi（カコイ）は、設計中の静的型付けプログラミング言語です。型ごとに、値が満たすべき条件と、計算結果がその範囲を外れたときの振る舞いを定義できます。
 
@@ -13,18 +13,18 @@ Kakoi（カコイ）は、設計中の静的型付けプログラミング言語
 ソースファイルの拡張子は `.koi` です。次の例では、23時から1時間進めたときの動作を、変数 `hour` の型で定めています。
 
 ```text
-type Hour = int[0..23] @wrap
-type Name = string[len: 1..16]
+type Hour = int[0..23] => wrap;
+type Name = string[len: 1..16];
 
 fn main() {
-    let name: Name = "Saku"
-    var hour: Hour = 23
-    hour += 1
-    print(name, hour)  // Saku 0
+    let name: Name = "Saku";
+    var hour: Hour = 23;
+    hour += 1;
+    print(name, hour);  // Saku 0
 }
 ```
 
-`Hour` には `@wrap` を指定しているため、23 に 1 を足して代入すると 0 に戻ります。`Name` には、Unicode スカラー値を1〜16個含む文字列を指定できます。
+`Hour` には `=> wrap` を指定しているため、23 に 1 を足して代入すると 0 に戻ります。`Name` には、Unicode スカラー値を1〜16個含む文字列を指定できます。
 
 Kakoi では、制約違反をできる限りコンパイル時に検出することを目指しています。実行時の入力によって制約を満たすかどうかが変わる場合は、コード上で明示的に検査します。
 
