@@ -41,12 +41,19 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    pub(super) fn ty(&mut self) -> Result<TypeExpr<'a>> {
-        match self.type_expr(0)? {
-            Form::Scalar(ty) => Ok(ty),
-            Form::Void(span) => Err(span.error("InvalidDeclaration", "void is not a value type")),
-            Form::Unsupported(gap) => Err(gap),
-        }
+    pub(super) fn ty(&mut self) -> Result<Option<TypeExpr<'a>>> {
+        let diagnostic = match self.type_expr(0)? {
+            Form::Scalar(ty) => return Ok(Some(ty)),
+            Form::Void(span) => span.error("InvalidDeclaration", "void is not a value type"),
+            Form::Unsupported(gap) => gap,
+        };
+        self.defer(diagnostic);
+        Ok(None)
+    }
+
+    pub(super) fn draw_type(&mut self) -> Result<()> {
+        self.type_atom(0)?;
+        Ok(())
     }
 
     pub(super) fn membership_type(&mut self) -> Result<()> {
@@ -132,9 +139,10 @@ impl<'a> Parser<'a> {
                     Constraint::Unsupported(gap) => form = Form::Unsupported(gap),
                 }
             } else if matches!(form, Form::Void(_)) {
-                return Err(t
-                    .span
-                    .error("InvalidDeclaration", "void cannot have constraints"));
+                self.defer(
+                    t.span
+                        .error("InvalidDeclaration", "void cannot have constraints"),
+                );
             }
         }
         Ok(form)
@@ -264,7 +272,7 @@ impl<'a> Parser<'a> {
         Ok((lo.zip(hi), true))
     }
 
-    fn constant(&mut self) -> Result<Option<BigInt>> {
+    pub(super) fn constant(&mut self) -> Result<Option<BigInt>> {
         let negative = self.take("-");
         let t = self.peek();
         if t.kind == Kind::Integer {

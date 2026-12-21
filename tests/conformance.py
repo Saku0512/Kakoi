@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "proofs"))
-from source_input import example, attack
+from source_input import example, attack, programs
 
 
 class Conformance(unittest.TestCase):
@@ -61,6 +61,41 @@ class Conformance(unittest.TestCase):
                              1, "SyntaxError", "&")
         self.assert_rejected("type T = int[1..5] & int[3..8]; fn main(){}",
                              3, "UnsupportedCore", "&")
+
+    def test_other_complete_spec_programs(self):
+        status, ownership = programs()
+        for source, code in [(status, b"UnsupportedCore"),
+                             (ownership, b"UnsupportedExtension")]:
+            with self.subTest(code=code):
+                self.src.write_bytes(source)
+                self.assertIn(code, self.cli("kakoi", "check", self.src, status=3))
+
+    def test_parse_before_feature_and_entry_errors(self):
+        self.assert_rejected("type T=string[pattern:/a/]", 1, "SyntaxError", "")
+        self.assert_rejected("fn main(){if(true){print(1 & 2);}}",
+                             1, "SyntaxError", "&")
+        self.assert_rejected("fn main(x:int){if (true) {", 1, "SyntaxError", "")
+        self.assert_rejected("fn main(){print(?int[bad]);}",
+                             1, "SyntaxError", "bad")
+        self.assert_rejected("fn main(){if(false){let n=odds{true};}}",
+                             3, "UnsupportedExtension", "odds")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/full")
+    def test_cli_output_errors(self):
+        for tool in ("kakoi", "kakoic"):
+            for option in ("--help", "--version"):
+                with self.subTest(tool=tool, option=option), open("/dev/full", "wb") as sink:
+                    self.assertTrue(self.cli(tool, option).endswith(b"\n"))
+                    result = subprocess.run([tool, option], cwd=self.dir, stdout=sink,
+                                            stderr=subprocess.PIPE, timeout=30)
+                    self.assertEqual(result.returncode, 5, result.stderr)
+                    self.assertIn(b"os error 28", result.stderr)
+                    self.assertNotIn(b"panicked", result.stderr)
+            with self.subTest(tool=tool), open("/dev/full", "wb") as sink:
+                result = subprocess.run([tool], cwd=self.dir, stdout=subprocess.PIPE,
+                                        stderr=sink, timeout=30)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
 
     def test_main_signature(self):
         self.assert_rejected("fn main( { }", 1, "SyntaxError", "{")
