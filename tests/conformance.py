@@ -1,4 +1,6 @@
 """Exercise the installed toolchain in isolated directories. No Coq required."""
+import json
+from itertools import permutations
 import os
 from pathlib import Path
 import random
@@ -44,6 +46,176 @@ class Conformance(unittest.TestCase):
                 error = self.cli("kakoi", action, self.src, status=status)
                 self.assertIn(span, error)
                 self.assertFalse(self.src.with_suffix("").exists())
+
+    def test_excerpt_snapshots(self):
+        # Source, byte position, header, rendered line and display-cell underline.
+        for data, location, header, line, marks in [
+            (b"fn main(){var hour:int[0..23]=24;}", "1:15",
+             "ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23], got value 24",
+             "fn main(){var hour:int[0..23]=24;}", "              ^^^^"),
+            ('fn main(){print("海",bad);}'.encode(), "1:23",
+             "UnknownName [bytes 22..25]: unknown value 'bad'",
+             'fn main(){print("海",bad);}', "                     ^^^"),
+            (b"fn main(){\r\n\tprint(missing);\r\n}", "2:8",
+             "UnknownName [bytes 19..26]: unknown value 'missing'",
+             "    print(missing);", "          ^^^^^^^"),
+            (b"fn main(){\r\n", "2:1", "SyntaxError [bytes 12..12]: expected identifier", "", "^"),
+            (b"fn main(){\xff}", "1:11",
+             "InvalidEncoding [bytes 10..11]: expected UTF-8", "fn main(){�}", "          ^"),
+            (b"fn main(){\x1b}", "1:11",
+             "InvalidToken [bytes 10..11]: unexpected character", "fn main(){�}", "          ^"),
+        ]:
+            self.src.write_bytes(data)
+            expected = f"{self.src}:{location}: {header}\n  | {line}\n  | {marks}\n".encode()
+            for tool in [("kakoi", "check"), ("kakoic",)]:
+                with self.subTest(data=data, tool=tool):
+                    self.assertEqual(self.cli(*tool, self.src, status=1), expected)
+
+    def test_phase_and_byte_order_permutations(self):
+        # All ordered selections of four independent failures. The UTF-8
+        # prefix makes character offsets observably different from byte spans.
+        cases = [
+            (b"print(1/0);", 6, "ZeroDivisor", b"/"),
+            (b"print(notBound);", 4, "UnknownName", b"notBound"),
+            (b"print(4%z);", 7, "ZeroDivisor", b"%"),
+            (b"print(!1);", 5, "InvalidOperation", b"!"),
+            (b"print(T);", 5, "InvalidOperation", b"T"),
+            (b"let x:Q=1;", 4, "UnknownType", b"Q"),
+            (b"let h:int[1]=7;", 6, "ConstraintViolation", b"h"),
+        ]
+        for rows in permutations(cases, 4):
+            source = "type T=int;fn main(){var z=0;/*海🐚*/".encode()
+            expected = []
+            for stmt, phase, code, token in rows:
+                start = len(source) + stmt.index(token)
+                expected.append((phase, start, start + len(token), code))
+                source += stmt
+            self.src.write_bytes(source + b"}")
+            raw = self.cli("kakoi", "check", self.src, "--diagnostic-format=json", status=1)
+            actual = [(d["phase"], d["span"]["start"], d["span"]["end"], d["code"])
+                      for d in map(json.loads, raw.splitlines())]
+            self.assertEqual(actual, sorted(expected), source)
+
+    def test_ordered_json_diagnostics(self):
+        flag = "--diagnostic-format=json"
+        self.src.write_bytes(b"fn main(){let x:int[1]=2; let y=x; print(1/0, absent);}")
+        expected = None
+        for args in [("kakoi", "check"), ("kakoi", "build"), ("kakoi", "run"),
+                     ("kakoi", "run", "--interpret"), ("kakoic", "--emit", "kir")]:
+            with self.subTest(args=args):
+                data = self.cli(*args, self.src, flag, status=1)
+                if expected is None:
+                    expected = data
+                self.assertEqual(expected, data)
+                self.assertTrue(data.endswith(b"\n"))
+                records = [json.loads(line) for line in data.split(b"\n")[:-1]]
+                self.assertEqual([(d["phase"], d["code"]) for d in records],
+                                 [(4, "UnknownName"), (6, "ConstraintViolation"), (6, "ZeroDivisor")])
+                for d in records:
+                    self.assertEqual((d["version"], d["severity"], d["file"], d["related"]),
+                                     (1, "error", str(self.src), []))
+                    self.assertTrue(d["message"])
+                self.assertEqual(records[1]["span"], {"start": 14, "end": 15})
+                self.assertEqual(records[1]["evidence"],
+                                 {"destination": "x", "expected": "int[1..1]", "actual": "2"})
+                self.assertEqual(list(self.dir.iterdir()), [self.src])
+
+    def test_json_framing_and_status(self):
+        flag = "--diagnostic-format=json"
+        self.src = self.dir / '貝"\\\n.koi'
+        for tool in [("kakoi", "check"), ("kakoic",)]:
+            for data, status, code in [
+                (b"\xe3\x80", 1, "InvalidEncoding"),
+                (b"fn main(){let x=1;x=2;}", 1, "NotMutable"),
+                (b"fn main(){if(true){}}", 3, "UnsupportedCore"),
+                (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
+                (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
+            ]:
+                with self.subTest(tool=tool, code=code):
+                    self.src.write_bytes(data)
+                    raw = self.cli(*tool, flag, self.src, status=status)
+                    self.assertEqual(raw.count(b"\n"), 1)
+                    d = json.loads(raw)
+                    self.assertEqual((d["code"], d["file"]), (code, str(self.src)))
+                    if code == "InvalidEncoding":
+                        self.assertEqual(d["span"], {"start": 0, "end": 2})
+                    if code == "NotMutable":
+                        self.assertEqual(d["related"][0]["span"], {"start": 14, "end": 15})
+        self.src.write_bytes(example())
+        self.assertEqual(self.cli("kakoi", flag, "check", self.src), b"")
+        self.assertEqual(self.cli("kakoic", self.src, flag, "--emit", "kir"), b"")
+        for mode in [(), ("--interpret",)]:
+            self.assertEqual(self.cli("kakoi", "run", self.src, flag, *mode), b"Saku 0\n")
+            with open("/dev/full", "wb") as sink:
+                r = subprocess.run(["kakoi", "run", self.src, flag, *mode], stdout=sink,
+                                   stderr=subprocess.PIPE, timeout=30, cwd=self.dir)
+                self.assertEqual(r.returncode, 5)
+                self.assertEqual(json.loads(r.stderr)["code"], "DriverError")
+        self.assertEqual(json.loads(self.cli("kakoi", flag, "check", status=2))["code"], "UsageError")
+        self.assertEqual(json.loads(self.cli("kakoic", flag, "missing", status=5))["code"], "DriverError")
+
+    def test_json_usage_is_independent_of_flag_order(self):
+        flag = "--diagnostic-format=json"
+        for args in [("kakoi", "check", "--unknown", flag), ("kakoi", "bad", flag),
+                     ("kakoic", "--emit", "unknown", flag), ("kakoic", flag, flag),
+                     ("kakoic", "--emit", flag, "kir", self.src)]:
+            with self.subTest(args=args):
+                self.assertEqual(json.loads(self.cli(*args, status=2))["code"], "UsageError")
+        # An option operand that happens to equal the flag is still a filename.
+        self.src.write_bytes(example())
+        self.cli("kakoic", self.src, "--emit", "kir", "-o", flag)
+        self.assertTrue((self.dir / flag).is_file())
+
+    def test_plain_text_diagnostics_are_single_line_safe(self):
+        for tool in [("kakoi", "check"), ("kakoic",)]:
+            with self.subTest(tool=tool):
+                path = "file\x1b[31m\n\u202e.koi"
+                message = self.cli(*tool, path, status=5).decode()
+                self.assertEqual(len(message.splitlines()), 1)
+                self.assertNotIn("\x1b", message)
+                self.assertNotIn("\u202e", message)
+                self.src.write_text('fn main(){print("\u202e\u2028",bad);}', encoding="utf-8")
+                error = self.cli(*tool, self.src, status=1).decode()
+                self.assertEqual(len(error.splitlines()), 3)
+                self.assertNotIn("\u202e", error)
+
+    def test_invalid_byte_excerpt_stays_bounded(self):
+        self.src.write_bytes(b"fn main(){" + b"\x80" * 16000)
+        for tool in [("kakoi", "check"), ("kakoic",)]:
+            with self.subTest(tool=tool):
+                error = self.cli(*tool, self.src, status=1)
+                self.assertIn(b"InvalidEncoding [bytes 10..11]", error)
+                self.assertLess(len(error), 1024)
+                self.assertTrue(error.endswith(b"  |           ^\n"))
+
+    def test_scalar_oracle_rejects_partial_or_malformed_reports(self):
+        from scalar import verify
+        from scalar_cases import CASES
+        from unittest.mock import patch
+
+        case = next(c for c in CASES if c.name == "phase-order")
+
+        def record(phase, code, start, end):
+            return dict(version=1, severity="error", code=code, file=self.src.name,
+                        phase=phase, span=dict(start=start, end=end), message="error",
+                        related=[], evidence=None)
+
+        first = record(4, "UnknownName", 27, 34)
+        second = record(6, "ZeroDivisor", 17, 18)
+
+        def check(*rows, terminator=b"\n"):
+            raw = b"\n".join(json.dumps(row).encode() for row in rows) + terminator
+            result = subprocess.CompletedProcess([], 1, b"", raw)
+            with patch("scalar.subprocess.run", return_value=result):
+                return verify(case, self.src)
+
+        self.assertIsNone(check(first, second))
+        for rows in [(first,), (first, first), (second, first), (first, second, second),
+                     (first, dict(second, phase=7)), (dict(first, version=2), second),
+                     (first, dict(second, span={"start": True, "end": 18}))]:
+            with self.subTest(rows=rows):
+                self.assertIsNotNone(check(*rows))
+        self.assertIsNotNone(check(first, second, terminator=b""))
 
     def test_pattern_constraint(self):
         self.assert_rejected(

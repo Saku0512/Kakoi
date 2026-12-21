@@ -9,17 +9,23 @@ use crate::{
 pub struct Name<'a>(pub &'a str, pub Span);
 pub struct TypeExpr<'a> {
     pub base: Name<'a>,
-    pub bounds: Option<(bool, BigInt, BigInt)>, // true for len
+    pub bounds: Option<(Span, bool, BigInt, BigInt)>, // true for len
 }
 pub struct Decl<'a> {
     pub name: Name<'a>,
     pub ty: TypeExpr<'a>,
     pub wrap: Option<Span>,
 }
+pub struct Entry<'a> {
+    pub recovery: bool,
+    pub parameters: Vec<Name<'a>>,
+    pub body: Vec<Stmt<'a>>,
+}
 pub struct File<'a> {
+    pub errors: Vec<Diagnostic>,
     pub decls: Vec<Decl<'a>>,
     pub main: Option<Span>,
-    pub body: Vec<Stmt<'a>>,
+    pub entries: Vec<Entry<'a>>,
     pub end: Span,
 }
 pub enum Stmt<'a> {
@@ -91,9 +97,10 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         disabled: None,
     };
     let mut f = File {
+        errors: vec![],
         decls: vec![],
         main: None,
-        body: vec![],
+        entries: vec![],
         end: tokens.last().unwrap().span,
     };
     while p.peek().kind != Kind::End {
@@ -105,15 +112,36 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             p.family_decl()?;
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
-            let valid_entry = p.signature()?;
+            let (parameters, returns_void) = p.signature()?;
+            let valid_entry = parameters.is_empty() && returns_void;
+            let primary = name == "main" && f.main.is_none() && valid_entry;
             if name != "main" {
                 p.defer(span.gap("user-defined function"));
-            } else if f.main.replace(span).is_some() {
-                p.defer(span.error("DuplicateBinding", "duplicate main"));
-            } else if !valid_entry {
-                p.defer(span.error("InvalidEntry", "expected fn main() with a void result"));
+            } else if let Some(first) = f.main {
+                f.errors.push(
+                    span.error("DuplicateBinding", "duplicate main")
+                        .related(first, "first declaration"),
+                );
+            } else {
+                f.main = Some(span);
+                if !valid_entry {
+                    f.errors
+                        .push(span.error("InvalidEntry", "expected fn main() with a void result"));
+                }
             }
-            f.body = p.body(0)?;
+            let before = p.deferred.is_some();
+            let body = p.body(0)?;
+            if name == "main" && p.deferred.is_none() {
+                f.entries.push(Entry {
+                    recovery: !primary,
+                    parameters,
+                    body,
+                });
+            } else if name == "main" && !primary && !before {
+                // Unsupported syntax in a discarded body must not replace
+                // its entry error or reach lowering. Grammar errors still win.
+                p.deferred = None;
+            }
         } else {
             return Err(p.syntax("expected type or fn"));
         }

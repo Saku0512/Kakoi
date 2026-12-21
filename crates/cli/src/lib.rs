@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod diagnostics;
 use kakoi_llvm::{Emit, LLVM, TARGET};
 use std::{
     env,
@@ -33,9 +34,8 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str =
-    "Usage: kakoi check FILE | build FILE [-o PATH] | run FILE [--interpret] | --version";
-const COMPILER: &str = "Usage: kakoic FILE [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version";
+const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-o PATH] | run FILE [--interpret] | --version\nOptional for file commands: --diagnostic-format=json";
+const COMPILER: &str = "Usage: kakoic FILE [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
     output: Option<PathBuf>,
@@ -43,8 +43,25 @@ struct Options {
     command: String,
     interpret: bool,
 }
+const JSON_FLAG: &str = "--diagnostic-format=json";
+
+// Select the renderer before validating the command. A malformed option
+// earlier in argv must not force a text response. Preserve literal -o paths.
+fn requests_json(args: &[OsString]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "-o" {
+            args.next();
+        } else if arg == JSON_FLAG {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
-    let mut args = args.into_iter();
+    let mut args = args.into_iter().peekable();
+    let mut seen_json = args.next_if(|arg| arg == JSON_FLAG).is_some();
     let command = if tool == "kakoi" {
         args.next()?.into_string().ok()?
     } else {
@@ -59,6 +76,7 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
     let mut interpret = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some(JSON_FLAG) if !seen_json => seen_json = true,
             Some("-o") if output.is_none() && command == "build" => {
                 output = Some(args.next()?.into())
             }
@@ -91,35 +109,18 @@ fn failed(e: impl std::fmt::Display) -> Error {
     (5, e.to_string())
 }
 
-fn execute(opts: Options) -> Result<u8, Error> {
+fn execute(opts: Options, json: bool) -> Result<u8, Error> {
     let file = &opts.file;
     let input = fs::read(file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
-    let ir = kakoi_core::check(&input).map_err(|e| {
-        let code = match e.code {
-            "UnsupportedCore" | "UnsupportedExtension" => 3,
-            "ResourceLimit" => 4,
-            "InternalError" => 5,
-            _ => 1,
-        };
-        let at = e.span.0;
-        let line = input[..at].iter().filter(|&&b| b == b'\n').count() + 1;
-        let column = at
-            - input[..at]
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |i| i + 1)
-            + 1;
-        (
-            code,
-            format!(
-                "{}:{line}:{column}: {} [bytes {at}..{}]: {}",
-                file.display(),
-                e.code,
-                e.span.1,
-                e.message
-            ),
-        )
-    })?;
+    let ir = match kakoi_core::check_all(&input) {
+        Ok(program) => program,
+        Err(errors) => {
+            let code = diagnostics::status(errors[0].code);
+            // A secondary stderr failure must preserve the primary status.
+            let _ = diagnostics::report(file, &input, &errors, json);
+            return Ok(code);
+        }
+    };
     if opts.command == "check" {
         return Ok(0);
     }
@@ -132,6 +133,24 @@ fn execute(opts: Options) -> Result<u8, Error> {
         // Never select an existing executable by its source basename.
         let temp = Temp::make(&env::temp_dir()).map_err(failed)?;
         let exe = kakoi_llvm::emit(&ir, Emit::Exe, &temp.0).map_err(failed)?;
+        if json {
+            let output = Command::new(exe)
+                .stdout(process::Stdio::inherit())
+                .output()
+                .map_err(failed)?;
+            let code = output.status.code().unwrap_or(5) as u8;
+            if !output.status.success() || !output.stderr.is_empty() {
+                let message = if output.stderr.is_empty() {
+                    format!("program exited with {}", output.status)
+                } else {
+                    String::from_utf8_lossy(&output.stderr)
+                        .trim_end()
+                        .to_owned()
+                };
+                return Err((code, message));
+            }
+            return Ok(0);
+        }
         let status = Command::new(exe).status().map_err(failed)?;
         return Ok(status.code().unwrap_or(5) as u8);
     }
@@ -163,7 +182,7 @@ fn execute(opts: Options) -> Result<u8, Error> {
     Ok(0)
 }
 
-fn dispatch(tool: &str) -> Result<u8, Error> {
+fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u8, Error> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage = if tool == "kakoi" { DRIVER } else { COMPILER };
     if args == ["--version"] || args == ["--help"] {
@@ -181,14 +200,19 @@ fn dispatch(tool: &str) -> Result<u8, Error> {
             .map_err(kakoi_core::output_failure)?;
         return Ok(0);
     }
-    execute(parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?)
+    *json = requests_json(&args);
+    let opts = parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?;
+    *file = Some(opts.file.clone());
+    execute(opts, *json)
 }
 
 pub fn main_run(tool: &str) -> ExitCode {
-    match dispatch(tool) {
+    let mut json = false;
+    let mut file = None;
+    match dispatch(tool, &mut json, &mut file) {
         Ok(code) => ExitCode::from(code),
         Err((code, msg)) => {
-            let _ = writeln!(io::stderr().lock(), "{msg}");
+            diagnostics::driver(json, file.as_deref(), code, &msg);
             ExitCode::from(code)
         }
     }
