@@ -1,4 +1,4 @@
-(* Draft 0.3 public checking modes. Fragment success never returns runnable
+(* Kakoi v0.3.0 public checking modes. Fragment success never returns runnable
    code. The optional rank budget is a per-loop cardinality admission limit. *)
 From Coq Require Import List String Bool ZArith Arith.
 Require Import Kakoi Literals Lexing Runtime Values Scanning Escapes Located ModuleCheck Schema Verdicts

@@ -1,4 +1,4 @@
-"""Generate byte-exact Coq checks for the draft examples and an optional file."""
+"""Generate byte-exact Coq checks for the specification examples and an optional file."""
 
 import argparse
 from pathlib import Path
@@ -37,12 +37,12 @@ def programs():
                         re.DOTALL | re.MULTILINE)
     sources = [b for b in blocks if re.search(rb"^fn main\(", b, re.MULTILINE)]
     if len(sources) != 4:
-        raise SystemExit("Update expectations for the complete draft examples")
+        raise SystemExit("Update expectations for the complete specification examples")
     opening, status, battle, ownership = sources
     if (opening != example() or battle != attack()
             or b"type Status =" not in status or b"fn derive(" not in ownership
             or b"fn select(" not in ownership):
-        raise SystemExit("Complete draft examples changed order or identity")
+        raise SystemExit("Complete specification examples changed order or identity")
     return status, ownership
 
 

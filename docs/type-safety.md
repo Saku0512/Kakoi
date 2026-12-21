@@ -1,6 +1,6 @@
 # Type safety of Kakoi
 
-**Proof status.** Coq characterizes [acceptance and rejection](#source-judgments-at-a-fixed-depth) at a fixed recognition depth. It proves [soundness for accepted files](../proofs/Modules.v), [equivalence of two resolved typing judgments](../proofs/Judgments.v) and [agreement of direct and compiled execution](../proofs/Correspondence.v). [Independent rules](#independent-rules-and-their-correspondence-proofs) now cover parts of all five areas. [A source example](#why-proof-capabilities-matter) shows why an equivalence theorem must specify the available proof capabilities. The [Draft 0.3 interface](#draft-03-checking) distinguishes executable and fragment checks, exposes byte locations and supports a rank limit. Full source correspondence remains open. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
+**Proof status.** Coq characterizes [acceptance and rejection](#source-judgments-at-a-fixed-depth) at a fixed recognition depth. It proves [soundness for accepted files](../proofs/Modules.v), [equivalence of two resolved typing judgments](../proofs/Judgments.v) and [agreement of direct and compiled execution](../proofs/Correspondence.v). [Independent rules](#independent-rules-and-their-correspondence-proofs) now cover parts of all five areas. [A source example](#why-proof-capabilities-matter) shows why an equivalence theorem must specify the available proof capabilities. The module prefix `Draft` and the grammar identifier `draft` are retained for compatibility with existing Coq imports and proofs. The [v0.3.0 interface](#checking-v030) distinguishes executable and fragment checks, exposes byte locations and supports a rank limit. Full source correspondence remains open. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
 
 The checker produces a resolved module. [Language.v](../proofs/Language.v) compiles its typed expressions, statements and calls, and [Scheduling.v](../proofs/Scheduling.v) proves safety for every finite schedule, including expiry while a caller is suspended. [SourceFiles.v](../proofs/SourceFiles.v) separately handles restricted integer programs with write limits and declaration fragments.
 
@@ -230,7 +230,7 @@ The practical cost of checking a contiguous interval depends on the endpoint rep
 
 [Coverage.v](../proofs/Coverage.v) records the productions visited by complete parses of the accepted corpus. The audit generates its expected list directly from the two EBNF blocks and checks all 49 names. `trace_sound` connects trace endpoints to grammar derivations. `corpus_safe` proves safety of every file in the corpus. A production can have many alternatives, and a grammar trace cannot establish semantic conformance.
 
-Some combinations still exceed the resolver's analysis. Examples include unrestricted aggregate path transfers, checking signed-zero invariance in arbitrary nested predicates, calls used solely for their effects in restricted helpers, and proving equal origins across distinct family bindings. The family router handles ordinary integer interval members with supported branch actions. Fixed-width and nominal identities are tracked during resolution. The compiled type invariant checks the structural and finite domains represented by the resolved types. It does not prove that resolution retained every source refinement or produced exactly the diagnostics required by the draft.
+Some combinations still exceed the resolver's analysis. Examples include unrestricted aggregate path transfers, checking signed-zero invariance in arbitrary nested predicates, calls used solely for their effects in restricted helpers, and proving equal origins across distinct family bindings. The family router handles ordinary integer interval members with supported branch actions. Fixed-width and nominal identities are tracked during resolution. The compiled type invariant checks the structural and finite domains represented by the resolved types. It does not prove that resolution retained every source refinement or produced exactly the diagnostics required by the specification.
 
 #### The attack program
 
@@ -608,7 +608,7 @@ $$
 \end{aligned}
 $$
 
-[`timed_safety`](../proofs/Scheduling.v) quantifies over every such sequence, without fixing a recursion depth. An empty sequence covers initialization. A finite prefix may end in a running configuration. An expired operand, a failed predicate, a denied charge or division by zero can end execution in a diagnostic. An operand of the wrong shape, an unbound load and a stack underflow would cause `Stuck`. The theorem excludes that state. It makes no general termination claim. The model can inspect a non-void test function directly. The executable entry point in the draft must return `void`.
+[`timed_safety`](../proofs/Scheduling.v) quantifies over every such sequence, without fixing a recursion depth. An empty sequence covers initialization. A finite prefix may end in a running configuration. An expired operand, a failed predicate, a denied charge or division by zero can end execution in a diagnostic. An operand of the wrong shape, an unbound load and a stack underflow would cause `Stuck`. The theorem excludes that state. It makes no general termination claim. The model can inspect a non-void test function directly. The executable entry point in the specification must return `void`.
 
 ### Why the result composes
 
@@ -645,7 +645,7 @@ The compiler also observes arithmetic and comparison operands before moving to t
 
 ### Independent rules and their correspondence proofs
 
-The 14 `Draft*.v` modules import Coq libraries and other independent specifications. [check.sh](../proofs/check.sh) compiles them before any implementation module in a fresh directory. Each bridge imports both sides and states its input conditions. For instance, proving a fact about a supplied descriptor does not establish that a particular piece of source text produced that descriptor.
+The 16 `Draft*.v` modules import Coq libraries and other independent specifications. [check.sh](../proofs/check.sh) compiles them before any implementation module in a fresh directory. Each bridge imports both sides and states its input conditions. For instance, proving a fact about a supplied descriptor does not establish that a particular piece of source text produced that descriptor.
 
 | Boundary | Independent rule | Connection to the implementation |
 | --- | --- | --- |
@@ -665,7 +665,7 @@ The 14 `Draft*.v` modules import Coq libraries and other independent specificati
 
 ### Why proof capabilities matter
 
-The [Draft 0.2 rules](https://github.com/Saku0512/Kakoi/blob/dd6552f02764aacdfd7f21105b2d6982ecc6d67d/docs/language-specification.md#minimum-static-checks) allowed stronger sound evidence beyond interval arithmetic. [Draft 0.3](language-specification.md#range-inference) specifies interval arithmetic for this decision. Consider this complete source file.
+The [Draft 0.2 rules](https://github.com/Saku0512/Kakoi/blob/dd6552f02764aacdfd7f21105b2d6982ecc6d67d/docs/language-specification.md#minimum-static-checks) allowed stronger sound evidence beyond interval arithmetic. [v0.3.0](language-specification.md#range-inference) specifies interval arithmetic for this decision. Consider this complete source file.
 
 ```text
 fn cancel(x:int[0..9]){let z:int[0..0]=x-x;}fn main(){cancel(3);}
@@ -673,9 +673,9 @@ fn cancel(x:int[0..9]){let z:int[0..0]=x-x;}fn main(){cancel(3);}
 
 Subtraction of the two intervals yields `[-9..9]`. That interval intersects the target and contains values outside it. Tracking that both reads refer to the same immutable integer proves the exact result `{0}`. [DraftProfiles.v](../proofs/DraftProfiles.v) proves soundness of both analyses for this obligation. The theorem `no_common_verdict` proves that they give different decisions for every nonsingleton input interval.
 
-[ProfileBridge.v](../proofs/ProfileBridge.v) computes the actual source diagnostic, including the binding, the target and the inferred interval. The checker reports `MissingEvidence`. The theorem `not_all_permitted_outcomes` refutes equality between this deterministic result and the union of the two permitted decisions on this example. This refutation concerns one obligation under Draft 0.2. Draft 0.3 requires the interval decision here. The theorem `checker_profile` confirms that choice on this example. It does not establish the new diagnostic ordering, incomplete outcome, or equivalence of the full checker to Draft 0.3.
+[ProfileBridge.v](../proofs/ProfileBridge.v) computes the actual source diagnostic, including the binding, the target and the inferred interval. The checker reports `MissingEvidence`. The theorem `not_all_permitted_outcomes` refutes equality between this deterministic result and the union of the two permitted decisions on this example. This refutation concerns one obligation under Draft 0.2. v0.3.0 requires the interval decision here. The theorem `checker_profile` confirms that choice on this example. It does not establish the new diagnostic ordering, incomplete outcome, or equivalence of the full checker to v0.3.0.
 
-### Draft 0.3 checking
+### Checking v0.3.0
 
 [Checking.v](../proofs/Checking.v) accepts a mode, a feature set, an optional per-loop rank limit and a source string. Use `checkProgram` or `checkDeclarations` for all extensions with no configured rank limit. A fragment returns no executable procedures. Only `Ready fs` supplies code.
 
@@ -694,7 +694,7 @@ Eval vm_compute in render03 (check03 Executable allFeatures (Some 1%Z)
 
 The results are `UnknownName` at bytes `[27,34)`, successful fragment checking, `UnsupportedExtension` at `[26,30)` and `Incomplete ResourceLimit` at `[10,13)`. The last example needs two ranks. The optional limit is an admission check on resolvable loop domains after parsing and extension checks. It does not approximate a large loop by a shorter one. The rank cap does not bound the work of constructing domains. The recognizer still uses `64 × (1 + bytes)` as its depth. The public mapping of recognition failure to `SyntaxError` is provisional until sufficiency of that depth is proved. Host memory or stack exhaustion can still interrupt Coq itself.
 
-[DecisionTests.v](../proofs/DecisionTests.v) checks the [30 decision cases](language-specification.md#draft-03-decision-cases) using 31 complete inputs, with separate programs for both protected initializers. The file contains 84 examples in total. Additional checks cover locations, results, limits, negative cases and behavior after a move. The five original discrepancies have these regression checks.
+[DecisionTests.v](../proofs/DecisionTests.v) checks the [30 decision cases](language-specification.md#decision-cases) using 31 complete inputs, with separate programs for both protected initializers. The file contains 84 examples in total. Additional checks cover locations, results, limits, negative cases and behavior after a move. The five original discrepancies have these regression checks.
 
 | Obligation | Observed result | Regression |
 | --- | --- | --- |
@@ -726,11 +726,11 @@ When a joined continuation lacks evidence, `onAlternatives` can check the remain
 
 ### Remaining obligations
 
-The [source judgments](#source-judgments-at-a-fixed-depth) share scanning and elaboration operations. In particular, checking a continuation on two predecessors after missing evidence does not retain every predecessor correlation through nested blocks and calls. The resolver only handles some dependency cycles and the diagnostics can use an enclosing construct or the end of the file when the exact source occurrence is unavailable. The [resolved typing theorem](#equivalence-after-resolution) starts after surface choices have been made. Neither theorem identifies a complete source program with an independent derivation for the whole draft.
+The [source judgments](#source-judgments-at-a-fixed-depth) share scanning and elaboration operations. In particular, checking a continuation on two predecessors after missing evidence does not retain every predecessor correlation through nested blocks and calls. The resolver only handles some dependency cycles and the diagnostics can use an enclosing construct or the end of the file when the exact source occurrence is unavailable. The [resolved typing theorem](#equivalence-after-resolution) starts after surface choices have been made. Neither theorem identifies a complete source program with an independent derivation for the entire specification.
 
 | Area | Open obligations for source-level equivalence |
 | --- | --- |
-| Source and static checking | Compose the lexical rules with contextual mode selection, disambiguation, declaration collection, scope resolution and all destinations. Derive the prescribed diagnostic at each failure, including skipped errors and loop flow facts, under the Draft 0.3 reference analysis. Prove that all resource interruptions and recognition failures are classified correctly. Show completeness of the candidate set and correctness of all ranking keys. |
+| Source and static checking | Compose the lexical rules with contextual mode selection, disambiguation, declaration collection, scope resolution and all destinations. Derive the prescribed diagnostic at each failure, including skipped errors and loop flow facts, under the v0.3.0 reference analysis. Prove that all resource interruptions and recognition failures are classified correctly. Show completeness of the candidate set and correctness of all ranking keys. |
 | Values and constraints | Prove pattern decoding and parsing for arbitrary source text. Derive canonical keys, dependencies, predicate purity, custom actions and all component constraints from declarations. Connect the mathematical numeric rules to every surface operation and conversion. |
 | Statements and calls | Derive all finalization points, argument effects, dynamic loops and early exits from source. Show that decimal grid selection yields the required shortest significant digits in the final bytes and that every aggregate is supplied with correct descriptors and prepared leaves. |
 | Ownership and time | Derive path layouts, implicit observations, transfers, corrections, activation histories and remaining counters across all source paths. Prove end-to-end absence of payload disclosure on forbidden observations. |

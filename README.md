@@ -4,11 +4,11 @@
 
 # Kakoi
 
-English · [日本語](README.ja.md) · [Language specification (Draft 0.3)](docs/language-specification.md)
+English · [日本語](README.ja.md) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md)
 
-Kakoi is a statically typed programming language in the design stage. A type defines which values it accepts and what happens when a result falls outside its bounds.
+Kakoi is a statically typed programming language. A type defines which values it accepts and what happens when a result falls outside its bounds.
 
-## Proposed syntax
+## A clock that wraps at midnight
 
 Kakoi source files use the `.koi` extension. In this example, the type of `hour` determines what happens at midnight.
 
@@ -36,11 +36,13 @@ The checker prints an [English diagnostic](docs/type-safety.md#diagnostic-result
 
 Coq proves that the [declarative typing rules](proofs/Judgments.v) and the checker agree on resolved modules. For every finite schedule the [direct interpreter](proofs/Direct.v) and compiled machine also [agree](proofs/Correspondence.v) on execution, including output bytes and failures. Both operate on the same resolved program. [Source-level conformance](docs/type-safety.md#7-scope-of-the-result) remains open.
 
-The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-correspondence-proofs) cover ordinary tokens, binary64 arithmetic, range and pattern semantics, calls, output, permissions, transitions and weighted sampling. Draft 0.3 fixes the [acceptance rules](docs/language-specification.md#static-checking). In the [checked example](docs/type-safety.md#why-proof-capabilities-matter), the interval result for `x - x` controls acceptance even when an optimizer proves the value is zero. The [decision tests](proofs/DecisionTests.v) cover all 30 rows of the Draft 0.3 table. The [proof boundaries](docs/type-safety.md#proof-boundaries) distinguish tested examples from theorems over arbitrary inputs.
+The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-correspondence-proofs) cover ordinary tokens, binary64 arithmetic, range and pattern semantics, calls, output, permissions, transitions and weighted sampling. Specification v0.3.0 fixes the [acceptance rules](docs/language-specification.md#static-checking). In the [checked example](docs/type-safety.md#why-proof-capabilities-matter), the interval result for `x - x` controls acceptance even when an optimizer proves the value is zero. The [decision tests](proofs/DecisionTests.v) cover all 30 rows of the v0.3.0 table. The [proof boundaries](docs/type-safety.md#proof-boundaries) distinguish tested examples from theorems over arbitrary inputs.
 
 ## Project status
 
-The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
+[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. The compiler has its own release cycle and has no published version yet.
+
+The [Rust + LLVM roadmap](ROADMAP.md) starts with a native build of the clock above in compiler v0.1.0. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 

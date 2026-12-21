@@ -4,11 +4,11 @@
 
 # Kakoi
 
-[English](README.md) · 日本語 · [言語仕様書（英語・草案 0.3）](docs/language-specification.md)
+[English](README.md) · 日本語 · [言語仕様書 v0.3.0（英語）](docs/language-specification.md) · [コンパイラのロードマップ（英語）](ROADMAP.md)
 
-Kakoi（カコイ）は、設計中の静的型付けプログラミング言語です。型ごとに、値が満たすべき条件と、計算結果がその範囲を外れたときの振る舞いを定義できます。
+Kakoi（カコイ）は、静的型付けプログラミング言語です。型ごとに、値が満たすべき条件と、計算結果がその範囲を外れたときの振る舞いを定義できます。
 
-## 構文案
+## 23時に1時間を足すとどうなるか
 
 ソースファイルの拡張子は `.koi` です。次の例では、23時から1時間進めたときの動作を、変数 `hour` の型で定めています。
 
@@ -36,15 +36,17 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 
 検査に失敗すると[英語の診断](docs/type-safety.md#diagnostic-results)が表示されます。厳格な `int[0..9]` に `10` を代入すると **Constraint violation**（制約違反）、`?int[0..10]` を代入すると **Cannot prove constraint**（証明不足）になります。Coq では実行用のファイルを [`Checking.checkProgram`](proofs/Checking.v)、宣言断片を `Checking.checkDeclarations` で検査できます。指定した深さでの受理と拒否の両方について、[形式化した判定規則との一致](docs/type-safety.md#source-judgments-at-a-fixed-depth)を証明しています。
 
-名前解決後のモジュールについて、[宣言的な型付け規則](proofs/Judgments.v)と型検査器の判定が一致することを証明しました。同じモジュールを[直接解釈した結果](proofs/Direct.v)とコンパイル後の実行結果も、任意の有限の実行スケジュールで、出力バイト列やエラーを含めて[一致します](proofs/Correspondence.v)。ソースコードの解釈を含む [Draft 0.3 全体との一致](docs/type-safety.md#7-scope-of-the-result)は未証明です。
+名前解決後のモジュールについて、[宣言的な型付け規則](proofs/Judgments.v)と型検査器の判定が一致することを証明しました。同じモジュールを[直接解釈した結果](proofs/Direct.v)とコンパイル後の実行結果も、任意の有限の実行スケジュールで、出力バイト列やエラーを含めて[一致します](proofs/Correspondence.v)。ソースコードの解釈を含む [言語仕様 v0.3.0 全体との一致](docs/type-safety.md#7-scope-of-the-result)は未証明です。
 
-[検査器から独立した Coq の規則](docs/type-safety.md#independent-rules-and-their-correspondence-proofs)を定義し、通常のトークン、binary64 演算、範囲、正規表現、関数呼び出し、出力、操作権限、状態遷移、重み付き抽選について、規則ごとに実装との対応を証明しました。Draft 0.3 では[受理判定に使える根拠](docs/language-specification.md#static-checking)を定めました。[`x - x` の検証例](docs/type-safety.md#why-proof-capabilities-matter)では、最適化で結果がゼロだと証明できても、受理判定には区間演算の結果を使います。
+[検査器から独立した Coq の規則](docs/type-safety.md#independent-rules-and-their-correspondence-proofs)を定義し、通常のトークン、binary64 演算、範囲、正規表現、関数呼び出し、出力、操作権限、状態遷移、重み付き抽選について、規則ごとに実装との対応を証明しました。言語仕様 v0.3.0 では[受理判定に使える根拠](docs/language-specification.md#static-checking)を定めました。[`x - x` の検証例](docs/type-safety.md#why-proof-capabilities-matter)では、最適化で結果がゼロだと証明できても、受理判定には区間演算の結果を使います。
 
-Draft 0.3 の判定表全30行を[回帰テスト](proofs/DecisionTests.v)にしました。拡張機能の選択、反復回数の上限に達した場合の検査未完了、診断位置の扱いを含む[証明範囲](docs/type-safety.md#proof-boundaries)を公開しています。
+言語仕様 v0.3.0 の判定表全30行を[回帰テスト](proofs/DecisionTests.v)にしました。拡張機能の選択、反復回数の上限に達した場合の検査未完了、診断位置の扱いを含む[証明範囲](docs/type-safety.md#proof-boundaries)を公開しています。
 
 ## 開発状況
 
-[言語仕様書（英語）](docs/language-specification.md) に、設計中の規則とコード例をまとめています。コンパイラはまだリリースしていません。
+[Kakoi 言語仕様 v0.3.0](docs/language-specification.md) を正式版として公開しました。コンパイラは言語仕様と別にバージョンを管理し、現在は初回リリース前です。
+
+[Rust + LLVM による開発計画](ROADMAP.md)では、コンパイラ v0.1.0 で上の時計の例をネイティブ実行し、v0.5.0 で仕様書の5ターンの攻撃ダメージ計算例に対応します。安定版の目標は v1.0.0 です。
 
 [Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。文法の全生成規則をテストしています。
 

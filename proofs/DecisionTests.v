@@ -1,4 +1,4 @@
-(* Complete source programs for the Draft 0.3 decision table. *)
+(* Complete source programs for the Kakoi v0.3.0 decision table. *)
 From Coq Require Import String List ZArith.
 Require Import Kakoi Domains Scanning Modules Verdicts Checking Diagnostics ModuleTests.
 Import ListNotations.

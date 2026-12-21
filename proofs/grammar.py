@@ -1,4 +1,4 @@
-"""Synchronize the Coq grammar with the two EBNF blocks in the draft."""
+"""Synchronize the Coq grammar with the two EBNF blocks in the specification."""
 
 import argparse
 import re

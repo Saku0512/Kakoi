@@ -1,5 +1,5 @@
 (* Copied from "Source and execution", including the comment and final LF.
-   The audit checks byte equality with the fenced block in the draft. *)
+   The audit checks byte equality with the fenced block in the specification. *)
 From Coq Require Import List Bool String ZArith.
 Require Import Kakoi Domains Effects Runtime Actions Calls Language Integration
   Scheduling Scanning Escapes Bindings.
