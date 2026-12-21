@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+from diagnostic_cases import DIAGNOSTIC_CASES
 from scalar import diagnostics
 from scalar_cases import CASES, Case
 
@@ -34,7 +35,7 @@ def inventory():
     rows = [Case("clock", "Source and execution", clock, "accept", stdout=b"Saku 0\n", exit_status=0),
             *CASES, Case("depth-limit", "Conformance and limits",
                          b"fn main(){let a=" + b"!" * 64 + b"true;}", "limit",
-                         ((None, "ResourceLimit", 80, 84),))]
+                         ((None, "ResourceLimit", 80, 84),)), *DIAGNOSTIC_CASES]
     if len({row.name for row in rows}) != len(rows):
         raise ValueError("duplicate fixture name")
     if any((row.mode, row.extensions) != ("executable", ()) for row in rows):

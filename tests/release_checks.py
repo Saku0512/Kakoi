@@ -66,6 +66,8 @@ class Comparison(unittest.TestCase):
                    for c in compare.CASES]
         with patch.object(compare, "CASES", changed), self.assertRaises(ValueError):
             compare.inventory()
+        with patch.object(compare, "DIAGNOSTIC_CASES", compare.DIAGNOSTIC_CASES[:-1]), self.assertRaises(ValueError):
+            compare.inventory()
         self.assertEqual(rows, compare.inventory())
 
     def test_comparable_differences_cannot_be_allowlisted(self):
@@ -269,8 +271,10 @@ class ReleaseControls(unittest.TestCase):
             self.assertEqual(data["reviewers"], [{"type": "User", "id": 1}])
             self.state["environments?per_page=100"] = dict(
                 total_count=1, environments=[dict(name="compiler-release")])
-            self.state[path] = dict(deployment_branch_policy=data["deployment_branch_policy"],
-                                    protection_rules=[dict(type="required_reviewers", reviewers=[
+            self.state[path] = dict(can_admins_bypass=data["can_admins_bypass"],
+                                    deployment_branch_policy=data["deployment_branch_policy"],
+                                    protection_rules=[dict(type="required_reviewers",
+                                        prevent_self_review=data["prevent_self_review"], reviewers=[
                                         dict(type="User", reviewer=dict(login="Saku0512"))])])
             self.state[policy.POLICIES] = dict(total_count=0, branch_policies=[])
         elif path == policy.POLICIES:
@@ -285,14 +289,76 @@ class ReleaseControls(unittest.TestCase):
         policy.inspect(self.state.__getitem__, self.create)
         policy.inspect(self.state.__getitem__)
         policy.inspect(self.state.__getitem__, self.create)
-        self.assertEqual(self.changes, [("rulesets", "POST"), ("rulesets", "POST"),
-                                        (policy.ENV, "PUT"), (policy.POLICIES, "POST")])
+        self.assertEqual(self.changes, [("rulesets", "POST")] * 3 + [
+            (policy.ENV, "PUT"), (policy.POLICIES, "POST")])
+
+    def test_release_branch_is_separately_required_and_provisioned(self):
+        policy.inspect(self.state.__getitem__, self.create)
+        self.state["rulesets?per_page=100"].pop()
+        self.changes.clear()
+        with self.assertRaisesRegex(ValueError, "Kakoi release branches"):
+            policy.inspect(self.state.__getitem__)
+        policy.inspect(self.state.__getitem__, self.create)
+        self.assertEqual(self.changes, [("rulesets", "POST")])
+        release = self.state["rulesets/3"]
+        self.assertEqual(release["conditions"]["ref_name"],
+                         dict(include=["refs/heads/release/v*"], exclude=[]))
+        self.assertEqual(release["rules"], self.state["rulesets/1"]["rules"])
+        self.assertEqual(release["rules"][-1]["parameters"]["required_status_checks"],
+                         [dict(context=name, integration_id=15368) for name in ("linux", "verify")])
+
+    def test_branch_checks_require_actions_and_single_owner_workflow(self):
+        from copy import deepcopy
+        policy.inspect(self.state.__getitem__, self.create)
+        self.changes.clear()
+        for branch in ("rulesets/1", "rulesets/3"):
+            for key, wrong in [
+                ("required_approving_review_count", 1), ("require_code_owner_review", True),
+                ("require_last_push_approval", True), ("required_review_thread_resolution", False),
+                ("required_reviewers", [{"type": "Team"}]),
+                ("require_extra_approval_for_unattributed_changes", True),
+                ("strict_required_status_checks_policy", False),
+                ("integration_id", -1), ("integration_id", 99999),
+            ]:
+                for value in (None, wrong):
+                    state = deepcopy(self.state)
+                    review, checks = [rule["parameters"] for rule in state[branch]["rules"][-2:]]
+                    target = (checks["required_status_checks"][0] if key == "integration_id"
+                              else checks if key in checks else review)
+                    if value is None:
+                        if key not in target:
+                            continue
+                        del target[key]
+                    else:
+                        target[key] = value
+                    with self.subTest(branch=branch, key=key, value=value), self.assertRaises(ValueError):
+                        policy.inspect(state.__getitem__, self.create)
+        self.assertFalse(self.changes)
+
+    def test_missing_controls_do_not_trigger_writes_before_conflict_detection(self):
+        policy.inspect(self.state.__getitem__, self.create)
+        self.state["rulesets?per_page=100"].pop()
+        self.state[policy.ENV]["can_admins_bypass"] = True
+        self.changes.clear()
+        with self.assertRaises(ValueError):
+            policy.inspect(self.state.__getitem__, self.create)
+        self.assertFalse(self.changes)
 
     def test_never_relax_conflicting_controls(self):
         from copy import deepcopy
         policy.inspect(self.state.__getitem__, self.create)
         self.changes.clear()
         for name, edit in [
+            ("release disabled", lambda s: s["rulesets/3"].update(enforcement="disabled")),
+            ("release pattern", lambda s: s["rulesets/3"]["conditions"]["ref_name"].update(
+                include=["refs/heads/release/v0.1.0"])),
+            ("release bypass", lambda s: s["rulesets/3"].update(bypass_actors=[{}])),
+            ("admin bypass", lambda s: s[policy.ENV].update(can_admins_bypass=True)),
+            ("unknown admin bypass", lambda s: s[policy.ENV].pop("can_admins_bypass")),
+            ("prevent self review", lambda s: s[policy.ENV]["protection_rules"][0].update(
+                prevent_self_review=True)),
+            ("unknown self review", lambda s: s[policy.ENV]["protection_rules"][0].pop("prevent_self_review")),
+            ("unknown ref type", lambda s: s[policy.POLICIES]["branch_policies"][0].pop("type")),
             ("branch", lambda s: s["rulesets/1"].update(enforcement="disabled")),
             ("status", lambda s: s["rulesets/1"]["rules"][-1]["parameters"]["required_status_checks"].pop()),
             ("unresolved", lambda s: s["rulesets/1"]["rules"][-2]["parameters"].update(

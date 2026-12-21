@@ -24,20 +24,22 @@ PREFIX="$work" sh scripts/install.sh
 PATH="$work/bin:$PATH" sh proofs/check.sh --compare "$work/compare.json"
 ```
 
-The command runs the normal [proof audit](type-safety.md), including the assumption count and coqchk. It then runs [the comparison](../tests/compare.py) against those compiled modules. The [scalar inventory](../tests/scalar_cases.py), the exact specification clock and a depth-limit probe use executable mode with no extensions. The Rust process reads the original bytes. Coq receives the same bytes as decimal ASCII values via `source_input.emit_input` and evaluates `Checking.check03 Executable core None`. The malformed UTF-8 fixture is intentional. No source text becomes Coq syntax.
+The command runs the normal [proof audit](type-safety.md), including the assumption count and coqchk. It then runs [the comparison](../tests/compare.py) against those compiled modules. The [scalar inventory](../tests/scalar_cases.py), the [diagnostic regressions](../tests/diagnostic_cases.py), the exact specification clock and a depth-limit probe use executable mode with no extensions. The Rust process reads the original bytes. Coq receives the same bytes as decimal ASCII values via `source_input.emit_input` and evaluates `Checking.check03 Executable core None`. The malformed UTF-8 fixture is intentional. No source text becomes Coq syntax.
 
 Choose a new report path. The comparison refuses to overwrite a file. Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
 
 | v0.1.0 comparison | Cases | Interpretation |
 | --- | ---: | --- |
-| Identical primary result | 49 | Includes clock, strict write, nominal mismatch and Unicode length |
-| Different verdict | 0 | Both checkers agree on acceptance or rejection for 49 comparable inputs |
+| Identical primary result | 140 | Includes clock, strict write, nominal mismatch and Unicode length |
+| Different verdict | 0 | Both checkers agree on acceptance or rejection for 140 comparable inputs |
 | Different diagnostic code | 0 | All comparable primary codes match |
 | Only the span differs | 0 | All comparable primary spans match |
 | Unsupported | 3 | Control flow, pattern constraints and the probability extension |
 | Resource limit | 1 | Rust stops at its nesting budget, Coq accepts |
 
-The [previous comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) had four code differences and nine span differences. Coq lost the declaration cause for two unknown types and an invalid policy, and treated nominal mismatch as an unavailable operator. The other differences involved malformed input extent, declaration and expression boundaries, name resolution and ordering closed errors before flow-dependent errors. The Rust expectations and the 53 shared inputs are unchanged. No code, span or verdict exceptions are allowed for comparable inputs.
+The original 53 inputs retain their expectations. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. Another 91 inputs exercise competing failures and successful controls. Before the follow-up fixes, 19 of these differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
+
+The checker records flow dependence on the failing obligation. It considers independent operands and arguments when an expression fails and retains failed bindings for duplicate detection. Registration errors use the same ordering key as body diagnostics. An occurrence within a statement identifies the operator or name even when its spelling repeats. For syntax errors the EBNF recognizer supplies the viable parse endpoints used to locate the first unexpected token.
 
 [Unsupported and limited cases](../tests/coq-differences.json) bind the clause, input SHA-256 and exact primary results. The inventory digest also covers matching cases, including the clause, exact input, profile and ordered diagnostic expectations. A missing case, changed or missing difference, new difference, verdict disagreement or drift from the Rust fixtures fails verification. For an intentional inventory change, review the changed cases and update `inventory_sha256` with the digest printed by the inventory check. Candidate checks also validate the complete recorded comparison and counts against these expectations. Review the clause and both results before changing a baseline, even for an improvement. Keep the original source and expected judgment. Agreement on this inventory is finite evidence. It does not prove correctness of Rust or LLVM.
 
@@ -56,11 +58,11 @@ For the public Saku0512/Kakoi repository, run `python3 -B scripts/release_policy
 
 A repository administrator can provision missing settings from a reviewed checkout with `python3 -B scripts/release_policy.py --apply` and an authenticated GitHub CLI. This operation runs locally, never in Actions. It creates the following controls without replacing an existing ruleset of the same name or an existing reviewer list.
 
-- Protect `main` against deletion and force pushes. Require a PR with resolved discussions, an up-to-date branch and successful `linux` and `verify` checks. No second contributor is required for a personal repository.
+- Protect `main` and `release/v*` against deletion and force pushes. Require a PR with resolved discussions, an up-to-date branch and successful `linux` and `verify` checks from GitHub Actions (integration ID 15368). This personal repository requires zero approvals, with no mandatory code owner or last-push approval.
 - Protect existing `v*` tags against updates and deletion. A maintainer may create a new tag. Specification tags have a separate namespace.
-- Require manual approval from Saku0512 in `compiler-release` and restrict deployment to the `main` branch. The owner can approve their own dispatch. The workflow receives no administrator credentials.
+- Require manual approval from Saku0512 in `compiler-release` and restrict deployment to the `main` branch. The owner can approve their own dispatch. Administrator bypass must be disabled. The workflow receives no administrator credentials.
 
-If an existing policy conflicts, review it in Settings. Rerunning the command fills in missing controls and verifies the result. The checks operate on the public rule and environment metadata. Keep administrator-only bypass settings under separate review.
+If an existing policy conflicts, review it in Settings. Rerunning the command fills in missing controls and verifies the result. The checks operate on the public rule and environment metadata. If the server leaves environment bypass enabled after creation, disable it in Settings before rerunning the check. Public ruleset responses can omit bypass actors. Review those lists separately with administrator access.
 
 ## Publication
 

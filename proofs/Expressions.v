@@ -8,6 +8,21 @@ Open Scope nat_scope.
 Set Implicit Arguments.
 Require Export Inline.
 Require Import Permissions.
+Definition mutableRead (env:scopes) a :=
+  existsb (fun p => flowFact (snd p) && (0 <? readsAt (index (snd p)) (tree a))%Z)
+          (List.concat env).
+(* Record the evidence used by the failing check, separately from its
+   source site. An unrelated mutable argument must not change its phase. *)
+Definition withFlow {A} env a (result:diagnosed A) :=
+  match result with
+  | Rejected d => if mutableRead env a then Rejected (pushSite FlowSite d) else result
+  | _ => result end.
+Fixpoint parameterFlow env (ps:fields) xs d :=
+  match ps,xs,location d with
+  | (name,_)::tail,a::more,ParameterSite x::_ =>
+      if String.eqb name x then withFlow env a (@Rejected actuals d)
+      else parameterFlow env tail more d
+  | _,_,_ => Rejected d end.
 Fixpoint parametersFor (ps : fields) xs :=
   match ps,xs with
   | [],[] => Accepted Nil
@@ -24,12 +39,14 @@ Definition call site ds fs env x args :=
     | [a] => if noVoid a then Accepted (payload a) else refusal WrongType
     | _ => refusal WrongArity end
     else match lookup fs x with
-    | Some h => let! es := parametersFor (formals h) args in
+    | Some h => let! es := match parametersFor (formals h) args with
+      | Accepted es => Accepted es
+      | Rejected d => parameterFlow env (formals h) args d end in
       Accepted (Expr (returns h) false (Invoke (numberOf h) es) None)
     | None => match args with
       | [a] => if String.eqb x "typeof" then demand WrongType (typeofExpr a) else
          if String.eqb x "rational" && integral (label a) then demand WrongType (toRatio a) else
-         let! ty := demand UnknownName (typeOf ds x) in checkWrite true ty a
+         let! ty := demand UnknownName (typeOf ds x) in withFlow env a (checkWrite true ty a)
       | _ => if String.eqb x "typeof" then refusal WrongArity else
           match typeOf ds x with Some _ => refusal WrongArity | None => refusal UnknownName end
       end end end).
@@ -168,7 +185,9 @@ Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) :
   | Mark "("::rest => let! (a,more) := readE 1 rest in
     let! tail := requireMark ")" more in Accepted (a,tail)
   | Mark s::rest =>
-    if String.eqb s "-" || String.eqb s "!" then let! (a,tail) := readE 6 rest in let! r := demand WrongType (unaryExpr (String.eqb s "-") a) in Accepted (r,tail)
+    if String.eqb s "-" || String.eqb s "!" then let! (a,tail) := readE 6 rest in let! r :=
+      withinSite (OperatorSite s (untilSemicolon rest) (mutableRead env a))
+        (demand InvalidOperation (unaryExpr (String.eqb s "-") a)) in Accepted (r,tail)
     else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := domainCheck t (drawExpr t) in Accepted (v,tail)
     else aggregate fuel (readE 1) None ts
   | Constant (Int n)::Mark "?"::rest =>
@@ -190,7 +209,7 @@ Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) :
   | Name x::tail => match local env x with Some v => Accepted (variable v,tail) | None =>
       match tail with Mark "."::Name y::rest =>
         let! d := demand UnknownName (lookup ds x) in let! a := demand UnknownName (enumValue d y) in Accepted (a,rest)
-      | _ => withinSite (NameSite x)
+      | _ => withinSite (NameAt x (untilSemicolon tail))
           (refusal (match typeOf ds x, lookup fs x with
             | None,None => UnknownName | _,_ => InvalidOperation end)) end end
   | Constant v::tail => let! e := demand InvalidExpression (literal v) in Accepted (e,tail)
@@ -248,9 +267,6 @@ Definition refineGuard ds env (yes:bool) ts :=
   | _ => match signed ts with
     | Some (z,[Mark op;Name x]) => restrictLocal env x (comparisonFact yes true op z)
     | _ => env end end.
-Definition mutableRead (env:scopes) a :=
-  existsb (fun p => flowFact (snd p) && (0 <? readsAt (index (snd p)) (tree a))%Z)
-          (List.concat env).
 Definition checkedInfix op a b :=
   let why := match merge (label a) (label b) with
     | None => WrongType

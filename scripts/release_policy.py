@@ -9,6 +9,7 @@ REPO = "Saku0512/Kakoi"
 ENV = "environments/compiler-release"
 POLICIES = ENV + "/deployment-branch-policies"
 BRANCH_POLICY = dict(protected_branches=False, custom_branch_policies=True)
+ACTIONS_ID = 15368  # GitHub Actions integration on github.com
 CHECKS = {"linux", "verify"}
 
 
@@ -17,16 +18,22 @@ def ruleset(name, target, pattern, rules):
                 conditions={"ref_name": {"include": [pattern], "exclude": []}}, rules=rules)
 
 
-MAIN = ruleset("Kakoi main", "branch", "refs/heads/main", [
-    {"type": "deletion"}, {"type": "non_fast_forward"},
-    {"type": "pull_request", "parameters": dict(
-        required_approving_review_count=0, dismiss_stale_reviews_on_push=False,
-        require_code_owner_review=False, require_last_push_approval=False,
-        required_review_thread_resolution=True)},
-    {"type": "required_status_checks", "parameters": dict(
-        strict_required_status_checks_policy=True,
-        required_status_checks=[{"context": name} for name in sorted(CHECKS)])},
-])
+def branch_ruleset(name, pattern):
+    return ruleset(name, "branch", pattern, [
+        {"type": "deletion"}, {"type": "non_fast_forward"},
+        {"type": "pull_request", "parameters": dict(
+            required_approving_review_count=0, dismiss_stale_reviews_on_push=False,
+            require_code_owner_review=False, require_last_push_approval=False,
+            required_review_thread_resolution=True)},
+        {"type": "required_status_checks", "parameters": dict(
+            strict_required_status_checks_policy=True,
+            required_status_checks=[dict(context=check, integration_id=ACTIONS_ID)
+                                    for check in sorted(CHECKS)])},
+    ])
+
+
+MAIN = branch_ruleset("Kakoi main", "refs/heads/main")
+RELEASE = branch_ruleset("Kakoi release branches", "refs/heads/release/v*")
 TAGS = ruleset("Kakoi compiler tags", "tag", "refs/tags/v*",
                [{"type": "deletion"}, {"type": "update"}])
 
@@ -55,16 +62,28 @@ def protects(actual, expected):
         return False
     if expected["target"] == "tag":
         return True
+    review = rules["pull_request"]
     checks = rules["required_status_checks"]
-    return (rules["pull_request"].get("required_review_thread_resolution") is True and
+    required = checks.get("required_status_checks") or []
+    count = review.get("required_approving_review_count")
+    return (review.get("required_review_thread_resolution") is True and
+            type(count) is int and count == 0 and
+            review.get("require_code_owner_review") is False and
+            review.get("require_last_push_approval") is False and
+            not review.get("required_reviewers") and
+            review.get("require_extra_approval_for_unattributed_changes", False) is False and
             checks.get("strict_required_status_checks_policy") is True and
-            CHECKS <= {check["context"] for check in checks.get("required_status_checks", [])})
+            CHECKS <= {check.get("context") for check in required
+                       if check.get("integration_id") == ACTIONS_ID})
 
 
 def reviewed(env):
-    reviewers = [entry for rule in env["protection_rules"] if rule["type"] == "required_reviewers"
-                 for entry in rule.get("reviewers", [])]
-    return (env.get("deployment_branch_policy") == BRANCH_POLICY and len(reviewers) == 1 and
+    rules = [r for r in env["protection_rules"] if r["type"] == "required_reviewers"]
+    if len(rules) != 1 or rules[0].get("prevent_self_review") is not False:
+        return False
+    reviewers = rules[0].get("reviewers") or []
+    return (env.get("can_admins_bypass") is False and
+            env.get("deployment_branch_policy") == BRANCH_POLICY and len(reviewers) == 1 and
             reviewers[0]["type"] == "User" and
             reviewers[0]["reviewer"].get("login") == REPO.split("/")[0])
 
@@ -76,7 +95,7 @@ def inspect(read, write=None):
         raise ValueError("potentially incomplete ruleset list")
     sets = [read(f"rulesets/{r['id']}") for r in listing]
     pending = []
-    for expected in (MAIN, TAGS):
+    for expected in (MAIN, TAGS, RELEASE):
         if not any(protects(r, expected) for r in sets):
             if any(r["name"] == expected["name"] for r in sets):
                 raise ValueError("review existing ruleset " + expected["name"])
@@ -86,17 +105,18 @@ def inspect(read, write=None):
         raise ValueError("incomplete environment list")
     if any(e["name"].lower() == "compiler-release" for e in environments["environments"]):
         if not reviewed(read(ENV)):
-            raise ValueError("review compiler-release reviewers and deployment restrictions")
+            raise ValueError("review compiler-release reviewers, self-review, admin bypass and deployment restrictions")
         policies = read(POLICIES)
         branches = policies["branch_policies"]
         if policies["total_count"] != len(branches) or any(
-                p.get("type", "branch") != "branch" or p["name"] != "main" for p in branches):
+                p.get("type") != "branch" or p["name"] != "main" for p in branches):
             raise ValueError("compiler-release must allow only the main branch")
     else:
         owner = read("")["owner"]
         if owner["type"] != "User" or owner["login"] != REPO.split("/")[0]:
             raise ValueError("expected the project owner as release reviewer")
         pending.append((ENV, "PUT", dict(reviewers=[dict(type="User", id=owner["id"])],
+                                        prevent_self_review=False, can_admins_bypass=False,
                                         deployment_branch_policy=BRANCH_POLICY)))
         branches = []
     if not branches:
@@ -121,7 +141,7 @@ def main():
         inspect(admin)
     else:
         inspect(get)
-    print("Verified main, compiler tags and compiler-release approval policy")
+    print("Verified main, release/v*, compiler tags and compiler-release approval policy")
 
 
 if __name__ == "__main__":

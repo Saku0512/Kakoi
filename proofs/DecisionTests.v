@@ -333,3 +333,55 @@ Proof. vm_compute. reflexivity. Qed.
 Example repeated_operand :
   primaryAt "type H=int[0..1];fn main(){print(H(0)+H(2));}" = Some ("ConstraintViolation",(40,41)).
 Proof. vm_compute. reflexivity. Qed.
+Example independent_product :
+  primaryAt "type H=int[0..1];fn main(){print((1/0)+2*true);}" =
+    Some ("InvalidOperation",(40,41)).
+Proof. vm_compute. reflexivity. Qed.
+Example alias_constructor_phase :
+  primaryAt "type H=int[0..1];fn main(){var x=2;let y=x;print(H(y));print(1/0);}" =
+    Some ("ZeroDivisor",(62,63)).
+Proof. vm_compute. reflexivity. Qed.
+Example flow_candidate_span :
+  primaryAt "type H=int[0..1];fn main(){var x=2;print(H(x));}" =
+    Some ("ConstraintViolation",(43,44)).
+Proof. vm_compute. reflexivity. Qed.
+Example flow_assignment_span :
+  primaryAt "type H=int[0..1];fn main(){var x=2;var a:H=0;a=x;}" =
+    Some ("ConstraintViolation",(45,46)).
+Proof. vm_compute. reflexivity. Qed.
+Example annotation_constructor_and_value :
+  primaryAt "type H=int[0..1];fn main(){let a:H=H(H);}" =
+    Some ("InvalidOperation",(37,38)).
+Proof. vm_compute. reflexivity. Qed.
+Example nested_unary_failure :
+  primaryAt "type H=int[0..1];fn main(){print(-(-true));}" =
+    Some ("InvalidOperation",(35,36)).
+Proof. vm_compute. reflexivity. Qed.
+Example transitive_failed_dependency :
+  primaryAt "type H=int[0..1];fn main(){let a=1/0;let b=a;print(b,missing);}" =
+    Some ("UnknownName",(53,60)).
+Proof. vm_compute. reflexivity. Qed.
+Example suppressed_dependency :
+  primaryAt "type H=int[0..1];fn main(){let a=1/0;let b=a;print(b);}" =
+    Some ("ZeroDivisor",(34,35)).
+Proof. vm_compute. reflexivity. Qed.
+Example binary_and_unary_minus :
+  primaryAt "type H=int[0..1];fn main(){print(1/0- -true);}" =
+    Some ("InvalidOperation",(38,39)).
+Proof. vm_compute. reflexivity. Qed.
+Example grammar_first_unexpected_token :
+  primaryAt "fn main(){print(1)}" =
+    Some ("SyntaxError",(18,19)).
+Proof. vm_compute. reflexivity. Qed.
+Example grammar_premature_end :
+  primaryAt "fn main(){print(int" =
+    Some ("SyntaxError",(19,19)).
+Proof. vm_compute. reflexivity. Qed.
+Example cycle_before_unknown :
+  primaryAt "type X=Y;type Y=X;type Z=Bad;fn main(){}" =
+    Some ("DependencyCycle",(5,6)).
+Proof. vm_compute. reflexivity. Qed.
+Example forward_error_before_duplicate :
+  primaryAt "type X=Y;type Y=Bad;type X=Z;fn main(){}" =
+    Some ("UnknownType",(16,19)).
+Proof. vm_compute. reflexivity. Qed.

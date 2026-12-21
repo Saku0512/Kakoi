@@ -1,5 +1,5 @@
 {
-  "inventory_sha256": "d0c43f6ccdca961397512f2219a01deb7ee00328f40d9fd5a49736a33e9c12ae",
+  "inventory_sha256": "41a693868ddbd120c1d5f6ce3f45bb93ac3e742b6c7827f97f0f4b44983df32b",
   "differences": {
     "depth-limit": ["Conformance and limits", "03ac2841cd660fe3d50c639b0c7c82422d50864ac97b0468faa5da609cb2f15c", ["limit", "ResourceLimit", 80, 84], ["accept", null, null, null]],
     "if": ["Control flow and calls", "8b8290b982b4fcb4a73e7a1dd348e32519dc519728a3544e27bb8f72e9f16e1a", ["unsupported", "UnsupportedCore", 10, 12], ["accept", null, null, null]],

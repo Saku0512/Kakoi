@@ -3,6 +3,7 @@
 From Coq Require Import List String Bool ZArith Arith.
 Require Import Kakoi Literals Lexing Runtime Values Scanning Escapes Located ModuleCheck Schema Verdicts
   SourceTypes Declarations Modules Permissions Diagnostics SourceLaws FailureLaws.
+Require Recognition Grammar.
 Import ListNotations.
 Open Scope string_scope.
 Open Scope list_scope.
@@ -89,7 +90,7 @@ Fixpoint follow path ts : tokens :=
     | LocalSite x => let here := seek (named x) ts in
         match r with [] => here | _ => tl here end
     | NameSite x | CallSite x | FieldSite x => seek (named x) ts
-    | CallAt x n => match siteAt (named x) n ts with
+    | NameAt x n | CallAt x n => match siteAt (named x) n ts with
         | [] => seek (named x) ts | p => p end
     | OperatorSite x n _ => match siteAt (marked x) n ts with
         | [] => seek (marked x) ts | p => p end
@@ -228,25 +229,33 @@ Fixpoint partialTypes fuel defs fns ds :=
   | 0 => ds
   | S k => let more := pass ds defs fns in
     if Nat.eqb (List.length ds) (List.length more) then ds else partialTypes k defs fns more end.
-Definition failedClause decls fallback :=
+(* Retain the first definition of each name for diagnostic recovery.
+   No recovered environment ever participates in successful checking. *)
+Fixpoint registered n (acc:list (string*sourceDecl)) ts :=
+  match n,ts with
+  | S k,Name kw::Name x::Mark _::r =>
+      match splitDecl (String.eqb kw "fn") 0 r with
+      | Some (body,tail) =>
+          let id := if String.eqb x "main" then 0 else S (List.length acc) in
+          let next := if absent acc x then (x,Raw id kw x body)::acc else acc in
+          registered k next tail
+      | None => rev acc end
+  | _,_ => rev acc end.
+Definition registrationFailures ts :=
+  let n := S (List.length ts) in
+  let decls := registered n [] ts in
   let '(fns,defs) := partition (fun d => String.eqb (tag d) "fn") (map snd decls) in
   let resolved := partialTypes (List.length defs) defs fns [] in
-  let errors := flat_map (fun a => match typeFailure decls resolved a with
-    | Some d => [d] | None => [] end) defs in
-  match rev errors with [] => fallback | e::r => fold_left (fun b a => prefer a b) r e end.
-Definition registrationIssue ts fallback :=
-  let n := S (List.length ts) in
-  match repeatedName n [] ts with
-  | Some (x,_) => Issue DuplicateBinding [NameSite x] "" None None
-  | None =>
-    match separate n [] ts with
-    | None => fallback
-    | Some ds =>
-      match find (fun p => aliasLoop (List.length ds) ds (fst p) (fst p)) ds with
-      | Some (x,_) => Issue DependencyCycle [NameSite x] "" None None
-      | None => failedClause ds fallback end end end.
+  let duplicates := match repeatedName n [] ts with
+    | Some (x,_) => [Issue DuplicateBinding [NameSite x] "" None None]
+    | None => [] end in
+  let cycles := match find (fun p => aliasLoop (List.length decls) decls (fst p) (fst p)) decls with
+    | Some (x,_) => [Issue DependencyCycle [NameSite x] "" None None]
+    | None => [] end in
+  duplicates ++ cycles ++ flat_map (fun a => match typeFailure decls resolved a with
+    | Some d => [d] | None => [] end) defs.
 Definition target ts d :=
-  match cause d,location d with
+  match cause d,sourcePath d with
   | MissingReturn,FunctionSite x::_ => lastBrace (functionStart x ts)
   | InvalidEntry,_ => declarationStart "main" ts
   | DuplicateBinding,[NameSite _] =>
@@ -294,7 +303,7 @@ Definition argumentSpan s ts i :=
   spanOf s a (List.length a - List.length (argumentEnd 0 a)).
 Definition issueSpan s ts d :=
   let atSite := target ts d in
-  match rev (location d),cause d with
+  match rev (sourcePath d),cause d with
   | ClauseSite _ _ n::_,_ => spanOf s atSite n
   | PrintSite i::_,_ => argumentSpan s atSite i
   | (CallSite _ | CallAt _ _)::_,(ConstraintViolation | MissingEvidence | WrongType) =>
@@ -346,7 +355,9 @@ Definition selectIssue s ts e :=
   | Some (ds,hs) =>
     let more := map (protect ts) (candidates (inputBudget s) ds hs) in
     fold_right (choose (diagnosticKey s ts)) e more
-  | None => registrationIssue ts e end.
+  | None => match registrationFailures ts with
+    | [] => e
+    | first::rest => fold_right (choose (diagnosticKey s ts)) first rest end end.
 Definition report s ts fallback :=
   let d := selectIssue s ts fallback in
   let span := issueSpan s ts d in
@@ -389,11 +400,36 @@ Fixpoint badEncoding n pos bs :=
   | S k => match decodeOne bs with
     | None => (pos,pos + invalidWidth bs)
     | Some (c,r) => badEncoding k (pos+width c) r end end.
+(* The shortest remaining suffix across viable prefixes identifies the
+   first token that cannot extend a parse. Continue past a sequence boundary
+   only at endpoints returned by the same EBNF recognizer as recognizeFile. *)
+Fixpoint remainingPrefix fuel pat (xs:Recognition.input) :=
+  let size := List.length xs in
+  match fuel with
+  | 0 => size
+  | S k =>
+    let ends := fun a => Recognition.recognize Grammar.draft k a xs in
+    let both := fun a b => fold_right Nat.min (remainingPrefix k a xs)
+      (map (remainingPrefix k b) (ends a)) in
+    match pat with
+    | Recognition.Empty => size
+    | Recognition.Terminal t =>
+        match xs with
+        | labels::tail => if in_dec string_dec t labels then List.length tail else size
+        | [] => 0 end
+    | Recognition.Link name => remainingPrefix k (Grammar.draft name) xs
+    | Recognition.Either a b => Nat.min (remainingPrefix k a xs) (remainingPrefix k b xs)
+    | Recognition.Then a b => both a b
+    | Recognition.Many a => both a (Recognition.Many a)
+    end end.
+Definition syntaxSpan n s ts :=
+  let leftOver := remainingPrefix n (Recognition.Link "program") (map terminals ts) in
+  coordinatesOf s (skipn (List.length ts - leftOver) ts).
 Definition check03 m cfg limit s :=
   let n := inputBudget s in
   match recognizeFile n s with
   | None => match scanFile s with
-    | Some _ => Refused (blank SyntaxError) (eof s)
+    | Some ts => Refused (blank SyntaxError) (syntaxSpan n s ts)
     | None => match scalars s with
       | Some cs => Refused (blank InvalidToken) (invalidTokenSpan s cs)
       | None => Refused (blank InvalidEncoding)
