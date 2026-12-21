@@ -10,7 +10,7 @@ import tempfile
 import sys
 
 from package import (BIN, ROOT, RUNTIME, TARGET, basename, checksum, compiler_version,
-                     unpack, verify_checksum, verify_notices)
+                     unpack, verify_checksum, verify_packaged_sources)
 
 sys.path.insert(0, str(ROOT / "tests"))
 from compare import verify_report
@@ -59,7 +59,7 @@ def verify_bundle(out, version):
         actual = "".join(checksum(prefix / name, name) for name in sorted(BIN | {RUNTIME}))
         require(actual == (out / "installation.sha256").read_text("ascii"),
                 "archive differs from the tested installation")
-        verify_notices(prefix, ROOT)
+        verify_packaged_sources(prefix, ROOT)
 
 
 def candidate_files(version, sha):

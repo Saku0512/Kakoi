@@ -30,7 +30,12 @@ Each example below has two complete files. The files in `rejected/` deliberately
 
 [Rejected wrap](../examples/scalars/rejected/wrap.koi) · [Runnable wrap](../examples/scalars/wrap.koi)
 
-An unbounded `int` has no first or last value, so `int => wrap` produces `InvalidPolicy` at bytes `19..23`. Replace it with `int[0..23] => wrap`. The interval has 24 values. Advancing from 23 stores 0, and subtracting one from 0 stores 23.
+An unbounded `int` has no first or last value, so `int => wrap` produces `InvalidPolicy` at bytes `19..23`. Replace it with `int[0..23] => wrap`. The interval has 24 values. The first write crosses the upper bound. The second crosses the lower bound. The program prints the stored value after each write.
+
+```text
+0
+23
+```
 
 ## 2. Keep a strict upper bound
 
@@ -52,13 +57,23 @@ The initializer 99 is valid. Without a wrap policy, adding 2 would store 101. Th
 kakoi run examples/scalars/strict.koi
 ```
 
-Expected output is `100`. Use `--diagnostic-format=json` on the rejected check to see the destination, expected range, actual value and byte span separately.
+The corrected program prints the upper bound.
+
+```text
+100
+```
+
+Use `--diagnostic-format=json` on the rejected check to see the destination, expected range, actual value and byte span separately.
 
 ## 3. Convert a named value explicitly
 
 [Rejected conversion](../examples/scalars/rejected/nominal.koi) · [Runnable conversion](../examples/scalars/nominal.koi)
 
-`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `127..133`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. The program prints `42 42`. A source ID of 100 would fail the destination check even with `base`.
+`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `127..133`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. A source ID of 100 would fail the destination check even with `base`. Here both values fit.
+
+```text
+42 42
+```
 
 ## 4. Calculate beyond 64 bits
 
@@ -76,7 +91,11 @@ The compiler has [work limits](compiler.md#results-and-limits) on very large com
 
 [Rejected length](../examples/scalars/rejected/unicode.koi) · [Runnable Unicode](../examples/scalars/unicode.koi)
 
-`海🐚` has two Unicode scalar values and seven UTF-8 bytes. The second string uses `e` followed by the combining acute accent `\u{301}`. It can look like a single letter but contains two scalars. Declaring `accent: string[len:1]` produces `ConstraintViolation` at bytes `62..68`. Change the declaration to `accent: string[len:2]`. The program prints `海🐚 é` followed by LF. A precomposed `é` would count as one scalar.
+`海🐚` has two Unicode scalar values and seven UTF-8 bytes. The second string uses `e` followed by the combining acute accent `\u{301}`. It can look like a single letter but contains two scalars. Declaring `accent: string[len:1]` produces `ConstraintViolation` at bytes `62..68`. Change the declaration to `accent: string[len:2]`. A precomposed `é` would count as one scalar. The output preserves the two-scalar spelling.
+
+```text
+海🐚 é
+```
 
 ## Scope
 

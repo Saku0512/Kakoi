@@ -374,39 +374,56 @@ class Conformance(unittest.TestCase):
                     record = json.loads(raw)
                     self.assertEqual((record["file"], record["code"], record["phase"], record["span"]),
                                      (str(bad), code, phase, {"start": start, "end": end}))
+                    if name == "strict":
+                        self.assertEqual(record["evidence"], {
+                            "destination": "percent", "expected": "int[0..100]", "actual": "101"})
                     self.assertFalse(out.exists())
                 text = self.cli("kakoi", "check", bad, status=1)
                 self.assertIn(f"{code} [bytes {start}..{end}]".encode(), text)
                 link = f"examples/scalars/rejected/{name}.koi"
+                runnable = f"examples/scalars/{name}.koi"
                 for page in readmes:
-                    self.assertIn(f"[`{code}`]({link})", page)
+                    rows_for_example = [line for line in page.splitlines() if f"]({runnable})" in line]
+                    self.assertEqual(len(rows_for_example), 1)
+                    self.assertIn(f"[`{code}`]({link})", rows_for_example[0])
                 matches = [s for s in sections if f"](../{link})" in s]
                 self.assertEqual(len(matches), 1)
                 section = matches[0]
-                for expected in (code, f"{start}..{end}", after, *output.decode().splitlines()):
+                for expected in (f"](../{runnable})", f"`{before}`", f"`{after}`"):
                     self.assertIn(expected, section)
+                blocks = re.findall(r"^```text\n(.*?)^```$", section, re.M | re.S)
+                expected_blocks = [output.decode()]
                 if name == "strict":
                     message = text.decode().splitlines()[0]
-                    self.assertIn(message[message.index(code):], section)
+                    expected_blocks.insert(0, message[message.index(code):] + "\n")
+                else:
+                    self.assertIn(f"`{code}` at bytes `{start}..{end}`", section)
+                self.assertEqual(blocks, expected_blocks)
 
     def test_tutorial_links_and_quick_start(self):
-        samples = {p.relative_to(ROOT).as_posix() for p in (ROOT / "examples/scalars").rglob("*.koi")}
-        commands = []
-        for file in ("README.md", "README.ja.md", "docs/tutorial.md"):
-            page = (ROOT / file).read_text(encoding="utf-8")
-            prefix = "../" if file.startswith("docs/") else ""
-            for sample in samples:
-                self.assertIn(f"]({prefix}{sample})", page, file)
-            if not prefix:
-                for link in ("docs/tutorial.md", "CONTRIBUTING.md", "CHANGELOG.md", "LICENSE",
-                             "THIRD_PARTY_NOTICES.md"):
-                    self.assertIn(f"]({link})", page, file)
-                    self.assertTrue((ROOT / link).is_file(), link)
-                self.assertIn(example().decode(), page)
-                blocks = re.findall(r"^```sh\n(.*?)^```$", page, re.M | re.S)
-                self.assertGreaterEqual(len(blocks), 2)
-                commands.append(blocks)
-        self.assertEqual(commands[0], commands[1])
+        clock = ["sh scripts/install.sh", 'export PATH="$HOME/.local/bin:$PATH"', "kakoi doctor",
+                 "kakoi check examples/clock.koi", "kakoi build examples/clock.koi -o clock",
+                 "./clock", "kakoi run examples/clock.koi"]
+        wrap = ["kakoi run examples/scalars/wrap.koi --interpret",
+                "kakoi run examples/scalars/wrap.koi -O3"]
+        rejected = "kakoi check examples/scalars/rejected/strict.koi"
+        pages = []
+        for file in ("README.md", "README.ja.md"):
+            page = (ROOT / file).read_text("utf-8")
+            for link in ("docs/tutorial.md", "CONTRIBUTING.md", "CHANGELOG.md", "LICENSE",
+                         "THIRD_PARTY_NOTICES.md"):
+                self.assertIn(f"]({link})", page, file)
+                self.assertTrue((ROOT / link).is_file(), link)
+            self.assertIn(example().decode(), page)
+            blocks = re.findall(r"^```sh\n(.*?)^```$", page, re.M | re.S)
+            pages.append(blocks)
+            self.assertEqual([block.splitlines() for block in blocks[:2]],
+                             [clock, [*wrap, rejected]], file)
+        self.assertEqual(pages[0], pages[1])
+        tutorial = (ROOT / "docs/tutorial.md").read_text("utf-8")
+        commands = [line for line in tutorial.splitlines() if line.startswith("kakoi ")]
+        self.assertEqual(commands, ["kakoi check examples/scalars/wrap.koi", *wrap, rejected,
+                                    "kakoi run examples/scalars/strict.koi"])
 
     def test_exact_math(self):
         rng = random.Random(317)

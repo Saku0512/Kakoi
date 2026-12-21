@@ -29,6 +29,8 @@ When changing the specification or proofs, run `sh proofs/check.sh` with Coq 8.2
 
 For a dependency change, review Cargo.lock, the Linux target graph and [third-party notices](THIRD_PARTY_NOTICES.md). The release checks compare the active Cargo package names, versions and license expressions against the notice table. Review the Rust standard library and bundled objects separately when the distribution toolchain changes.
 
+The package checks the complete bytes of both notice files. When a notice needs to change, compare the upstream license texts, copyright lines and dependency versions before updating the corresponding `NOTICE_SHA256` entry in [the packaging script](scripts/package.py) with the output of `sha256sum LICENSE THIRD_PARTY_NOTICES.md`. Include the reason and the sources reviewed in the PR. A matching digest only confirms the reviewed bytes were preserved.
+
 ## Open a pull request
 
 Push your work branch and select **release/v0.1.0** as the base. Link the issue, describe the behavior before and after the change, identify affected commands and list the checks you ran. Include any remaining limits and relevant proof boundaries. Review the complete diff for unintended changes, error handling and stale examples. Address findings with regression tests and repeat the affected checks.

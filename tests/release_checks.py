@@ -107,32 +107,74 @@ class Comparison(unittest.TestCase):
 
 class Packaging(unittest.TestCase):
     def test_workspace_licenses_and_linux_notices(self):
-        # Cargo.lock also contains inactive packages. Use the active build graph.
-        lines = subprocess.check_output(
-            ["cargo", "tree", "--locked", "--workspace", "--target", package.TARGET,
-             "--edges", "normal,build", "--prefix", "none", "--no-dedupe",
-             "--format", "{p}|{l}"], cwd=package.ROOT, text=True).splitlines()
-        external = set()
-        local = set()
-        for line in filter(None, lines):
-            identity, terms = line.rsplit("|", 1)
-            name, version, *_ = identity.split()
-            if name in {"kakoi-cli", "kakoi-core", "kakoi-llvm", "kakoi-runtime"}:
-                self.assertEqual(terms, "MIT")
-                local.add(name)
-            else:
-                external.add((name, version.removeprefix("v"), terms))
-        self.assertEqual(len(local), 4)
+        package.verify_notices(package.ROOT, package.ROOT)
         text = (package.ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
-        table = text.split("## Cargo dependencies\n", 1)[1].split("\n## ", 1)[0]
-        listed = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \|", table, re.M)
-        self.assertEqual(sorted(listed), sorted(external))
-        license_text = (package.ROOT / "LICENSE").read_text("utf-8")
-        for marker in ("MIT License", "Copyright (c) 2026 Saku0512",
-                       "Permission is hereby granted", 'THE SOFTWARE IS PROVIDED "AS IS"'):
-            self.assertIn(marker, license_text)
-        for marker in ("UNICODE LICENSE V3", "LLVM Exceptions", "compiler_builtins"):
-            self.assertIn(marker, text)
+        package.verify_cargo_notices(text)
+        with self.assertRaisesRegex(ValueError, "review Cargo notices"):
+            package.verify_cargo_notices(text.replace("| `autocfg`", "| `other`"))
+
+    def test_reviewed_notices_survive_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in package.NOTICES:
+                (root / name).write_bytes((package.ROOT / name).read_bytes())
+            package.verify_notices(root, root)
+            for name, removed in [
+                ("LICENSE", "The above copyright notice and this permission notice"),
+                ("THIRD_PARTY_NOTICES.md", "Copyright (c) 2018 Josh Stone"),
+                ("THIRD_PARTY_NOTICES.md", "| `addr2line`"),
+                ("THIRD_PARTY_NOTICES.md", "UNICODE LICENSE V3"),
+            ]:
+                with self.subTest(removed=removed):
+                    source = root / name
+                    data = source.read_bytes()
+                    self.assertIn(removed.encode(), data)
+                    # Even a byte-for-byte copy of a damaged checkout must fail.
+                    source.write_bytes(data.replace(removed.encode(), b""))
+                    with self.assertRaisesRegex(ValueError, "unreviewed notice"):
+                        package.verify_notices(root, root)
+                    source.write_bytes(data)
+
+    def test_documented_install_stops_on_failure(self):
+        guide = (package.ROOT / "docs/install.md").read_text("utf-8")
+        commands, = [s for s in re.findall(r"^```sh\n(.*?)^```$", guide, re.M | re.S)
+                     if "sha256sum" in s]
+        version = re.search(r"^version=(\S+)$", commands, re.M)[1]
+        name = package.basename(version)
+        with tempfile.TemporaryDirectory(prefix="Kakoi install ") as tmp:
+            root = Path(tmp)
+            prefix = root / ".local/opt" / name
+            archive = root / (name + ".tar.gz")
+            sidecar = archive.with_suffix(".sha256")
+            log = root / "runs"
+            driver = b'#!/bin/sh\necho "$1" >> "$HOME/runs"\nexit "$STATUS"\n'
+            with tarfile.open(archive, "w:gz") as tar:
+                entry = tarfile.TarInfo(name + "/bin/kakoi")
+                entry.size, entry.mode = len(driver), 0o755
+                tar.addfile(entry, BytesIO(driver))
+
+            def install(status=0):
+                return subprocess.run(["sh", "-c", commands], cwd=root, capture_output=True,
+                                      env=dict(HOME=tmp, PATH="/usr/bin:/bin", STATUS=str(status)),
+                                      timeout=20).returncode
+
+            # A checksum for another file can pass sha256sum -c on its own.
+            other = root / "other"
+            other.write_bytes(b"other")
+            for invalid in ("0" * 64 + "  " + archive.name + "\n", package.checksum(other)):
+                sidecar.write_text(invalid)
+                self.assertNotEqual(install(), 0)
+                self.assertFalse(prefix.exists())
+                self.assertFalse(log.exists())
+            sidecar.write_text(package.checksum(archive))
+            self.assertEqual(install(), 0)
+            self.assertEqual(log.read_text().splitlines(), ["doctor", "run"])
+            log.unlink()
+            self.assertNotEqual(install(), 0)
+            self.assertFalse(log.exists())
+            prefix.rename(root / "previous")
+            self.assertNotEqual(install(1), 0)
+            self.assertEqual(log.read_text().splitlines(), ["doctor"])
 
     def test_archive_requires_both_notice_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -212,8 +254,12 @@ class Release(unittest.TestCase):
         for name in package.REQUIRED:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("fixture " + name)
+            if name in package.NOTICES:
+                path.write_bytes((package.ROOT / name).read_bytes())
+            else:
+                path.write_text("fixture " + name)
         (self.root / "docs").mkdir()
+        (self.root / "docs/install.md").write_bytes((self.root / "INSTALL.md").read_bytes())
         for name in release.DOCUMENTS:
             (self.root / "docs" / name).write_text("@SHA@ @VERSION@")
         for name in release.EVIDENCE:
@@ -319,6 +365,21 @@ class Release(unittest.TestCase):
                 release.seal(self.out, self.sha)
             self.assertFalse((self.out / "SHA256SUMS").exists())
             source.write_bytes(original)
+
+    def test_seal_rejects_stale_instructions_and_example(self):
+        for name in ("INSTALL.md", "examples/clock.koi"):
+            with self.subTest(name=name):
+                for file in ("candidate.json", "SHA256SUMS", *release.DOCUMENTS):
+                    (self.out / file).unlink(missing_ok=True)
+                path = self.root / name
+                original = path.read_bytes()
+                path.write_text("stale")
+                self.archive.unlink()
+                package.archive(self.root, self.version, self.archive)
+                self.archive.with_suffix(".sha256").write_text(package.checksum(self.archive))
+                path.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, "changed packaged file"):
+                    release.seal(self.out, self.sha)
 
     def test_seal_rejects_missing_cases_and_mixed_binaries(self):
         report = self.out / "compare.json"
