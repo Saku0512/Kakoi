@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · [Compiler 0.1.0-dev](docs/compiler.md) is available from source. No compiler version has shipped.
+**Status** · [Compiler 0.1.0](docs/compiler.md) is available from source. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
 Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
 
@@ -53,7 +53,7 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 
 ### First native release
 
-[Install the development build](docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Conformance runner](tests/conformance.py)
+[Install from source](docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Conformance runner](tests/conformance.py)
 
 **Deliverable** · An installable Linux x86-64 toolchain and a walkthrough from source to executable.
 
@@ -64,7 +64,9 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 
 **Release checks**
 
-[Debian 13 x86-64 verification run](https://github.com/Saku0512/Kakoi/actions/runs/50764565059) · [Test workflow](.github/workflows/compiler.yml)
+[Debian 13 x86-64 candidate checks](.github/workflows/candidate.yml) · [Test workflow](.github/workflows/compiler.yml) · [Release tracker](https://github.com/Saku0512/Kakoi/issues/19)
+
+The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `-O3`, a [tested tutorial](docs/tutorial.md), [shared checker cases](docs/release.md#shared-checker-evidence), an informational [benchmark baseline](docs/benchmarks.md) and the paired Linux runtime archive. General functions, control flow and declaration fragments start in [v0.2.0](#v020). The [known limits](docs/KNOWN_LIMITS.md) distinguish this subset from full language coverage.
 
 - [x] On a clean machine, run the [opening program](docs/language-specification.md#source-and-execution) unchanged through all three commands. The linked executable prints exactly `Saku 0` followed by LF.
 - [x] Compare interpreted and native output. Inspect the emitted IR and assembly for the clock. Exercise wraparound in both directions, integer arithmetic beyond 64 bits, multibyte string lengths and invalid UTF-8.

@@ -28,16 +28,18 @@ The command runs the normal [proof audit](type-safety.md), including the assumpt
 
 Choose a new report path. The comparison refuses to overwrite a file. Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
 
-| Initial comparison | Cases | Interpretation |
+| v0.1.0 comparison | Cases | Interpretation |
 | --- | ---: | --- |
-| Identical primary result | 36 | Includes clock, strict write, nominal mismatch and Unicode length |
+| Identical primary result | 49 | Includes clock, strict write, nominal mismatch and Unicode length |
 | Different verdict | 0 | Both checkers agree on acceptance or rejection for 49 comparable inputs |
-| Different diagnostic code | 4 | Coq reports InvalidDeclaration for two unresolved types and unbounded wrap, and InvalidOperation for the nominal comparison |
-| Only the span differs | 9 | Includes token extent, name location, constructor boundaries and selection among multiple errors |
+| Different diagnostic code | 0 | All comparable primary codes match |
+| Only the span differs | 0 | All comparable primary spans match |
 | Unsupported | 3 | Control flow, pattern constraints and the probability extension |
 | Resource limit | 1 | Rust stops at its nesting budget, Coq accepts |
 
-[Known differences](../tests/coq-differences.json) bind the clause, input SHA-256 and exact primary results. The inventory digest also covers matching cases, including the clause, exact input, profile and ordered diagnostic expectations. A missing case, changed or missing difference, new difference, verdict disagreement or drift from the Rust fixtures fails verification. For an intentional inventory change, review the changed cases and update `inventory_sha256` with the digest printed by the inventory check. Candidate checks also validate the complete recorded comparison and counts against these expectations. Review the clause and both results before changing a baseline, even for an improvement. Keep the original source and expected judgment. These observations neither resolve the diagnostic discrepancies nor prove correctness of Rust or LLVM.
+The [previous comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) had four code differences and nine span differences. Coq lost the declaration cause for two unknown types and an invalid policy, and treated nominal mismatch as an unavailable operator. The other differences involved malformed input extent, declaration and expression boundaries, name resolution and ordering closed errors before flow-dependent errors. The Rust expectations and the 53 shared inputs are unchanged. No code, span or verdict exceptions are allowed for comparable inputs.
+
+[Unsupported and limited cases](../tests/coq-differences.json) bind the clause, input SHA-256 and exact primary results. The inventory digest also covers matching cases, including the clause, exact input, profile and ordered diagnostic expectations. A missing case, changed or missing difference, new difference, verdict disagreement or drift from the Rust fixtures fails verification. For an intentional inventory change, review the changed cases and update `inventory_sha256` with the digest printed by the inventory check. Candidate checks also validate the complete recorded comparison and counts against these expectations. Review the clause and both results before changing a baseline, even for an improvement. Keep the original source and expected judgment. Agreement on this inventory is finite evidence. It does not prove correctness of Rust or LLVM.
 
 ## Package and measure separately
 
@@ -48,10 +50,22 @@ python3 scripts/benchmark.py --repeats 5 --level 0
 
 Standalone packaging uses the source installer. The candidate script uses `--installed` to package the tested prefix without rebuilding. The archive and its checksum appear in the destination only after the relocation test passes. The [archive instructions](install.md) describe the consumer environment. The test checks the SHA-256, unpacks into a Unicode path with spaces, restricts PATH to the packaged binaries and native tools, checks versions and doctor, executes the clock, emits four intermediate formats and runs the linked binary after removing the compiler. The [benchmark report](benchmarks.md) records the workloads and measurements. Timings depend on load and hardware and have no pass threshold.
 
+## GitHub release controls
+
+For the public Saku0512/Kakoi repository, run `python3 -B scripts/release_policy.py` to check the live configuration. The distribution workflow checks it before transferring any release files and again after approval. A failed lookup or missing protection stops publication. Ordinary candidate checks run without GitHub administration access.
+
+A repository administrator can provision missing settings from a reviewed checkout with `python3 -B scripts/release_policy.py --apply` and an authenticated GitHub CLI. This operation runs locally, never in Actions. It creates the following controls without replacing an existing ruleset of the same name or an existing reviewer list.
+
+- Protect `main` against deletion and force pushes. Require a PR with resolved discussions, an up-to-date branch and successful `linux` and `verify` checks. No second contributor is required for a personal repository.
+- Protect existing `v*` tags against updates and deletion. A maintainer may create a new tag. Specification tags have a separate namespace.
+- Require manual approval from Saku0512 in `compiler-release` and restrict deployment to the `main` branch. The owner can approve their own dispatch. The workflow receives no administrator credentials.
+
+If an existing policy conflicts, review it in Settings. Rerunning the command fills in missing controls and verifies the result. The checks operate on the public rule and environment metadata. Keep administrator-only bypass settings under separate review.
+
 ## Publication
 
-1. The release maintainer reviews the candidate, checks the [MIT license](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md) against the exact dependencies and Rust toolchain used for distribution. Review the [notes](RELEASE_NOTES.md) and [limits](KNOWN_LIMITS.md). Set the stable compiler version and update Cargo.lock in the release PR. Merge `release/vX.Y.Z` into main only after verification.
-2. Configure the GitHub environment `compiler-release` with required reviewers and protection for main before enabling releases. This repository does not configure environment reviewers. A maintainer creates a protected compiler tag `vX.Y.Z` at the approved main revision. Specification tags use `spec-vX.Y.Z` and never publish compiler builds.
+1. The release maintainer reviews the candidate, checks the [MIT license](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md) against the exact dependencies and Rust toolchain used for distribution. Review the [notes](RELEASE_NOTES.md) and [limits](KNOWN_LIMITS.md). Verify the compiler version in Cargo.toml, Cargo.lock and the packaged guide before the release PR. Merge `release/vX.Y.Z` into main only after verification.
+2. Verify the [GitHub release controls](#github-release-controls) before enabling releases. A maintainer creates a protected compiler tag `vX.Y.Z` at the approved main revision. Specification tags use `spec-vX.Y.Z` and never publish compiler builds.
 3. In Actions, manually dispatch **Compiler candidate** on main with the existing compiler tag. Leave the tag blank for verification only. The read-only job reruns all checks, validates the stable version and notices and transfers that exact bundle for seven days. The verification job sends the SHA-256 of `SHA256SUMS` separately as a job output. The publisher verifies it against the downloaded manifest before checking the assets. The publisher uses the GitHub-hosted Ubuntu runner's GitHub CLI and Cargo. Only the publish job requests contents write access. It checks the manifest, checksums, checkout, tag target, live main head and absence of an existing release or draft before creating the release. The archive is never rebuilt by the publisher.
 4. On failure, inspect the evidence and any draft left by GitHub. A retry must use the full workflow and unchanged approved revision. Resolve an incomplete draft explicitly before retrying. Never overwrite published assets, move a released tag or reuse a version for changed bytes. Issue a new patch release for corrections.
 

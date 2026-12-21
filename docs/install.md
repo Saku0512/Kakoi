@@ -6,10 +6,10 @@ The tested baseline is Debian 13 on x86-64 with glibc 2.41. Install the external
 sudo apt-get install llvm-19 gcc binutils libc6-dev
 ```
 
-In a directory containing the archive and its matching checksum from the release, set the version to the compiler version you downloaded. The following example uses the development candidate. Run the block together. It compares the digest **and filename** with the release checksum, requires a fresh directory and stops on the first failure.
+In a directory containing the archive and its matching checksum from the release, set the version to the compiler version you downloaded. The commands below match the compiler archive for v0.1.0. Run the block together. It compares the digest **and filename** with the release checksum, requires a fresh directory and stops on the first failure.
 
 ```sh
-version=0.1.0-dev
+version=0.1.0
 name="kakoi-$version-x86_64-unknown-linux-gnu"
 prefix="$HOME/.local/opt/$name"
 (

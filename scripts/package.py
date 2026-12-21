@@ -121,11 +121,14 @@ def verify_notices(prefix, checkout):
             raise ValueError(f"unreviewed notice {name}, see CONTRIBUTING.md")
 
 
-def verify_packaged_sources(prefix, checkout):
+def verify_packaged_sources(prefix, checkout, version):
     verify_notices(prefix, checkout)
     for name, source in GUIDE_FILES.items():
         if (prefix / name).read_bytes() != (checkout / source).read_bytes():
             raise ValueError(f"changed packaged file {name}")
+    guide = (prefix / "INSTALL.md").read_text("utf-8")
+    if re.findall(r"^version=(.*)$", guide, re.M) != [version]:
+        raise ValueError("installation guide version differs from compiler")
 
 
 def smoke(path, version):
@@ -136,7 +139,7 @@ def smoke(path, version):
             raise ValueError("set TMPDIR outside the repository")
         prefix = root / "移動後 prefix"
         unpack(path, version, prefix)
-        verify_packaged_sources(prefix, ROOT)
+        verify_packaged_sources(prefix, ROOT, version)
         tools = root / "tools"
         tools.mkdir()
         for name in ("opt-19", "llc-19", "cc", "as", "ld"):
