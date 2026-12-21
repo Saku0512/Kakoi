@@ -4,7 +4,7 @@
 
 # Kakoi
 
-English · [日本語](README.ja.md) · [Language specification (Draft 0.2)](docs/language-specification.md)
+English · [日本語](README.ja.md) · [Language specification (Draft 0.3)](docs/language-specification.md)
 
 Kakoi is a statically typed programming language in the design stage. A type defines which values it accepts and what happens when a result falls outside its bounds.
 
@@ -36,7 +36,7 @@ The checker prints an [English diagnostic](docs/type-safety.md#diagnostic-result
 
 Coq proves that the [declarative typing rules](proofs/Judgments.v) and the checker agree on resolved modules. For every finite schedule the [direct interpreter](proofs/Direct.v) and compiled machine also [agree](proofs/Correspondence.v) on execution, including output bytes and failures. Both operate on the same resolved program. [Source-level conformance](docs/type-safety.md#7-scope-of-the-result) remains open.
 
-The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-correspondence-proofs) cover ordinary tokens, binary64 arithmetic, range and pattern semantics, calls, output, permissions, transitions and weighted sampling. A [checked example](docs/type-safety.md#why-proof-capabilities-matter) shows how two sound analyses can make different decisions about `x-x`.
+The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-correspondence-proofs) cover ordinary tokens, binary64 arithmetic, range and pattern semantics, calls, output, permissions, transitions and weighted sampling. Draft 0.3 fixes the [acceptance rules](docs/language-specification.md#static-checking). In the [checked example](docs/type-safety.md#why-proof-capabilities-matter), the interval result for `x - x` controls acceptance even when an optimizer proves the value is zero. The Coq checker has not been certified against all Draft 0.3 rules.
 
 ## Project status
 

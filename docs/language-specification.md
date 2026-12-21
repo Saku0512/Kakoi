@@ -1,6 +1,6 @@
 # Kakoi language specification
 
-**Draft 0.2** · [Project README](../README.md) · [Japanese README](../README.ja.md)
+**Draft 0.3** · [Project README](../README.md) · [Japanese README](../README.ja.md)
 
 A Kakoi type describes a set of admissible values. It can also specify how to handle a result that falls outside that set. The distinction matters even for a clock.
 
@@ -18,7 +18,7 @@ This is a design draft. The **core** is the initial implementation target. The [
 
 The [conformance rules](#conformance-and-limits) distinguish required diagnostics from implementation limits. In a block containing negative examples, check each marked error separately with its prerequisites. Successful results describe the corresponding program with erroneous statements omitted. A rejected program never starts execution.
 
-**Migrating to Draft 0.2.** End each `type` declaration, `family` declaration and simple statement with `;`. Put parentheses around control-flow headers and introduce a short policy with `=>`. Use `family` to declare [tagged transitions](#type-transitions). An ordinary union such as `type U = A | B;` combines only value sets. Parenthesize a draw before selecting from its result. The [syntax cases](#syntax-conformance-cases) illustrate the new boundaries.
+**Migrating from Draft 0.2.** The grammar is unchanged. The [reference analysis](#reference-facts) fixes the evidence used for acceptance. Code that relied on a more powerful solver may need an explicit membership guard. A rejected check has a [primary diagnostic](#primary-diagnostic). A check interrupted by a resource limit is [incomplete](#completed-and-incomplete-checks). Optimizations must preserve both static decisions and observable effects.
 
 ## Contents
 
@@ -32,15 +32,25 @@ The [conformance rules](#conformance-and-limits) distinguish required diagnostic
 - [Expression evaluation](#expression-evaluation)
 - [Constraints](#constraints)
 - [Static checking](#static-checking)
+  - [Minimum static checks](#minimum-static-checks)
+  - [Reference facts](#reference-facts)
+  - [Range inference](#range-inference)
+  - [Control flow and calls](#control-flow-and-calls)
+  - [Acceptance and missing evidence](#acceptance-and-missing-evidence)
 - [Boundary behavior](#boundary-behavior)
 - [Sets and sampling](#sets-and-sampling)
+  - [Domain evidence](#domain-evidence)
 - [Extensions](#extensions)
   - [Binding states](#binding-states)
   - [Value ownership](#value-ownership)
   - [Operation permissions](#operation-permissions)
 - [Diagnostics and test cases](#diagnostics-and-test-cases)
+  - [Primary diagnostic](#primary-diagnostic)
+  - [Draft 0.3 decision cases](#draft-03-decision-cases)
   - [Syntax conformance cases](#syntax-conformance-cases)
 - [Conformance and limits](#conformance-and-limits)
+  - [Completed and incomplete checks](#completed-and-incomplete-checks)
+  - [Optimization and observable behavior](#optimization-and-observable-behavior)
 
 ## Source and execution
 
@@ -773,7 +783,7 @@ Character ranges follow Unicode scalar order and skip surrogate code points. Str
 
 #### Pattern syntax
 
-Draft 0.2 supports a regular subset over Unicode scalars. Parse alternatives separated by `|`, each a nonempty concatenation of atoms. An atom is a literal scalar, `.`, a character class or a parenthesized group of alternatives. A dot matches one scalar, including a newline. Permit one optional `^` at the beginning and one optional `$` at the end of the complete pattern. Matching always covers the whole string, even without anchors. No flags, captures, backreferences or lookaround are available.
+Draft 0.3 supports a regular subset over Unicode scalars. Parse alternatives separated by `|`, each a nonempty concatenation of atoms. An atom is a literal scalar, `.`, a character class or a parenthesized group of alternatives. A dot matches one scalar, including a newline. Permit one optional `^` at the beginning and one optional `$` at the end of the complete pattern. Matching always covers the whole string, even without anchors. No flags, captures, backreferences or lookaround are available.
 
 An atom can have one postfix quantifier. `?`, `*` and `+` mean zero or one, zero or more and one or more repetitions. `{n}`, `{n,}` and `{n,m}` specify exact, lower-bounded and inclusive bounded counts in ASCII decimal, with `0 <= n <= m` when both are present. No whitespace is implicit. Reject empty alternatives, empty groups, an empty pattern and malformed quantifiers.
 
@@ -818,29 +828,45 @@ Here `Alphabet` and `AlphaNumeric` come from [Characters and strings](#character
 
 ## Static checking
 
-**Core.** The checker must preserve each stored value's declared type. It checks nominal compatibility first, then the possible values of the expression. At a strict destination, the following rules apply.
+**Core.** Draft 0.3 defines one reference analysis for each enabled set of extensions. The inputs are the source bytes, the checking mode (executable or declaration fragment) and the enabled extensions. Given those inputs, every completed check must produce the same acceptance decision and, on rejection, the same [primary diagnostic](#primary-diagnostic). An [incomplete check](#conformance-and-limits) supplies neither decision. A different solver, build mode, target, locale or optimization level cannot change these rules.
 
-| What the checker can establish | Required behavior |
-| --- | --- |
-| Every possible value satisfies the destination. | Accept the write. |
-| No possible value satisfies the destination. | Reject the write as a constraint violation. |
-| The possible values overlap only partly, or the checker lacks proof. | Require an explicit check before the write. |
-
-A type annotation is a requirement, never evidence that an input is valid. An implementation must not guess that a runtime value will pass. A non-strict policy can handle the cases it explicitly covers, as described in [Boundary behavior](#boundary-behavior).
+Throughout the specification, *known*, *possible*, *reachable*, *proven* and *cannot establish* in a static requirement refer to the rules below and the explicit rules for the construct. A fact is available only through these rules. Implementations need not store the reference representation or perform the steps literally. The reference analysis defines the observable answer.
 
 ### Minimum static checks
 
-Check syntax, names, types, arity, policy applicability and constant expression errors throughout the module, including skipped operands and untaken branches. A closed expression made of literals, known immutable constants and deterministic built-in operations must be checked for definite errors such as `1 / 0`. An unevaluated operand has no runtime effects. For example, `false && (1 / 0 == 0)` is ill-formed while `false && (x in T)` spends no read of a live `x`.
+Check the entire module, including uncalled functions. The list below groups obligations by scope. Use the [diagnostic phases](#primary-diagnostic) to order failures.
 
-A constant subexpression checked in isolation must respect short-circuiting inside it. Independently check closed erroneous subexpressions even in a branch that cannot run. A prior read or move, however, can cause an access violation only on a path that performs that access.
+1. Decode, scan and parse all input. Verify extension availability and entry point requirements. Resolve declarations, names, dependencies and scopes. Check arity, types, mutability, policy applicability, invariant components, capabilities, constant declarations and restrictions on pure contexts. These checks include both arms of a branch, skipped operands, empty loop bodies and code following a return.
+2. Check each closed constant subexpression independently, including one nested in a skipped expression. Use literals, constant metadata, immutable constant bindings and deterministic built-ins with fully known inputs. Evaluate with the specified arithmetic, short-circuiting, membership order and finalization contexts. A constant binding must have such an initializer and no restrictions. This classification is transitive. A singleton flow domain alone does not make a binding constant. Exclude mutable reads, ordinary function calls, live draws and time. Apply the separate rules for calls inside required validation and exact probability. A strict constant write is a check even in dead code.
+3. Check reachable operations with the flow rules below. Start each function with its declared parameter domains, independently of its callers. Analyze a possibly empty parameter domain unless the rules establish emptiness. No call-site specialization can rescue a rejected body. Check return coverage at every reachable normal exit. An absent flow path creates no use, move, counter charge or flow-dependent proof obligation.
 
-For reachable execution, require at least constant propagation through bindings until reassignment, exact checks of concrete constraints, finite integer interval arithmetic as specified below, comparison with a constant on either side, positive membership guards, and propagation of known lengths, variants, state and counter effects. Refine both outcomes of scalar comparisons by their actual truth conditions, including the possibility of NaN. Propagate the left operand's true facts into the right side of `&&` and its false facts into the right side of `||`. Restrict flow-dependent checks to reachable paths. In particular, a skipped operand does not need an available read counter. Recompute facts after joins and loop back edges.
+For example, `false && (1 / 0 == 0)` contains an erroneous closed division, even though the outer expression evaluates to false. In `false && (x in T)` the right operand must type-check but requires no available read of `x`. Checking an isolated subexpression never spends a runtime allowance, changes a binding or executes a user-visible effect.
 
-Beyond these rules an implementation may use stronger sound proofs. Never treat an unknown fact as proof. If a required proof remains unavailable, reject the operation with a diagnostic distinguishing missing evidence from a definite violation. Where a runtime check is expressly allowed, defer only the unresolved condition. Deadlines and unknown remaining counts are examples. No optimization can suppress a required diagnostic.
+### Reference facts
+
+At each program point retain the reachable alternatives described under [control flow](#control-flow-and-calls). Within each alternative, use the following facts. Keep declared types, nominal identities, pending results and component descriptors separate from payload facts.
+
+| Source of evidence | Required result |
+| --- | --- |
+| Literal, constant metadata or known unrestricted input | Keep the exact value, including the sign of floating zero. With exact operands compute the specified deterministic built-in result or the specified failure. |
+| Parameter or ordinary function result | Start from the declared domain, including its intrinsic constraints. Do not infer a narrower payload from the callers or the body. Transfer lifetime evidence separately. |
+| Initialization or reassignment | Record the result after validation and correction. Replace the previous payload facts. Invalidate tests tied to the old value even if the same expression occurs on the right. |
+| Draw | Keep the entire admitted support, ignoring multiplicities for type checking. A counted draw has its specified length. No draw is a compile-time constant. The [odds rules](#exact-probability) retain multiplicity and correlation. |
+| Array, record or string | Retain known lengths and byte counts, element domains by known index, field facts by name and the union of element domains for an unknown index. A selection uses the facts of every possible valid position. Check bounds separately. |
+| Enum or family | Retain possible variants or tags. Equal family origins require the same unchanged origin or the same singleton tag on each alternative. Membership alone supplies no origin. |
+| State and limits | Retain binding state, ownership, active tags, activation histories, path restrictions, shared counter identities, balances and charges already paid in the current observation. Never turn a payload fact into permission. |
+
+The exact-operand rule takes priority. Otherwise apply the [integer rules](#range-inference) before any finite enumeration of arithmetic operands. For other deterministic built-in operations without a more specific rule, when all input domains have [finite covers](#domain-evidence), take the union of the results over their Cartesian product in operand order, with the short-circuit and guard rules below. This step computes payload facts only. It does not duplicate operand effects. Where order matters, use enumeration order, visiting negative zero before positive zero for ordinary computations that can distinguish them. Keep a possible runtime failure separate from the successful values. An operation with a prescribed static error still fails that check.
+
+For integer or rational division and integer remainder, reject if the successful divisor domain is proven nonempty and contains only zero. For indexing, reject if the facts establish at least one possible receiver and index pair and exclude every in-bounds pair. If safety and definite failure are both unproved, check the condition at runtime and propagate only successful results. Do not apply the integer zero rule to binary64.
+
+For a comparison against a constant, determine the possible truth values by the two branch intersections below, including on infinite domains. Retain an outcome whenever emptiness of its intersection is unproved. A known length or byte count supplies its exact value for the corresponding constraint check. For an explicit conversion keep the image of the known inputs under the specified conversion. For `base`, keep the payload facts subject to the [disclosure rule](#primary-diagnostic). When a nonconstant conversion has neither a finite cover nor a specific range rule, use the full target domain on success.
+
+If no more specific rule applies, use the entire result domain guaranteed by the operator, including exceptional values. For an unfinished result use its underlying computation type without imposing the named destination's bounds. Retain independently established shape, identity and guard facts. Do not infer an algebraic identity, the inverse of an arbitrary expression, a relation between operands or properties of a helper's implementation. Exact constants, unchanged membership witnesses, specified origins and shared lifetime identities keep the meanings given in their own rules.
 
 ### Range inference
 
-The checker computes a conservative set of possible results. Every actual result must belong to that set. For finite integer intervals `[a..b]` and `[c..d]`, addition yields `[a+c..b+d]`, subtraction yields `[a-d..b-c]` and multiplication takes the minimum and maximum of `a*c`, `a*d`, `b*c` and `b*d`.
+For a nonconstant integer operation use the least enclosing interval of each operand separately, including unbounded ends. Unary negation reverses and negates the endpoints. For finite intervals `[a..b]` and `[c..d]`, addition yields `[a+c..b+d]`, subtraction yields `[a-d..b-c]` and multiplication takes the minimum and maximum of `a*c`, `a*d`, `b*c` and `b*d`. In general take the least interval enclosing the mathematical results on the two intervals, including for division and remainder with zero excluded from the divisor. Check the divisor separately. A divisor known to be zero is an error. A possibly zero divisor requires a runtime check. Never narrow an arithmetic result by enumerating only reachable operand pairs or by retaining a stride through arithmetic.
 
 ```text
 fn calculate(a: int[1..10], b: int[5..20]) {
@@ -850,7 +876,59 @@ fn calculate(a: int[1..10], b: int[5..20]) {
 }
 ```
 
-An interval can contain unreachable values. For example, the endpoints of `int[1..9 step 2]` also enclose 2. A checker that has lost the step information must still verify the oddness constraint before assigning to that type.
+A direct copy keeps its known domain, including holes and stride, subject to the [disclosure rule](#primary-diagnostic). If an opaque predicate prevents determination of a tight operand interval, use the enclosing interval before that predicate, intersected with independently available range facts. Arithmetic may lose those facts. In particular, for `x: int[0..9]`, the expression `x - x` yields `[-9..9]` even though its runtime value is always zero. Assigning it directly to `int[0..0]` requires rejection with `MissingEvidence`. Binding the result and testing that binding supplies the missing evidence.
+
+```text
+fn cancel(x: int[0..9]) {
+    let difference = x - x;
+    if (difference in int[0..0]) {
+        let zero: int[0..0] = difference;
+        print(zero);
+    }
+}
+```
+
+### Control flow and calls
+
+- Split at a condition into its possible true and false outcomes. Eliminate a path only for a known result, an empty intersection established by the domain rules, an earlier exit or an earlier unconditional failure. For comparison of an unchanged scalar binding with a constant on either side, intersect each branch with the values yielding its actual truth result. Include NaN on the appropriate branch. Apply the true facts of the left operand to the right of `&&` and its false facts to the right of `||`. Keep the skipped path without effects from the right operand.
+- On normal completion of `x in T`, keep the intersection on true and the difference on false. For an opaque predicate, retain the truth or falsity of that exact test on the current value without inferring other predicate relationships. A repeated test on that value still performs its required read. A fresh evaluation, including a second draw, has no such witness.
+- At a join take the union of the incoming alternatives, excluding paths that returned or failed. Discard out-of-scope bindings. Preserve associations between states, tags, guards and shared counters on each alternative. A fact usable without splitting must hold on every remaining alternative. Compute expression facts separately on each alternative before combining candidates for a destination. Check state, ownership and definite counter denial on each reachable alternative, including the first failing use on a path that later stops. Equal alternatives may be merged. Never average balances or promote a possible move to a definite live state.
+- For `for (x in T)`, use the exact sequence in [enumeration order](#supported-operations). Bind each iteration value as a singleton flow domain, transfer the body once for that rank and pass only normal exits to the next rank. An empty sequence preserves the entry state. There is no extra back edge after the last rank. A symbolic summary must give the same decisions, effects and outgoing alternatives. A partial expansion cannot stand for completion.
+
+#### Function boundaries
+
+Evaluate arguments and parameter writes in language order. For lifetime effects of a call, apply the callee's body to the incoming identities and balances, with declared payload domains. This propagation checks permission and state obligations and does not reclassify payload proofs.
+
+At independent function entry a declared counter gives an upper bound. Its remaining count is unknown unless the upper bound is zero. At a call, substitute the actual balances, including shared identities. Subtract one per distinct charged identity on that path. An upper bound of zero establishes exhaustion. A positive upper bound alone cannot establish permission. Attribute a callee obligation that fails only under this substitution to the call, with the failed operation as a related span.
+
+Project each normal return back to the caller, retaining shared charges, restrictions on the result and immediate observation receipts. A by-value move is effective at its specified transfer point.
+
+Build the ordinary call graph from resolved calls in function bodies, including calls in dead code. For a call edge inside a recursive strongly connected component, use the declared result type, treat remaining counts and deadlines of reachable shared limits as unknown, and assume possible inherited restrictions on the result. Preserve definite moves and known exhausted limits. If an unknown restriction could change a copy into a move, retain both successor states. For a parameter with no declared restriction, the independent body check uses the declared type. The call-specific transfer must also account for inherited restrictions on the actual argument. An unresolved shared balance requires a runtime check against the actual shared counter, never a fresh allowance. No recursive summary may establish a new permission. Validation and probability contexts still require their own termination checks.
+
+### Acceptance and missing evidence
+
+An annotation creates an obligation. Check the ordinary type, nominal compatibility and [component invariance](#writes-of-completed-aggregates) before asking whether the value fits. For a reachable strict write, let `X` be the union of successful candidate domains at that occurrence across incoming alternatives and `D` the required domain. For a loop, each rank is a separate occurrence. Use the [domain rules](#domain-evidence) and guard witnesses. Ignore paths that cannot reach the write. If none remain, there is no flow write to check.
+
+| Evidence, in order | Required decision for this obligation |
+| --- | --- |
+| A required validation raises an error | Reject with the specific evaluation error. A failed predicate evaluation is distinct from a false result. |
+| Every candidate is proven to belong to `D` | Accept the write. |
+| At least one candidate is established and all are proven outside `D` | Reject with `ConstraintViolation`. |
+| Both outcomes are possible, or the rules cannot decide containment or disjointness | Reject with `MissingEvidence`. A guard or explicit permitted conversion is required. |
+
+To check containment of a finite candidate set, validate the candidates in the specified order. Stop at the first evaluation error. In its absence classify the complete set, even when a partial overlap was seen earlier. Do not invoke predicates merely to collect optional diagnostic details.
+
+Use the same classification for parameters, returns, constructor inputs subject to strict checking, component writes and inferred destinations. The rules for [implicit boolean writes](#boolean-results-and-boundary-policies) and direct refinements of named types always take precedence over an inherited policy.
+
+For a non-strict destination, partition by the specified failure classes. An applicable policy covers only its own class. A class that the rules cannot exclude remains possible. For the strict test, count covered candidates as admissible. A possible failure on an uncovered side still requires proof or a guard.
+
+For a finite candidate cover, compute the successful post-action domain in candidate order, including the entire support of a permitted random action. For an infinite or undetermined cover retain the unchanged admissible part and the declared domain of each correction, narrowed to the endpoint for a clamp and the reset value for a constant reset. Propagate each possible final family tag separately. Validate final strict obligations before assuming their guarantees.
+
+When a required correction fails for every possible input to a reachable operation, report `InvalidCorrection`. If only some inputs cause a dynamic action or route to fail, retain its prescribed runtime failure path. This does not authorize a possible strict violation. A successful correction must satisfy its postcondition before commit.
+
+A check may be deferred only where the corresponding rule explicitly requires a runtime test. Examples include an unknown index, a possibly zero divisor, a time-dependent deadline, an unresolved counter balance and the result of a permitted dynamic action. Apply the runtime test at the prescribed point, preserving earlier effects on failure. An unproved strict write, a possible use after a move, an unproved family origin or an unavailable enumeration has no implicit runtime fallback. An explicit `in` test is a language operation and can supply evidence on its successful branch.
+
+A permission check on a transfer follows the [rules for reads and moves](#reads-moves-and-writes). In particular, a zero remaining read count cannot by itself forbid a move. When the [disclosure rule](#primary-diagnostic) hides an initializer, a strict destination must still be justified by public evidence.
 
 ### Membership and narrowing
 
@@ -873,7 +951,7 @@ fn showPort(raw: int) {
 }
 ```
 
-The binding would fail to type-check outside the guard. A check on one evaluation of an expression does not validate a second evaluation. Bind the result once and check that binding. Reassignment invalidates facts about the previous value. After branches merge, the checker may rely only on facts true on every incoming path.
+The binding would fail to type-check outside the guard. A check on one evaluation of an expression does not validate a second evaluation. Bind the result once and check that binding. Reassignment invalidates facts about the previous value. At a merge apply the [control-flow rules](#control-flow-and-calls) to the surviving paths.
 
 The same rule covers runtime predicates. A successful `raw in T` proves the predicate for that unchanged candidate even when static analysis could not derive it. Membership never removes a different nominal type or overrides [component invariance](#writes-of-completed-aggregates). Use `base(raw)` to request a change of identity.
 
@@ -1010,7 +1088,7 @@ An implementation must reject a statically known failure. If an explicit action 
 
 ### Termination of constraint checks
 
-A custom action must be pure and terminating, just like a `where` predicate. At compile time, follow the dependencies of each check and action through function calls, constructors, typed writes, implicit boundary actions and further predicate evaluations. Include calls reachable through another type. Skipping an edge is permitted only if the compiler proves it unreachable.
+A custom action must be pure and terminating, just like a `where` predicate. At compile time, follow the dependencies of each check and action through function calls, constructors, typed writes, implicit boundary actions and further predicate evaluations. Include calls reachable through another type. Exclude an edge exactly when the [control-flow rules](#control-flow-and-calls) establish that the operation is unreachable without using the dependency being tested. Keep unresolved edges.
 
 Reject any reachable cycle in these dependencies, even if the call is wrapped in `base`. A predicate or custom expression must not transitively request a draw, trigger `=> random`, read the clock, perform I/O, start a timer or consume a restricted input. Pure helpers and finite loops are allowed when their bodies meet the same restrictions. Reject a dependency whose purity or termination cannot be established. Report the dependency path for a cycle.
 
@@ -1089,7 +1167,7 @@ print(converted);                  // error, the original limit still applies
 
 Before forming a union, intersection or difference, the checker must prove that membership in **each operand** is unchanged when either sign of a floating-point zero is replaced with the other. Check both operands before simplifying the expression, even for equal or disjoint sets. The rule covers aliases, predicates and their helpers, including zeros in fields and array elements. Each zero component can change sign independently. Types with no possible zero component satisfy this requirement automatically.
 
-If the proof fails or is unavailable, reject the set expression at compile time and identify the operand. An implementation can prove the property by checking both representations on a finite domain or by proving that the constraints are insensitive to zero signs. The check applies to the type operators `|`, `&` and `\`. A standalone predicate still inspects the original representation. Neither ordinary membership nor arithmetic normalizes the input.
+Use the [domain evidence rules](#domain-evidence) for each operand. If the proof fails or is unavailable, reject the set expression at compile time and identify the operand. The check applies to the type operators `|`, `&` and `\`. A standalone predicate still inspects the original representation. Neither ordinary membership nor arithmetic normalizes the input.
 
 ```text
 type Z = float[-0.0..0.0];
@@ -1102,17 +1180,31 @@ print(-0.0 in Neg);                    // true
 print(0.0 in Neg);                     // false
 ```
 
+#### Domain evidence
+
+Use the following closed list of evidence rules wherever a static obligation asks about membership, containment, disjointness, finiteness, an attainable endpoint or a comparison capability. Apply them to the declared domain after clipping to primitive limits. Apply the same rules to flow domains when a check calls for them. A *finite cover* is a finite collection containing every candidate that the rule requires testing. It may include candidates later removed by a constraint.
+
+1. Use exact scalar ranges, points, strides and their Boolean set combinations. For integers, partition at interval endpoints and use residue classes modulo the least common multiple of the positive strides on each piece, including unbounded pieces. Split out the endpoints themselves. For rationals, split at all bounds into points and open intervals. For floats, booleans, enums and characters the representation domain is finite. Keep the two zero representations until the operation's zero rule applies. Intersect explicit facts and positive guards, and subtract negative guard facts. Empty pieces contribute nothing.
+2. A finite scalar domain covers itself. For a predicate use the underlying cover. Use the intersection of inherited and additional bounds when determining a cover, even across several refinements. For explicit string point alternatives use the listed words. A lexicographic range alone gives no length bound. A finite upper bound on scalar length or UTF-8 byte count bounds string length. For an array use every allowed length up to its finite upper bound and the component cover. Absent an explicit length limit, a proven empty element domain allows only length zero. A uniqueness constraint and a finite element cover also bound length by the number of distinct elements. Length zero needs no element. For records take the product of the field covers. An empty component rules out every product requiring that component. Use length and byte bounds to bound candidate generation. They do not authorize skipping a prior failing check. No bound follows from a pattern, helper or arbitrary predicate alone.
+3. For a union combine covers of both operands. For an intersection use the left cover if present, otherwise the right. For a difference use the left cover. Apply exact scalar set algebra first where available. For a family combine member covers. Deduplicate the cover before filtering, retaining distinguishable zero signs. Visit it in the specified enumeration order, with NaN last when testing applicability. For an operation requiring the filtered set, test the original domain on each candidate in [membership order](#membership-and-narrowing), including any required pure helper. For a given candidate never force a check skipped by the language rules. A failing required evaluation stops the operation. Do not silently skip that candidate.
+4. A domain entails itself and its inherited constraints. A known positive or negative membership test for the unchanged value settles the same test. Match declarations by identity and anonymous constraints by their normalized [component descriptors](#writes-of-completed-aggregates). For products and named conditions, prove each required component and condition independently. Use exact lengths, byte counts and component facts, then identity of inherited conditions. For a finite candidate cover test the remaining obligations on every admitted candidate. Outside a finite cover use only the scalar algebra, declared guarantees, shape and guard rules above. In particular, there is no search for arbitrary implications between predicates.
+5. For a filtered finite cover, count the distinct admitted values and compute attainable extrema by the required ordering. For scalar ranges without opaque predicates, use exact endpoints and attainability even on infinite domains. A nonempty unbounded integer residue class, a nondegenerate rational interval or an unrestricted infinite primitive proves infinitude. Do not infer infinitude of a filtered domain from its cover. A cover determines which candidates to test, never permission to reorder or omit an error-producing membership operation. Use the rules for the property at issue. Proving a domain infinite, for example, precludes iteration but need not preclude a minimum. When the rules establish neither the required property nor its negation, the result is `MissingEvidence`. When they establish that the operation is inapplicable, the result is `InvalidDomain`.
+
+Structural comparison requirements still apply. For the signed-zero obligation, a domain with no floating component, no possible zero, or only sign-insensitive primitive range and structural checks needs no enumeration. Otherwise use its finite cover before predicate filtering, closing it under independent zero-sign changes in all components. Compare membership outcomes for each such pair. A mismatch is `InvalidDomain`, an evaluated check failure propagates, and absence of a required cover is `MissingEvidence`. A standalone domain uses the distinct canonical representative rule only when the requested operation requires it.
+
+These are mathematical operations. An implementation can use interval algebra, symbolic counting or another equivalent algorithm. A budget exhausted while computing a required result is [incomplete](#conformance-and-limits), even if a smaller cover or a shorter loop would have fit.
+
 #### Supported operations
 
 | Operation | Requirement |
 | --- | --- |
 | `x in T` | Membership is decidable for this value. |
-| `T::min` and `T::max` | The domain has `Ord` and the requested attainable extremum and the implementation can determine it. |
-| `T::size` | The implementation can compute an exact finite cardinality. |
-| `for (x in T)` | The checker proves the set finite and the implementation can enumerate every distinct value exactly once. |
-| `?T` | The implementation can sample the specified distribution over a nonempty finite domain. |
+| `T::min` and `T::max` | The domain has `Ord` and the reference rules establish the requested attainable extremum. |
+| `T::size` | The reference rules establish exact finite cardinality. |
+| `for (x in T)` | The reference rules establish a finite enumeration of distinct admissible values. |
+| `?T` | The reference rules establish a nonempty finite domain with the specified distribution. |
 
-A constraint may be easy to check on one input while counting or generating all valid inputs is infeasible. Unsupported operations require a diagnostic. In particular, `?int` has no uniform distribution over all integers. A bounded [rational interval](#rational-constraints) need not be finite. An empty set has size zero, yields zero iterations and cannot be sampled. Check the eligibility of `T` before considering the count in `n?T`. For eligible `T`, `0?T` produces an empty `array<T>` without drawing a value. Both `0?int` and a zero-count draw from an empty set are invalid. For floating-point domains apply the [signed-zero rule](#equality-and-ordering) before assigning probabilities or counting distinct values.
+Membership on one input can succeed even when generation or counting is unavailable. Apply [domain evidence](#domain-evidence) to each operation separately. In particular, `?int` has no uniform distribution over all integers. A bounded [rational interval](#rational-constraints) need not be finite. An empty set has size zero, yields zero iterations and cannot be sampled. Check the eligibility of `T` before considering the count in `n?T`. For eligible `T`, `0?T` produces an empty `array<T>` without drawing a value. Both `0?int` and a zero-count draw from an empty set are invalid. For floating-point domains apply the [signed-zero rule](#equality-and-ordering) before assigning probabilities or counting distinct values.
 
 For a nonempty domain, size, iteration and sampling require `Eq` on the admitted domain, recursively for aggregates. In particular, exclude NaN before using these operations on a nonempty floating-point domain. Determine applicability after filtering the domain. Use the empty-set results above whenever emptiness is established. If an evaluated predicate fails while determining the set, propagate the failure. Never count a failed evaluation as a negative membership result. `T::size` constructs no instance and needs no valid canonical representative. An extremum, iteration value or draw constructs a fresh valid value with all applicable restrictions, including component limits.
 
@@ -1226,7 +1318,7 @@ An `odds` block must have a finite, terminating evaluation with known probabilit
 
 The block's `let` bindings follow ordinary scope rules. A helper must be pure, terminating and deterministic. It cannot hide a draw or a mutable binding. Treat nested `odds` as a separate calculation under the same capture restrictions. An enclosing modeled draw cannot be captured by an inner calculation. Distinct draw occurrences are independent even when they use the same type. A member's declared weight affects only the direct enum draws specified under [weighted enums](#weighted-enums).
 
-An outside value may be captured only if it is an immutable compile-time constant. An eligible enclosing `let` initializer must be computable from literals, static metadata and other such constants using deterministic, pure operations. Reject runtime parameters, mutable bindings, restricted values and outside draws, including through aliases or helper calls. An external draw is never resampled or treated as an observed runtime constant. Helper calls may not hide additional randomness or effects. Implicit draws through `=> random` are invalid in this block. A validated `respawn` constant introduces no draw. Apply the usual destination rule on each path.
+An outside value may be captured only if it is an immutable compile-time constant. An eligible enclosing `let` initializer must pass the [constant binding rule](#minimum-static-checks). Reject runtime parameters, mutable bindings, restricted values and outside draws, including through aliases or helper calls. An external draw is never resampled or treated as an observed runtime constant. Helper calls may not hide additional randomness or effects. Implicit draws through `=> random` are invalid in this block. A validated `respawn` constant introduces no draw. Apply the usual destination rule on each path.
 
 ```text
 type Dice = int[1..6];
@@ -1306,7 +1398,7 @@ The table lists successful transitions. All other attempts to access or update a
 
 For `b = e;`, select initialization or replacement from the state on entry to the assignment. A moved `var` accepts plain `=` only. Use the declared type as the destination, with no old payload, flow proof, family tag, deadline or counters. Apply ordinary initialization checks and all incoming limits. Failure leaves it `Moved`. A moved `let` cannot be reassigned. Compound assignment always requires a live old value.
 
-At a control-flow join, retain the possible states from all reachable predecessors, including the zero-iteration path of a possibly empty loop. Track loop states to a fixed point or analyze a proven finite number of iterations directly. Do not add a back edge after a known final iteration. Reject an operation if its structural preconditions fail on any possible incoming path. For example, a read after a conditional move is invalid. Plain `=` on a `var` that may be `Live` or `Moved` must be valid under both rules. On success both paths yield `Live`, with their respective limits. Time and counter checks follow [operation permissions](#operation-permissions).
+At a control-flow join, retain the states of all reachable predecessors as [separate alternatives](#control-flow-and-calls). Use the entry state for an empty loop and the actual finite sequence of ranks for a nonempty loop. Reject an operation if its structural preconditions fail on any possible incoming path. For example, a read after a conditional move is invalid. Plain `=` on a `var` that may be `Live` or `Moved` must be valid under both rules. On success both paths yield `Live`, with their respective limits. Time and counter checks follow [operation permissions](#operation-permissions).
 
 ```text
 type Ticket = string @uses(1);
@@ -1582,7 +1674,7 @@ var other: Fuse = 0;
 other = Fuse(-1);          // error, the constructor has no target to invalidate
 ```
 
-Draft 0.2 permits only implicit borrows during evaluation and validation. Shared inspection is permitted while the owner remains live. No syntax creates a stored reference or a mutable borrow. Reject any attempt to let an implicit borrow escape its operation.
+Draft 0.3 permits only implicit borrows during evaluation and validation. Shared inspection is permitted while the owner remains live. No syntax creates a stored reference or a mutable borrow. Reject any attempt to let an implicit borrow escape its operation.
 
 ### Type transitions
 
@@ -1701,7 +1793,41 @@ Here `s = 0;` and `s = 1;` use the current tag to route an untagged candidate. N
 
 ## Diagnostics and test cases
 
-English is the default language for diagnostics. Japanese messages are planned. Changing the diagnostic language must leave the program's meaning unchanged. A diagnostic for a failed check should identify the source location, the expected constraint, the actual value or inferred range, and the reason the program was rejected. Diagnostics must not perform extra user-visible reads or reveal a restricted payload when observation is forbidden. In that case report the expected type and the failed permission or state check without including that payload.
+English is the default diagnostic language. Japanese messages are planned. The primary diagnostic of a rejected check has a stable code, a source location and a reason. Identify the relevant name, expected type or constraint when available. Include the actual value, inferred range or violating subset when available and safe to disclose. Wording, display columns, explanatory notes and suggested repairs may vary.
+
+### Primary diagnostic
+
+Determine the primary diagnostic from the following order. The phase belongs to the failed obligation, independently of when the implementation discovers it. Compare phase number first, then the starting byte of the primary source span, then the ending byte. Break remaining ties by loop rank and then by code order within the phase. Spans are half-open offsets from byte zero of the original UTF-8 input. This rule is independent of the order in which passes, threads or a solver discover errors. At the same source occurrence in a loop use its first failing rank before breaking a code tie. In nested loops compare rank tuples from outermost to innermost. Within an `odds` calculation use the prescribed path order below. Additional diagnostics cannot replace the primary one.
+
+| Phase, in order | Codes, in tie order | Application |
+| --- | --- | --- |
+| 1. Input | `InvalidEncoding`, `InvalidToken` | Malformed UTF-8, illegal token, escape, literal, pattern or unterminated comment |
+| 2. Grammar | `SyntaxError` | No complete parse under the lexical and contextual grammar |
+| 3. Configuration | `UnsupportedExtension` | A construct requires a disabled extension |
+| 4. Declarations | `DuplicateBinding`, `InvalidEntry`, `UnknownType`, `UnknownName`, `DependencyCycle`, `InvalidDeclaration` | Registration, scope, entry point, resolution, dependency cycles and malformed declarations |
+| 5. Structural typing | `WrongArity`, `NotMutable`, `WrongType`, `InvalidOperation`, `InvalidPolicy`, `InvalidEffect` | Signatures, names and component compatibility, result forms, capabilities, actions, purity and forbidden effects |
+| 6. Required constants and domains | `ZeroDivisor`, `InvalidIndex`, `PredicateError`, `InvalidCorrection`, `InvalidDomain`, `InvalidOdds`, `ConstraintViolation`, `MissingEvidence` | Closed errors, domain and metadata requirements, reset constants, exact probability and other mandatory constant checks |
+| 7. Reachable flow | `InvalidState`, `OwnershipConflict`, `DeniedAccess`, `ZeroDivisor`, `InvalidIndex`, `PredicateError`, `InvalidCorrection`, `InvalidOrigin`, `ConstraintViolation`, `MissingEvidence`, `MissingReturn` | Binding state, moves, permissions, known operation failures, family origins, writes and fallthrough |
+
+Decode the entire file before tokenization. For bad encoding, identify the first invalid sequence. For a malformed token use the offending token from its opening byte. For a parse failure use the first token that cannot extend any viable prefix, or the empty span at end of file for premature end. For a missing entry point use end of file. An invalid entry signature points to its declaration name. If a declaration named `main` exists but has the wrong kind, point to its name as well. A duplicate points to the later name. A dependency cycle points to its earliest declaration and identifies all members of the cyclic strongly connected component.
+
+For an operation use the operator token, opening index bracket or callee name. For a binding or assignment obligation use the destination identifier. For an argument, return, component or explicit constructor input use the full candidate expression. For a failed permission or state check use the occurrence requiring that operation. For a declaration requirement use the offending clause, or the declaration name if no clause exists. Missing return points to the closing brace. Other failures use the smallest enclosing construct requiring that check. A disabled feature points to its introducing keyword, action or attribute marker. A failure of a required predicate or correction belongs to its application site, with the failing body location as a related span. A separate closed error in the body is checked independently.
+
+Assign a failure to exactly one phase. After the structural checks, a closed constant error belongs to phase 6 even in a function body. A payload or permission check that needs a parameter, a mutable flow fact, an actual allowance or a loop rank belongs to phase 7. The exact execution of a closed probability model belongs to phase 6, including modeled local limits. A declaration's type dependency cycle belongs to phase 4. A prohibited effect or unproved termination in a validation helper belongs to phase 5, unless a dependency cycle already prevents the check. A required proof of domain eligibility belongs to phase 6. Use `WrongType` for incompatible nominal or component types and `InvalidOperation` for a missing operator capability. Use `InvalidDeclaration` for other declaration defects and `InvalidOperation` for other structural expression or statement defects. A required origin that is absent or unproved is `InvalidOrigin`. Check this flow obligation in phase 7. A fresh untagged initialization uses its own membership rule. A strict payload mismatch remains a constraint check. A `where` clause with an invalid result type is a structural error even if no candidate reaches it.
+
+For state and permission failures use `InvalidState` for access to a moved, dead or known expired binding, `OwnershipConflict` for an illegal transfer or borrow of a live value, and `DeniedAccess` for an exhausted required counter. A moved mutable binding still permits plain reinitialization. Suppress the payload consequences of any failed access. If failures have identical primary code and span, emit that one primary diagnostic and place distinct details in related notes.
+
+Rank only failures whose prerequisites succeeded. Suppress consequences of an unresolved name, ill-typed operand or failed evaluation. Check independent siblings, declarations and closed subexpressions even when another fails. For example, a zero divisor inside a write prevents a candidate from reaching that write. There is no additional destination violation for that candidate.
+
+A predicate returning false participates in membership classification. A failure while evaluating that predicate is `PredicateError`. A failed correction or repeated routing visit is `InvalidCorrection`. Use `InvalidOdds` at the `odds` keyword for an otherwise well-typed model with a failing positive-probability execution. Independent structural or closed errors in the block keep their own codes. Traverse modeled draws depth first in expression order, with alternatives in enumeration order. Report the first failing path and its underlying cause.
+
+Diagnostics must never perform additional user-visible reads. Test state, ownership and permission before using the protected operand for flow evaluation. A denied observation cannot supply a constant, select a different error or reveal a value through an inferred range, location or related note. Report the public expected type and the failed check.
+
+For a transfer requiring no read, retain the type and restrictions. If the binding has no remaining read, use only public declared domain facts for payload-dependent static decisions, even through `base`. If the remaining count is unknown, discharge the required runtime check before any observation. Do not expose a possibly unreadable initializer in a diagnostic. Apply the same restriction to protected components. The transfer itself does not grant a read or erase the limits.
+
+Runtime failures follow execution order, including expiry precedence and atomic checks, independently of this static ranking.
+
+### Diagnostic example
 
 ```text
 fn display(x: int[1..100]) {
@@ -1709,12 +1835,12 @@ fn display(x: int[1..100]) {
 }
 ```
 
-One possible diagnostic follows. The wording is illustrative.
+Check this example as a declaration fragment. The code and primary span are required. This rendering uses one-based lines and columns.
 
 ```text
-example.koi:2:29  Cannot prove that x satisfies int[0..50].
+example.koi:2:9  [MissingEvidence] Cannot prove that x satisfies int[0..50].
     let small: int[0..50] = x;
-                            ^
+        ^^^^^
     Inferred range      int[1..100]
     Possible violations 51..100
     Check x <= 50 before assigning it to small.
@@ -1768,6 +1894,43 @@ The cases below are expected results for future implementations. Inline expressi
 | Draw grammar | `3?Dice` and `(?Dice)` | Three draws in an array and one scalar draw, respectively |
 | Reserved identifier | `let type = 1;` | Syntax error |
 | Contextual identifier | `let clamp = 1;` | Accepted |
+
+### Draft 0.3 decision cases
+
+Each row is independent. Use executable mode with a valid entry point and the required extensions unless stated otherwise. An expected code denotes the primary diagnostic. The first four rows use strict destinations.
+
+| Rule | Input | Expected decision |
+| --- | --- | --- |
+| Inclusion | Store `?int[0..9]` in `int[0..9]` | Accept |
+| Disjointness | Store `?int[10..11]` in `int[0..9]` | Reject with `ConstraintViolation` |
+| Partial overlap | Store `?int[0..10]` in `int[0..9]` | Reject with `MissingEvidence` |
+| Opaque condition | Store an unrestricted `int` parameter directly in `Even` | Reject with `MissingEvidence` |
+| Same operand | Bind `let z: int[0..0] = x - x;` for parameter `x: int[0..9]` | Reject with `MissingEvidence` even with algebraic optimization |
+| Constant operands | Use the same write after `let x = 3;` instead of a parameter | Accept |
+| Verified value | Check the guarded `cancel` example | Accept |
+| Changed value | Inside the true arm of `if (x in Port)` for a mutable `int` initialized to 80, write zero to `x` and then store it in `Port` | Reject with `ConstraintViolation` |
+| Join | Assign either 0 or 10 to a mutable `int` on two reachable arms and then store it in `int[0..9]` | Reject with `MissingEvidence` |
+| Skipped constant | Evaluate `false && (1 / 0 == 0)` | Reject with `ZeroDivisor` |
+| Skipped use | Evaluate `false && (x in int)` for a live integer with zero reads | Accept without charging the read |
+| Protected operand | For `type T = int @uses(0);`, initialize `x: T` with 1728 or 1729 and evaluate `print(1 / (x - 1729));` | Reject both with `DeniedAccess` at the read of `x` |
+| Unknown divisor | Print `1 / d` for an unrestricted `int` parameter | Accept with a runtime zero check |
+| Unknown strict write | Store that quotient in `int[1]` without a guard | Reject with `MissingEvidence` |
+| First iteration only | Bind a restricted value before a loop over `int[1]` and move that same outer binding once per rank with no later use | Accept |
+| Second iteration | Repeat the preceding example over `int[1..2]` | Reject with `InvalidState` at the second move |
+| Phase precedence | One function contains `print(1 / 0);` followed by `print(unknown);` with no such binding | Reject with `UnknownName` |
+| Independent errors | Use `print(first, second);` where both names are unbound | Reject with `UnknownName` at `first` |
+| Failed prerequisite | Use `let x: int[1] = 1 / 0;` | Reject with `ZeroDivisor` only for this expression |
+| Disabled extension | Use `odds` in a skipped branch with exact probability disabled | Reject with `UnsupportedExtension` |
+| Ineligible set | Draw `?int` | Reject with `InvalidDomain` |
+| Missing finite cover | Request `OnlyZero::size` for `type OnlyZero = int where value == 0;` | Reject with `MissingEvidence`. The predicate supplies no finite cover |
+| Explicit cover | Request `OnlyZero::size` for `type OnlyZero = int[-1..1] where value == 0;` | Accept with result 1 |
+| Failed predicate | For `type Inv = int where 1 / value > 0;`, bind `let n: Inv = 0;` | Reject with `PredicateError` |
+| Correction failure | Apply `Money(30000)` from the custom action example | Reject with `InvalidCorrection` |
+| Forbidden transfer | Execute `x = x;` on a live restricted mutable binding | Reject with `OwnershipConflict` |
+| Model failure | Evaluate `odds { 1 / ?int[0..1] == 1 }` | Reject with `InvalidOdds` and identify the zero outcome |
+| Return coverage | Check `fn f(b: bool) -> int { if (b) { return 1; } }` | Reject with `MissingReturn` at the closing brace |
+| Interrupted computation | Exhaust a documented rank budget before completing a required finite loop check | Incomplete with `ResourceLimit` |
+| Observable optimization | Print `x - x` for a stored integer with one remaining read | Reject with `DeniedAccess` at the second read |
 
 ### Syntax conformance cases
 
@@ -2102,10 +2265,24 @@ Check each example independently with the indicated declarations in scope. Rejec
 
 ## Conformance and limits
 
-A core implementation must support the core syntax and rules, including the [minimum static checks](#minimum-static-checks), [pattern syntax](#pattern-syntax), [output format](#output-evaluation) and [enumeration order](#supported-operations). An implementation must identify which extensions it supports. Diagnose any unsupported extension at compile time. The lifetime extension includes `die`, and the transition extension includes `typeof` and `evolve`. A program combining extensions requires all of them.
+### Completed and incomplete checks
 
-An implementation must document finite resource limits on proof search, exact counting, enumeration, sampling and probability calculation. Report an unsupported operation or an exceeded budget with the operation and reason, including the limit when known. Never silently truncate a domain, bias a distribution, approximate an exact answer or use a resource failure as proof that a set is empty. Reject a statically unavailable operation before execution. A resource failure discovered only during execution follows the runtime failure rule.
+A core implementation must support core syntax and the reference rules, including [minimum static checks](#minimum-static-checks), [patterns](#pattern-syntax), [output](#output-evaluation) and [enumeration order](#supported-operations). Declare supported extensions and select the enabled subset before checking. A program combining extensions requires all of them. Disabled constructs receive `UnsupportedExtension` even in an untaken branch. A request to enable an unimplemented extension is a configuration failure, outside the source verdict.
 
-An unhandled runtime failure stops evaluation of the entire program at the first failing operation, emits a diagnostic separately from normal output and terminates unsuccessfully. Retain completed effects and apply the specified no-commit rules. Do not retry, resume, substitute a default value or execute later statements. A successful `die` is a state transition and execution continues. Draft 0.2 has no catch construct or user-defined recovery handler.
+| Outcome | Condition | May the executable run? |
+| --- | --- | --- |
+| Accept | All required checks succeed | Yes, in executable mode |
+| Reject | A reference obligation fails and the primary diagnostic is determined | No |
+| Incomplete | A required computation exceeds a resource limit before the verdict and any required primary diagnostic are established | No |
 
-Implementation strategy, diagnostic wording and the choice of random generator are outside the language contract. Neither implementation choices nor localization may change the prescribed results, probabilities, observable effects or required rejection of a program.
+A declaration fragment has no entry requirement and cannot be executed. Neither an incomplete check nor rejection licenses running a partially checked module. If the verdict and primary diagnostic are already determined, optional analysis running out of resources cannot change them.
+
+Document finite limits on decoding, recognition depth, proof computation, counting, enumeration, sampling and probability calculation. An incomplete check must report `ResourceLimit`, the operation and location, the exhausted resource and its configured limit when known. The absence of a reference evidence rule is `MissingEvidence` even if unlimited search could settle the question. Exceeding a limit while applying a prescribed rule gives no evidence about its answer. Never truncate a domain, silently drop paths, bias a distribution or infer emptiness from exhaustion. A runtime resource failure is an execution failure and leaves the prior static verdict unchanged.
+
+### Optimization and observable behavior
+
+Implementations may use stronger analyses for optimization and optional notes. They must reproduce the reference verdict and primary diagnostic. In particular, proving `x - x` equal to zero cannot authorize a rejected write. Even in an accepted program, replacing that subtraction by zero must preserve both required operand observations, their order and every possible failure.
+
+For the same inputs and the same abstract choices and time observations, preserve the result, termination or failure, output bytes, evaluation order of observable effects, ownership transfers, pending charges, shared balances, deadlines and commit behavior. Do not evaluate a skipped operand, combine independent draws, resample a reused binding, remove an effectful membership test or introduce extra rounding. The random generator may vary if the specified joint distribution and independence are preserved. Localization cannot change the program, verdict or diagnostic code.
+
+An unhandled runtime failure stops the entire program at the first failing operation, emits a diagnostic separately from normal output and terminates unsuccessfully. Retain completed effects and apply the specified no-commit rules. Do not retry, resume, substitute a default value or execute later statements. A successful `die` is a state transition and execution continues. Draft 0.3 has no catch construct or user-defined recovery handler.

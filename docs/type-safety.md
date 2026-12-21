@@ -1,6 +1,6 @@
 # Type safety of Kakoi
 
-**Proof status.** Coq characterizes [acceptance and rejection](#source-judgments-at-a-fixed-depth) at a fixed recognition depth. It proves [soundness for accepted files](../proofs/Modules.v), [equivalence of two resolved typing judgments](../proofs/Judgments.v) and [agreement of direct and compiled execution](../proofs/Correspondence.v). [Independent rules](#independent-rules-and-their-correspondence-proofs) now cover parts of all five areas. [A source example](#why-proof-capabilities-matter) shows why an equivalence theorem must specify the available proof capabilities. The full correspondence between [Draft 0.2](language-specification.md) source text and the resolved program remains open. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
+**Proof status.** Coq characterizes [acceptance and rejection](#source-judgments-at-a-fixed-depth) at a fixed recognition depth. It proves [soundness for accepted files](../proofs/Modules.v), [equivalence of two resolved typing judgments](../proofs/Judgments.v) and [agreement of direct and compiled execution](../proofs/Correspondence.v). [Independent rules](#independent-rules-and-their-correspondence-proofs) now cover parts of all five areas. [A source example](#why-proof-capabilities-matter) shows why an equivalence theorem must specify the available proof capabilities. The checker and its existing proofs target Draft 0.2. [Draft 0.3](language-specification.md) fixes the reference analysis and the primary diagnostic. Full source correspondence remains open for both versions. The tests exercise every named EBNF production and check all four complete examples from the specification. The [scope of the result](#7-scope-of-the-result) explains which semantic conformance claims remain open.
 
 The checker produces a resolved module. [Language.v](../proofs/Language.v) compiles its typed expressions, statements and calls, and [Scheduling.v](../proofs/Scheduling.v) proves safety for every finite schedule, including expiry while a caller is suspended. [SourceFiles.v](../proofs/SourceFiles.v) separately handles restricted integer programs with write limits and declaration fragments.
 
@@ -62,7 +62,7 @@ For an optional input, Coq prints `Diagnostics.message fromFile`. Acceptance sup
 
 The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) matches the specification, rejects unlisted proof files, compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all listed modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
 
-## From Draft 0.2 tokens to checked execution
+## From tokens to checked execution
 
 [grammar.py](../proofs/grammar.py) reads both EBNF blocks and generates 49 productions. Run `python3 proofs/grammar.py` after an intentional grammar edit. The generator is outside Coq. [Recognition.v](../proofs/Recognition.v) gives the EBNF operators a derivation relation and an executable recognizer. `recognize_sound` follows by induction on the search depth. `recognize_complete` shows that every finite derivation succeeds at all sufficiently large depths. Thus `full_input` characterizes complete consumption for some finite bound. A negative result at a fixed bound alone does not prove rejection at all depths. [GrammarTests.v](../proofs/GrammarTests.v) checks examples against the generated grammar.
 
@@ -663,7 +663,7 @@ The 14 `Draft*.v` modules import Coq libraries and other independent specificati
 
 ### Why proof capabilities matter
 
-The [minimum static checks](language-specification.md#minimum-static-checks) require conservative interval arithmetic and allow stronger sound evidence. Consider this complete source file.
+The [Draft 0.2 rules](https://github.com/Saku0512/Kakoi/blob/dd6552f02764aacdfd7f21105b2d6982ecc6d67d/docs/language-specification.md#minimum-static-checks) allowed stronger sound evidence beyond interval arithmetic. [Draft 0.3](language-specification.md#range-inference) specifies interval arithmetic for this decision. Consider this complete source file.
 
 ```text
 fn cancel(x:int[0..9]){let z:int[0..0]=x-x;}fn main(){cancel(3);}
@@ -671,17 +671,30 @@ fn cancel(x:int[0..9]){let z:int[0..0]=x-x;}fn main(){cancel(3);}
 
 Subtraction of the two intervals yields `[-9..9]`. That interval intersects the target and contains values outside it. Tracking that both reads refer to the same immutable integer proves the exact result `{0}`. [DraftProfiles.v](../proofs/DraftProfiles.v) proves soundness of both analyses for this obligation. The theorem `no_common_verdict` proves that they give different decisions for every nonsingleton input interval.
 
-[ProfileBridge.v](../proofs/ProfileBridge.v) computes the actual source diagnostic, including the binding, the target and the inferred interval. The checker reports `MissingEvidence`. The theorem `not_all_permitted_outcomes` refutes equality between this deterministic result and the union of the two permitted decisions on this example. This refutation concerns a single obligation. Equivalence to a fixed analysis profile is a different statement and remains open for complete files.
+[ProfileBridge.v](../proofs/ProfileBridge.v) computes the actual source diagnostic, including the binding, the target and the inferred interval. The checker reports `MissingEvidence`. The theorem `not_all_permitted_outcomes` refutes equality between this deterministic result and the union of the two permitted decisions on this example. This refutation concerns one obligation under Draft 0.2. Draft 0.3 requires the interval decision here. The theorem `checker_profile` confirms that choice on this example. It does not establish the new diagnostic ordering, incomplete outcome, or equivalence of the full checker to Draft 0.3.
+
+### Draft 0.3 implementation differences
+
+The [decision cases](language-specification.md#draft-03-decision-cases) specify what a conforming implementation must do. The Coq checker predates these rules. For example, its behavior on the following inputs differs from the new requirements. These are observations from `Diagnostics.message` at commit [dd6552f](https://github.com/Saku0512/Kakoi/commit/dd6552f02764aacdfd7f21105b2d6982ecc6d67d).
+
+| Complete input | Draft 0.3 | Existing checker |
+| --- | --- | --- |
+| `fn main(){print(1/0);print(unknown);}` | `UnknownName` precedes closed arithmetic errors | Reports the constant zero divisor first |
+| `type T=int @uses(1);fn main(){let t:T=1;for(i in int[1]){let y=t;}}` | Accept the single transfer with no later use | Rejects with a combined control flow, type or binding state error |
+| `type T=int @uses(1);fn main(){let t:T=1;for(i in int[1..2]){let y=t;}}` | `InvalidState` on the second transfer | Rejects with the same combined error |
+| `type OnlyZero=int where value == 0;fn main(){print(OnlyZero::size);}` | `MissingEvidence` because the predicate alone supplies no finite cover | Groups this case with invalid domains |
+| `type T=int @uses(1);fn main(){var x:T=1;x=x;}` | `OwnershipConflict` on the attempted move from the reserved target | Reports a combined control flow, type or binding state error |
+
+The implementation uses structural locations and a depth parameter. It has no extension selection switch. Its acceptance predicate alone cannot distinguish a proven refusal from an interrupted analysis. The existing two-way theorems for a fixed depth retain their original statements.
 
 ### Remaining obligations
 
-The [source judgments](#source-judgments-at-a-fixed-depth) share scanning and elaboration operations. The [resolved typing theorem](#equivalence-after-resolution) starts after surface choices have been made. Neither theorem identifies a complete source program with an independent Draft 0.2 derivation.
+The [source judgments](#source-judgments-at-a-fixed-depth) share scanning and elaboration operations. The [resolved typing theorem](#equivalence-after-resolution) starts after surface choices have been made. Neither theorem identifies a complete source program with an independent derivation for the whole draft.
 
 | Area | Open obligations for source-level equivalence |
 | --- | --- |
-| Source and static checking | Compose the lexical rules with contextual mode selection, disambiguation, declaration collection, scope resolution and all destinations. Derive the prescribed diagnostic at each failure, including skipped errors and loop flow facts, for a fixed proof profile and resource policy. |
+| Source and static checking | Compose the lexical rules with contextual mode selection, disambiguation, declaration collection, scope resolution and all destinations. Derive the prescribed diagnostic at each failure, including skipped errors and loop flow facts, under the Draft 0.3 reference analysis. Separate incomplete checks from rejection and prove primary diagnostic selection. |
 | Values and constraints | Prove pattern decoding and parsing for arbitrary source text. Derive canonical keys, dependencies, predicate purity, custom actions and all component constraints from declarations. Connect the mathematical numeric rules to every surface operation and conversion. |
 | Statements and calls | Derive all finalization points, argument effects, dynamic loops and early exits from source. Show that decimal grid selection yields the required shortest significant digits in the final bytes and that every aggregate is supplied with correct descriptors and prepared leaves. |
 | Ownership and time | Derive path layouts, implicit observations, transfers, corrections, activation histories and remaining counters across all source paths. Prove end-to-end absence of payload disclosure on forbidden observations. |
 | Sets, sampling and transitions | Derive representatives, weights, correlated choice trees, family origins, inherited constraints and activation schedules from arbitrary source expressions. Relate the actual entropy provider to a stated probability model when making distributional claims. |
-
