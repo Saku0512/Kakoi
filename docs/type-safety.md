@@ -6,7 +6,8 @@ For actual source text, [`Bindings.checked_source`](../proofs/Bindings.v) derive
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
-| `checked_source`, `constructed`, `body_checked` | Derive typing, storage and execution invariants from a successful check of a scalar binding file. | [Bindings.v](../proofs/Bindings.v) |
+| `first_safe`, `first_terminates` | Prove safety and normal execution of the opening program in [Source and execution](language-specification.md#source-and-execution) from its source text. | [SpecProgram.v](../proofs/SpecProgram.v) |
+| `typecheck_sound`, `checked_source`, `constructed`, `body_checked` | Derive typing, storage and execution invariants from a successful check of a scalar binding file. | [Bindings.v](../proofs/Bindings.v) |
 | `recognized_file`, `depth_sufficient`, `source_match` | Connect a byte string to the EBNF, scalar literal types and regular-language membership. | [Scanning.v](../proofs/Scanning.v), [Escapes.v](../proofs/Escapes.v) |
 | `decimal_conversion`, `round_spec`, `global_nearest` | Round an exact scaled magnitude over the binary64 grid and characterize overflow. | [Literals.v](../proofs/Literals.v), [Binary64.v](../proofs/Binary64.v) |
 | `file_safety`, `function_file_safe`, `family_file_safe` | Check a source string as a single-cell interval program, a conditional function or a family bundle. The three entry points have different result guarantees. | [SourceFiles.v](../proofs/SourceFiles.v) |
@@ -39,6 +40,16 @@ Use Coq 8.20.1 with its standard library, Python 3.9 or later, a POSIX shell and
 sh proofs/check.sh
 ```
 
+The default audit reads the fenced program from [Source and execution](language-specification.md#source-and-execution). [source_input.py](../proofs/source_input.py) emits its bytes as decimal numbers in a temporary Coq module. Coq checks equality with `firstProgram`, including the comment and final LF. This catches changes to either copy. The doubled quotes in the Coq string literal encode single quote marks in the Kakoi source.
+
+To check another UTF-8 file, pass its path as the only argument.
+
+```sh
+sh proofs/check.sh path/to/program.koi
+```
+
+The same audit also checks `typeCheck 120 fromFile = true` and derives `fileSafe 120 fromFile`. The optional file has no required output. The [supported syntax](#from-utf-8-to-mixed-scalar-bindings) is intentionally limited. A failed check can mean a syntax or type error, unsupported syntax or insufficient recognition depth.
+
 The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) matches the specification, rejects unlisted proof files, compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all listed modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
 
 ## From Draft 0.2 tokens to checked execution
@@ -68,9 +79,27 @@ fn main() {
 }
 ```
 
-A file may declare any number of nonnegative closed integer intervals and string patterns before a single parameterless `main`. A binding requires an explicit type and a literal initializer. The primitive choices are integer, float, boolean, character and string. Reassignments take literals. Output arguments are local names. The body is straight-line code with an optional final bare return.
+A file may declare closed integer intervals with signed endpoints and string types with a pattern or a scalar count (`len: n` or `len: a..b`). The checker supports the default strict integer policy, explicit `strict`, `wrap`, `clamp` and `bounce`. A single parameterless `main` follows the declarations. It contains straight-line code with an optional final bare return. Each `let` or `var` requires an explicit type and a literal initializer. Primitive choices are integer, float, boolean, character and string. Plain assignments take literals. Integer variables also accept `+=` and `-=` with signed integer literals. Output arguments are local names. General expressions, variable-to-variable assignments, nested scopes and calls to user functions are outside this checker.
 
-`slots` builds the layout, and `ready` relates the initialized indices to the actual machine registers. An initialized index contains a value satisfying its declared predicate. Every other index is vacant. `reads_typed` requires each output argument to be initialized. `store_sound` requires a vacant slot for initialization and a mutable occupied slot for replacement. `ready_after` proves the invariant for the new set of initialized indices. `constructed` derives a well-formed module. Consequently `checked_source` needs only the successful return of the executable loader as its premise. Every schedule preserves the machine invariant and excludes a stuck state. Any successful exit returns the internal unit value. The output test uses the value trace before formatting.
+#### Soundness of the executable checker
+
+```coq
+Theorem typecheck_sound depth source :
+  typeCheck depth source = true -> fileSafe depth source.
+```
+
+The premise is a computation on the input bytes. The conclusion supplies the loaded function, its typing derivation and a safety property for every initial world and every finite delay schedule. Execution maintains the machine invariant, never reaches `Stuck` and returns the internal unit value on normal exit. The shared state satisfies `extends`. The stronger evidence in `checked_source` also includes a grammar derivation for the same token stream.
+
+1. `slots` collects local declarations. The predicate `ready` requires each initialized register to contain a value in its declared domain and each other register to be vacant. `reads_typed` checks availability of every output argument.
+2. `checkedLiteral` applies an integer policy at a destination and rechecks its domain. `length_exact` relates the length test to the number of decoded Unicode scalars. For example, `ハ` counts once while `e\u{301}` counts twice.
+3. The checker tracks exact integer values through this fragment. It folds strict updates only after proving membership by computation. For correcting policies it emits a read, arithmetic and one destination check. `offset_agrees` proves that evaluating the emitted candidate under the recorded facts yields the predicted value. `offset_typed` proves the result type and absence of transfers independently of the accuracy of those facts.
+4. `store_sound` requires a vacant slot for initialization and a mutable occupied slot for reassignment. `ready_after` restores the invariant after each write. Induction over the command list gives `body_checked`. The `constructed` theorem then derives a well-formed module and `timed_safety` supplies execution safety.
+
+#### The Hour and Name example
+
+[SpecProgram.v](../proofs/SpecProgram.v) computes acceptance with `vm_compute` and proves `first_safe` by applying the general theorem. The input contains both the named string and the wrapping counter. No resolved syntax tree or typing derivation is supplied by hand. The stronger program-specific theorem `first_terminates` covers arbitrary starting worlds and all schedules of 18 machine steps. The execution has finished by then and has appended exactly one line containing the scalar string `Saku` and integer zero. These are values before text formatting. The step count describes this machine and program only.
+
+The negative examples first require a successful grammar check. A scanning failure cannot make a test for a strict overflow, an immutable write or an invalid string length pass.
 
 ### Interval programs and declaration fragments
 

@@ -1,10 +1,17 @@
 #!/bin/sh
 # Run from any directory. Keep all generated proof objects in a fresh directory.
 set -eu
+if [ "$#" -gt 1 ]; then
+  echo "Usage: $0 [source.koi]" >&2
+  exit 2
+fi
+if [ "$#" = 1 ]; then
+  case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
+fi
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings"
+units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles Escapes Scanning Bindings SpecProgram"
 python3 grammar.py --check
 for file in *.v; do
   case " $units " in
@@ -13,11 +20,18 @@ for file in *.v; do
   esac
 done
 for unit in $units; do cp "$unit.v" "$scratch"/; done
+python3 source_input.py "$@" > "$scratch/SourceAudit.v"
+units="$units SourceAudit"
 cd "$scratch"
 coqc -v
 : > Audit.v
 for unit in $units; do
-  coqc -q "$unit.v"
+  if ! coqc -q "$unit.v"; then
+    if [ "$unit" = SourceAudit ] && [ "$#" = 1 ]; then
+      echo "Cannot certify input. Check syntax, types, supported fragment and depth (120)." >&2
+    fi
+    exit 1
+  fi
   echo "Require $unit." >>Audit.v
   # Public results start in column one. These files use one level of modules.
   awk -v unit="$unit" '
@@ -38,3 +52,4 @@ if [ "$expected" != "$actual" ] || grep -q 'Axioms:' audit.log; then
 fi
 coqchk -silent $units
 echo "Passed $actual assumption checks and coqchk."
+if [ "$#" = 1 ]; then echo "Verified input file: $1"; fi
