@@ -1,7 +1,7 @@
 (* Decoded data domains for Draft 0.2. No primitive floating-point axioms. *)
 From Coq Require Import List Bool ZArith Lia QArith.QArith QArith.Qcanon
   Floats.SpecFloat.
-Require Import Kakoi.
+Require Import Kakoi Binary64.
 Import ListNotations.
 Set Implicit Arguments.
 Open Scope nat_scope.
@@ -191,7 +191,7 @@ Inductive datum :=
 Definition sort := datum -> Prop.
 Definition ints : sort := fun v => exists z, v = Int z.
 Definition bools : sort := fun v => exists b, v = Truth b.
-Definition floats : sort := fun v => exists f, v = Float f.
+Definition floats : sort := fun v => exists f, v = Float f /\ valid_binary 53 1024 f = true.
 Definition ratios : sort := fun v => exists q, v = Ratio q.
 Definition runes : sort := fun v => exists c, v = Rune c /\ scalar c.
 Definition strings : sort := fun v => exists s, v = Str s /\ Forall scalar s.
@@ -215,10 +215,10 @@ Definition qop op (x y : Qc) : result datum :=
   end.
 Definition fop op (x y : spec_float) : result datum :=
   match op with
-  | Add => ok (Float (SFadd 53 1024 x y))
-  | Sub => ok (Float (SFsub 53 1024 x y))
-  | Mul => ok (Float (SFmul 53 1024 x y))
-  | Div => ok (Float (SFdiv 53 1024 x y))
+  | Add => ok (Float (add64 x y))
+  | Sub => ok (Float (add64 x (SFopp y)))
+  | Mul => ok (Float (mul64 x y))
+  | Div => ok (Float (div64 x y))
   | Rem => stuck
   end.
 Inductive comparisonOp := Equal | Unequal | Less | Greater | AtMost | AtLeast.
@@ -283,10 +283,11 @@ Proof.
       cbn; unfold ints; eauto.
   - intros [i ->] [j ->]. destruct a; try contradiction; cbn;
       try destruct (Qeq_bool j 0); cbn; unfold ratios; eauto.
-  - intros [i ->] [j ->]. destruct a; try contradiction; cbn; unfold floats; eauto.
+  - intros [i [-> I]] [j [-> J]]. destruct a; try contradiction;
+      eexists; split; try reflexivity; first [apply add_valid | apply mul_valid | apply div_valid].
   - intros [i ->] [j ->]. eexists; reflexivity.
   - intros [i ->] [j ->]. eexists; reflexivity.
-  - intros [i ->] [j ->]. eexists; reflexivity.
+  - intros [i [-> _]] [j [-> _]]. eexists; reflexivity.
   - intros [i ->] [j ->]. eexists; reflexivity.
   - intros [i [-> _]] [j [-> _]]. eexists; reflexivity.
   - intros [i [-> _]] [j [-> _]]. eexists; reflexivity.
@@ -353,7 +354,7 @@ Proof.
   intros T. destruct T.
   - intros [z ->]. eexists; reflexivity.
   - intros [z ->]. eexists; reflexivity.
-  - intros [z ->]. eexists; reflexivity.
+  - intros [z [-> V]]. eexists; split; [reflexivity|apply opp_valid;assumption].
   - intros [z ->]. eexists; reflexivity.
   - intros [z ->]. eexists; reflexivity.
   - intros [s [-> _]]. eexists; reflexivity.

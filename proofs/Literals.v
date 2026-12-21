@@ -2,6 +2,7 @@
    mathematical integers, so the recognizer checks both ends of each range. *)
 From Coq Require Import List Bool Lia ZArith Floats.SpecFloat.
 Require Import Kakoi Domains Frontend.
+Require Export Binary64.
 Import ListNotations.
 Open Scope Z_scope.
 
@@ -101,44 +102,6 @@ Proof. vm_compute. reflexivity. Qed.
 Example reject_overlong : decode 2 [192;128] = None.
 Proof. reflexivity. Qed.
 
-(* Exact scaled integer rounding. No host floating-point operations. *)
-Definition nearest n d :=
-  let q := n / d in let r := n mod d in
-  if 2*r <? d then q
-  else if (2*r =? d) && Z.even q then q else Z.succ q.
-Theorem nearest_even n d : 0 < d ->
-  let q := nearest n d in
-  2 * Z.abs (n - d*q) <= d /\
-  (2 * Z.abs (n - d*q) = d -> Z.even q = true).
-Proof.
-  intros D. pose proof (Z.div_mod n d ltac:(lia)) as E.
-  pose proof (Z.mod_pos_bound n d D) as B.
-  cbv zeta. unfold nearest.
-  destruct (2*(n mod d) <? d) eqn:L.
-  - apply Z.ltb_lt in L. rewrite Z.abs_eq by lia. lia.
-  - apply Z.ltb_ge in L. destruct (_ && _) eqn:T.
-    + rewrite andb_true_iff,Z.eqb_eq in T. rewrite Z.abs_eq by lia. split; [lia|tauto].
-    + rewrite andb_false_iff,Z.eqb_neq in T. rewrite Z.mul_succ_r,Z.abs_neq by lia.
-      split; [lia|]. intro H. rewrite Z.even_succ.
-      assert (F : Z.even (n/d) = false) by (destruct T; [lia|auto]).
-      rewrite <- Z.negb_odd in F. now apply negb_false_iff in F.
-Qed.
-Theorem minimum_error n d k : 0 < d ->
-  Z.abs (n - d * nearest n d) <= Z.abs (n-d*k).
-Proof.
-  intro D. destruct (nearest_even n d D) as [B _]. cbn zeta in B.
-  destruct (Z.compare_spec k (nearest n d)); [now subst k| |];
-    destruct (Z.abs_spec (n-d*nearest n d));
-    destruct (Z.abs_spec (n-d*k)); nia.
-Qed.
-
-(* Scale in units of the smallest binary64 subnormal. An overflow or an
-   invalid encoding cannot enter the scalar literal language. *)
-Definition shiftFor n d := Z.max 0 (Z.log2 (n/d) - 52).
-Definition pack sign m shift :=
-  if m =? 0 then S754_zero sign else
-  if m =? 2^53 then S754_finite sign (Z.to_pos (2^52)) (shift-1073)
-  else S754_finite sign (Z.to_pos m) (shift-1074).
 Definition decimal sign coefficient places :=
   let n := coefficient * 2^1074 in
   let d := 10^places in
@@ -159,4 +122,46 @@ Example literal_one : decimal false 10 1 =
   Some (S754_finite false (Z.to_pos (2^52)) (-52)).
 Proof. vm_compute. reflexivity. Qed.
 Example negative_zero : decimal true 0 2 = Some (S754_zero true).
+Proof. vm_compute. reflexivity. Qed.
+Theorem decimal_conversion sign c p : 0 <= c -> 0 <= p ->
+  let n := c * 2^1074 in let d := 10^p in
+  (decimal sign c p = None <-> 2^2098 <= rounded n d) /\
+  forall f, decimal sign c p = Some f ->
+    floats (Float f) /\ units f = rounded n d /\
+    (forall m e, grid m e -> Z.abs (n-d*units f) <= Z.abs (n-d*(2^e*m))) /\
+    (2 * Z.abs (n-d*units f) = d*2^shiftFor n d -> Z.even (mant n d) = true).
+Proof.
+  intros C P n d. assert (N : 0 <= n) by (unfold n;lia).
+  assert (D : 0 < d) by (unfold d;apply Z.pow_pos_nonneg;lia).
+  pose proof (round_spec sign n d N D) as [I F].
+  unfold decimal. rewrite (proj2 (Z.leb_le _ _) C),(proj2 (Z.leb_le _ _) P).
+  cbn [andb]. fold n d. unfold round64 in I,F. cbv zeta in *.
+  unfold mant in I,F.
+  destruct (valid_binary _ _ _) eqn:E.
+  - assert (A : infinity (pack sign (nearest n (d * 2 ^ shiftFor n d)) (shiftFor n d)) = false).
+    { unfold pack. destruct (_ =? _); [reflexivity|destruct (_ =? _);reflexivity]. }
+    rewrite A in I. split.
+    + split; [discriminate|intro H; apply I in H;discriminate].
+    + intros f H. inversion H;subst. split; [eexists;split;[reflexivity|exact E]|exact (F A)].
+  - split; [split;[intros;apply I;reflexivity|auto]|discriminate].
+Qed.
+
+Example halfway_subnormal : round64 false 1 2 = S754_zero false.
+Proof. vm_compute. reflexivity. Qed.
+Example carry_to_normal : round64 false (2^53-1) 2 =
+  S754_finite false (Z.to_pos (2^52)) (-1074).
+Proof. vm_compute. reflexivity. Qed.
+Example overflow_midpoint :
+  round64 false (2^2098-2^2044) 1 = S754_infinity false.
+Proof. vm_compute. reflexivity. Qed.
+Example before_overflow :
+  round64 false (2^2098-2^2044-1) 1 = S754_finite false (Z.to_pos (2^53-1)) 971.
+Proof. vm_compute. reflexivity. Qed.
+Example negative_divisor :
+  div64 (S754_finite false 1 (-1074)) (S754_zero true) = S754_infinity true.
+Proof. reflexivity. Qed.
+Example exact_cancellation :
+  add64 (S754_finite true 1 (-1074)) (S754_finite false 1 (-1074)) = S754_zero false.
+Proof. vm_compute. reflexivity. Qed.
+Example both_negative : add64 (S754_zero true) (S754_zero true) = S754_zero true.
 Proof. vm_compute. reflexivity. Qed.

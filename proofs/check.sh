@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-units="Kakoi Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles"
+units="Kakoi Binary64 Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples Runtime Actions Calls Language Refinements Sampling Elaboration Integration Recognition Grammar GrammarTests Literals Comparisons Showcase Patterns Scheduling Lexing SourceFiles"
 python3 grammar.py --check
 for file in *.v; do
   case " $units " in

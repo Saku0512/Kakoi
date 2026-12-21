@@ -102,7 +102,7 @@ Definition checked := option (kind * option kind).
 Fixpoint infer ds (name : option nat) (e : expr) (a : access) (k : option kind) : checked :=
   match e with
   | Number _ => Some (Whole,k) | Boolean _ => Some (Bit,k)
-  | Decimal _ => Some (Real64,k)
+  | Decimal f => if valid_binary 53 1024 f then Some (Real64,k) else None
   | TextLit s => if forallb scalarb s then Some (StringK,k) else None
   | Ref x => match name,k with Some y,Some t =>
         if Nat.eqb x y then Some (t,spend a t) else None | _,_ => None end
@@ -157,7 +157,8 @@ Proof.
   induction e; intros a k resultKind h E; cbn [infer] in E; cbn [lower].
   - checked_result. apply TLeaf, Constant. eexists; reflexivity.
   - checked_result. apply TLeaf, Constant. eexists; reflexivity.
-  - checked_result. apply TLeaf, Constant. eexists; reflexivity.
+  - destruct (valid_binary _ _ _) eqn:V; try discriminate. checked_result.
+    apply TLeaf, Constant. eexists; split; [reflexivity|exact V].
   - destruct (forallb _ _) eqn:F; try discriminate. checked_result.
     apply TLeaf, Constant. exists xs. split; auto using scalar_checked.
   - destruct name,k; try discriminate. destruct (Nat.eqb _ _); try discriminate.
