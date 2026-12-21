@@ -1,6 +1,7 @@
 //! The only crate that invokes LLVM. Use text IR and pinned command-line
 //! tools to avoid passing pointers or LLVM-owned resources across Rust FFI.
 #![forbid(unsafe_code)]
+mod elf;
 mod toolchain;
 use kakoi_core::ir::{Inst, Op, Program, Type};
 use std::{
@@ -185,6 +186,7 @@ pub fn emit_with(
     run(Command::new(opt)
         .args(["-passes=verify", "-disable-output"])
         .arg(&module))?;
+    toolchain::check_text(&module, Emit::Llvm)?;
     if kind == Emit::Llvm {
         return Ok(module);
     }
@@ -208,6 +210,9 @@ pub fn emit_with(
             Emit::Obj
         },
     )?;
+    if kind == Emit::Asm {
+        toolchain::check_text(&obj, kind)?;
+    }
     if kind != Emit::Exe {
         return Ok(obj);
     }

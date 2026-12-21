@@ -209,19 +209,15 @@ fn version(tool: &str) -> String {
 }
 
 fn doctor() -> Result<u8, Error> {
-    let temp = Temp::make(&env::temp_dir()).map_err(|e| {
-        failed(format!(
-            "Cannot create a temporary directory: {e}. Set TMPDIR to a writable directory."
-        ))
-    })?;
-    let (message, status) = match kakoi_llvm::doctor(&temp.0) {
+    let temp = Temp::make(&env::temp_dir());
+    let (rows, status) = match kakoi_llvm::doctor(temp.as_ref().map(|t| t.0.as_path())) {
         Ok(report) => (report, 0),
         Err(report) => (report, 5),
     };
     let header = version("kakoi");
-    let message = message
-        .lines()
-        .map(diagnostics::clean)
+    let message = rows
+        .iter()
+        .map(|line| diagnostics::clean(line))
         .collect::<Vec<_>>()
         .join("\n");
     if status == 0 {

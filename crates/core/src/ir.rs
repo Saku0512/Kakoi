@@ -184,10 +184,16 @@ impl Program {
             let get = |i: &usize| regs[*i].as_ref().unwrap();
             let result = match &step.inst {
                 Inst::Const(v) => Some(v.clone()),
-                Inst::Apply(op, args) => Some(
-                    op.eval(&args.iter().map(get).collect::<Vec<_>>())
-                        .map_err(io::Error::other)?,
-                ),
+                Inst::Apply(op, args) => {
+                    match op.eval(&args.iter().map(get).collect::<Vec<_>>()) {
+                        Ok(value) => Some(value),
+                        Err(code) => {
+                            // Match the runtime's error order for buffered writers.
+                            out.flush()?;
+                            return Err(io::Error::other(code));
+                        }
+                    }
+                }
                 Inst::Print(args) => {
                     for (i, v) in args.iter().map(get).enumerate() {
                         if i > 0 {

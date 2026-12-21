@@ -46,7 +46,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations. It inspects the linked ELF header without running the executable. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
@@ -65,6 +65,8 @@ kakoic examples/clock.koi -O1 --emit llvm-ir -o clock.ll
 | `asm`, `obj` | Position-independent assembly or object from that module, with the same level passed to `llc`. |
 | `exe`, native `run` | Linked x86-64 Linux executable using that object and the selected runtime. |
 
+Before publishing an artifact, the backend checks for the expected target triple and a definition of `main` in the LLVM text, the `main` label in assembly and a file-backed code section in ELF objects. For both PIE and non-PIE executables, the nonzero entry point must fall within the file-backed part of an executable load segment. These [ELF checks](../crates/llvm/src/elf.rs) catch common link and configuration errors. They do not validate every machine instruction or guarantee that the target has the required dynamic libraries.
+
 ## Scalar IR contract
 
 Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a register number. Operands must refer to earlier steps with results. Reuse is legal. No instruction can refer to itself, a later step or a print result. A program may be empty. Each instruction has a nonempty half-open byte span with endpoints representable as offsets in a Rust slice. Spans may overlap, repeat or occur out of order. While the original source is available, `verify_source` also checks its bounds and UTF-8 boundaries. A detached program carries no source text.
@@ -78,7 +80,7 @@ Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a registe
 | `Apply Wrap` | Three integers in candidate, lower, upper order. Both endpoints must be integer constants with lower ≤ upper. A singleton is valid. Return an integer. |
 | `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
 
-Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects a known zero divisor before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Earlier completed prints remain observable.
+Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects a known zero divisor before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
 
 ## Follow a write through the compiler
 
@@ -174,9 +176,9 @@ The script checks formatting, runs Rust tests, installs a release build into a t
 
 ### Reproducible generated checks
 
-The ordinary CI run uses seed 317. The [front-end suite](../crates/core/tests/properties.rs) runs 256 bounded iterations, each with a generated scalar program, one mutation and a byte string. It checks contiguous token spans, source slices, deterministic diagnostics, KIR verification and execution for accepted programs. Separate boundary tests exercise the token, digit, expression-depth and integer budgets. [Backend tests](../crates/llvm/tests/boundaries.rs) check rejection before observable output.
+The ordinary CI run uses seed 317. The [front-end suite](../crates/core/tests/properties.rs) runs 256 bounded iterations, each with a generated scalar program, one mutation, a byte string and an independently generated valid program. It checks contiguous token spans, a unique end token, invalid UTF-8 ranges, deterministic diagnostics, KIR verification and execution for accepted programs. The valid program must succeed and match a separate Rust `i128` calculation for arithmetic, wrap and comparison. Separate boundary tests exercise the token, digit, expression-depth and integer budgets. [Backend tests](../crates/llvm/tests/boundaries.rs) check rejection before observable output. After installation, the script explicitly runs the LLVM-dependent test that links hand-built KIR for division and remainder by zero at all four levels.
 
-The [installed native suite](../tests/native.py) runs 24 generated arithmetic rows against the interpreter and all four optimization levels. Expected products use Python integers. The quotient uses nonnegative floor division followed by sign restoration, the remainder uses `a - q*b`, and wrap uses the positive interval width. The suite also exercises embedded NULs, print order, failure behavior and temporary-directory cleanup.
+The [installed native suite](../tests/native.py) runs 24 generated arithmetic rows against the interpreter and all four optimization levels. Expected sums, differences and products use Python integers. The quotient uses nonnegative floor division followed by sign restoration, the remainder uses `a - q*b`, and wrap uses the positive interval width. The suite also exercises embedded NULs, print order, failure behavior and temporary-directory cleanup.
 
 For a longer run from the repository root, use the same toolchain as CI.
 
@@ -192,6 +194,11 @@ Use a nonzero unsigned 64-bit seed. Front-end iterations range from 1 to 100,000
 | Arithmetic failure | Hand-written | Integer registers 1 and 0 followed by `Div` or `Rem` pass structural verification and stop at `ZeroDivisor`. |
 | Unstable module path | Hand-written | Dump the same clock twice at the default level and explicit `-O0`. The LLVM text must match, with no private build path. |
 | Empty link output | Hand-written | A driver returns success with an empty executable. Both `doctor` and `build` exit with 5 and leave earlier artifacts intact. |
+| Buffered output | Hand-written | Print `1` before `1/0` in KIR. The buffered writer must receive `1` and LF before `ZeroDivisor`. A broken flush must surface its I/O error. |
+| Incomplete module | Hand-written | A target triple alone passes LLVM verification. Reject the missing `main` before publishing any native artifact. |
+| Incomplete code generation | Hand-written | Keep only the first 64 bytes of assembly or an object. Reject the missing entry label or section table and preserve the destination. |
+| Invalid link | Hand-written | Link with `-shared`, use an unmapped entry address, truncate to 64 bytes or remove owner execute permission. Both `doctor` and `build` must exit with 5. |
+| Incomplete diagnostics | Hand-written | Use a file as `TMPDIR` with missing `CC` and runtime paths. Report all three failures. A newline in a driver name must stay within one row. |
 
 ### Scalar coverage map
 

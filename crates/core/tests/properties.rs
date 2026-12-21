@@ -47,11 +47,19 @@ impl Rng {
     }
 }
 
-fn properties(input: &[u8]) {
+fn properties(input: &[u8], expected: Option<&[u8]>) {
     let scan_result = scan(input);
+    if let Err(utf8) = std::str::from_utf8(input) {
+        let diagnostic = scan_result.as_ref().unwrap_err();
+        let start = utf8.valid_up_to();
+        let end = utf8.error_len().map_or(input.len(), |len| start + len);
+        assert_eq!(diagnostic.code, "InvalidEncoding");
+        assert_eq!(diagnostic.span, Span(start, end));
+    }
     if let Ok(tokens) = &scan_result {
         let mut cursor = 0;
-        for token in tokens {
+        for (i, token) in tokens.iter().enumerate() {
+            assert_eq!(token.kind == Kind::End, i + 1 == tokens.len());
             let Span(start, end) = token.span;
             assert_eq!(cursor, start);
             assert_eq!(&input[start..end], token.raw.as_bytes());
@@ -86,7 +94,11 @@ fn properties(input: &[u8]) {
             Ok((ir.to_string(), out))
         }
     };
-    assert_eq!(validate(), validate());
+    let actual = validate();
+    assert_eq!(actual, validate());
+    if let Some(expected) = expected {
+        assert_eq!(actual.unwrap().1, expected);
+    }
 }
 
 #[test]
@@ -102,6 +114,9 @@ fn generated_bytes_expressions_and_mutations() {
     assert!(seed != 0 && (1..=100_000).contains(&count));
     const INSERT: &[u8] = b"(){}[];/+*=!\t\r\n";
     let mut rng = Rng(seed);
+    // Keep the historical mutation stream reproducible. A separate stream
+    // produces programs that must succeed, even if every mutation is invalid.
+    let mut valid = Rng(seed.rotate_left(17));
     for i in 0..count {
         let expr = rng.expression(4);
         let src =
@@ -116,9 +131,22 @@ fn generated_bytes_expressions_and_mutations() {
             }
             _ => mutated.insert(pos, INSERT[rng.index(INSERT.len())]),
         }
-        for bytes in [src, mutated, rng.bytes()] {
-            if std::panic::catch_unwind(|| properties(&bytes)).is_err() {
-                panic!("seed={seed} iteration={i} source bytes={bytes:?}");
+        // The intermediate result fits i128 even at both i32 extremes.
+        let a = i128::from(valid.next() as i32);
+        let b = i128::from(valid.next() as i32);
+        let n = (a - b) * (a + b);
+        let known = format!(
+            "type T=int[-8..8]=>wrap;fn main(){{let x={a};let y={b};let n=(x-y)*(x+y);print(n,T(n),x<y);}}"
+        );
+        let expected = format!("{n} {} {}\n", (n + 8).rem_euclid(17) - 8, a < b);
+        for (bytes, output) in [
+            (src, None),
+            (mutated, None),
+            (rng.bytes(), None),
+            (known.into_bytes(), Some(expected.as_bytes())),
+        ] {
+            if std::panic::catch_unwind(|| properties(&bytes, output)).is_err() {
+                panic!("seed={seed} iteration={i} source bytes={bytes:?} expected={output:?}");
             }
         }
     }

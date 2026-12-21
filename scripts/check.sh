@@ -6,6 +6,8 @@ cargo test --locked --workspace
 prefix=$(mktemp -d)
 trap 'rm -rf "$prefix"' EXIT
 PREFIX="$prefix" sh scripts/install.sh
+KAKOI_RUNTIME="$prefix/lib/kakoi/libkakoi_runtime.a" TMPDIR="$prefix" \
+    cargo test --locked -p kakoi-llvm --test boundaries -- --ignored
 unset KAKOI_RUNTIME
 PATH="$prefix/bin:$PATH"
 export PATH

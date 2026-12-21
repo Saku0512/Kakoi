@@ -24,8 +24,8 @@ def generated_rows(seed, count):
         q = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
         wrapped = lo + (a - lo) % (hi - lo + 1)
         yield (f"type N{i}=int[{lo}..{hi}]=>wrap;",
-               f"print({a}*{b},{a}/{b},{a}%{b},N{i}({a}));",
-               f"{a*b} {q} {a-b*q} {wrapped}\n".encode())
+               f"print({a}+({b}),{a}-({b}),{a}*{b},{a}/{b},{a}%{b},N{i}({a}));",
+               f"{a+b} {a-b} {a*b} {q} {a-b*q} {wrapped}\n".encode())
 
 
 class Native(unittest.TestCase):
@@ -112,15 +112,80 @@ class Native(unittest.TestCase):
         self.assertIn(b"link check failed", self.cli("kakoi", "doctor", status=5,
                                                       env={"KAKOI_RUNTIME": str(bad)}))
 
-    def test_success_status_cannot_publish_invalid_link_output(self):
-        driver = self.wrapper("empty-link", """while [ "$1" != -o ]; do shift; done
-: > "$2"
-chmod +x "$2" """)
-        self.out.write_bytes(b"previous")
-        for args in [("kakoi", "doctor"), ("kakoi", "build", self.src, "-o", self.out)]:
-            error = self.cli(*args, status=5, env={"CC": str(driver)})
-            self.assertIn(b"empty output", error)
-            self.assertEqual(self.out.read_bytes(), b"previous")
+    def test_invalid_link_outputs_cannot_replace_executable(self):
+        # Use real links for the cases where a plausible ELF header would
+        # otherwise hide an unusable program. Never execute a rejected file.
+        for name, body, reason in [
+            ("empty", 'while [ "$1" != -o ]; do shift; done\n: > "$2"', b"empty output"),
+            ("shared", 'exec cc -shared "$@"', b"ELF"),
+            ("unmapped", 'exec cc -Wl,-e,0x7fffffff "$@"', b"ELF"),
+            ("truncated", """cc "$@"
+while [ "$1" != -o ]; do shift; done
+truncate -s 64 "$2" """, b"ELF"),
+            ("permissions", """cc "$@"
+while [ "$1" != -o ]; do shift; done
+chmod 0655 "$2" """, b"not executable by its owner"),
+        ]:
+            config = {"CC": str(self.wrapper(name, body))}
+            for args in [("kakoi", "doctor"), ("kakoi", "build", self.src, "-o", self.out)]:
+                with self.subTest(driver=name, command=args[1]):
+                    self.out.write_bytes(b"previous")
+                    error = self.cli(*args, status=5, env=config)
+                    self.assertIn(reason, error)
+                    self.assertEqual(self.out.read_bytes(), b"previous")
+
+    def test_pie_and_non_pie_links(self):
+        # Both ordinary executable formats remain supported.
+        for flag in ("-pie", "-no-pie"):
+            driver = self.wrapper("driver", f'exec cc {flag} "$@"')
+            self.cli("kakoi", "build", self.src, "-o", self.out, env={"CC": str(driver)})
+            self.assertEqual(self.cli(self.out), b"Saku 0\n")
+
+    def test_incomplete_llc_output_is_not_published(self):
+        (self.tools / "opt").symlink_to(self.llvm("opt"))
+        self.wrapper("llc", """case "$1" in
+  --version) exec "$LLC" "$@" ;;
+  *) "$LLC" "$@"
+     while [ "$1" != -o ]; do shift; done
+     truncate -s 64 "$2" ;;
+esac""")
+        env = {"KAKOI_LLVM_BIN": str(self.tools), "LLC": str(self.llvm("llc"))}
+        for kind, reason in [("obj", b"ELF"), ("asm", b"main")]:
+            with self.subTest(kind=kind):
+                self.out.write_bytes(b"old")
+                error = self.cli("kakoic", self.src, "--emit", kind,
+                                 "-o", self.out, status=5, env=env)
+                self.assertIn(reason, error)
+                self.assertEqual(self.out.read_bytes(), b"old")
+
+    def test_doctor_reports_all_components_without_scratch_space(self):
+        env = {"TMPDIR": str(self.src), "CC": "no-such-driver", "KAKOI_RUNTIME": "missing"}
+        error = self.cli("kakoi", "doctor", status=5, env=env)
+        for token in (self.cli("kakoi", "--version").strip(), b"opt:", b"llc:",
+                      b"CC", b"KAKOI_RUNTIME", b"TMPDIR"):
+            self.assertIn(token, error)
+        self.assertNotIn(b"Native link check passed", error)
+
+    def test_doctor_preserves_one_line_per_component(self):
+        env = {"CC": "missing\nsecond line"}
+        error = self.cli("kakoi", "doctor", status=5, env=env)
+        self.assertIn("missing�second line".encode(), error)
+        self.assertEqual(len(error.splitlines()), 5)
+
+    def test_empty_but_valid_llvm_module_is_rejected(self):
+        self.wrapper("opt", """case "$1" in
+  -passes=verify,*) echo 'target triple = "x86_64-unknown-linux-gnu"' > module.ll ;;
+  *) exec "$OPT" "$@" ;;
+esac""")
+        (self.tools / "llc").symlink_to(self.llvm("llc"))
+        env = {"KAKOI_LLVM_BIN": str(self.tools), "OPT": str(self.llvm("opt"))}
+        for kind in ("llvm-ir", "asm", "obj"):
+            with self.subTest(kind=kind):
+                self.out.write_bytes(b"old")
+                error = self.cli("kakoic", self.src, "-O3", "--emit", kind,
+                                 "-o", self.out, status=5, env=env)
+                self.assertIn(b"main", error)
+                self.assertEqual(self.out.read_bytes(), b"old")
 
     def test_mismatched_llvm_version(self):
         for bad in ("opt", "llc"):

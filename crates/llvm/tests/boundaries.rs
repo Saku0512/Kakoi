@@ -2,7 +2,7 @@ use kakoi_core::{
     Span,
     ir::{Inst, Op, Program, Step, Type, Value},
 };
-use kakoi_llvm::{Emit, emit, lower};
+use kakoi_llvm::{Emit, Optimization, emit, emit_with, lower};
 use std::{env, fs};
 
 fn int(n: i32) -> Step {
@@ -120,6 +120,9 @@ fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
         assert!(lower(&ir).is_err());
         for kind in [Emit::Kir, Emit::Llvm, Emit::Asm, Emit::Obj, Emit::Exe] {
             assert!(emit(&ir, kind, &dir).is_err());
+            for level in [Optimization::O1, Optimization::O2, Optimization::O3] {
+                assert!(emit_with(&ir, kind, &dir, level).is_err());
+            }
             assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         }
     }
@@ -138,13 +141,37 @@ fn structural_validity_does_not_imply_successful_arithmetic() {
         ]);
         ir.verify().unwrap();
         lower(&ir).unwrap();
-        let mut out = vec![];
+        let mut out = std::io::BufWriter::new(Vec::new());
         assert_eq!(
             ir.interpret(&mut out).unwrap_err().to_string(),
             "ZeroDivisor"
         );
-        assert_eq!(out, b"1\n");
+        assert_eq!(out.get_ref(), b"1\n");
     }
+}
+
+#[test]
+fn failed_flush_precedes_arithmetic_but_never_structural_errors() {
+    use std::io::{self, ErrorKind, Write};
+    struct FlushError;
+    impl Write for FlushError {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+    }
+    let mut ir = Program(vec![int(1), int(0), print(&[0]), apply(Op::Div, &[0, 1])]);
+    assert_eq!(
+        ir.interpret(FlushError).unwrap_err().kind(),
+        ErrorKind::BrokenPipe
+    );
+    ir.0.push(print(&[2]));
+    assert_eq!(
+        ir.interpret(FlushError).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
 }
 
 #[test]
@@ -176,5 +203,47 @@ fn source_boundaries_are_checked_before_detaching_ir() {
     ir(Span(0, 3)).verify_source("海").unwrap();
     for span in [Span(0, 2), Span(1, 3), Span(0, 4)] {
         assert!(ir(span).verify_source("海").is_err());
+    }
+}
+
+/// Normal source checking rejects these programs before native lowering.
+/// Exercise real linked code after scripts/check.sh installs the runtime.
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn linked_arithmetic_failures_preserve_prior_output_at_every_level() {
+    let dir = env::temp_dir().join(format!("kakoi-native-ir-{}", std::process::id()));
+    for op in [Op::Div, Op::Rem] {
+        let ir = Program(vec![
+            int(1),
+            int(0),
+            print(&[0]),
+            apply(op, &[0, 1]),
+            print(&[1]),
+        ]);
+        let mut expected = Vec::new();
+        let error = ir.interpret(&mut expected).unwrap_err();
+        assert_eq!(expected, b"1\n");
+        assert_eq!(error.to_string(), "ZeroDivisor");
+        for level in [
+            Optimization::O0,
+            Optimization::O1,
+            Optimization::O2,
+            Optimization::O3,
+        ] {
+            fs::create_dir(&dir).unwrap();
+            let exe = emit_with(&ir, Emit::Exe, &dir, level).unwrap();
+            let actual = std::process::Command::new(exe).output().unwrap();
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(
+                actual.status.code(),
+                Some(1),
+                "{op:?} {level:?}: {actual:?}"
+            );
+            assert_eq!(actual.stdout, expected, "{op:?} {level:?}");
+            assert_eq!(
+                actual.stderr, b"Kakoi runtime error: ZeroDivisor\n",
+                "{op:?} {level:?}"
+            );
+        }
     }
 }

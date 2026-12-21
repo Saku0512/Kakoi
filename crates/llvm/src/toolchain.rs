@@ -5,7 +5,7 @@ use std::{
     env,
     ffi::OsStr,
     fs,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
@@ -99,7 +99,9 @@ pub(super) fn runtime() -> Result<PathBuf, String> {
 
 /// Probe all components independently and then exercise the actual link
 /// path. The caller owns a private temporary directory and removes it.
-pub fn doctor(dir: &Path) -> Result<String, String> {
+/// Keep component rows separate so the CLI can escape each row, including
+/// embedded line breaks in file names and tool diagnostics.
+pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<String>> {
     let mut report = Vec::new();
     let mut ok = true;
     for (label, probe, help) in [
@@ -139,6 +141,15 @@ pub fn doctor(dir: &Path) -> Result<String, String> {
             }
         }
     }
+    let dir = match dir {
+        Ok(path) => path,
+        Err(e) => {
+            report.push(format!(
+                "Cannot create a temporary directory: {e}. Set TMPDIR to a writable directory."
+            ));
+            return Err(report);
+        }
+    };
     if ok {
         // Reference every scalar operation and the output ABI so an empty
         // archive or a driver which cannot link fails the compatibility check.
@@ -157,36 +168,60 @@ pub fn doctor(dir: &Path) -> Result<String, String> {
             }
         }
     }
-    let message = report.join("\n");
-    if ok { Ok(message) } else { Err(message) }
+    if ok { Ok(report) } else { Err(report) }
 }
 
 /// A successful command can still be a no-op wrapper or a cross compiler.
 /// Check the target and file kind before publishing or executing its output.
 pub(super) fn check_output(path: &Path, kind: Emit) -> Result<(), String> {
-    if !path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+    let metadata = path
+        .symlink_metadata()
+        .map_err(|e| format!("missing output {}: {e}", path.display()))?;
+    if !metadata.is_file() || metadata.len() == 0 {
         return Err(format!("missing or empty output {}", path.display()));
     }
     if matches!(kind, Emit::Obj | Emit::Exe) {
-        let mut header = [0; 64];
-        fs::File::open(path)
-            .and_then(|mut f| f.read_exact(&mut header))
-            .map_err(|e| format!("cannot read ELF header for {}: {e}", path.display()))?;
-        let file_type = u16::from_le_bytes([header[16], header[17]]);
-        let machine = u16::from_le_bytes([header[18], header[19]]);
-        // ELF64, little-endian, EM_X86_64. Allow PIE and non-PIE links.
-        if !header.starts_with(b"\x7fELF\x02\x01\x01")
-            || machine != 62
-            || !matches!((kind, file_type), (Emit::Obj, 1) | (Emit::Exe, 2 | 3))
+        let file =
+            fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if !super::elf::valid(&file, kind)
+            .map_err(|e| format!("cannot read ELF records for {}: {e}", path.display()))?
         {
             return Err(format!(
-                "unexpected ELF target or file type in {}",
+                "invalid ELF target, layout or entry point in {}",
                 path.display()
             ));
         }
-        if kind == Emit::Exe {
-            executable(path)?;
+        // A newly linked artifact must be executable by its owner.
+        // Group/other execute bits cannot substitute for the owner's bit.
+        if kind == Emit::Exe && metadata.permissions().mode() & 0o100 == 0 {
+            return Err(format!("{} is not executable by its owner", path.display()));
         }
     }
     Ok(())
+}
+
+/// LLVM accepts empty modules and declarations without definitions. Check
+/// the pinned tools' canonical text for the expected target and entry point
+/// in addition to LLVM's own verifier.
+pub(super) fn check_text(path: &Path, kind: Emit) -> Result<(), String> {
+    let reader = BufReader::new(fs::File::open(path).map_err(|e| e.to_string())?);
+    let triple = format!("target triple = \"{}\"", super::TARGET);
+    let mut target = false;
+    for line in reader.lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        if kind == Emit::Asm {
+            if line.starts_with("main:") {
+                return Ok(());
+            }
+        } else if line == triple {
+            target = true;
+        } else if target && line.starts_with("define ") && line.contains(" i32 @main()") {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "expected {} main definition in {}",
+        super::TARGET,
+        path.display()
+    ))
 }
