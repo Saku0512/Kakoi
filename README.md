@@ -30,7 +30,7 @@ fn main() {
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
-The [Coq proofs](docs/type-safety.md) cover selected Draft 0.2 programs from tokens through execution, including integer updates with write limits and functions with conditional returns. Separate results cover transition families, draw syntax, exact probability and aggregate permissions. The full language proof remains open. Run `sh proofs/check.sh` with Coq 8.20.1 to reproduce the checks.
+The [Coq proofs](docs/type-safety.md) establish type safety for a structured subset of Draft 0.2, including recursive calls, stored values, write limits and deadlines. The [attack example](proofs/Showcase.v) has a checked derivation. The proof for all source programs remains open. Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
 

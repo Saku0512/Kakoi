@@ -1,9 +1,16 @@
 # Type safety of Kakoi
 
-**Proof status for [Draft 0.2](language-specification.md).** The Coq development connects selected token streams to two executable checkers and their machines. It also checks integer transition families, distinguishes draw refinements from selectors, and counts outcomes for one form of `odds`. Separate theorems cover a wider calculus after name resolution. A single safety theorem for every Kakoi program remains open.
+**Proof status.** [Draft 0.2](language-specification.md) has a machine-checked safety theorem for a structured language of resolved programs. Its expressions, statements, calls, ownership operations and exceptions to normal execution share one operational model. The result starts from a typing derivation for that language. The [last section](#7-scope-of-the-result) lists what still separates the theorem from safety for every well-typed Draft 0.2 source file.
+
+The principal results are [`Language.source_safety`](../proofs/Language.v) and [`Scheduling.timed_safety`](../proofs/Scheduling.v). The latter handles arbitrary finite schedules, including expiry while a caller is suspended. [`Showcase.v`](../proofs/Showcase.v) supplies a typing derivation for a translation of the five-turn attack example. [`Integration.v`](../proofs/Integration.v) includes non-tail recursion, family re-entry and failure after a completed output line.
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
+| `compile_expression`, `compile_statement`, `module_links` | Source derivations yield typed stack code for every defined function, including recursive calls. | [Language.v](../proofs/Language.v) |
+| `preservation`, `every_prefix` | Each step preserves active and suspended frames or stops with a typed result or a diagnostic. | [Calls.v](../proofs/Calls.v) |
+| `instruction_preservation`, `registers_preserved` | Instructions preserve the operand types, declared register domains and shared resource invariant. | [Actions.v](../proofs/Actions.v) |
+| `atomic_declaration_write`, `expired_cannot_be_replaced` | Replacement stages new restrictions, charges old write identities and respects expiry. | [Runtime.v](../proofs/Runtime.v) |
+| `tokens_to_calls` | An accepted interval program lowers to a well-formed module whose instrumented exit exposes a value in range. | [Elaboration.v](../proofs/Elaboration.v) |
 | `tokens_to_machine`, `prefix_from_tokens`, `quota_prefix` | A checked one-cell program preserves its interval. With a write quota, each successful replacement consumes exactly one credit. | [Surface.v](../proofs/Surface.v) |
 | `function_tokens_safe`, `ungrouped_refines`, `binding_counts` | A checked conditional function cannot get stuck. Draw grouping and the outcome count of a uniform equality test have separate proofs. | [Forms.v](../proofs/Forms.v) |
 | `loaded_connected`, `ordinary_untagged`, `activation_unique`, `transition_unique` | Checked integer families have connected routing graphs and unique tags on success. Ordinary unions cannot install a router. | [FamilyCheck.v](../proofs/FamilyCheck.v) |
@@ -22,17 +29,19 @@
 
 ## Reproduce the proofs
 
-Use Coq 8.20.1 with its standard library. From the repository root run
+Use Coq 8.20.1 with its standard library, Python 3.9 or later, a POSIX shell and awk. From the repository root run
 
 ```sh
 sh proofs/check.sh
 ```
 
-The [script](../proofs/check.sh) compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all 15 modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
+The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) matches the specification, rejects unlisted proof files, compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all listed modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
 
 ## From Draft 0.2 tokens to checked execution
 
-All three parsers start after lexing. The input supplies interned identifiers, separate tokens for `=>` and `->`, and a distinct token for a count adjacent to `?`. The proofs assume this classification. They do not verify UTF-8 decoding, comment handling, keyword classification or longest-match scanning. A fragment parser may reject a legal program outside its subset.
+[grammar.py](../proofs/grammar.py) reads both EBNF blocks and generates 49 productions. Run `python3 proofs/grammar.py` after an intentional grammar edit. The generator is outside Coq. [Recognition.v](../proofs/Recognition.v) gives the EBNF operators a derivation relation and an executable recognizer. `recognize_sound` follows by induction on the search depth. `recognize_complete` shows that every finite derivation succeeds at all sufficiently large depths. Thus `full_input` characterizes complete consumption for some finite bound. A negative result at a fixed bound alone does not prove rejection at all depths. [GrammarTests.v](../proofs/GrammarTests.v) checks examples against the generated grammar.
+
+A token can carry several legal terminal labels, including contextual keywords. Recognition does not choose a unique tree, resolve a context or construct the semantic program. The specialized parsers below start after lexing. The input supplies interned identifiers, separate tokens for `=>` and `->`, and a distinct token for a count adjacent to `?`. The proofs assume this classification. They do not verify UTF-8 decoding, comment handling, keyword classification or longest-match scanning. A fragment parser may reject a legal program outside its subset.
 
 ### Integer programs and write limits
 
@@ -312,16 +321,64 @@ For a supplied layout of component paths, two paths overlap if one is a prefix o
 
 `compiled_selection` follows by induction on the selector typing derivation using `closed_code` and `term_safety` for each index. `factor_walk` reconstructs a trace of index evaluations and a single final observation from any successful result. Applying `observation_exact` to that last step proves `dynamic_charge`. Its reference bank is the bank **after** evaluating the indices. When the index and path share an identity, they may therefore spend two credits. The examples cover both a one-credit denial and a two-credit success, plus expiry of an earlier index before a later bounds check.
 
-## 6. Boundary of the result
+## 6. Safety across function calls
 
-The two source checkers accept different syntax trees, and the token parsers each cover a restricted grammar. Their union does not imply a theorem for arbitrary mixtures of features. In particular, a full proof would need one source judgment for declarations, expressions, blocks and all enabled extensions, plus a derivation connecting that judgment to execution.
+### Statement of the theorem
 
-| Draft area | Remaining correspondence or proof |
+In [Language.v](../proofs/Language.v), let $M$ be a finite list of functions, $f$ the function selected by a parameterless entry name, and $w$ the initial world. Each function has a list of parameter domains, a result domain, a local declaration table and a statement tree. Names of functions are resolved against the entire list. Locals already have addresses. A semantic type is a predicate on untyped data.
+
+`wellFormed M` requires distinct function names, compatibility of the parameter types with their slots, and a `flow` derivation for every function with no reachable fall-through. The derivation tracks usable locals, the effects of argument evaluation, and the type of each expression. It contains no premise about the future execution of the compiled program. Let $a$ be the configuration reached by executing the compiled module for the finite sequence of delays $d$.
+
+$$
+\begin{aligned}
+&\mathrm{wellFormed}(M) \land M[\mathrm{address}(M,main)] = f
+   \land \mathrm{inputs}(f) = [] \\
+&\quad\Longrightarrow
+  \mathrm{invariant}(\mathrm{compile}(M),\mathrm{output}(f),a.pc) \\
+&\qquad\land\ a.pc \ne \mathrm{Stuck} \\
+&\qquad\land\ (\forall v,\ a.pc=\mathrm{Finished}(v)
+  \Rightarrow \mathrm{output}(f)(\mathrm{content}(v))) \\
+&\qquad\land\ \mathrm{extends}(w,a.shared).
+\end{aligned}
+$$
+
+[`timed_safety`](../proofs/Scheduling.v) quantifies over every such sequence, without fixing a recursion depth. An empty sequence covers initialization. A finite prefix may end in a running configuration. An expired operand, a failed predicate, a denied charge or division by zero can end execution in a diagnostic. An operand of the wrong shape, an unbound load and a stack underflow would cause `Stuck`. The theorem excludes that state. It makes no general termination claim. The model can inspect a non-void test function directly. The executable entry point in the draft must return `void`.
+
+### Why the result composes
+
+1. **Expression order.** A mutual induction on `typed` and `typedArgs` proves that compilation preserves an arbitrary operand stack below the result. Arguments execute left to right. The last argument is on top and `bindArgs` puts them into parameter order. A return discards the remaining block. The continuation in the statement theorem handles a normal fall-through separately. A finite loop expands to a sequence, and `finite_loop` checks the case where each iteration preserves a common context.
+2. **Storage.** A flow context describes what may be used. Independently, `resident` requires every physically occupied register to contain a value in its declared domain. This also holds in suspended callers. `registers_preserved` uses a case analysis on register changes. The new payload on a write has the declared type even if the previous flow fact was weaker or the binding had been moved. `assignment_reserves` excludes a transfer of the target anywhere in its candidate, including inside an argument.
+3. **Calls.** The `Waiting` rule stores the caller's registers, remaining operands and the continuation expecting the callee's result. A call consults the linked module and checks that all saved arguments are still live. A return checks its result's deadline and plugs it into the saved continuation. The callee and caller use the same world. No induction over a recursive call graph is necessary.
+4. **Time and resources.** A world holds a clock, a monotone counter allocation frontier, balances, an input stream and an output trace. `extends` preserves the output prefix, permits time to advance and forbids any increase of a balance below the old frontier. The proof allocates counters above all previously allocated identities. `activation_preserves` proves that old balances survive allocation unchanged. `no_reactivation` prevents a matching declaration, path and restriction kind from issuing a new allowance. The interpreter computes path prefixes when it prepends an array element. Selection keeps ancestors and descendants and preserves the aggregate deadline.
+5. **Failures.** `commitWith` checks the old payload, stages the new limits and returns a successor ledger only on success. `atomic_declaration_write` gives the exact debit per old identity. `deadline_stays_expired` and `expired_cannot_be_replaced` exclude revival by waiting. `first_failure` proves that a diagnostic freezes the world for every future schedule. In `expiry_at_output`, the first argument has already consumed a credit. The second argument finishes exactly at the deadline. No line is emitted and the credit stays spent.
+6. **All prefixes.** `block_step` combines instruction preservation with the call-stack invariant. `clock_preserves` permits time to change between any two steps. Induction on the schedule and transitivity of `extends` give the stated result. A separate `source_safety` theorem covers the step-count interpreter.
+
+### Executable witnesses
+
+The [attack program](../proofs/Showcase.v) models the [example in the draft](language-specification.md#statements) with resolved addresses and explicit finalization. `game_checked` supplies its typing derivation. `all_rolls_safe` covers every input stream and step count. An independent reduction checks the HP trace 60, 20, 0, 0, 0 when all five rolls are 20. This is a hand-built tree. The named types have been resolved and the loop has been expanded.
+
+[Integration.v](../proofs/Integration.v) checks a two-parameter recursive multiplication with an addition still pending in the caller. The invocation with 3 and 7 returns 21. The family test changes variants three times and allocates a single allowance on the first entry. The interval bridge translates the clock program with `@writes(3)` into the common machine. The example checks the same final value as the interval interpreter and two remaining credits. `tokens_to_calls` proves the general in-range property. Equality of every run of these two interpreters would require a separate simulation.
+
+### Supporting proofs
+
+| File | Result | Input boundary |
+| --- | --- | --- |
+| [Literals.v](../proofs/Literals.v) | UTF-8 decoding produces scalar strings. Integer rounding minimizes absolute error and chooses even on a tie. Every accepted decimal encoding is finite and passes `valid_binary`. | Decimal coefficient, number of places and sign are supplied. A proof of optimal rounding on one fixed grid alone does not settle grid selection or all binary64 operations. |
+| [Patterns.v](../proofs/Patterns.v) | A parser handles grouping, alternatives, anchors, classes and quantifiers. Bounded repetition agrees with a decomposition into matching words. Accepted matches agree with the resulting regular language. | Escapes, intervals and quantifier tokens have been decoded. |
+| [Refinements.v](../proofs/Refinements.v) | A checked topological rank excludes dependency cycles. Lookup agrees at all sufficient depths. Additional results cover nested component identity, strict destinations, membership narrowing, product intervals and text checks. | Dependency lists for helpers, normalized structural keys and predicates must already be supplied. |
+| [Comparisons.v](../proofs/Comparisons.v) | Recursive compatibility precedes payload inspection. A compatible comparison on conforming values produces an answer. Record lookup respects names. | Canonical field descriptors and non-NaN evidence for ordered floating-point components are inputs. |
+| [Sampling.v](../proofs/Sampling.v) | For a nonempty ticket list, enumerating a uniform input word yields complete copies of the list followed by rejected words. Weighted boolean experiments preserve a reused binding and skip unselected branches. | Rejection sampling assumes a uniform input range and needs enough words. The abstract machine consumes supplied ticket indices. Its arbitrary input stream alone gives no probability guarantee. |
+
+## 7. Scope of the result
+
+The theorem quantifies over the language defined by `Language.expression`, `Language.statement` and their typing judgments. Recognition of the complete EBNF and safety of this language are separate theorems. A proof for the whole draft must connect the same source program to both the required static judgment and the specified execution. The missing obligations are concrete.
+
+| Area | Remaining work for a whole-draft theorem |
 | --- | --- |
-| Source and checking | Relate the grammar, complete namespaces and declaration dependencies to one elaborator. Derive nominal compatibility, aggregate invariance, narrowing, policy obligations and the minimum static checks across joins and loops. |
-| Values and constraints | Verify decoding, binary64 representation and rounding, pattern parsing, recursive aggregate comparisons, predicate and action elaboration, and the full set of constraints. |
-| Statements and calls | Connect arbitrary source functions and loops to the block and expression models, including non-tail multi-argument recursion, all finalization contexts, text formatting and first-failure diagnostics. |
-| Ownership and time | Construct layouts and fresh identities from declarations, carry them through arbitrary dynamic selections and updates, preserve completed effects on failure, and relate erased availability to all binding states. |
-| Sets, sampling and transitions | Derive domains and correlated choice trees from source, verify representative selection and unbiased sampling, and connect arbitrary family declarations, origin inference and first activation of lifetime limits to path-sensitive replacement. |
+| Source and static checking | Verify tokenization and contextual disambiguation, then translate every source tree, declaration and scope into the checked language. Enforce nominal and structural compatibility at every destination and derive the required diagnostics, including skipped constant errors and loop flow facts. |
+| Values and constraints | Complete decimal conversion and binary64 closure and rounding, pattern tokenization, canonical keys, all named conditions, custom actions, and inference of predicate purity and dependencies from bodies. |
+| Statements and calls | Relate all surface finalization contexts to the emitted operations, including implicit observations, dynamic loops and early exits. Connect the trace of values to exact text formatting and failure diagnostics. |
+| Ownership and time | Derive every read, transfer, borrow, path layout and declared restriction from source syntax. Prove that ownership and the supplied activation histories stay correct across every combination of selection, correction and replacement. |
+| Sets, sampling and transitions | Derive canonical representatives, weights and correlated choice trees from arbitrary expressions. Connect the entropy source to the rejection sampler and derive family origins, inherited constraints and activation schedules from declarations. |
 
-For example, a function returning a dynamically selected element of a changing array with nested `@uses` limits needs both the data-dependent path and the path's ownership history. The selection theorem handles the dynamic path once given a receiver and layout. The ordinary slot model combines limits on the whole packet. No theorem currently reconstructs the finer layout from every sequence of source constructions, moves and replacements. This missing link affects a type-safety claim even if parsing and text formatting are taken out of scope.
+For example, the structured typing judgment can establish that integer division returns an integer on success while the failure path stops execution. It does not by itself require the front end to reject a constant zero divisor inside an untaken branch. A proof of machine safety therefore cannot certify the draft's diagnostic requirements. The separate named scalar checker handles a subset of these diagnostics.
