@@ -2,7 +2,7 @@
 
 The **0.1.0-dev** compiler implements the straight-line subset of [Kakoi v0.3.0](language-specification.md). It targets x86-64 Linux with glibc. The [roadmap](../ROADMAP.md#v010) tracks the release checks.
 
-See [binary installation](install.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
+See the [scalar tutorial](tutorial.md), [binary installation](install.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 
@@ -111,7 +111,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 - Distinct nominal types, strict writes, direct refinements and `=> wrap` on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
-User-defined functions, control flow, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are outside this milestone. The parser checks syntax inside these constructs. For example, `if (1 & 2) {}` reports a syntax error at `&`, while `if (true) {}` reports an unsupported feature. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+User-defined functions beyond `main`, control flow, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are outside this milestone. The parser checks syntax inside these constructs. For example, `if (1 & 2) {}` reports a syntax error at `&`, while `if (true) {}` reports an unsupported feature. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
 ## Diagnostics
 

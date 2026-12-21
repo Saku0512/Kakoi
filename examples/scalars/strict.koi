@@ -1,0 +1,5 @@
+fn main() {
+    var percent: int[0..100] = 99;
+    percent += 1;
+    print(percent);
+}

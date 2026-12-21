@@ -16,7 +16,7 @@ TARGET = "x86_64-unknown-linux-gnu"
 BIN = {"bin/kakoi", "bin/kakoic"}
 RUNTIME = "lib/kakoi/libkakoi_runtime.a"
 NOTICES = {"LICENSE", "THIRD_PARTY_NOTICES.md"}
-REQUIRED = BIN | {RUNTIME, "INSTALL.md", "examples/clock.koi"}
+REQUIRED = BIN | NOTICES | {RUNTIME, "INSTALL.md", "examples/clock.koi"}
 
 
 def compiler_version():
@@ -50,10 +50,8 @@ def archive(prefix, version, output):
     # Fixed names, modes, owners and times. Never include target/ or local configuration.
     with output.open("xb") as raw, gzip.GzipFile("", "wb", fileobj=raw, mtime=0) as zipped:
         with tarfile.open(fileobj=zipped, mode="w|") as tar:
-            for name in sorted(REQUIRED | NOTICES):
+            for name in sorted(REQUIRED):
                 path = prefix / name
-                if name in NOTICES and not path.exists():
-                    continue
                 entry = tarfile.TarInfo(f"{basename(version)}/{name}")
                 entry.mode = 0o755 if name in BIN else 0o644
                 entry.size = path.stat().st_size
@@ -66,7 +64,7 @@ def unpack(path, version, prefix):
     with tarfile.open(path, "r:gz") as tar:
         for entry in tar:
             folder, _, name = entry.name.partition("/")
-            if (folder != basename(version) or name not in REQUIRED | NOTICES or name in members
+            if (folder != basename(version) or name not in REQUIRED or name in members
                     or not entry.isfile() or not entry.size
                     or entry.mode != (0o755 if name in BIN else 0o644)):
                 raise ValueError(f"unexpected archive entry {entry.name!r}")
@@ -78,7 +76,16 @@ def unpack(path, version, prefix):
             dest.chmod(entry.mode)
     if REQUIRED - members:
         raise ValueError(f"missing archive files {REQUIRED - members}")
-    return members
+
+
+def verify_notices(prefix, checkout):
+    for name in NOTICES:
+        source = checkout / name
+        if not source.is_file():
+            raise ValueError(f"missing notice {name}")
+        expected = source.read_bytes()
+        if not expected.strip() or (prefix / name).read_bytes() != expected:
+            raise ValueError(f"empty or changed notice {name}")
 
 
 def smoke(path, version):
@@ -88,7 +95,8 @@ def smoke(path, version):
         if ROOT in root.parents:
             raise ValueError("set TMPDIR outside the repository")
         prefix = root / "移動後 prefix"
-        members = unpack(path, version, prefix)
+        unpack(path, version, prefix)
+        verify_notices(prefix, ROOT)
         tools = root / "tools"
         tools.mkdir()
         for name in ("opt-19", "llc-19", "cc", "as", "ld"):
@@ -129,7 +137,6 @@ def smoke(path, version):
         shutil.rmtree(tools)
         run(exe, standalone=True, expected=b"Saku 0\n")
         print(f"Verified {path.name} in a relocated prefix and executed the standalone clock")
-        return members
 
 
 def package(out, installed=None):
@@ -157,20 +164,17 @@ def package(out, installed=None):
         (prefix / "examples").mkdir()
         shutil.copyfile(ROOT / "examples/clock.koi", prefix / "examples/clock.koi")
         for notice in NOTICES:
-            if (ROOT / notice).is_file():
-                shutil.copyfile(ROOT / notice, prefix / notice)
+            shutil.copyfile(ROOT / notice, prefix / notice)
         candidate = stage / path.name
         archive(prefix, version, candidate)
         (stage / sidecar.name).write_text(checksum(candidate), encoding="ascii")
-        members = smoke(candidate, version)
+        smoke(candidate, version)
         os.link(stage / sidecar.name, sidecar)
         try:
             os.link(candidate, path)
         except OSError:
             sidecar.unlink()
             raise
-    if NOTICES - members:
-        print("Private candidate only. Distribution requires approved license and notices (#18).")
 
 
 if __name__ == "__main__":

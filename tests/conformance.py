@@ -4,6 +4,7 @@ from itertools import permutations
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -329,6 +330,83 @@ class Conformance(unittest.TestCase):
             content = self.src.with_suffix(ext).read_bytes()
             for pattern in required:
                 self.assertIn(pattern, content)
+
+    def test_scalar_tutorial(self):
+        # A single edit connects each rejection to a complete runnable file.
+        # Pin stdout and the offending UTF-8 token independently of the guide.
+        rows = [
+            ("wrap", b"0\n23\n", "int => wrap", "int[0..23] => wrap",
+             5, "InvalidPolicy", 19, "wrap"),
+            ("strict", b"100\n", "percent += 2", "percent += 1",
+             7, "ConstraintViolation", 51, "percent"),
+            ("nominal", b"42 42\n", "TargetId(source)", "TargetId(base(source))",
+             5, "WrongType", 127, "source"),
+            ("big-int", b"18446744073709551617 36893488147419103232 9223372036854775808\n",
+             "n / 0", "n / 2", 6, "ZeroDivisor", 72, "/"),
+            ("unicode", "海🐚 e\u0301\n".encode(), "accent: string[len:1]", "accent: string[len:2]",
+             6, "ConstraintViolation", 62, "accent"),
+        ]
+        samples = ROOT / "examples/scalars"
+        expected_files = {folder + row[0] + ".koi" for row in rows for folder in ("", "rejected/")}
+        actual_files = {p.relative_to(samples).as_posix() for p in samples.rglob("*.koi")}
+        self.assertEqual(actual_files, expected_files)
+        guide = (ROOT / "docs/tutorial.md").read_text("utf-8")
+        sections = re.split(r"^## [0-9]+\. ", guide, flags=re.M)[1:]
+        self.assertEqual(len(sections), len(rows))
+        readmes = [(ROOT / file).read_text("utf-8") for file in ("README.md", "README.ja.md")]
+        for name, output, before, after, phase, code, start, token in rows:
+            with self.subTest(example=name):
+                good = samples / (name + ".koi")
+                bad = samples / "rejected" / good.name
+                source = bad.read_bytes()
+                self.assertEqual(source.count(before.encode()), 1)
+                self.assertEqual(source.replace(before.encode(), after.encode()), good.read_bytes())
+                self.cli("kakoi", "check", good)
+                for mode in ("--interpret", "-O0", "-O3"):
+                    self.assertEqual(self.cli("kakoi", "run", good, mode), output)
+                end = start + len(token.encode())
+                self.assertEqual(source[start:end], token.encode())
+                out = self.dir / "rejected"
+                for tool, *args in [("kakoi", "check"), ("kakoi", "run", "--interpret"),
+                                    ("kakoi", "run", "-O3"), ("kakoi", "build", "-o", out),
+                                    ("kakoic", "--emit", "kir", "-o", out)]:
+                    raw = self.cli(tool, *args, bad, "--diagnostic-format=json", status=1)
+                    record = json.loads(raw)
+                    self.assertEqual((record["file"], record["code"], record["phase"], record["span"]),
+                                     (str(bad), code, phase, {"start": start, "end": end}))
+                    self.assertFalse(out.exists())
+                text = self.cli("kakoi", "check", bad, status=1)
+                self.assertIn(f"{code} [bytes {start}..{end}]".encode(), text)
+                link = f"examples/scalars/rejected/{name}.koi"
+                for page in readmes:
+                    self.assertIn(f"[`{code}`]({link})", page)
+                matches = [s for s in sections if f"](../{link})" in s]
+                self.assertEqual(len(matches), 1)
+                section = matches[0]
+                for expected in (code, f"{start}..{end}", after, *output.decode().splitlines()):
+                    self.assertIn(expected, section)
+                if name == "strict":
+                    message = text.decode().splitlines()[0]
+                    self.assertIn(message[message.index(code):], section)
+
+    def test_tutorial_links_and_quick_start(self):
+        samples = {p.relative_to(ROOT).as_posix() for p in (ROOT / "examples/scalars").rglob("*.koi")}
+        commands = []
+        for file in ("README.md", "README.ja.md", "docs/tutorial.md"):
+            page = (ROOT / file).read_text(encoding="utf-8")
+            prefix = "../" if file.startswith("docs/") else ""
+            for sample in samples:
+                self.assertIn(f"]({prefix}{sample})", page, file)
+            if not prefix:
+                for link in ("docs/tutorial.md", "CONTRIBUTING.md", "CHANGELOG.md", "LICENSE",
+                             "THIRD_PARTY_NOTICES.md"):
+                    self.assertIn(f"]({link})", page, file)
+                    self.assertTrue((ROOT / link).is_file(), link)
+                self.assertIn(example().decode(), page)
+                blocks = re.findall(r"^```sh\n(.*?)^```$", page, re.M | re.S)
+                self.assertGreaterEqual(len(blocks), 2)
+                commands.append(blocks)
+        self.assertEqual(commands[0], commands[1])
 
     def test_exact_math(self):
         rng = random.Random(317)

@@ -46,6 +46,26 @@ kakoi run examples/clock.koi
 
 `./clock` と `kakoi run` はどちらも `Saku 0` と改行を出力します。`kakoi run examples/clock.koi --interpret` では、中間表現をインタプリタで実行できます。[コンパイラのガイド（英語）](docs/compiler.md#follow-a-write-through-the-compiler)では、型付き中間表現、LLVM IR、アセンブリ、オブジェクトファイルの出力方法も紹介しています。
 
+## 値の制約を試す
+
+[チュートリアル（英語）](docs/tutorial.md)では、各エラーを1か所の修正で解消します。右端の例は意図的に失敗し、終了コード 1 を返します。
+
+| テーマ | 実行できる例 | エラーになる例 |
+| --- | --- | --- |
+| 双方向の折り返し | [wrap.koi](examples/scalars/wrap.koi) | [`InvalidPolicy`](examples/scalars/rejected/wrap.koi) |
+| 厳格な範囲 | [strict.koi](examples/scalars/strict.koi) | [`ConstraintViolation`](examples/scalars/rejected/strict.koi) |
+| `base` による名前付き型の変換 | [nominal.koi](examples/scalars/nominal.koi) | [`WrongType`](examples/scalars/rejected/nominal.koi) |
+| 64ビットを超える整数 | [big-int.koi](examples/scalars/big-int.koi) | [`ZeroDivisor`](examples/scalars/rejected/big-int.koi) |
+| Unicode スカラー値の個数 | [unicode.koi](examples/scalars/unicode.koi) | [`ConstraintViolation`](examples/scalars/rejected/unicode.koi) |
+
+```sh
+kakoi run examples/scalars/wrap.koi --interpret
+kakoi run examples/scalars/wrap.koi -O3
+kakoi check examples/scalars/rejected/strict.koi
+```
+
+どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。開発版のコンパイラは `main` 内でスカラー値を順に処理するプログラムに対応しています。`main` 以外のユーザー定義関数、分岐、ループ、集約型、確率機能などは未対応です。
+
 ## Coq での検証
 
 [上の例](proofs/SpecProgram.v)と、[仕様書の攻撃ダメージ計算例](proofs/Attack.v)を UTF-8 の原文から検証しています。前者は `Saku` と `0` を出力して正常終了します。後者は任意の乱数入力に対して型安全で、5回とも最大ダメージなら HP は 60、20、0、0、0 と変化します。
@@ -69,6 +89,12 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 [Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。文法の全生成規則をテストしています。
 
 プロジェクトの標準言語は英語です。日本語版の README に加えて、今後はコンパイラの診断メッセージも日本語で表示できるようにする予定です。
+
+## 開発への参加とライセンス
+
+[貢献ガイド](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md) · [第三者の著作権・ライセンス表示](THIRD_PARTY_NOTICES.md)
+
+Kakoi 独自のソースコード、証明、文書、サンプル、ロゴ、マスコットを含むすべての成果物には [MIT ライセンス](LICENSE) が適用されます。第三者の成果物にはそれぞれの利用条件が適用されます。
 
 <p align="center">
   <img src="assets/mascot.png" width="200" height="200" alt="Kakoiのマスコットのヤドカリ">

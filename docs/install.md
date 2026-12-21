@@ -21,6 +21,6 @@ kakoi doctor
 kakoi run "$prefix/examples/clock.koi"
 ```
 
-Expect `Saku 0` and a newline. Keep `bin` and `lib/kakoi` together. If needed, point `KAKOI_LLVM_BIN` at a directory containing `opt` and `llc`, and set `CC` to a C compiler executable.
+Expect `Saku 0` and a newline. Keep `bin` and `lib/kakoi` together. The archive includes LICENSE for original Kakoi work and THIRD_PARTY_NOTICES.md for its dependencies. If needed, point `KAKOI_LLVM_BIN` at a directory containing `opt` and `llc`, and set `CC` to a C compiler executable.
 
 To upgrade, verify and unpack a fresh version into its own directory. Switch the PATH entry after the new doctor and clock checks succeed. Restore the previous PATH to roll back. To uninstall, remove the PATH entry from your shell profile and delete only that version's directory under `$HOME/.local/opt`. Existing linked programs do not need that directory.

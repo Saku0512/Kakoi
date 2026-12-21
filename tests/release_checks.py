@@ -1,4 +1,5 @@
 """Offline boundary tests. No remote, release, or tag is created."""
+from io import BytesIO
 import json
 import os
 import subprocess
@@ -105,6 +106,48 @@ class Comparison(unittest.TestCase):
 
 
 class Packaging(unittest.TestCase):
+    def test_workspace_licenses_and_linux_notices(self):
+        # Cargo.lock also contains inactive packages. Use the active build graph.
+        lines = subprocess.check_output(
+            ["cargo", "tree", "--locked", "--workspace", "--target", package.TARGET,
+             "--edges", "normal,build", "--prefix", "none", "--no-dedupe",
+             "--format", "{p}|{l}"], cwd=package.ROOT, text=True).splitlines()
+        external = set()
+        local = set()
+        for line in filter(None, lines):
+            identity, terms = line.rsplit("|", 1)
+            name, version, *_ = identity.split()
+            if name in {"kakoi-cli", "kakoi-core", "kakoi-llvm", "kakoi-runtime"}:
+                self.assertEqual(terms, "MIT")
+                local.add(name)
+            else:
+                external.add((name, version.removeprefix("v"), terms))
+        self.assertEqual(len(local), 4)
+        text = (package.ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+        table = text.split("## Cargo dependencies\n", 1)[1].split("\n## ", 1)[0]
+        listed = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \|", table, re.M)
+        self.assertEqual(sorted(listed), sorted(external))
+        license_text = (package.ROOT / "LICENSE").read_text("utf-8")
+        for marker in ("MIT License", "Copyright (c) 2026 Saku0512",
+                       "Permission is hereby granted", 'THE SOFTWARE IS PROVIDED "AS IS"'):
+            self.assertIn(marker, license_text)
+        for marker in ("UNICODE LICENSE V3", "LLVM Exceptions", "compiler_builtins"):
+            self.assertIn(marker, text)
+
+    def test_archive_requires_both_notice_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for missing in ("THIRD_PARTY_NOTICES.md", "LICENSE"):
+                path = root / (missing + ".tar.gz")
+                with tarfile.open(path, "w:gz") as tar:
+                    for name in sorted(package.REQUIRED - {missing}):
+                        entry = tarfile.TarInfo(package.basename("0.1.0") + "/" + name)
+                        entry.mode = 0o755 if name in package.BIN else 0o644
+                        entry.size = 1
+                        tar.addfile(entry, BytesIO(b"x"))
+                with self.assertRaisesRegex(ValueError, "missing archive"):
+                    package.unpack(path, "0.1.0", root / ("out-" + missing))
+
     def test_stale_host_output_is_never_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -139,7 +182,7 @@ class Packaging(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     package.package(out, installed)
             self.assertEqual(list(out.iterdir()), [])
-            with patch.object(package, "smoke", return_value=package.REQUIRED):
+            with patch.object(package, "smoke"):
                 package.package(out, installed)
                 original = {p.name: p.read_bytes() for p in out.iterdir()}
                 self.assertEqual(len(original), 2)
@@ -166,7 +209,7 @@ class Release(unittest.TestCase):
             override = patch.object(release, attr, value)
             override.start()
             self.addCleanup(override.stop)
-        for name in package.REQUIRED | package.NOTICES:
+        for name in package.REQUIRED:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture " + name)
@@ -244,17 +287,38 @@ class Release(unittest.TestCase):
         with self.assertRaises(ValueError):
             package.verify_checksum(self.archive)
         self.prepare()
-        (self.root / "LICENSE").write_text("different")
-        self.reject()
-        (self.root / "LICENSE").unlink()
-        self.prepare()
-        self.reject()
-        (self.root / "LICENSE").write_text("approved test data")
-        self.prepare()
+        for name in package.NOTICES:
+            path = self.root / name
+            original = path.read_bytes()
+            path.write_text("different")
+            self.reject()
+            path.unlink()
+            self.reject()
+            path.write_bytes(original)
         (self.out / "compare.json").write_text("changed")
         self.reject()
         with self.assertRaises(ValueError):
             release.seal(self.out, "b" * 40)
+
+    def test_blank_notices_prevent_sealing(self):
+        for name in package.NOTICES:
+            source = self.root / name
+            original = source.read_bytes()
+            source.write_text("  \n")
+            with self.assertRaisesRegex(ValueError, "empty or changed notice"):
+                self.prepare()
+            source.write_bytes(original)
+
+    def test_changed_notice_prevents_sealing_even_with_valid_checksum(self):
+        (self.out / "SHA256SUMS").unlink()
+        for name in package.NOTICES:
+            source = self.root / name
+            original = source.read_bytes()
+            source.write_text("updated after packaging")
+            with self.assertRaisesRegex(ValueError, "empty or changed notice"):
+                release.seal(self.out, self.sha)
+            self.assertFalse((self.out / "SHA256SUMS").exists())
+            source.write_bytes(original)
 
     def test_seal_rejects_missing_cases_and_mixed_binaries(self):
         report = self.out / "compare.json"
