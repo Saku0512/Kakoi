@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-units="Kakoi Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples"
+units="Kakoi Domains Probability Effects Paths Programs Bridge Frontend Statements Selection Examples Surface FamilyCheck Forms SyntaxExamples"
 for unit in $units; do cp "$unit.v" "$scratch"/; done
 cd "$scratch"
 coqc -v

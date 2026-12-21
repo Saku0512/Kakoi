@@ -30,7 +30,7 @@ fn main() {
 
 The [language specification](docs/language-specification.md) describes the proposed rules and examples. There is no compiler release yet.
 
-The [Coq proofs](docs/type-safety.md) connect two executable type checkers to machine execution. They cover integer assignments and a language of named scalar functions. Separate results cover resolved statements, aggregate permissions, pattern matching and exact probabilities. The proof for the full draft remains open. Run `sh proofs/check.sh` with Coq 8.20.1 to reproduce the checks.
+The [Coq proofs](docs/type-safety.md) cover selected Draft 0.2 programs from tokens through execution, including integer updates with write limits and functions with conditional returns. Separate results cover transition families, draw syntax, exact probability and aggregate permissions. The full language proof remains open. Run `sh proofs/check.sh` with Coq 8.20.1 to reproduce the checks.
 
 English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
 

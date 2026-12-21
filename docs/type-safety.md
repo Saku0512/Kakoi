@@ -1,9 +1,12 @@
 # Type safety of Kakoi
 
-**Proof status.** Two executable checkers have end-to-end safety theorems for different source fragments. A larger set of resolved operations has a proof from a typing derivation. The executable models target resolved fragments of Draft 0.1. Examples here use the [Draft 0.2 syntax](language-specification.md). The proofs do not cover parsing the new syntax or the entire language. The reference revision for the semantics is [3bfddd4](https://github.com/Saku0512/Kakoi/blob/3bfddd4b6b082222bf9952d63c88afa31ca255a4/docs/language-specification.md).
+**Proof status for [Draft 0.2](language-specification.md).** The Coq development connects selected token streams to two executable checkers and their machines. It also checks integer transition families, distinguishes draw refinements from selectors, and counts outcomes for one form of `odds`. Separate theorems cover a wider calculus after name resolution. A single safety theorem for every Kakoi program remains open.
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
+| `tokens_to_machine`, `prefix_from_tokens`, `quota_prefix` | A checked one-cell program preserves its interval. With a write quota, each successful replacement consumes exactly one credit. | [Surface.v](../proofs/Surface.v) |
+| `function_tokens_safe`, `ungrouped_refines`, `binding_counts` | A checked conditional function cannot get stuck. Draw grouping and the outcome count of a uniform equality test have separate proofs. | [Forms.v](../proofs/Forms.v) |
+| `loaded_connected`, `ordinary_untagged`, `activation_unique`, `transition_unique` | Checked integer families have connected routing graphs and unique tags on success. Ordinary unions cannot install a router. | [FamilyCheck.v](../proofs/FamilyCheck.v) |
 | `Source.source_safety`, `Source.prefix_safe` | Accepted integer assignments terminate with valid memory after every prefix. | [Kakoi.v](../proofs/Kakoi.v) |
 | `checker_to_machine` | The same checker implies safety via an explicit simulation with error reflection. | [Bridge.v](../proofs/Bridge.v) |
 | `checked_execution` | A named scalar program accepted by the second checker compiles to stack code with the same outcome as direct evaluation. It cannot get stuck. | [Frontend.v](../proofs/Frontend.v) |
@@ -15,7 +18,7 @@
 | `observation_exact`, `commit_atomic`, `no_extension` | Path reads exclude siblings, replacement charges outgoing paths atomically and cannot extend the effective lifetime. | [Paths.v](../proofs/Paths.v) |
 | `compiled_selection`, `dynamic_charge` | Dynamic index expressions run on the stack machine. A successful traversal makes one final path observation after evaluating all indices. | [Selection.v](../proofs/Selection.v) |
 
-[Examples.v](../proofs/Examples.v) checks executable cases, including an untyped stack underflow, an ill-typed skipped branch, a recursive countdown, denied reads, a removed component, and suppression of a failed output line.
+[SyntaxExamples.v](../proofs/SyntaxExamples.v) checks positive and negative token streams, including the clock, the three-member `Pet` family and the one-half probability example. [Examples.v](../proofs/Examples.v) checks executable cases, including an untyped stack underflow, an ill-typed skipped branch, a recursive countdown, denied reads, a removed component, and suppression of a failed output line.
 
 ## Reproduce the proofs
 
@@ -25,7 +28,49 @@ Use Coq 8.20.1 with its standard library. From the repository root run
 sh proofs/check.sh
 ```
 
-The [script](../proofs/check.sh) compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the eleven files, and runs `coqchk` over all eleven modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
+The [script](../proofs/check.sh) compiles a clean copy, generates `Print Assumptions` commands for all top-level lemma, theorem, corollary and example declarations in the listed files, and runs `coqchk` over all 15 modules. It returns a nonzero status on failure. The checked development uses no admitted lemmas, extra axioms or external solver. A theorem can be closed in Coq while still having explicit premises. For example, `transfer` quantifies over a simulation proof. An empty assumption report does not supply that proof for Kakoi.
+
+## From Draft 0.2 tokens to checked execution
+
+All three parsers start after lexing. The input supplies interned identifiers, separate tokens for `=>` and `->`, and a distinct token for a count adjacent to `?`. The proofs assume this classification. They do not verify UTF-8 decoding, comment handling, keyword classification or longest-match scanning. A fragment parser may reject a legal program outside its subset.
+
+### Integer programs and write limits
+
+```text
+type Hour = int[0..23] => wrap @writes(3);
+
+fn main() {
+    var h: Hour = 23;
+    h += 1;
+    return;
+}
+```
+
+`parseProgram` reads one named closed integer interval and a parameterless entry point with one mutable binding. Bounds, initializers and reset constants may be signed. The short policies are strict (also the default), clamp, wrap, bounce and respawn. An optional `@writes(n)` follows the policy. Each edit uses `=`, `+=` or `-=` and an unsigned integer literal. `edit_exact` characterizes every accepted edit and its unconsumed suffix in both directions. A loop over the declared interval expands one literal edit per element. The loop binder must be unused and distinct from the mutable name. A final bare return is optional.
+
+`compileTokens` checks the interval, reset value, lowered assignments and quota. The first instruction initializes the cell from a literal. The total memory model uses the lower endpoint as padding before initialization. No source expression can read the padding. `prepared` derives all three premises of the integer checker from acceptance. By §1 and §3, every instruction prefix preserves the interval, the whole program produces an in-range value, and no reachable source state has a failed adjustment.
+
+For an explicit quota, `metered` checks one private write identity per replacement. `metered_agrees` proves that, given enough credits, metered execution returns the same memory as the ordinary interpreter. `quota_prefix` discharges that bound for every prefix of the checked edits. After initialization and $k$ replacements, the remaining allowance is $n-k$ and every unrelated balance is unchanged. The example stores 0 with two credits left. This argument is specific to one cell with no shared identities.
+
+### Conditional functions, draws and exact probability
+
+`parseFunction` accepts a declaration with one boolean parameter, an integer result and an `if` chain ending in `else`. Each arm returns one literal or reference. Parenthesized guards and the closing semicolon on each return are mandatory. Lowering constructs nested `IfThen` terms. For a checked call, `function_tokens_safe` derives absence of a stuck state from §4. Any successful result is an integer, time cannot decrease and no balance increases. The depth cutoff remains possible.
+
+`parseDraw` covers a named or integer atom with an optional singleton constraint, including counted draws and a single selector after grouping. `ungrouped_refines` and `grouped_selects` distinguish `?T[0]` from `(?T)[0]`. `no_index_fallback` rejects a second ungrouped bracket. These are syntax results. The parser does not decide whether the type is enumerable or the selector is valid for the result.
+
+```text
+let p = odds { let n = ?int[1..2]; n == 1 };
+```
+
+`oddsBinding` requires the reference to match the local binder, a nonempty closed interval with unsigned endpoints, and an unsigned comparison literal. Both bindings end in `;` and the final comparison has no terminator. `binding_counts` compares the weighted decision tree with an independent enumeration of all integers from the lower to the upper endpoint. The numerator counts occurrences of the tested value and the denominator counts all outcomes. The example reduces to the canonical rational $1/2$.
+
+### Explicit transition families
+
+`loadFamily` reads a bundle of ordinary closed `int` intervals and one final `family` declaration. The member actions in this subset are strict, clamp and `evolve`. The parser checks branch terminators, the declaration terminator and duplicate directions. `install_sound` relates the selected rows to the names in the declaration, in list order. `ordinary_untagged` proves that interpreting the same member list as an ordinary union in a supplied registry yields only an integer on success and cannot install a router.
+
+The checker requires at least two distinct members, nonempty disjoint intervals, valid non-self targets and connectivity when edge directions are ignored. `visit_sound` constructs an undirected path from the first member to each visited row. `loaded_connected` lifts this to every listed member. `forward_stays_inside` checks directed forwarding separately. `checked_disjoint` derives unique membership from the pairwise interval test.
+
+`activation_iff` proves that an untagged candidate succeeds exactly when it belongs to the union and passes the supplied final predicate. For a pending update, `advance` starts with a supplied member identifier and spends at most one visit per listed member before the bound runs out. The router carries the original integer through forward edges. `activation_unique` and `transition_unique` prove that every successful result from a loaded family has exactly one accepting tag and passes the predicate. The examples distinguish fresh construction of 1000, which fails, from a pending update starting at `Egg`, which reaches `Phoenix(999)`. Deriving the origin, compiling predicates and allocating family lifetime identities remain separate obligations.
 
 ## Why the invariant distinguishes pending results
 
@@ -177,7 +222,7 @@ $$
 
 Because credits are natural numbers, $N_i(h)\le b_0(i)$. A failed guard has no successor and performs no debit. `deadline_equality` checks the boundary case $t=d$. These claims concern **explicitly requested** identities. The model does not compute the required guards from every source-level path. Omitting a guard could leave a well-typed machine command, so the equation alone cannot establish the complete source-level `@uses` discipline.
 
-`Families.resolve` is a separate bounded routing function. Each forward edge keeps the original candidate and consumes one unit of traversal fuel. A repeated visit or an exhausted bound fails. Every successful exit passes both membership tests in `Families.commit`. Induction on the fuel proves `route_safe`. Pairwise disjointness then proves `unique_tag`. The lemma proves safety for any fuel. It does not certify graph construction, a sufficient fuel bound or activation of member lifetimes.
+`Families.resolve` is a separate bounded routing function. Each forward edge keeps the original candidate and consumes one unit of traversal fuel. A repeated visit or an exhausted bound fails. Every successful exit passes both membership tests in `Families.commit`. Induction on the fuel proves `route_safe`. Pairwise disjointness then proves `unique_tag`. The lemma proves safety for any fuel. The [family checker](#explicit-transition-families) derives disjointness and graph properties for the interval subset. The general routing lemma alone proves neither completeness of the fuel bound nor activation of member lifetimes.
 
 ## 3. From the integer checker to the control graph
 
@@ -269,7 +314,7 @@ For a supplied layout of component paths, two paths overlap if one is a prefix o
 
 ## 6. Boundary of the result
 
-The two source theorems quantify over different syntax trees. Their union does not imply a theorem for arbitrary mixtures of features. In particular, a full proof would need one source judgment for declarations, expressions, blocks and all enabled extensions, plus a derivation connecting that judgment to execution.
+The two source checkers accept different syntax trees, and the token parsers each cover a restricted grammar. Their union does not imply a theorem for arbitrary mixtures of features. In particular, a full proof would need one source judgment for declarations, expressions, blocks and all enabled extensions, plus a derivation connecting that judgment to execution.
 
 | Draft area | Remaining correspondence or proof |
 | --- | --- |
@@ -277,6 +322,6 @@ The two source theorems quantify over different syntax trees. Their union does n
 | Values and constraints | Verify decoding, binary64 representation and rounding, pattern parsing, recursive aggregate comparisons, predicate and action elaboration, and the full set of constraints. |
 | Statements and calls | Connect arbitrary source functions and loops to the block and expression models, including non-tail multi-argument recursion, all finalization contexts, text formatting and first-failure diagnostics. |
 | Ownership and time | Construct layouts and fresh identities from declarations, carry them through arbitrary dynamic selections and updates, preserve completed effects on failure, and relate erased availability to all binding states. |
-| Sets, sampling and transitions | Derive domains and correlated choice trees from source, verify representative selection and unbiased sampling, and link family construction, origin checks and first activation to path-sensitive replacement. |
+| Sets, sampling and transitions | Derive domains and correlated choice trees from source, verify representative selection and unbiased sampling, and connect arbitrary family declarations, origin inference and first activation of lifetime limits to path-sensitive replacement. |
 
 For example, a function returning a dynamically selected element of a changing array with nested `@uses` limits needs both the data-dependent path and the path's ownership history. The selection theorem handles the dynamic path once given a receiver and layout. The ordinary slot model combines limits on the whole packet. No theorem currently reconstructs the finer layout from every sequence of source constructions, moves and replacements. This missing link affects a type-safety claim even if parsing and text formatting are taken out of scope.

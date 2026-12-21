@@ -1,4 +1,4 @@
-(* Decoded data domains for Draft 0.1. No primitive floating-point axioms. *)
+(* Decoded data domains for Draft 0.2. No primitive floating-point axioms. *)
 From Coq Require Import List Bool ZArith Lia QArith.QArith QArith.Qcanon
   Floats.SpecFloat.
 Require Import Kakoi.

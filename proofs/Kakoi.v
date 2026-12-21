@@ -1,4 +1,4 @@
-(* Kakoi Draft 0.1. Safety of the explicitly elaborated calculus.
+(* Kakoi Draft 0.2. Safety of the explicitly elaborated calculus.
    See docs/type-safety.md for the interpretation and the precise scope. *)
 From Coq Require Import List ZArith Lia.
 Import ListNotations.
