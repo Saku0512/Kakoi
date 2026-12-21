@@ -1,0 +1,85 @@
+name: Compiler candidate
+on:
+  pull_request:
+    branches: [main, 'release/v*']
+  push:
+    branches: ['release/v*']
+  workflow_dispatch:
+    inputs:
+      publish_tag:
+        description: Existing stable compiler tag on main (leave empty for verification only)
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    container: debian:13
+    timeout-minutes: 60
+    outputs:
+      verified_sums: ${{ steps.candidate.outputs.verified_sums }}
+    steps:
+      - name: Install build and proof tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git cargo rustc rustfmt gcc libc6-dev llvm-19 python3 coq
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out revision
+        id: candidate
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh scripts/candidate.sh "$RUNNER_TEMP/candidate"
+          digest=$(sha256sum "$RUNNER_TEMP/candidate/SHA256SUMS")
+          echo "verified_sums=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Retain evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/candidate/*.log
+            ${{ runner.temp }}/candidate/*.json
+            ${{ runner.temp }}/candidate/*.md
+            ${{ runner.temp }}/candidate/*.sha256
+            ${{ runner.temp }}/candidate/SHA256SUMS
+          retention-days: 30
+      - name: Check distribution prerequisites
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''
+        env:
+          TAG: ${{ inputs.publish_tag }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          python3 -B scripts/release.py validate "$RUNNER_TEMP/candidate" "$TAG"
+      - name: Transfer the tested archive and evidence
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: distribution-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_tag != ''
+    runs-on: ubuntu-24.04
+    environment: compiler-release
+    concurrency: compiler-publication
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: distribution-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Check live refs and create a new release
+        env:
+          TAG: ${{ inputs.publish_tag }}
+          KAKOI_VERIFIED_SUMS: ${{ needs.verify.outputs.verified_sums }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"

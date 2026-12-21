@@ -1,0 +1,22 @@
+{
+  "inventory_sha256": "d0c43f6ccdca961397512f2219a01deb7ee00328f40d9fd5a49736a33e9c12ae",
+  "differences": {
+    "bad-input": ["Lexical rules", "4ef4efb08a38d64e89d4986a8d5c04c49a143355d4aa5de932c458d27e22c40e", ["reject", "InvalidEncoding", 10, 12], ["reject", "InvalidEncoding", 10, 11]],
+    "depth-limit": ["Conformance and limits", "03ac2841cd660fe3d50c639b0c7c82422d50864ac97b0468faa5da609cb2f15c", ["limit", "ResourceLimit", 80, 84], ["accept", null, null, null]],
+    "failed-dependency": ["Primary diagnostic", "8957bc240e45c8b89b2bc814545b069f487a7c0bfa80604f0e3f3dcbdc039034", ["reject", "UnknownType", 33, 40], ["reject", "InvalidDeclaration", 41, 41]],
+    "flow-before-closed": ["Primary diagnostic", "8172a675235de509f95d53a0130ca6d317129677abf3b9d8f268f9d261d2076c", ["reject", "ZeroDivisor", 29, 30], ["reject", "ZeroDivisor", 25, 26]],
+    "if": ["Control flow and calls", "8b8290b982b4fcb4a73e7a1dd348e32519dc519728a3544e27bb8f72e9f16e1a", ["unsupported", "UnsupportedCore", 10, 12], ["accept", null, null, null]],
+    "invalid-escape": ["Lexical rules", "15927f8f969074f185b08b0f4908eddca71016e7f1f1a54b46af82ae84c4e557", ["reject", "InvalidToken", 16, 19], ["reject", "InvalidToken", 16, 17]],
+    "invalid-range": ["Primary diagnostic", "7ebc6fd1b001ac1a98415f992ec0e1da59d8488c31575a7d4b95a023ebcc2270", ["reject", "InvalidDeclaration", 11, 14], ["reject", "InvalidDeclaration", 26, 26]],
+    "invalid-scalar": ["Lexical rules", "c65af52067bdb0b2b82f60bfd06d5b75f6ebabb44450f6f32a20aff63811e971", ["reject", "InvalidToken", 16, 25], ["reject", "InvalidToken", 16, 17]],
+    "name-comparison": ["Comparison compatibility", "a9aa6aafc2c6e44b4e9b3b69dc3394c5291861c08a8dc1d2e6d1beeccc42ada6", ["reject", "WrongType", 42, 44], ["reject", "InvalidOperation", 42, 44]],
+    "odds": ["Exact probability", "29fc6d7e2259ef1715346c2c0de3cac75af20e88b29d09b0cd386b4b15a1d713", ["unsupported", "UnsupportedExtension", 16, 20], ["unsupported", "UnsupportedExtension", 16, 20]],
+    "pattern": ["Pattern syntax", "a5ae0ec74cdf7cd0f1012a2df120176ac33312c3fed4c87093244dc5ee3363fd", ["unsupported", "UnsupportedCore", 14, 21], ["accept", null, null, null]],
+    "pending-strict": ["When a value becomes final", "7b8d790deb75dd2010f64491a21edb66e4383d2d0cb970b029b3b11f0638e565", ["reject", "ConstraintViolation", 44, 47], ["reject", "ConstraintViolation", 38, 43]],
+    "resolved-name": ["Names and scope", "36dd4e5c1ca971dc719feb228d6478e6dc4fedbb3933a5e59aebfb585118bf5b", ["reject", "UnknownName", 21, 28], ["reject", "UnknownName", 16, 20]],
+    "strict-constructor": ["When a value becomes final", "6113e1bc2bb4bd3383278b43d369b48bd8d3df9bdcbda3d2f2d269c768469869", ["reject", "ConstraintViolation", 35, 38], ["reject", "ConstraintViolation", 33, 34]],
+    "unknown-type": ["Names and scope", "27b97a252dbe13131281c88a21141e7540c49cef98dfd3d1412a19b797c4b3a5", ["reject", "UnknownType", 7, 14], ["reject", "InvalidDeclaration", 26, 26]],
+    "use-before-bind": ["Names and scope", "035e6861cdb858202942781e224d8d66373027666d52759a4e81b73da5b269b7", ["reject", "UnknownName", 16, 17], ["reject", "UnknownName", 14, 15]],
+    "wrap-unbounded": ["Built-in actions", "307b0cae60a36cfe228aa91f5e1f6e6ce36389f6b48a1aff1113f83b137bbaf0", ["reject", "InvalidPolicy", 12, 16], ["reject", "InvalidDeclaration", 28, 28]]
+  }
+}
