@@ -63,7 +63,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 - Distinct nominal types, strict writes, direct refinements and `=> wrap` on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
-User-defined functions, control flow, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are outside this milestone. A recognized implementation gap stops checking. Diagnostics are fail-fast. Full ordering of multiple independent errors is scheduled for [v0.6.0](../ROADMAP.md#v060).
+User-defined functions, control flow, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are outside this milestone. A recognized implementation gap stops checking. The scanner validates pattern syntax in a `pattern: /…/` constraint. A malformed pattern is an input error, while a valid pattern requires the unsupported matching feature. Diagnostics are fail-fast. Full ordering of multiple independent errors is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
 ## Results and limits
 
@@ -78,7 +78,9 @@ User-defined functions, control flow, short-circuit logic, other scalar families
 | 4 | Compiler work budget exhausted |
 | 5 | File, toolchain, linking or internal error |
 
-Native `run` forwards the program's exit status. A signal termination maps to 5. The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive expression levels, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. These implementation limits never authorize truncation or alter the language's integer type.
+Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Each reports the underlying I/O error on stderr when available. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
+
+The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions and types, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. These implementation limits never authorize truncation or alter the language's integer type.
 
 ## Test
 

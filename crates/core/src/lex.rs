@@ -1,9 +1,13 @@
 use crate::{Result, Span};
+mod pattern;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Word,
     Integer,
+    Float,
+    Char,
+    Pattern,
     Text(String),
     Symbol,
     Trivia,
@@ -65,6 +69,11 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
             .error("InvalidEncoding", "expected UTF-8")
     })?;
     let mut tokens = Vec::new();
+    // Only an immediate constraint key introduces a pattern. Track nested
+    // delimiters so a parameter or record field called pattern stays an ID.
+    let mut delimiters = Vec::new();
+    let mut recent = ["", "", ""];
+    let mut angles = 0usize;
     let mut i = 0;
     while i < s.len() {
         let start = i;
@@ -84,6 +93,12 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
                 i += 2;
                 Kind::Trivia
             }
+            b'/' if delimiters.last() == Some(&"[")
+                && matches!(recent, ["[" | ",", "pattern", ":"]) =>
+            {
+                i = pattern::end(s, i)?;
+                Kind::Pattern
+            }
             b'/' if rest.starts_with("//") => {
                 i += rest.find(['\r', '\n']).unwrap_or(rest.len());
                 Kind::Trivia
@@ -96,11 +111,12 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
             }
             b'\'' | b'"' => {
                 let (end, value) = quoted(s, i)?;
-                if bytes[i] == b'\'' {
-                    return Err(Span(i, end).gap("char"));
-                }
                 i = end;
-                Kind::Text(value)
+                if bytes[start] == b'\'' {
+                    Kind::Char
+                } else {
+                    Kind::Text(value)
+                }
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 i += rest
@@ -112,13 +128,16 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
             b'0'..=b'9' => {
                 i += rest.bytes().take_while(u8::is_ascii_digit).count();
                 if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
-                    return Err(Span(
-                        start,
-                        i + 1 + s[i + 1..].bytes().take_while(u8::is_ascii_digit).count(),
-                    )
-                    .gap("float"));
+                    i += 1 + s[i + 1..].bytes().take_while(u8::is_ascii_digit).count();
+                    Kind::Float
+                } else {
+                    Kind::Integer
                 }
-                Kind::Integer
+            }
+            b'>' if angles > 0 => {
+                angles -= 1;
+                i += 1;
+                Kind::Symbol
             }
             _ => {
                 if let Some(op) = [
@@ -128,19 +147,8 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
                 .find(|op| rest.starts_with(op))
                 {
                     i += op.len();
-                    if matches!(op, "&&" | "||") {
-                        return Err(Span(start, i).gap("short-circuit logic"));
-                    }
                 } else if b"[](){}:;,=+-*/%!<>.|&\\?@".contains(&bytes[i]) {
                     i += 1;
-                    if bytes[start] == b'@' {
-                        return Err(
-                            Span(start, i).error("UnsupportedExtension", "attributes are disabled")
-                        );
-                    }
-                    if bytes[start] == b'?' {
-                        return Err(Span(start, i).gap("draws"));
-                    }
                 } else {
                     return Err(Span(i, i + rest.chars().next().unwrap().len_utf8())
                         .error("InvalidToken", "unexpected character"));
@@ -148,8 +156,20 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
                 Kind::Symbol
             }
         };
+        let raw = &s[start..i];
+        if kind != Kind::Trivia {
+            match raw {
+                "[" | "(" | "{" => delimiters.push(raw),
+                "]" | ")" | "}" => {
+                    delimiters.pop();
+                }
+                "<" if recent[2] == "array" => angles += 1,
+                _ => {}
+            }
+            recent = [recent[1], recent[2], raw];
+        }
         tokens.push(Token {
-            raw: &s[start..i],
+            raw,
             kind,
             span: Span(start, i),
         });

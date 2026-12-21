@@ -7,6 +7,11 @@ mod parse;
 pub use lex::{Kind, Token, scan};
 pub use num_bigint::BigInt;
 
+/// Both execution paths expose the same program-output failure to the shell.
+pub fn output_failure(error: std::io::Error) -> (u8, String) {
+    (5, format!("Kakoi output error: {error}"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span(pub usize, pub usize);
 #[derive(Debug, PartialEq, Eq)]

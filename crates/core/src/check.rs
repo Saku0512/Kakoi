@@ -267,6 +267,7 @@ impl<'a> Checker<'a> {
     }
     fn expr(&mut self, e: &Expr<'a>) -> Result<Candidate<'a>> {
         match &e.node {
+            Node::Unsupported(span, feature) => Err(span.gap(feature)),
             Node::Lit(v) => Ok(Candidate {
                 id: self.constant(e.span, v.clone())?,
                 name: None,

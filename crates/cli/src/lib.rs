@@ -4,6 +4,7 @@ use std::{
     env,
     ffi::OsString,
     fs, io,
+    io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::{self, Command, ExitCode},
@@ -123,7 +124,8 @@ fn execute(opts: Options) -> Result<u8, Error> {
         return Ok(0);
     }
     if opts.interpret {
-        ir.interpret(io::stdout().lock()).map_err(failed)?;
+        ir.interpret(io::stdout().lock())
+            .map_err(kakoi_core::output_failure)?;
         return Ok(0);
     }
     if opts.command == "run" {
@@ -182,7 +184,7 @@ pub fn main_run(tool: &str) -> ExitCode {
     match execute(options) {
         Ok(code) => ExitCode::from(code),
         Err((code, msg)) => {
-            eprintln!("{msg}");
+            let _ = writeln!(io::stderr().lock(), "{msg}");
             ExitCode::from(code)
         }
     }
