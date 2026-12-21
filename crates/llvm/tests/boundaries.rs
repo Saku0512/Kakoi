@@ -3,7 +3,45 @@ use kakoi_core::{
     ir::{Inst, Op, Program, Step, Type, Value},
 };
 use kakoi_llvm::{Emit, Optimization, emit, emit_with, lower};
-use std::{env, fs};
+use std::{env, fs, io::ErrorKind, path::PathBuf};
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        // PIDs can be reused after an interrupted run. Only clean up a
+        // directory this call successfully created.
+        let base = env::temp_dir();
+        for index in 0_u64.. {
+            let path = base.join(format!("kakoi-{label}-{}-{index}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create {}: {e}", path.display()),
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn repeated_temp_names_preserve_existing_contents() {
+    let first = TestDir::new("overlap");
+    let marker = first.0.join("keep");
+    fs::write(&marker, b"prior run").unwrap();
+    let other = TestDir::new("overlap");
+    assert_ne!(first.0, other.0);
+    let path = other.0.clone();
+    drop(other);
+    assert!(!path.exists());
+    assert_eq!(fs::read(marker).unwrap(), b"prior run");
+}
 
 fn int(n: i32) -> Step {
     Step {
@@ -31,8 +69,8 @@ fn print(regs: &[usize]) -> Step {
 
 #[test]
 fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
-    let dir = env::temp_dir().join(format!("kakoi-invalid-ir-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let scratch = TestDir::new("invalid-ir");
+    let dir = &scratch.0;
     // Every case begins with an observable print. Its result is register 2.
     let prefix = || vec![int(1), int(0), print(&[0])];
     let bad = [
@@ -119,14 +157,13 @@ fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
         assert!(output.is_empty());
         assert!(lower(&ir).is_err());
         for kind in [Emit::Kir, Emit::Llvm, Emit::Asm, Emit::Obj, Emit::Exe] {
-            assert!(emit(&ir, kind, &dir).is_err());
+            assert!(emit(&ir, kind, dir).is_err());
             for level in [Optimization::O1, Optimization::O2, Optimization::O3] {
-                assert!(emit_with(&ir, kind, &dir, level).is_err());
+                assert!(emit_with(&ir, kind, dir, level).is_err());
             }
-            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
         }
     }
-    fs::remove_dir(dir).unwrap();
 }
 
 #[test]
@@ -211,7 +248,6 @@ fn source_boundaries_are_checked_before_detaching_ir() {
 #[test]
 #[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
 fn linked_arithmetic_failures_preserve_prior_output_at_every_level() {
-    let dir = env::temp_dir().join(format!("kakoi-native-ir-{}", std::process::id()));
     for op in [Op::Div, Op::Rem] {
         let ir = Program(vec![
             int(1),
@@ -230,10 +266,9 @@ fn linked_arithmetic_failures_preserve_prior_output_at_every_level() {
             Optimization::O2,
             Optimization::O3,
         ] {
-            fs::create_dir(&dir).unwrap();
-            let exe = emit_with(&ir, Emit::Exe, &dir, level).unwrap();
+            let scratch = TestDir::new("native-ir");
+            let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
             let actual = std::process::Command::new(exe).output().unwrap();
-            fs::remove_dir_all(&dir).unwrap();
             assert_eq!(
                 actual.status.code(),
                 Some(1),
