@@ -2,10 +2,11 @@
 
 **Proof status.** [Draft 0.2](language-specification.md) has a machine-checked safety theorem for a structured language of resolved programs. Its expressions, statements, calls, ownership operations and exceptions to normal execution share one operational model. The result starts from a typing derivation for that language. The [last section](#7-scope-of-the-result) lists what still separates the theorem from safety for every well-typed Draft 0.2 source file.
 
-The principal results are [`Language.source_safety`](../proofs/Language.v) and [`Scheduling.timed_safety`](../proofs/Scheduling.v). The latter handles arbitrary finite schedules, including expiry while a caller is suspended. [`Showcase.v`](../proofs/Showcase.v) supplies a typing derivation for a translation of the five-turn attack example. [`Integration.v`](../proofs/Integration.v) includes non-tail recursion, family re-entry and failure after a completed output line.
+For actual source text, [`SourceFiles.file_safety`](../proofs/SourceFiles.v) connects a restricted integer file to the common machine. Related results start with conditional function and transition family declarations. The principal results for structured programs are [`Language.source_safety`](../proofs/Language.v) and [`Scheduling.timed_safety`](../proofs/Scheduling.v). The latter handles arbitrary finite schedules, including expiry while a caller is suspended. [`Showcase.v`](../proofs/Showcase.v) supplies a typing derivation for a translation of the five-turn attack example. [`Integration.v`](../proofs/Integration.v) includes non-tail recursion, family re-entry and failure after a completed output line.
 
 | Entry point | Input and guarantee | Code |
 | --- | --- | --- |
+| `file_safety`, `function_file_safe`, `family_file_safe` | Check a source string as a single-cell interval program, a conditional function or a family bundle. The three entry points have different result guarantees. | [SourceFiles.v](../proofs/SourceFiles.v) |
 | `compile_expression`, `compile_statement`, `module_links` | Source derivations yield typed stack code for every defined function, including recursive calls. | [Language.v](../proofs/Language.v) |
 | `preservation`, `every_prefix` | Each step preserves active and suspended frames or stops with a typed result or a diagnostic. | [Calls.v](../proofs/Calls.v) |
 | `instruction_preservation`, `registers_preserved` | Instructions preserve the operand types, declared register domains and shared resource invariant. | [Actions.v](../proofs/Actions.v) |
@@ -41,7 +42,25 @@ The [script](../proofs/check.sh) checks that [Grammar.v](../proofs/Grammar.v) ma
 
 [grammar.py](../proofs/grammar.py) reads both EBNF blocks and generates 49 productions. Run `python3 proofs/grammar.py` after an intentional grammar edit. The generator is outside Coq. [Recognition.v](../proofs/Recognition.v) gives the EBNF operators a derivation relation and an executable recognizer. `recognize_sound` follows by induction on the search depth. `recognize_complete` shows that every finite derivation succeeds at all sufficiently large depths. Thus `full_input` characterizes complete consumption for some finite bound. A negative result at a fixed bound alone does not prove rejection at all depths. [GrammarTests.v](../proofs/GrammarTests.v) checks examples against the generated grammar.
 
-A token can carry several legal terminal labels, including contextual keywords. Recognition does not choose a unique tree, resolve a context or construct the semantic program. The specialized parsers below start after lexing. The input supplies interned identifiers, separate tokens for `=>` and `->`, and a distinct token for a count adjacent to `?`. The proofs assume this classification. They do not verify UTF-8 decoding, comment handling, keyword classification or longest-match scanning. A fragment parser may reject a legal program outside its subset.
+A token can carry several legal terminal labels, including contextual keywords. Recognition does not choose a unique tree, resolve a context or construct the semantic program.
+
+### From bytes to execution
+
+[Lexing.v](../proofs/Lexing.v) starts with a Coq byte string and validates UTF-8. It scans ASCII identifiers, decimal integers, punctuation, policy and result arrows, adjacent counts, whitespace, line comments and non-nested block comments for the supported fragments. The index of a word's first occurrence identifies the word. `different_interned_names` proves that two words present in the stream cannot share an index unless they are equal. A comment can separate two tokens but cannot join two pieces of an operator. The scanner rejects unsupported syntax. It does not yet cover quoted literals, patterns, decimal points or the array closing-delimiter rule.
+
+[SourceFiles.v](../proofs/SourceFiles.v) runs two checks on the same lexical stream. The generic recognizer consumes all the terminal labels, and a specialized parser consumes the tokens with their identifiers and numbers. `read_sound` recovers a valid decoded scalar sequence and an EBNF derivation. The executable examples include this complete input.
+
+```text
+type Hour = int[0..23] => wrap @writes(3);
+fn main() {
+  var h: Hour = 23;
+  /* cross the boundary */ h += 1;
+}
+```
+
+For every successful `build depth source = Some p`, `file_safety` gives that grammar witness, a typing derivation for the instrumented module, and the machine invariant for every initial world and delay schedule. If the run finishes, its exposed cell belongs to the declared interval. The clock file reduces to 0 with two remaining credits. The instrumented exit transfers the cell to the verifier. It does not add a value-returning entry point to the surface language.
+
+`function_file_safe` instead connects the conditional declaration fragment to the single-parameter scalar machine in §4. `family_file_safe` checks a bundle of member declarations and proves tag uniqueness after successful updates. The latter two inputs are declaration fragments. Combining their syntax with a `main` function is outside these entry points. Search depth is an input to the recognizer. The specialized checks return `None` for unsupported inputs, syntax failures or insufficient depth, so this interface is not a diagnostic implementation.
 
 ### Integer programs and write limits
 
@@ -375,7 +394,7 @@ The theorem quantifies over the language defined by `Language.expression`, `Lang
 
 | Area | Remaining work for a whole-draft theorem |
 | --- | --- |
-| Source and static checking | Verify tokenization and contextual disambiguation, then translate every source tree, declaration and scope into the checked language. Enforce nominal and structural compatibility at every destination and derive the required diagnostics, including skipped constant errors and loop flow facts. |
+| Source and static checking | Extend the fragment lexer and verify contextual disambiguation, then translate every source tree, declaration and scope into the checked language. Enforce nominal and structural compatibility at every destination and derive the required diagnostics, including skipped constant errors and loop flow facts. |
 | Values and constraints | Complete decimal conversion and binary64 closure and rounding, pattern tokenization, canonical keys, all named conditions, custom actions, and inference of predicate purity and dependencies from bodies. |
 | Statements and calls | Relate all surface finalization contexts to the emitted operations, including implicit observations, dynamic loops and early exits. Connect the trace of values to exact text formatting and failure diagnostics. |
 | Ownership and time | Derive every read, transfer, borrow, path layout and declared restriction from source syntax. Prove that ownership and the supplied activation histories stay correct across every combination of selection, correction and replacement. |
