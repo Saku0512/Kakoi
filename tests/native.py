@@ -1,0 +1,235 @@
+"""Installed-tool checks for native selection, failure isolation and doctor."""
+import os
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+LEVELS = ("-O0", "-O1", "-O2", "-O3")
+CLOCK = (Path(__file__).resolve().parents[1] / "examples/clock.koi").read_bytes()
+
+
+def generated_rows(seed, count):
+    # The expected quotient uses only nonnegative floor division. Derive the
+    # signed remainder from a = q*b + r independently of both Kakoi backends.
+    rng = random.Random(seed)
+    for i in range(count):
+        a = rng.getrandbits(rng.choice((64, 127, 257, 521))) * (-1 if i % 2 else 1)
+        b = (rng.getrandbits(131) or 1) * (-1 if (i // 2) % 2 else 1)
+        lo = rng.randint(-1000, 1000)
+        hi = lo + (0 if i % 13 == 0 else rng.randint(1, 1024))
+        q = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
+        wrapped = lo + (a - lo) % (hi - lo + 1)
+        yield (f"type N{i}=int[{lo}..{hi}]=>wrap;",
+               f"print({a}*{b},{a}/{b},{a}%{b},N{i}({a}));",
+               f"{a*b} {q} {a-b*q} {wrapped}\n".encode())
+
+
+class Native(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="kakoi native ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.src = self.root / "時計.koi"
+        self.src.write_bytes(CLOCK)
+        self.out = self.root / "compiled file"
+        self.tools = self.root / "tool bin"
+        self.tools.mkdir()
+        self.env = {**os.environ, "TMPDIR": str(self.root)}
+        self.driver = Path(shutil.which("kakoi"))
+        self.runtime = self.driver.parent.parent / "lib/kakoi/libkakoi_runtime.a"
+        if not self.runtime.is_file():
+            self.runtime = self.driver.parent / "libkakoi_runtime.a"
+
+    def cli(self, *args, status=0, env=None):
+        result = subprocess.run(args, cwd=self.root, capture_output=True,
+                                env={**self.env, **(env or {})}, timeout=45)
+        self.assertEqual(result.returncode, status, (args, result.stderr))
+        self.assertEqual(result.stdout if status else result.stderr, b"")
+        self.assertFalse(list(self.root.glob(".kakoi-*")))
+        return result.stderr if status else result.stdout
+
+    def llvm(self, tool):
+        directory = os.getenv("KAKOI_LLVM_BIN")
+        return (Path(directory) / tool if directory else Path(shutil.which(tool + "-19"))).absolute()
+
+    def wrapper(self, tool, body):
+        path = self.tools / tool
+        path.write_text("#!/bin/sh\nset -eu\n" + body + "\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def test_doctor_installed_and_overrides(self):
+        prefix = self.root / "local prefix"
+        driver = prefix / "bin/kakoi"
+        runtime = prefix / "lib/kakoi/libkakoi_runtime.a"
+        for old, new in [(self.driver, driver), (self.runtime, runtime)]:
+            new.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(old, new)
+        before = set(self.root.rglob("*"))
+        report = self.cli(driver, "doctor")
+        self.assertEqual(before, set(self.root.rglob("*")))
+        self.assertIn(self.cli(driver, "--version").strip(), report)
+        self.assertIn(b"x86_64-unknown-linux-gnu", report)
+        self.assertIn(os.fsencode(runtime), report)
+        self.assertIn(b"Native link check passed", report)
+        for tool in ("opt", "llc"):
+            (self.tools / tool).symlink_to(self.llvm(tool))
+        cc = self.tools / "link driver"
+        cc.symlink_to(shutil.which("cc"))
+        archive = self.tools / "custom archive.a"
+        runtime.rename(archive)
+        config = {"KAKOI_LLVM_BIN": self.tools.name, "CC": str(cc.relative_to(self.root)),
+                  "KAKOI_RUNTIME": str(archive.relative_to(self.root))}
+        report = self.cli(driver, "doctor", env=config)
+        for path in [cc, archive, self.tools / "opt", self.tools / "llc"]:
+            self.assertIn(os.fsencode(path), report)
+        self.assertEqual(report.count(b"(LLVM 19.1.7)"), 2)
+        self.assertEqual(self.cli(driver, "run", self.src, env=config), b"Saku 0\n")
+
+    def test_doctor_and_backend_reject_bad_tools(self):
+        bad = self.root / "invalid.a"
+        bad.write_bytes(b"not a real archive")
+        config = {"KAKOI_LLVM_BIN": str(self.tools), "CC": "no-such-link-driver",
+                  "KAKOI_RUNTIME": "missing.a"}
+        error = self.cli("kakoi", "doctor", status=5, env=config)
+        for token in (b"KAKOI_LLVM_BIN", b"CC", b"KAKOI_RUNTIME", b"opt:", b"llc:"):
+            self.assertIn(token, error)
+        for key, value, hint in [
+            ("CC", "no-such-link-driver", b"CC"), ("CC", "false", b"CC"),
+            ("CC", "true", b"CC"), ("KAKOI_RUNTIME", "missing", b"KAKOI_RUNTIME"),
+            ("KAKOI_RUNTIME", str(bad), b"KAKOI_RUNTIME")
+        ]:
+            with self.subTest(key=key, value=value):
+                self.assertIn(hint, self.cli("kakoi", "doctor", status=5, env={key: value}))
+                self.cli("kakoi", "build", self.src, "-o", self.out, status=5, env={key: value})
+                self.assertFalse(self.out.exists())
+        # Correct archive signature, but none of the required symbols.
+        bad.write_bytes(b"!<arch>\n")
+        self.assertIn(b"link check failed", self.cli("kakoi", "doctor", status=5,
+                                                      env={"KAKOI_RUNTIME": str(bad)}))
+
+    def test_success_status_cannot_publish_invalid_link_output(self):
+        driver = self.wrapper("empty-link", """while [ "$1" != -o ]; do shift; done
+: > "$2"
+chmod +x "$2" """)
+        self.out.write_bytes(b"previous")
+        for args in [("kakoi", "doctor"), ("kakoi", "build", self.src, "-o", self.out)]:
+            error = self.cli(*args, status=5, env={"CC": str(driver)})
+            self.assertIn(b"empty output", error)
+            self.assertEqual(self.out.read_bytes(), b"previous")
+
+    def test_mismatched_llvm_version(self):
+        for bad in ("opt", "llc"):
+            with self.subTest(tool=bad):
+                for tool in ("opt", "llc"):
+                    path = self.tools / tool
+                    path.unlink(missing_ok=True)
+                    if tool == bad:
+                        self.wrapper(tool, "echo 'Debian LLVM version 18.1.0 (requires 19.1.7 )'")
+                    else:
+                        path.symlink_to(self.llvm(tool))
+                env = {"KAKOI_LLVM_BIN": str(self.tools)}
+                for args in [("kakoi", "doctor"), ("kakoic", self.src, "--emit", "obj")]:
+                    error = self.cli(*args, status=5, env=env)
+                    self.assertIn(b"18.1.0", error)
+                    self.assertIn(b"19.1.7", error)
+                    self.assertIn(os.fsencode(self.tools / bad), error)
+                self.assertFalse(self.src.with_suffix(".o").exists())
+
+    def test_invalid_options(self):
+        for args in [("kakoi", "check", self.src, "-O0"), ("kakoi", "doctor", self.src),
+                     ("kakoi", "run", "-O0", self.src, "--interpret"),
+                     ("kakoi", "run", "--interpret", "-O1", self.src),
+                     ("kakoi", "build", self.src, "-O"), ("kakoic", self.src, "-O4"),
+                     ("kakoic", "-O1", self.src, "-O1"), ("kakoi", "run", "-O3", "-O2", self.src)]:
+            with self.subTest(args=args):
+                self.assertIn(b"Usage:", self.cli(*args, status=2))
+        self.assertFalse(self.src.with_suffix("").exists())
+
+    def test_pipeline_and_dump_stages(self):
+        log = self.root / "log"
+        env = {"KAKOI_LLVM_BIN": str(self.tools), "LOG": str(log)}
+        for tool in ("opt", "llc"):
+            env[tool.upper()] = str(self.llvm(tool))
+            self.wrapper(tool, f'echo "{tool} $*" >> "$LOG"\nexec "${tool.upper()}" "$@"')
+        def emit(kind, *flags):
+            self.cli("kakoic", *flags, self.src, "--emit", kind, "-o", self.out, env=env)
+            return self.out.read_bytes()
+
+        kir = emit("kir")
+        self.assertEqual(kir, emit("kir", "-O3"))
+        self.assertFalse(log.exists())
+        self.assertEqual(emit("llvm-ir"), emit("llvm-ir", "-O0"))
+        for level in LEVELS:
+            with self.subTest(level=level):
+                module = emit("llvm-ir", level)
+                self.assertNotIn(b".kakoi-", module)
+                self.assertIn(b"@main(", module)
+                self.assertIn(b"main", emit("asm", level))
+                log.write_text("")
+                self.assertTrue(emit("obj", level).startswith(b"\x7fELF"))
+                calls = log.read_text()
+                self.assertIn(f"-passes=verify,default<{level[1:]}>,verify", calls)
+                self.assertIn("-verify-each", calls)
+                self.assertLess(calls.index("-passes=verify -disable-output"), calls.index("llc -filetype"))
+                self.assertIn(f" {level} -o ", calls)
+
+    def test_invalid_transformed_ir_cannot_replace_output(self):
+        self.wrapper("opt", """case "$1" in
+  -passes=verify,*) echo 'invalid LLVM IR' > module.ll ;;
+  *) exec "$OPT" "$@" ;;
+esac""")
+        env = {"KAKOI_LLVM_BIN": str(self.tools), "OPT": str(self.llvm("opt"))}
+        self.out.write_bytes(b"old")
+        for kind in ("llvm-ir", "obj", "exe"):
+            self.assertIn(b"invalid LLVM IR", self.cli("kakoic", self.src, "-O2", "--emit", kind,
+                          "-o", self.out, status=5, env=env))
+            self.assertEqual(self.out.read_bytes(), b"old")
+
+    def test_order_and_failure_at_every_level(self):
+        self.src.write_bytes(br'''type H=int[0..23]=>wrap;fn main(){var h=H(23);
+            print("a\u{0}b",base(h+1),h+1);h+=1;print(h,-7/3,-7%3,18446744073709551616+1);
+            h-=1;print(h);}''')
+        expected = b"a\x00b 24 0\n0 -2 -1 18446744073709551617\n23\n"
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+                with open("/dev/full", "wb") as sink:
+                    p = subprocess.run(["kakoi", "run", self.src, mode], cwd=self.root, env=self.env,
+                                       stdout=sink, stderr=subprocess.PIPE, timeout=45)
+                self.assertEqual(p.returncode, 5, p.stderr)
+                self.assertIn(b"Kakoi output error", p.stderr)
+                if mode != "--interpret":
+                    self.cli("kakoi", "build", mode, self.src, "-o", self.out)
+                    self.assertEqual(self.cli(self.out), expected)
+        self.src.write_bytes(b"fn main(){print(1);print(1/0);}")
+        rejection = self.cli("kakoi", "run", self.src, "--interpret", status=1)
+        self.assertIn(b"ZeroDivisor", rejection)
+        for level in LEVELS:
+            self.assertEqual(self.cli("kakoi", "run", self.src, level, status=1), rejection)
+
+    def test_generated_arithmetic(self):
+        seed = int(os.getenv("KAKOI_SEED", "317"))
+        count = int(os.getenv("KAKOI_ARITH_CASES", "24"))
+        self.assertTrue(0 < seed < 2**64 and 1 <= count <= 4096)
+        rows = list(generated_rows(seed, count))
+        for start in range(0, count, 32):
+            batch = rows[start:start+32]
+            def source(group):
+                return ("".join(r[0] for r in group) + "fn main(){" +
+                        "".join(r[1] for r in group) + "}").encode()
+            self.src.write_bytes(source(batch))
+            for mode in ["--interpret", *LEVELS]:
+                with self.subTest(seed=seed, start=start, mode=mode):
+                    got = self.cli("kakoi", "run", self.src, mode).splitlines(keepends=True)
+                    self.assertEqual(len(got), len(batch))
+                    for i, (row, line) in enumerate(zip(batch, got)):
+                        self.assertEqual(line, row[2], f"seed={seed} case={start+i} source={source([row])!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()

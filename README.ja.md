@@ -35,11 +35,14 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 ```sh
 sh scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
+kakoi doctor
 kakoi check examples/clock.koi
 kakoi build examples/clock.koi -o clock
 ./clock
 kakoi run examples/clock.koi
 ```
+
+`kakoi doctor` はツールチェーンを検査し、テスト用のプログラムをリンクします。ネイティブビルドと実行では、`-O0` から `-O3` までの[最適化レベル（英語）](docs/compiler.md#optimization-levels)を指定できます。
 
 `./clock` と `kakoi run` はどちらも `Saku 0` と改行を出力します。`kakoi run examples/clock.koi --interpret` では、中間表現をインタプリタで実行できます。[コンパイラのガイド（英語）](docs/compiler.md#follow-a-write-through-the-compiler)では、型付き中間表現、LLVM IR、アセンブリ、オブジェクトファイルの出力方法も紹介しています。
 

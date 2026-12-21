@@ -115,18 +115,31 @@ pub struct Step {
 #[derive(Debug, Default)]
 pub struct Program(pub Vec<Step>);
 impl Program {
+    /// Verify the IR contract without evaluating it. Registers are step
+    /// indices, not runtime handles. Spans can overlap or repeat (e.g. wrap).
     pub fn verify(&self) -> Result<(), String> {
         for (id, step) in self.0.iter().enumerate() {
             let fail = || format!("invalid instruction at %{id}");
-            let inputs = |regs: &[Reg]| {
-                regs.iter()
-                    .map(|&i| self.0[..id].get(i).and_then(|s| s.ty).ok_or_else(fail))
-                    .collect::<Result<Vec<_>, _>>()
+            let Span(start, end) = step.span;
+            if start >= end || end > isize::MAX as usize {
+                return Err(format!("invalid source span at %{id}: {start}..{end}"));
+            }
+            let input = |&reg: &Reg| {
+                self.0[..id]
+                    .get(reg)
+                    .and_then(|s| s.ty)
+                    .ok_or_else(|| format!("invalid operand %{reg} at %{id}"))
             };
             let ty = match &step.inst {
                 Inst::Const(v) => Some(v.ty()),
                 Inst::Apply(op, args) => {
-                    let result = op.result(&inputs(args)?).ok_or_else(fail)?;
+                    // No scalar operation takes more than three operands.
+                    let mut types = [Type::Int; 3];
+                    let signature = types.get_mut(..args.len()).ok_or_else(fail)?;
+                    for (slot, reg) in signature.iter_mut().zip(args) {
+                        *slot = input(reg)?;
+                    }
+                    let result = op.result(signature).ok_or_else(fail)?;
                     if *op == Op::Wrap {
                         match (&self.0[args[1]].inst, &self.0[args[2]].inst) {
                             (Inst::Const(Value::Int(a)), Inst::Const(Value::Int(b))) if a <= b => {}
@@ -136,18 +149,36 @@ impl Program {
                     Some(result)
                 }
                 Inst::Print(args) => {
-                    inputs(args)?;
+                    for reg in args {
+                        input(reg)?;
+                    }
                     None
                 }
             };
-            if ty != step.ty || step.span.0 > step.span.1 {
+            if ty != step.ty {
                 return Err(fail());
             }
         }
         Ok(())
     }
+
+    /// Source-relative properties can only be checked while the source exists.
+    pub fn verify_source(&self, source: &str) -> Result<(), String> {
+        self.verify()?;
+        for (id, step) in self.0.iter().enumerate() {
+            let Span(start, end) = step.span;
+            if source.get(start..end).is_none() {
+                return Err(format!(
+                    "invalid UTF-8 source range at %{id}: {start}..{end}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn interpret(&self, mut out: impl Write) -> io::Result<()> {
-        self.verify().map_err(io::Error::other)?;
+        self.verify()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut regs: Vec<Option<Value>> = Vec::new();
         for step in &self.0 {
             let get = |i: &usize| regs[*i].as_ref().unwrap();

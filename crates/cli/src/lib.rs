@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 mod diagnostics;
-use kakoi_llvm::{Emit, LLVM, TARGET};
+use kakoi_llvm::{Emit, LLVM, Optimization, TARGET};
 use std::{
     env,
     ffi::OsString,
@@ -34,14 +34,15 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-o PATH] | run FILE [--interpret] | --version\nOptional for file commands: --diagnostic-format=json";
-const COMPILER: &str = "Usage: kakoic FILE [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-O0..-O3] [-o PATH] | run FILE [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
+const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
     output: Option<PathBuf>,
     emit: Emit,
     command: String,
     interpret: bool,
+    optimization: Optimization,
 }
 const JSON_FLAG: &str = "--diagnostic-format=json";
 
@@ -74,6 +75,7 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
     let mut output = None;
     let mut emit = None;
     let mut interpret = false;
+    let mut optimization = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some(JSON_FLAG) if !seen_json => seen_json = true,
@@ -91,12 +93,27 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
                     _ => return None,
                 })
             }
+            Some(flag)
+                if flag.starts_with("-O") && optimization.is_none() && command != "check" =>
+            {
+                optimization = Some(match flag {
+                    "-O0" => Optimization::O0,
+                    "-O1" => Optimization::O1,
+                    "-O2" => Optimization::O2,
+                    "-O3" => Optimization::O3,
+                    _ => return None,
+                });
+            }
             Some(s) if s.starts_with('-') => return None,
             _ if file.is_none() => file = Some(arg.into()),
             _ => return None,
         }
     }
+    if interpret && optimization.is_some() {
+        return None;
+    }
     Some(Options {
+        optimization: optimization.unwrap_or_default(),
         command,
         file: file?,
         output,
@@ -132,7 +149,8 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
     if opts.command == "run" {
         // Never select an existing executable by its source basename.
         let temp = Temp::make(&env::temp_dir()).map_err(failed)?;
-        let exe = kakoi_llvm::emit(&ir, Emit::Exe, &temp.0).map_err(failed)?;
+        let exe =
+            kakoi_llvm::emit_with(&ir, Emit::Exe, &temp.0, opts.optimization).map_err(failed)?;
         if json {
             let output = Command::new(exe)
                 .stdout(process::Stdio::inherit())
@@ -177,22 +195,56 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let temp = Temp::make(parent).map_err(failed)?;
-    let built = kakoi_llvm::emit(&ir, opts.emit, &temp.0).map_err(failed)?;
+    let built =
+        kakoi_llvm::emit_with(&ir, opts.emit, &temp.0, opts.optimization).map_err(failed)?;
     fs::rename(built, &out).map_err(failed)?;
     Ok(0)
+}
+
+fn version(tool: &str) -> String {
+    format!(
+        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {TARGET} | LLVM {LLVM} (required)",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn doctor() -> Result<u8, Error> {
+    let temp = Temp::make(&env::temp_dir()).map_err(|e| {
+        failed(format!(
+            "Cannot create a temporary directory: {e}. Set TMPDIR to a writable directory."
+        ))
+    })?;
+    let (message, status) = match kakoi_llvm::doctor(&temp.0) {
+        Ok(report) => (report, 0),
+        Err(report) => (report, 5),
+    };
+    let header = version("kakoi");
+    let message = message
+        .lines()
+        .map(diagnostics::clean)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if status == 0 {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{header}\n{message}")
+            .and_then(|_| out.flush())
+            .map_err(kakoi_core::output_failure)?;
+    } else {
+        let _ = writeln!(io::stderr().lock(), "{header}\n{message}");
+    }
+    Ok(status)
 }
 
 fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u8, Error> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage = if tool == "kakoi" { DRIVER } else { COMPILER };
+    if tool == "kakoi" && args == ["doctor"] {
+        return doctor();
+    }
     if args == ["--version"] || args == ["--help"] {
         let mut out = io::stdout().lock();
         let line = if args == ["--version"] {
-            writeln!(
-                out,
-                "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {TARGET} | LLVM {LLVM} (required)",
-                env!("CARGO_PKG_VERSION")
-            )
+            writeln!(out, "{}", version(tool))
         } else {
             writeln!(out, "{usage}")
         };

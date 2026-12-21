@@ -17,6 +17,7 @@ As an ordinary user, build the locked workspace and install it under your home d
 sh scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
 kakoi --version
+kakoi doctor
 kakoi check examples/clock.koi
 kakoi build examples/clock.koi -o clock
 ./clock
@@ -35,6 +36,49 @@ The last two commands each print `Saku 0` followed by LF. The linked executable 
 | `TMPDIR` | System temporary directory | Use an executable filesystem for `run`. |
 
 The Rust workspace requires Rust 1.85 or later. Building from source requires access to the locked Cargo dependencies. Use the same installation prefix for the compiler and runtime. The private ABI may change between builds.
+
+## Diagnose a native installation
+
+Run `kakoi doctor` without a source file. The report includes the compiler build, language edition, enabled extensions, target triple, resolved `opt` and `llc` paths and versions, C linker driver and runtime archive. It uses the [same lookup code](../crates/llvm/src/toolchain.rs) as native emission, including the overrides above. Paths may contain spaces. Quote each path in the shell.
+
+```sh
+kakoi doctor
+KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
+```
+
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations. It inspects the linked ELF header without running the executable. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+
+## Optimization levels
+
+`kakoi build`, native `kakoi run` and `kakoic` accept one of `-O0`, `-O1`, `-O2` or `-O3`. The default is `-O0`. Repeated flags, other levels, a level on `check` or `doctor`, and a level combined with `--interpret` are usage errors (exit 2). Checking and KIR construction always precede native optimization.
+
+```sh
+kakoi build examples/clock.koi -O2 -o clock
+kakoi run examples/clock.koi -O3
+kakoic examples/clock.koi -O1 --emit llvm-ir -o clock.ll
+```
+
+| Output | Stage |
+| --- | --- |
+| `kir` | Verified scalar IR before LLVM lowering. All levels give the same dump and require no native tools. |
+| `llvm-ir` | Text after LLVM 19's `default<O0>` through `default<O3>` pipeline. The driver verifies before and after the pipeline, uses `-verify-each` and verifies the serialized module again. |
+| `asm`, `obj` | Position-independent assembly or object from that module, with the same level passed to `llc`. |
+| `exe`, native `run` | Linked x86-64 Linux executable using that object and the selected runtime. |
+
+## Scalar IR contract
+
+Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a register number. Operands must refer to earlier steps with results. Reuse is legal. No instruction can refer to itself, a later step or a print result. A program may be empty. Each instruction has a nonempty half-open byte span with endpoints representable as offsets in a Rust slice. Spans may overlap, repeat or occur out of order. While the original source is available, `verify_source` also checks its bounds and UTF-8 boundaries. A detached program carries no source text.
+
+| Instruction | Inputs and declared result |
+| --- | --- |
+| `Const` | An integer, Boolean or UTF-8 string. The declared type must match the payload. Strings retain embedded zero bytes. |
+| `Apply Neg`, `Apply Not` | Exactly one integer or one Boolean, respectively. Return the same scalar type. |
+| `Apply Add/Sub/Mul/Div/Rem` | Exactly two integers. Return an arbitrary-precision integer. Division truncates toward zero. |
+| `Apply Eq/Ne/Lt/Le/Gt/Ge` | Exactly two values of the same scalar type. Return a Boolean. |
+| `Apply Wrap` | Three integers in candidate, lower, upper order. Both endpoints must be integer constants with lower ≤ upper. A singleton is valid. Return an integer. |
+| `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
+
+Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects a known zero divisor before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Earlier completed prints remain observable.
 
 ## Follow a write through the compiler
 
@@ -127,6 +171,27 @@ sh scripts/check.sh
 ```
 
 The script checks formatting, runs Rust tests, installs a release build into a temporary prefix and runs [black-box conformance tests](../tests/conformance.py) with Python 3.9 or later. The clock is compared byte for byte with the specification. Fixed expectations and independent Python integer calculations supplement interpreter/native comparisons because both paths share scalar operations. The [Coq verification record](type-safety.md#proof-boundaries) concerns the formal models. The Rust compiler and generated machine code have no corresponding proof yet.
+
+### Reproducible generated checks
+
+The ordinary CI run uses seed 317. The [front-end suite](../crates/core/tests/properties.rs) runs 256 bounded iterations, each with a generated scalar program, one mutation and a byte string. It checks contiguous token spans, source slices, deterministic diagnostics, KIR verification and execution for accepted programs. Separate boundary tests exercise the token, digit, expression-depth and integer budgets. [Backend tests](../crates/llvm/tests/boundaries.rs) check rejection before observable output.
+
+The [installed native suite](../tests/native.py) runs 24 generated arithmetic rows against the interpreter and all four optimization levels. Expected products use Python integers. The quotient uses nonnegative floor division followed by sign restoration, the remainder uses `a - q*b`, and wrap uses the positive interval width. The suite also exercises embedded NULs, print order, failure behavior and temporary-directory cleanup.
+
+For a longer run from the repository root, use the same toolchain as CI.
+
+```sh
+KAKOI_SEED=20261221 KAKOI_CASES=20000 KAKOI_ARITH_CASES=320 sh scripts/check.sh
+```
+
+Use a nonzero unsigned 64-bit seed. Front-end iterations range from 1 to 100,000 and arithmetic rows from 1 to 4,096. Repeat a failing run with the same seed and counts. Preserve the seed, iteration, original bytes and expected result in the test report. Reduce the input while preserving the disagreement, then commit the smallest reproducer and expected behavior as a fixed test. A deterministic case written by hand has no random seed.
+
+| Fixed regression | Seed | Minimal input and required result |
+| --- | --- | --- |
+| Empty instruction span | Hand-written | A single integer constant at `0..0` fails verification before either backend writes anything. |
+| Arithmetic failure | Hand-written | Integer registers 1 and 0 followed by `Div` or `Rem` pass structural verification and stop at `ZeroDivisor`. |
+| Unstable module path | Hand-written | Dump the same clock twice at the default level and explicit `-O0`. The LLVM text must match, with no private build path. |
+| Empty link output | Hand-written | A driver returns success with an empty executable. Both `doctor` and `build` exit with 5 and leave earlier artifacts intact. |
 
 ### Scalar coverage map
 
