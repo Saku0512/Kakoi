@@ -1,4 +1,5 @@
 """Exercise the installed toolchain in isolated directories. No Coq required."""
+import json
 import os
 from pathlib import Path
 import random
@@ -44,6 +45,88 @@ class Conformance(unittest.TestCase):
                 error = self.cli("kakoi", action, self.src, status=status)
                 self.assertIn(span, error)
                 self.assertFalse(self.src.with_suffix("").exists())
+
+    def test_excerpt_snapshots(self):
+        # Source, byte position, header, rendered line and display-cell underline.
+        for data, location, header, line, marks in [
+            (b"fn main(){var hour:int[0..23]=24;}", "1:15",
+             "ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23], got value 24",
+             "fn main(){var hour:int[0..23]=24;}", "              ^^^^"),
+            ('fn main(){print("海",bad);}'.encode(), "1:23",
+             "UnknownName [bytes 22..25]: unknown value 'bad'",
+             'fn main(){print("海",bad);}', "                     ^^^"),
+            (b"fn main(){\r\n\tprint(missing);\r\n}", "2:8",
+             "UnknownName [bytes 19..26]: unknown value 'missing'",
+             "    print(missing);", "          ^^^^^^^"),
+            (b"fn main(){\r\n", "2:1", "SyntaxError [bytes 12..12]: expected identifier", "", "^"),
+            (b"fn main(){\xff}", "1:11",
+             "InvalidEncoding [bytes 10..11]: expected UTF-8", "fn main(){�}", "          ^"),
+            (b"fn main(){\x1b}", "1:11",
+             "InvalidToken [bytes 10..11]: unexpected character", "fn main(){�}", "          ^"),
+        ]:
+            self.src.write_bytes(data)
+            expected = f"{self.src}:{location}: {header}\n  | {line}\n  | {marks}\n".encode()
+            for tool in [("kakoi", "check"), ("kakoic",)]:
+                with self.subTest(data=data, tool=tool):
+                    self.assertEqual(self.cli(*tool, self.src, status=1), expected)
+
+    def test_ordered_json_diagnostics(self):
+        flag = "--diagnostic-format=json"
+        self.src.write_bytes(b"fn main(){let x:int[1]=2; let y=x; print(1/0, absent);}")
+        expected = None
+        for args in [("kakoi", "check"), ("kakoi", "build"), ("kakoi", "run"),
+                     ("kakoi", "run", "--interpret"), ("kakoic", "--emit", "kir")]:
+            with self.subTest(args=args):
+                data = self.cli(*args, self.src, flag, status=1)
+                if expected is None:
+                    expected = data
+                self.assertEqual(expected, data)
+                self.assertTrue(data.endswith(b"\n"))
+                records = [json.loads(line) for line in data.split(b"\n")[:-1]]
+                self.assertEqual([(d["phase"], d["code"]) for d in records],
+                                 [(4, "UnknownName"), (6, "ConstraintViolation"), (6, "ZeroDivisor")])
+                for d in records:
+                    self.assertEqual((d["version"], d["severity"], d["file"], d["related"]),
+                                     (1, "error", str(self.src), []))
+                    self.assertTrue(d["message"])
+                self.assertEqual(records[1]["span"], {"start": 14, "end": 15})
+                self.assertEqual(records[1]["evidence"],
+                                 {"destination": "x", "expected": "int[1..1]", "actual": "2"})
+                self.assertEqual(list(self.dir.iterdir()), [self.src])
+
+    def test_json_framing_and_status(self):
+        flag = "--diagnostic-format=json"
+        self.src = self.dir / '貝"\\\n.koi'
+        for tool in [("kakoi", "check"), ("kakoic",)]:
+            for data, status, code in [
+                (b"\xe3\x80", 1, "InvalidEncoding"),
+                (b"fn main(){let x=1;x=2;}", 1, "NotMutable"),
+                (b"fn main(){if(true){}}", 3, "UnsupportedCore"),
+                (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
+                (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
+            ]:
+                with self.subTest(tool=tool, code=code):
+                    self.src.write_bytes(data)
+                    raw = self.cli(*tool, flag, self.src, status=status)
+                    self.assertEqual(raw.count(b"\n"), 1)
+                    d = json.loads(raw)
+                    self.assertEqual((d["code"], d["file"]), (code, str(self.src)))
+                    if code == "InvalidEncoding":
+                        self.assertEqual(d["span"], {"start": 0, "end": 2})
+                    if code == "NotMutable":
+                        self.assertEqual(d["related"][0]["span"], {"start": 14, "end": 15})
+        self.src.write_bytes(example())
+        self.assertEqual(self.cli("kakoi", flag, "check", self.src), b"")
+        self.assertEqual(self.cli("kakoic", self.src, flag, "--emit", "kir"), b"")
+        for mode in [(), ("--interpret",)]:
+            self.assertEqual(self.cli("kakoi", "run", self.src, flag, *mode), b"Saku 0\n")
+            with open("/dev/full", "wb") as sink:
+                r = subprocess.run(["kakoi", "run", self.src, flag, *mode], stdout=sink,
+                                   stderr=subprocess.PIPE, timeout=30, cwd=self.dir)
+                self.assertEqual(r.returncode, 5)
+                self.assertEqual(json.loads(r.stderr)["code"], "DriverError")
+        self.assertEqual(json.loads(self.cli("kakoi", flag, "check", status=2))["code"], "UsageError")
+        self.assertEqual(json.loads(self.cli("kakoic", flag, "missing", status=5))["code"], "DriverError")
 
     def test_pattern_constraint(self):
         self.assert_rejected(

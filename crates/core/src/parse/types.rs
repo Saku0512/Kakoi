@@ -44,7 +44,12 @@ impl<'a> Parser<'a> {
     pub(super) fn ty(&mut self) -> Result<Option<TypeExpr<'a>>> {
         let diagnostic = match self.type_expr(0)? {
             Form::Scalar(ty) => return Ok(Some(ty)),
-            Form::Void(span) => span.error("InvalidDeclaration", "void is not a value type"),
+            Form::Void(span) => {
+                return Ok(Some(TypeExpr {
+                    base: Name("void", span),
+                    bounds: None,
+                }));
+            }
             Form::Unsupported(gap) => gap,
         };
         self.defer(diagnostic);
@@ -132,17 +137,19 @@ impl<'a> Parser<'a> {
             Form::Scalar(TypeExpr { base, bounds: None })
         };
         if matches!(self.peek().raw, "[" | "(") {
+            let start = self.peek().span.0;
             let constraint = self.constraint(depth)?;
+            let span = Span(start, self.tokens[self.pos - 1].span.1);
             if let Form::Scalar(ty) = &mut form {
                 match constraint {
-                    Constraint::Bounds(len, lo, hi) => ty.bounds = Some((len, lo, hi)),
+                    Constraint::Bounds(len, lo, hi) => ty.bounds = Some((span, len, lo, hi)),
                     Constraint::Unsupported(gap) => form = Form::Unsupported(gap),
                 }
             } else if matches!(form, Form::Void(_)) {
-                self.defer(
-                    t.span
-                        .error("InvalidDeclaration", "void cannot have constraints"),
-                );
+                form = Form::Scalar(TypeExpr {
+                    base: Name("void", t.span),
+                    bounds: None,
+                });
             }
         }
         Ok(form)

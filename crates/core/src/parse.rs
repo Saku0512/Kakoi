@@ -9,7 +9,7 @@ use crate::{
 pub struct Name<'a>(pub &'a str, pub Span);
 pub struct TypeExpr<'a> {
     pub base: Name<'a>,
-    pub bounds: Option<(bool, BigInt, BigInt)>, // true for len
+    pub bounds: Option<(Span, bool, BigInt, BigInt)>, // true for len
 }
 pub struct Decl<'a> {
     pub name: Name<'a>,
@@ -17,6 +17,7 @@ pub struct Decl<'a> {
     pub wrap: Option<Span>,
 }
 pub struct File<'a> {
+    pub errors: Vec<Diagnostic>,
     pub decls: Vec<Decl<'a>>,
     pub main: Option<Span>,
     pub body: Vec<Stmt<'a>>,
@@ -91,6 +92,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         disabled: None,
     };
     let mut f = File {
+        errors: vec![],
         decls: vec![],
         main: None,
         body: vec![],
@@ -106,14 +108,30 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
             let valid_entry = p.signature()?;
+            let mut keep_body = false;
             if name != "main" {
                 p.defer(span.gap("user-defined function"));
-            } else if f.main.replace(span).is_some() {
-                p.defer(span.error("DuplicateBinding", "duplicate main"));
-            } else if !valid_entry {
-                p.defer(span.error("InvalidEntry", "expected fn main() with a void result"));
+            } else if let Some(first) = f.main {
+                f.errors.push(
+                    span.error("DuplicateBinding", "duplicate main")
+                        .related(first, "first declaration"),
+                );
+            } else {
+                f.main = Some(span);
+                keep_body = valid_entry;
+                if !valid_entry {
+                    f.errors
+                        .push(span.error("InvalidEntry", "expected fn main() with a void result"));
+                }
             }
-            f.body = p.body(0)?;
+            let before = p.deferred.is_some();
+            let body = p.body(0)?;
+            if keep_body {
+                f.body = body;
+            } else if name == "main" && !before {
+                // A body with an invalid signature cannot be checked in an empty scope.
+                p.deferred = None;
+            }
         } else {
             return Err(p.syntax("expected type or fn"));
         }

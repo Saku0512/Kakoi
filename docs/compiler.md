@@ -63,7 +63,45 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 - Distinct nominal types, strict writes, direct refinements and `=> wrap` on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
-User-defined functions, control flow, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are outside this milestone. The parser checks syntax inside these constructs. For example, `if (1 & 2) {}` reports a syntax error at `&`, while `if (true) {}` reports an unsupported feature. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. The compiler reports one diagnostic per invocation. Full ordering of multiple independent errors is scheduled for [v0.6.0](../ROADMAP.md#v060).
+User-defined functions, control flow, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are outside this milestone. The parser checks syntax inside these constructs. For example, `if (1 & 2) {}` reports a syntax error at `&`, while `if (true) {}` reports an unsupported feature. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+
+## Diagnostics
+
+Both tools default to English on stderr. A source diagnostic includes the original path, a one-based line and byte column, a stable code, a zero-based half-open byte span and a reason. For example, checking a file containing `fn main(){var hour:int[0..23]=24;}` produces the following output.
+
+```text
+example.koi:1:15: ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23], got value 24
+  | fn main(){var hour:int[0..23]=24;}
+  |               ^^^^
+```
+
+The underline uses display cells. The excerpt expands tabs to four-cell stops, omits CRLF terminators, replaces invalid UTF-8 and control characters, and clips long lines around the start of the span. An empty span has one caret. These display choices never change byte coordinates. The renderer emits no terminal styling.
+
+For parsed straight-line programs, `kakoi_core::check_all` returns either a verified program or a nonempty list of diagnostics. The existing `check` API returns the same first error. Independent declarations, statements and operands are checked in one invocation. A failed binding reserves its name without supplying a value. A failed assignment cannot supply stale facts to later expressions. No rejected program proceeds to interpretation, artifact emission or native execution.
+
+The [primary diagnostic rules](language-specification.md#primary-diagnostic) order failures by phase, byte start, byte end and code order. An error involving a mutable read can belong to reachable flow even when the stored number is known. An independent closed error takes precedence. Decoding, scanning, parsing and unsupported syntax may stop checking before semantic diagnostics can be collected.
+
+### JSON diagnostics
+
+Add `--diagnostic-format=json` to a file command. Use the flag first when requesting structured command-line errors.
+
+```sh
+kakoi check example.koi --diagnostic-format=json
+kakoic example.koi --emit kir --diagnostic-format=json
+kakoi run examples/clock.koi --diagnostic-format=json
+```
+
+Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF per diagnostic, primary first. A successful check writes nothing. Program stdout remains byte-for-byte unchanged. Exit statuses are identical in text and JSON modes. Consumers should check the version, use codes for decisions and ignore unfamiliar fields.
+
+| Field | Version 1 meaning |
+| --- | --- |
+| `version`, `severity` | Integer `1` and string `"error"`. |
+| `code`, `message` | Diagnostic identifier and English explanation. Driver failures use `DriverError` or `UsageError`. |
+| `file` | Path as supplied, with non-UTF-8 bytes replaced, or `null` without a file. |
+| `span` | Object with integer `start` (inclusive) and `end` (exclusive) in original source bytes. Driver errors have `null`. |
+| `phase` | Specification phase from 1 to 7, or `null` for implementation gaps, resource limits and driver failures. |
+| `evidence` | Object with string fields `destination`, `expected` and `actual` for failed writes when available, otherwise `null`. Length checks report the Unicode scalar count. |
+| `related` | Array of same-file notes, each with a `span` and `message`. Empty when no notes apply. |
 
 ## Results and limits
 
@@ -89,3 +127,11 @@ sh scripts/check.sh
 ```
 
 The script checks formatting, runs Rust tests, installs a release build into a temporary prefix and runs [black-box conformance tests](../tests/conformance.py) with Python 3.9 or later. The clock is compared byte for byte with the specification. Fixed expectations and independent Python integer calculations supplement interpreter/native comparisons because both paths share scalar operations. The [Coq verification record](type-safety.md#proof-boundaries) concerns the formal models. The Rust compiler and generated machine code have no corresponding proof yet.
+
+### Scalar coverage map
+
+[Scalar cases](../tests/scalar_cases.py) pair individual v0.3.0 clauses with literal source bytes. Each case inherits executable mode and an empty extension set. Expected verdicts, primary codes and spans, stdout bytes and termination come from the rules. For example, the `phase-order` case retains the small program where a later unresolved name outranks an earlier division by zero. The `invalid-range` case records a compiler span error corrected to point at the bracketed clause.
+
+[The runner](../tests/scalar.py) checks each verdict and compares each accepted program separately with both interpreted and native execution. CI reports passes, unsupported probes, selected untested obligations and disagreements separately. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
+
+On disagreement, keep the minimal source and original expectation in the map. The report identifies the failing boundary and prints the input bytes. Check the cited clause before classifying the cause as a compiler, runtime, test or specification defect. A change to a versioned expectation requires a reviewed rule change or a documented test correction.
