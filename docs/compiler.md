@@ -75,15 +75,15 @@ example.koi:1:15: ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23]
   |               ^^^^
 ```
 
-The underline uses display cells. The excerpt expands tabs to four-cell stops, omits CRLF terminators, replaces invalid UTF-8 and control characters, and clips long lines around the start of the span. An empty span has one caret. These display choices never change byte coordinates. The renderer emits no terminal styling.
+The underline uses display cells. The excerpt expands tabs to four-cell stops, omits CRLF terminators, replaces invalid UTF-8 and control characters, and clips long lines around the start of the span. An empty span has one caret. These display choices never change byte coordinates. The renderer emits no terminal styling. Text diagnostics replace control characters, Unicode line separators and bidirectional formatting controls in paths and excerpts. JSON retains the supplied Unicode path.
 
-For parsed straight-line programs, `kakoi_core::check_all` returns either a verified program or a nonempty list of diagnostics. The existing `check` API returns the same first error. Independent declarations, statements and operands are checked in one invocation. A failed binding reserves its name without supplying a value. A failed assignment cannot supply stale facts to later expressions. No rejected program proceeds to interpretation, artifact emission or native execution.
+For parsed straight-line programs, `kakoi_core::check_all` returns either a verified program or a nonempty list of diagnostics. The existing `check` API returns the same first error. Independent declarations, statements and operands are checked in one invocation. A failed binding reserves its name without supplying a value. A failed assignment cannot supply stale facts to later expressions. A conflicting declaration cannot supply a type or a payload, but its independent checks still run. Duplicate entry bodies have separate scopes. During recovery from an invalid entry signature, parameter names are reserved without assuming any argument values. No rejected program proceeds to interpretation, artifact emission or native execution.
 
 The [primary diagnostic rules](language-specification.md#primary-diagnostic) order failures by phase, byte start, byte end and code order. An error involving a mutable read can belong to reachable flow even when the stored number is known. An independent closed error takes precedence. Decoding, scanning, parsing and unsupported syntax may stop checking before semantic diagnostics can be collected.
 
 ### JSON diagnostics
 
-Add `--diagnostic-format=json` to a file command. Use the flag first when requesting structured command-line errors.
+Add `--diagnostic-format=json` to a file command. The flag selects JSON even if an earlier argument is invalid. An argument immediately after `-o` is a literal output path.
 
 ```sh
 kakoi check example.koi --diagnostic-format=json
@@ -130,8 +130,8 @@ The script checks formatting, runs Rust tests, installs a release build into a t
 
 ### Scalar coverage map
 
-[Scalar cases](../tests/scalar_cases.py) pair individual v0.3.0 clauses with literal source bytes. Each case inherits executable mode and an empty extension set. Expected verdicts, primary codes and spans, stdout bytes and termination come from the rules. For example, the `phase-order` case retains the small program where a later unresolved name outranks an earlier division by zero. The `invalid-range` case records a compiler span error corrected to point at the bracketed clause.
+[Scalar cases](../tests/scalar_cases.py) pair individual v0.3.0 clauses with literal source bytes. Each case inherits executable mode and an empty extension set. Expected verdicts, ordered diagnostic phases, codes and spans, stdout bytes and termination come from the rules. The first diagnostic is the required primary. Additional records in this map pin the compiler’s recovery behavior for these inputs. For example, the `phase-order` case retains the small program where a later unresolved name outranks an earlier division by zero. The `invalid-range` case records a compiler span error corrected to point at the bracketed clause.
 
-[The runner](../tests/scalar.py) checks each verdict and compares each accepted program separately with both interpreted and native execution. CI reports passes, unsupported probes, selected untested obligations and disagreements separately. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
+[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports passes, unsupported probes, selected untested obligations and disagreements separately. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
 
 On disagreement, keep the minimal source and original expectation in the map. The report identifies the failing boundary and prints the input bytes. Check the cited clause before classifying the cause as a compiler, runtime, test or specification defect. A change to a versioned expectation requires a reviewed rule change or a documented test correction.

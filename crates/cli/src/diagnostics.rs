@@ -45,8 +45,11 @@ pub fn driver(json: bool, file: Option<&Path>, status: u8, message: &str) {
             "span":null, "phase":null, "related":[], "evidence":null
         });
         let _ = writeln!(err, "{record}");
-    } else {
+    } else if status == 2 {
+        // Only the static usage text contains intentional line breaks.
         let _ = writeln!(err, "{message}");
+    } else {
+        let _ = writeln!(err, "{}", clean(message));
     }
 }
 
@@ -77,10 +80,20 @@ pub fn report(file: &Path, input: &[u8], errors: &[Diagnostic], json: bool) -> i
     out.flush()
 }
 
+fn display_char(c: char) -> char {
+    // Keep a pasted excerpt on one logical line in source order.
+    if c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' |
+        '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    {
+        '�'
+    } else {
+        c
+    }
+}
+
 fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '�' } else { c })
-        .collect()
+    text.chars().map(display_char).collect()
 }
 
 struct Lines<'a> {
@@ -122,7 +135,9 @@ impl<'a> Lines<'a> {
         while left > first && continuation(left) {
             left -= 1;
         }
-        while right < last && continuation(right) {
+        // Invalid input can contain an arbitrary run of continuation bytes.
+        let clip_limit = last.min(right + 3);
+        while right < clip_limit && continuation(right) {
             right += 1;
         }
         let mut text = String::new();
@@ -147,8 +162,7 @@ fn append(text: &mut String, bytes: &[u8]) {
     for c in String::from_utf8_lossy(bytes).chars() {
         match c {
             '\t' => text.push_str(&" ".repeat(4 - text.width() % 4)),
-            c if c.is_control() => text.push('�'),
-            _ => text.push(c),
+            _ => text.push(display_char(c)),
         }
     }
 }

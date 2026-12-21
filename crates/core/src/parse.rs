@@ -16,11 +16,16 @@ pub struct Decl<'a> {
     pub ty: TypeExpr<'a>,
     pub wrap: Option<Span>,
 }
+pub struct Entry<'a> {
+    pub recovery: bool,
+    pub parameters: Vec<Name<'a>>,
+    pub body: Vec<Stmt<'a>>,
+}
 pub struct File<'a> {
     pub errors: Vec<Diagnostic>,
     pub decls: Vec<Decl<'a>>,
     pub main: Option<Span>,
-    pub body: Vec<Stmt<'a>>,
+    pub entries: Vec<Entry<'a>>,
     pub end: Span,
 }
 pub enum Stmt<'a> {
@@ -95,7 +100,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         errors: vec![],
         decls: vec![],
         main: None,
-        body: vec![],
+        entries: vec![],
         end: tokens.last().unwrap().span,
     };
     while p.peek().kind != Kind::End {
@@ -107,8 +112,9 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             p.family_decl()?;
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
-            let valid_entry = p.signature()?;
-            let mut keep_body = false;
+            let (parameters, returns_void) = p.signature()?;
+            let valid_entry = parameters.is_empty() && returns_void;
+            let primary = name == "main" && f.main.is_none() && valid_entry;
             if name != "main" {
                 p.defer(span.gap("user-defined function"));
             } else if let Some(first) = f.main {
@@ -118,7 +124,6 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 );
             } else {
                 f.main = Some(span);
-                keep_body = valid_entry;
                 if !valid_entry {
                     f.errors
                         .push(span.error("InvalidEntry", "expected fn main() with a void result"));
@@ -126,10 +131,15 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             }
             let before = p.deferred.is_some();
             let body = p.body(0)?;
-            if keep_body {
-                f.body = body;
-            } else if name == "main" && !before {
-                // A body with an invalid signature cannot be checked in an empty scope.
+            if name == "main" && p.deferred.is_none() {
+                f.entries.push(Entry {
+                    recovery: !primary,
+                    parameters,
+                    body,
+                });
+            } else if name == "main" && !primary && !before {
+                // Unsupported syntax in a discarded body must not replace
+                // its entry error or reach lowering. Grammar errors still win.
                 p.deferred = None;
             }
         } else {

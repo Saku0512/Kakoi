@@ -16,13 +16,13 @@ enum Constraint {
 
 impl<'a> Parser<'a> {
     /// Consume the signature and opening brace before checking the function
-    /// name. Return whether this signature qualifies as an entry point.
-    pub(super) fn signature(&mut self) -> Result<bool> {
+    /// name. Preserve parameter names for recovery in an invalid entry.
+    pub(super) fn signature(&mut self) -> Result<(Vec<Name<'a>>, bool)> {
         self.expect("(")?;
-        let parameters = !self.take(")");
-        if parameters {
+        let mut parameters = vec![];
+        if !self.take(")") {
             loop {
-                self.field(0)?;
+                parameters.push(self.field(0)?);
                 if !self.take(",") {
                     break;
                 }
@@ -31,14 +31,14 @@ impl<'a> Parser<'a> {
         }
         let returns_void = !self.take("->") || matches!(self.type_expr(0)?, Form::Void(_));
         self.expect("{")?;
-        Ok(!parameters && returns_void)
+        Ok((parameters, returns_void))
     }
 
-    fn field(&mut self, depth: usize) -> Result<()> {
-        self.name()?;
+    fn field(&mut self, depth: usize) -> Result<Name<'a>> {
+        let name = self.name()?;
         self.expect(":")?;
         self.type_expr(depth)?;
-        Ok(())
+        Ok(name)
     }
 
     pub(super) fn ty(&mut self) -> Result<Option<TypeExpr<'a>>> {

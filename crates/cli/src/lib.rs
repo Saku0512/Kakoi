@@ -43,14 +43,25 @@ struct Options {
     command: String,
     interpret: bool,
 }
-fn parse(tool: &str, args: Vec<OsString>, json: &mut bool) -> Option<Options> {
-    let mut args = args.into_iter().peekable();
-    if args
-        .next_if(|arg| arg == "--diagnostic-format=json")
-        .is_some()
-    {
-        *json = true;
+const JSON_FLAG: &str = "--diagnostic-format=json";
+
+// Select the renderer before validating the command. A malformed option
+// earlier in argv must not force a text response. Preserve literal -o paths.
+fn requests_json(args: &[OsString]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "-o" {
+            args.next();
+        } else if arg == JSON_FLAG {
+            return true;
+        }
     }
+    false
+}
+
+fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
+    let mut args = args.into_iter().peekable();
+    let mut seen_json = args.next_if(|arg| arg == JSON_FLAG).is_some();
     let command = if tool == "kakoi" {
         args.next()?.into_string().ok()?
     } else {
@@ -65,7 +76,7 @@ fn parse(tool: &str, args: Vec<OsString>, json: &mut bool) -> Option<Options> {
     let mut interpret = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--diagnostic-format=json") if !*json => *json = true,
+            Some(JSON_FLAG) if !seen_json => seen_json = true,
             Some("-o") if output.is_none() && command == "build" => {
                 output = Some(args.next()?.into())
             }
@@ -189,7 +200,8 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
             .map_err(kakoi_core::output_failure)?;
         return Ok(0);
     }
-    let opts = parse(tool, args, json).ok_or_else(|| (2, usage.to_owned()))?;
+    *json = requests_json(&args);
+    let opts = parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?;
     *file = Some(opts.file.clone());
     execute(opts, *json)
 }

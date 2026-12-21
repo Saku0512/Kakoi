@@ -76,26 +76,50 @@ fn declared_domain<'a>(types: &Types<'a>, d: &Decl<'a>) -> Result<Option<Domain<
 }
 
 fn declarations<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Types<'a> {
-    let mut index = HashMap::new();
+    let mut index: HashMap<&str, &Decl> = HashMap::new();
+    let mut types = Types::new();
     for decl in &file.decls {
         let Name(name, span) = decl.name;
-        if name == "print" || index.contains_key(name) {
-            errors.push(span.error("DuplicateBinding", format!("cannot declare '{name}'")));
+        if let Some(first) = index.get(name) {
+            errors.push(
+                span.error("DuplicateBinding", format!("duplicate '{name}'"))
+                    .related(first.name.1, "first declaration"),
+            );
+            types.insert(name, None);
             continue;
+        }
+        index.insert(name, decl);
+        if name == "print" {
+            errors.push(span.error("DuplicateBinding", "cannot declare 'print'"));
+            types.insert(name, None);
         }
         if name == "main" {
             errors.push(match file.main {
-                Some(main) => if main.0 > span.0 { main } else { span }
-                    .error("DuplicateBinding", "duplicate main"),
+                Some(main) => {
+                    let (first, second) = if main.0 > span.0 {
+                        (span, main)
+                    } else {
+                        (main, span)
+                    };
+                    second
+                        .error("DuplicateBinding", "duplicate main")
+                        .related(first, "first declaration")
+                }
                 None => span.error("InvalidEntry", "main must be a function"),
             });
+            types.insert(name, None);
         }
-        index.insert(name, decl);
     }
     if file.main.is_none() && !index.contains_key("main") {
         errors.push(file.end.error("InvalidEntry", "missing fn main()"));
     }
-    let mut types = Types::new();
+    // A conflicting declaration cannot export a domain. Still validate each
+    // right-hand side once the unambiguous names have been resolved.
+    let conflicts: Vec<_> = file
+        .decls
+        .iter()
+        .filter(|d| types.contains_key(d.name.0))
+        .collect();
     // Resolve each chain iteratively. Mark the entire cycle before visiting
     // its dependents, so each component is reported exactly once.
     for decl in &file.decls {
@@ -136,6 +160,9 @@ fn declarations<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Types<'a> 
             types.insert(d.name.0, ty);
         }
     }
+    for decl in conflicts {
+        record(errors, declared_domain(&types, decl));
+    }
     types
 }
 
@@ -153,6 +180,7 @@ struct Local<'a> {
     value: Option<Candidate<'a>>,
 }
 struct Checker<'a> {
+    recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     locals: HashMap<&'a str, Local<'a>>,
@@ -288,6 +316,23 @@ impl<'a> Checker<'a> {
         })
     }
 
+    // A module name can resolve successfully without denoting a local
+    // variable. Never turn an invalid type declaration into an unknown use.
+    fn missing_local(&mut self, Name(name, span): Name<'a>) {
+        let error = match self.types.get(name) {
+            Some(None) => return,
+            Some(Some(_)) => {
+                span.error("InvalidOperation", format!("type '{name}' is not a value"))
+            }
+            None if matches!(name, "print" | "main") => span.error(
+                "InvalidOperation",
+                format!("function '{name}' is not a value"),
+            ),
+            None => span.error("UnknownName", format!("unknown value '{name}'")),
+        };
+        self.errors.push(error);
+    }
+
     fn read(&mut self, Name(name, span): Name<'a>) -> Option<Candidate<'a>> {
         match self.locals.get(name) {
             Some(local) => local.value.map(|mut v| {
@@ -295,8 +340,7 @@ impl<'a> Checker<'a> {
                 v
             }),
             None => {
-                self.errors
-                    .push(span.error("UnknownName", format!("unknown value '{name}'")));
+                self.missing_local(Name(name, span));
                 None
             }
         }
@@ -311,7 +355,7 @@ impl<'a> Checker<'a> {
     fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Option<Candidate<'a>> {
         let values = self.operands(args);
         if let Some(local) = self.locals.get(name) {
-            if local.value.is_some() {
+            if local.domain.is_some() {
                 self.errors
                     .push(span.error("InvalidOperation", format!("'{name}' is not callable")));
             }
@@ -323,8 +367,7 @@ impl<'a> Checker<'a> {
             return None;
         }
         if name == "main" {
-            self.errors.push(span.gap("function call"));
-            return None;
+            return self.unsupported(span, "function call");
         }
         let target = if name == "base" {
             None
@@ -360,12 +403,21 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn unsupported(&mut self, span: Span, feature: &str) -> Option<Candidate<'a>> {
+        // A duplicate or invalid entry is already rejected. An implementation
+        // gap encountered only during recovery cannot change that verdict.
+        if !self.recovering_entry {
+            self.errors.push(span.gap(feature));
+        }
+        None
+    }
+
     fn expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
         if self.exhausted.is_some() {
             return None;
         }
         let result = match &e.node {
-            Node::Unsupported(span, feature) => Err(span.gap(feature)),
+            Node::Unsupported(span, feature) => return self.unsupported(*span, feature),
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
                 name: None,
@@ -385,6 +437,19 @@ impl<'a> Checker<'a> {
         record(&mut self.errors, result)
     }
 
+    fn reserve(&mut self, Name(name, span): Name<'a>) -> bool {
+        if let Some(first) = self.locals.get_mut(name) {
+            self.errors.push(
+                span.error("DuplicateBinding", format!("duplicate '{name}'"))
+                    .related(first.span, "first binding"),
+            );
+            first.domain = None;
+            first.value = None;
+            return false;
+        }
+        true
+    }
+
     fn stmt(&mut self, stmt: Stmt<'a>) {
         match stmt {
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
@@ -393,11 +458,7 @@ impl<'a> Checker<'a> {
                     Some(ty) => record(&mut self.errors, domain(&self.types, &ty)).flatten(),
                     None => candidate.and_then(|v| self.infer(v)),
                 };
-                if let Some(first) = self.locals.get(name) {
-                    self.errors.push(
-                        span.error("DuplicateBinding", format!("duplicate '{name}'"))
-                            .related(first.span, "first binding"),
-                    );
+                if !self.reserve(dest) {
                     return;
                 }
                 let value = domain.as_ref().zip(candidate).and_then(|(d, v)| {
@@ -416,14 +477,15 @@ impl<'a> Checker<'a> {
             }
             Stmt::Set(dest, op, expr) => {
                 let rhs = self.expr(&expr);
-                let Some(local) = self.locals.get(dest.0) else {
-                    self.errors.push(
-                        dest.1
-                            .error("UnknownName", format!("unknown value '{}'", dest.0)),
-                    );
+                let Some(local) = self.locals.get_mut(dest.0) else {
+                    self.missing_local(dest);
+                    return;
+                };
+                let Some(d) = local.domain.clone() else {
                     return;
                 };
                 if !local.mutable {
+                    local.value = None;
                     self.errors.push(
                         dest.1
                             .error("NotMutable", format!("'{}' is immutable", dest.0))
@@ -431,9 +493,6 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
-                let Some(d) = local.domain.clone() else {
-                    return;
-                };
                 let candidate = match op {
                     Some((op, span)) => self.read(dest).zip(rhs).and_then(|(old, v)| {
                         let result = self.operation(op, span, &[old, v]);
@@ -490,6 +549,7 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let types = declarations(&file, &mut errors);
     let mut c = Checker {
+        recovering_entry: false,
         errors,
         types,
         locals: HashMap::new(),
@@ -498,16 +558,35 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         bits: 0,
         exhausted: None,
     };
-    for stmt in file.body {
-        c.stmt(stmt);
-        if let Some(span) = c.exhausted {
-            // Recovery never licenses work past the integer budget. An
-            // earlier resolution error already outranks all later statements.
-            c.errors.retain(|e| e.phase == 4 && e.span.0 < span.0);
-            if c.errors.is_empty() {
-                return Err(vec![span.limit()]);
+    'entries: for entry in file.entries {
+        // Only valid programs contain exactly one parameterless entry.
+        // In recovery, names never leak across duplicate entry bodies.
+        c.recovering_entry = entry.recovery;
+        c.locals.clear();
+        for param in entry.parameters {
+            if c.reserve(param) {
+                c.locals.insert(
+                    param.0,
+                    Local {
+                        span: param.1,
+                        mutable: false,
+                        domain: None,
+                        value: None,
+                    },
+                );
             }
-            break;
+        }
+        for stmt in entry.body {
+            c.stmt(stmt);
+            if let Some(span) = c.exhausted {
+                // Recovery never licenses work past the integer budget. An
+                // earlier resolution error already outranks all later statements.
+                c.errors.retain(|e| e.phase == 4 && e.span.0 < span.0);
+                if c.errors.is_empty() {
+                    return Err(vec![span.limit()]);
+                }
+                break 'entries;
+            }
         }
     }
     if c.errors.is_empty() {

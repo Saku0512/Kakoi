@@ -142,3 +142,100 @@ fn resource_exhaustion_never_returns_a_partial_program() {
     source.push_str("print(v,missing);}");
     errors(&source, &[(0, "ResourceLimit", "*")]);
 }
+
+#[test]
+fn resolved_names_are_not_unknown_values() {
+    errors(
+        "fn main(){print(Port,missing,main,print);}type Port=int;",
+        &[
+            (4, "UnknownName", "missing"),
+            (5, "InvalidOperation", "Port"),
+            (5, "InvalidOperation", "main"),
+            (5, "InvalidOperation", "print"),
+        ],
+    );
+    errors(
+        "fn main(){print(Port);}type Port=Missing;",
+        &[(4, "UnknownType", "Missing")],
+    );
+    errors(
+        "type T=int;fn main(){T=3; print(missing);}",
+        &[(4, "UnknownName", "missing"), (5, "InvalidOperation", "T")],
+    );
+    check(b"type T=int;fn main(){let T=T(1);let main=true;print(T,main);}").unwrap();
+}
+
+#[test]
+fn conflicting_declarations_check_independent_parts_without_exporting_facts() {
+    errors(
+        "type T=int;type T=Absent;fn main(){let x:T=true;print(x);}",
+        &[(4, "DuplicateBinding", "T"), (4, "UnknownType", "Absent")],
+    );
+    errors(
+        "type print=Missing;type X=print;fn main(){}",
+        &[
+            (4, "DuplicateBinding", "print"),
+            (4, "UnknownType", "Missing"),
+        ],
+    );
+    errors(
+        "type T=bool=>wrap;type T=string[len:-1..1];fn main(){print(T(3));}",
+        &[
+            (4, "DuplicateBinding", "T"),
+            (4, "InvalidDeclaration", "[len:-1..1]"),
+            (5, "InvalidPolicy", "wrap"),
+        ],
+    );
+    errors(
+        "fn main(){let n=0;let n=true;print(1/n,n(),other);}",
+        &[(4, "DuplicateBinding", "n"), (4, "UnknownName", "other")],
+    );
+}
+
+#[test]
+fn entry_errors_preserve_independent_obligations_in_separate_scopes() {
+    errors(
+        "fn main(){let n=0;}fn main(){let n=1;print(1/0,absent);}",
+        &[
+            (4, "DuplicateBinding", "main"),
+            (4, "UnknownName", "absent"),
+            (6, "ZeroDivisor", "/"),
+        ],
+    );
+    errors(
+        "fn main(x:int){print(x,1/0,missing);}",
+        &[
+            (4, "InvalidEntry", "main"),
+            (4, "UnknownName", "missing"),
+            (6, "ZeroDivisor", "/"),
+        ],
+    );
+    errors(
+        "fn main(){}fn main(){print(1/0);let x=;}",
+        &[(2, "SyntaxError", ";")],
+    );
+}
+
+#[test]
+fn failed_reassignment_invalidates_facts_but_keeps_the_binding_kind() {
+    errors(
+        "fn main(){var x=0;x=bad;print(1/x);x();x=0;print(2/x);}",
+        &[
+            (4, "UnknownName", "bad"),
+            (5, "InvalidOperation", "x"),
+            (7, "ZeroDivisor", "/"),
+        ],
+    );
+    errors(
+        "fn main(){let x=0;x=1;print(1/x);}",
+        &[(5, "NotMutable", "x")],
+    );
+}
+
+#[test]
+fn invalid_entry_is_not_hidden_by_unsupported_body_expressions() {
+    for body in ["print(1.0);", "print('a');", "main();", "print(1 in int);"] {
+        let source = format!("fn main(x:int){{{body}}}");
+        errors(&source, &[(4, "InvalidEntry", "main")]);
+    }
+}

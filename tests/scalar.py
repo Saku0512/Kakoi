@@ -8,6 +8,37 @@ import tempfile
 from scalar_cases import CASES, UNTESTED
 
 
+def diagnostics(raw, filename, size):
+    """Validate JSON Lines framing and v1 source records before comparing them."""
+    if not raw.endswith(b"\n"):
+        raise ValueError("missing line terminator")
+
+    def bounds(span):
+        start, end = span["start"], span["end"]
+        if type(start) is not int or type(end) is not int or not 0 <= start <= end <= size:
+            raise ValueError("invalid byte span")
+        return start, end
+
+    records = []
+    for line in raw[:-1].split(b"\n"):
+        d = json.loads(line.decode("utf-8"))
+        if (type(d["version"]) is not int or d["version"] != 1 or d["severity"] != "error"
+                or d["file"] != filename or not isinstance(d["message"], str) or not d["message"]
+                or not isinstance(d["code"], str) or not isinstance(d["related"], list)
+                or (d["phase"] is not None and type(d["phase"]) is not int)):
+            raise ValueError("invalid v1 record")
+        for note in d["related"]:
+            bounds(note["span"])
+            if not isinstance(note["message"], str):
+                raise ValueError("invalid related message")
+        if d["evidence"] is not None:
+            for key in ("destination", "expected", "actual"):
+                if not isinstance(d["evidence"][key], str):
+                    raise ValueError("invalid evidence")
+        records.append((d["phase"], d["code"], *bounds(d["span"])))
+    return tuple(records)
+
+
 def verify(case, path):
     def run(*args):
         return subprocess.run(["kakoi", *args], cwd=path.parent, capture_output=True, timeout=30)
@@ -21,7 +52,7 @@ def verify(case, path):
     if case.verdict == "accept":
         if result.returncode or result.stderr:
             return "compiler", f"expected acceptance, got {result.returncode} {result.stderr!r}"
-        if case.code or case.span or case.stdout is None or case.exit_status is None:
+        if case.diagnostics or case.stdout is None or case.exit_status is None:
             return "fixture", "missing execution expectation or unexpected diagnostic"
         for backend, mode in [("interpreter", ["--interpret"]), ("native", [])]:
             result = run("run", path.name, *mode)
@@ -33,13 +64,14 @@ def verify(case, path):
         status = {"reject": 1, "unsupported": 3}[case.verdict]
         if result.returncode != status:
             return "compiler", f"expected status {status}, got {result.returncode} {result.stderr!r}"
+        if not case.diagnostics or case.stdout is not None or case.exit_status is not None:
+            return "fixture", "missing diagnostics or unexpected execution expectation"
         try:
-            primary = [json.loads(line) for line in result.stderr.split(b"\n") if line][0]
-            got = (primary["code"], (primary["span"]["start"], primary["span"]["end"]))
-        except (ValueError, KeyError, IndexError, TypeError):
-            return "driver", f"invalid diagnostics {result.stderr!r}"
-        if got != (case.code, case.span):
-            return "compiler", f"expected {(case.code, case.span)!r}, got {got!r}"
+            got = diagnostics(result.stderr, path.name, len(case.source))
+        except (ValueError, KeyError, TypeError) as exc:
+            return "driver", f"invalid diagnostics ({exc}): {result.stderr!r}"
+        if got != case.diagnostics:
+            return "compiler", f"expected {case.diagnostics!r}, got {got!r}"
     return None
 
 
@@ -61,7 +93,7 @@ def main():
                 print(f"DISAGREEMENT [{cause}] {label}: {reason}, source={case.source!r}")
             elif case.verdict == "unsupported":
                 unsupported += 1
-                print(f"UNSUPPORTED {label} ({case.code})")
+                print(f"UNSUPPORTED {label} ({case.diagnostics[0][1]})")
             else:
                 passed += 1
                 print(f"PASS {label} ({case.verdict})")
