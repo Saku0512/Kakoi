@@ -85,6 +85,7 @@ Inductive instruction :=
 | Tick (delta : nat) | Line (arity : nat)
 | FirstTag (rs : list row) (check : Z -> bool) (rules : nat -> list request)
 | OffsetTag (subtract : bool)
+| CheckReceiver (x : nat)
 | ChangeTag (rs : list row) (check : Z -> bool) (rules : nat -> list request).
 
 Definition taggedItem (w : world) (p : item) (rules : nat -> list request)
@@ -130,6 +131,10 @@ Definition stepOp (ins : instruction) f : result frame :=
   | Peek x,_ =>
     match m x with
     | Occupied p => liftItem m vs (observe w p)
+    | _ => stuck end
+  | CheckReceiver x,_ =>
+    match m x with
+    | Occupied p => if alive w p then ok (Frame m vs w) else fail DeadlineReached
     | _ => stuck end
   | IndexAt x,q::rest =>
     match m x with
@@ -206,6 +211,7 @@ Inductive effect (D : declarations) :
 | Const K s v (A : sort) : A v -> effect D K s (Push v) K (A::s)
 | Discard K s A : effect D K (A::s) Drop K s
 | Read K s x A : holdsAt K x A -> effect D K s (Peek x) K (A::s)
+| Receiver K s x A : holdsAt K x A -> effect D K s (CheckReceiver x) K s
 | ReadIndex K s x A B : holdsAt K x A -> signature2 Index A ints B ->
     effect D K (ints::s) (IndexAt x) K (B::s)
 | Transfer K s x A : holdsAt K x A -> effect D K s (Take x) (taken K x) (A::s)
@@ -274,6 +280,8 @@ Proof.
   - split; [split; [exact W|constructor; [exact H|exact F]]|apply extends_refl].
   - split; [split; assumption|apply extends_refl].
   - destruct (H m W) as [v [V P]]. rewrite V. eapply lift_safe; eauto using observed_safe.
+  - destruct (H m W) as [v [V P]]. rewrite V. destruct (alive _ _); [|exact Logic.I].
+    split; [split;assumption|apply extends_refl].
   - destruct (H m W) as [v [V P]]. rewrite V.
     destruct (_ && _); [|exact Logic.I].
     eapply bind_safe; [exact (pair_safe _ _ H0 P head)|].

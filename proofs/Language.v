@@ -77,14 +77,33 @@ Proof.
 Qed.
 
 Fixpoint arity es := match es with NoArgs => 0 | More _ rest => S (arity rest) end.
+(* Source operations consume outstanding reads before evaluation
+   continues to the next operand. A constructor can still move its input. *)
+Definition observeIf (b : bool) k := if b then Do ObserveTop k else k.
+Definition readsUnary u :=
+  match u with Minus | Not | Matches _ | Member _ => true | _ => false end.
+Definition readsLeft op :=
+  match op with NumOp _ | Compare _ => true | _ => false end.
+Definition readsRight op :=
+  match op with Cons => false | _ => true end.
+Definition readsResult op :=
+  match op with Index => true | _ => false end.
+Lemma observeIf_checked P D R K A s k b :
+  checks P D R K (A::s) k -> checks P D R K (A::s) (observeIf b k).
+Proof.
+  intro T. destruct b; [eapply Operation;[apply See|exact T]|exact T].
+Qed.
 Fixpoint emit M e k :=
   match e with
   | Literal v => Do (Push v) k
   | ReadVar x => Do (Peek x) k
   | TransferVar x => Do (Take x) k
-  | Selected x i => emit M i (Do (IndexAt x) k)
-  | Apply op a => emit M a (Do (Unary op) k)
-  | Combine op a b => emit M a (emit M b (Do (Binary op) k))
+  | Selected x i =>
+    Do (CheckReceiver x) (emit M i (Do ObserveTop (Do (IndexAt x) k)))
+  | Apply op a => emit M a (observeIf (readsUnary op) (Do (Unary op) k))
+  | Combine op a b => emit M a (observeIf (readsLeft op)
+      (emit M b (observeIf (readsRight op)
+        (Do (Binary op) (observeIf (readsResult op) k)))))
   | Choose g a b => emit M g (Do ObserveTop (If (emit M a k) (emit M b k)))
   | CallNamed f es => emitArgs M es (Invoke (address M f) (arity es) k)
   | Draw xs => Do (Sample xs) k
@@ -93,7 +112,8 @@ Fixpoint emit M e k :=
   | Observed a => emit M a (Do ObserveTop k)
   | EnterFamily rs test rules a => emit M a (Do (FirstTag rs test rules) k)
   | FamilyUpdate rs test rules sub a b =>
-    emit M a (emit M b (Do (OffsetTag sub) (Do (ChangeTag rs test rules) k)))
+    emit M a (Do ObserveTop (emit M b (Do ObserveTop
+      (Do (OffsetTag sub) (Do (ChangeTag rs test rules) k)))))
   end
 with emitArgs M es k :=
   match es with NoArgs => k | More a rest => emit M a (emitArgs M rest k) end.
@@ -126,6 +146,7 @@ Inductive typed (M : module) :
 | Lookup K x A : holdsAt K x A -> typed M K (ReadVar x) A K
 | Move K x A : holdsAt K x A -> typed M K (TransferVar x) A (taken K x)
 | Select K x i J A B :
+    holdsAt K x A -> ~In x (transfers i) ->
     typed M K i ints J -> holdsAt J x A -> signature2 Index A ints B ->
     typed M K (Selected x i) B J
 | Prefix K e A J op B :
@@ -186,9 +207,11 @@ Proof.
   - eapply Operation; [apply Const; eauto|assumption].
   - eapply Operation; [apply Read; eauto|assumption].
   - eapply Operation; [apply Transfer; eauto|assumption].
-  - apply H. eapply Operation; [eapply ReadIndex; eauto|assumption].
-  - apply H. eapply Operation; [eapply One; eauto|assumption].
-  - apply H,H0. eapply Operation; [eapply Two; eauto|assumption].
+  - eapply Operation; [eapply Receiver;eauto|]. apply H.
+    eapply Operation; [apply See|]. eapply Operation; [eapply ReadIndex; eauto|assumption].
+  - apply H,observeIf_checked. eapply Operation; [eapply One; eauto|assumption].
+  - apply H,observeIf_checked,H0,observeIf_checked.
+    eapply Operation; [eapply Two; eauto|apply observeIf_checked;assumption].
   - apply H. eapply Operation; [apply See|]. apply Conditional; auto.
   - apply H. unfold address. rewrite e, (length_actuals t).
     replace (length (inputs f)) with (length (parameters (compileDef M f)))
@@ -201,7 +224,8 @@ Proof.
   - apply H. eapply Operation; [apply LimitsOf|assumption].
   - apply H. eapply Operation; [apply See|assumption].
   - apply H. eapply Operation; [apply Tag; eauto|assumption].
-  - apply H,H0. eapply Operation; [apply ArithmeticTag|].
+  - apply H. eapply Operation; [apply See|]. apply H0.
+    eapply Operation; [apply See|]. eapply Operation; [apply ArithmeticTag|].
     eapply Operation; [apply Route; eauto|assumption].
   - apply H. eapply Weaken; [eauto|constructor; [eauto|apply unchanged]|assumption].
   - assumption.
@@ -304,4 +328,15 @@ Corollary cannot_vacate_target M D R K x y f rs after :
 Proof.
   intro E. apply (assignment_reserves E).
   cbn. apply in_or_app. right. now left.
+Qed.
+Theorem selection_reserves M K x i T J :
+  typed M K (Selected x i) T J -> ~In x (transfers i).
+Proof.
+  remember (Selected x i) as e. intro H.
+  induction H; inversion Heqe;subst;auto.
+Qed.
+Corollary index_cannot_transfer_receiver M K x f T J :
+  ~typed M K (Selected x (CallNamed f (More (TransferVar x) NoArgs))) T J.
+Proof.
+  intro E. apply (selection_reserves E). cbn;now left.
 Qed.

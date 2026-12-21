@@ -404,11 +404,17 @@ $$
 5. **Failures.** `commitWith` checks the old payload, stages the new limits and returns a successor ledger only on success. `atomic_declaration_write` gives the exact debit per old identity. `deadline_stays_expired` and `expired_cannot_be_replaced` exclude revival by waiting. `first_failure` proves that a diagnostic freezes the world for every future schedule. In `expiry_at_output`, the first argument has already consumed a credit. The second argument finishes exactly at the deadline. No line is emitted and the credit stays spent.
 6. **All prefixes.** `block_step` combines instruction preservation with the call-stack invariant. `clock_preserves` permits time to change between any two steps. Induction on the schedule and transitivity of `extends` give the stated result. A separate `source_safety` theorem covers the step-count interpreter.
 
+### Reading operands and reserving a receiver
+
+In [Language.v](../proofs/Language.v), `selection_reserves` rules out a transfer of the indexed register anywhere in its index expression. This includes a transfer to a nested call. The typing rule requires the receiver to be available before and after evaluating the index. The compiler emits a liveness check before evaluation, an observation of the index before the bounds check, and a separate path read. [Actions.v](../proofs/Actions.v) checks liveness again when using the index. This rule covers a single indexed register. The independent [selection model](../proofs/Selection.v) handles longer paths. Applying the single-index operation repeatedly would observe intermediate values and is not a derivation for a whole path.
+
+The compiler also observes arithmetic and comparison operands before moving to the next operand. Received rows carry no outstanding charge for the same observation. The regression cases in [Integration.v](../proofs/Integration.v) show that an unreadable index fails before a bad position, an invalid position retains a completed read, and an unreadable left operand prevents activation of the right operand. These are execution tests of the resolved machine. A source checker must still reject statically known violations.
+
 ### Executable witnesses
 
 The [attack program](../proofs/Showcase.v) models the [example in the draft](language-specification.md#statements) with resolved addresses and explicit finalization. `game_checked` supplies its typing derivation. `all_rolls_safe` covers every input stream and step count. An independent reduction checks the HP trace 60, 20, 0, 0, 0 when all five rolls are 20. This is a hand-built tree. The named types have been resolved and the loop has been expanded.
 
-[Integration.v](../proofs/Integration.v) checks a two-parameter recursive multiplication with an addition still pending in the caller. The invocation with 3 and 7 returns 21. The family test changes variants three times and allocates a single allowance on the first entry. The interval bridge translates the clock program with `@writes(3)` into the common machine. The example checks the same final value as the interval interpreter and two remaining credits. `tokens_to_calls` proves the general in-range property. Equality of every run of these two interpreters would require a separate simulation.
+[Integration.v](../proofs/Integration.v) checks a two-parameter recursive multiplication with an addition still pending in the caller. The invocation with 3 and 7 returns 21. The family test changes variants three times. Leaving the second variant uses its one read, and re-entry leaves the balance at zero. The interval bridge translates the clock program with `@writes(3)` into the common machine. The example checks the same final value as the interval interpreter and two remaining credits. `tokens_to_calls` proves the general in-range property. Equality of every run of these two interpreters would require a separate simulation.
 
 ### Supporting proofs
 
@@ -422,7 +428,7 @@ The [attack program](../proofs/Showcase.v) models the [example in the draft](lan
 
 ## 7. Scope of the result
 
-The theorem quantifies over the language defined by `Language.expression`, `Language.statement` and their typing judgments. Recognition of the complete EBNF and safety of this language are separate theorems. A proof for the whole draft must connect the same source program to both the required static judgment and the specified execution. The missing obligations are concrete.
+The theorem quantifies over the language defined by `Language.expression`, `Language.statement` and their typing judgments. Recognition of the complete EBNF and safety of this language are separate theorems. A proof for the whole draft must connect the same source program to both the required static judgment and the specified execution. For example, the `attack` program has an EBNF derivation in `Scanning.attack_syntax` and a separate checked implementation in `Showcase.game_checked`. The source loader in `Bindings.v` cannot derive that implementation. It accepts neither the set-difference declaration nor the pair of functions in this example. A whole-draft theorem must remove that gap for arbitrary valid modules.
 
 | Area | Remaining work for a whole-draft theorem |
 | --- | --- |

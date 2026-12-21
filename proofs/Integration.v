@@ -91,9 +91,10 @@ Definition bitStart := EnterFamily dieRows (fun _ => true) memberLimits (number 
 Definition bitUp x := FamilyUpdate dieRows (fun _ => true) memberLimits false x (number 1).
 Definition bitDown x := FamilyUpdate dieRows (fun _ => true) memberLimits true x (number 1).
 Definition trip := Function 0 [] bit integers (Result (bitUp (bitDown (bitUp bitStart)))).
+(* Leaving variant 2 observes its temporary. Re-entry cannot refund that use. *)
 Example first_activation_only :
   let a := execute [trip] 0 blankWorld 40 in
-  (answer a,frontier (shared a),balances (shared a) 0) = (Some (FamilyData 2 1),1,1).
+  (answer a,frontier (shared a),balances (shared a) 0) = (Some (FamilyData 2 1),1,0).
 Proof. reflexivity. Qed.
 Theorem checked_trip : wellFormed [trip].
 Proof.
@@ -121,3 +122,42 @@ Example cannot_print_unreadable_temporary :
   let a := execute defs 0 blankWorld 20 in
   pc a = Failed PermissionDenied /\ transcript (shared a) = [].
 Proof. split; reflexivity. Qed.
+(* A prepared index must pay before the bounds check. The receiver is
+   still available during that expression, but it cannot be transferred. *)
+Definition arraySlots := Decls (fun _ => vector ints) (fun _ => false).
+Definition indexTrial n z := Function 0 [] ints arraySlots
+  (Sequence (Put 0 (Literal (Array [Int 9])))
+     (Result (Selected 0 (Decorated [Req [] 4 ReadLimit n] (number z))))).
+Theorem index_typing n z : wellFormed [indexTrial n z].
+Proof.
+  split; [repeat constructor; cbn; tauto|].
+  intros f [<-|[]]. split; [intros [|i] A E;discriminate|].
+  eapply Chain with (J:=put (entry []) 0 (vector ints)).
+  - eapply Assign.
+    + apply Value. exists [Int 9]. split;[reflexivity|].
+      constructor;[exists 9%Z;reflexivity|constructor].
+    + intros m [vs [V ->]]. inversion V;subst. split;[discriminate|left;reflexivity].
+    + cbn;tauto.
+  - eapply Exit. eapply Select with (A:=vector ints).
+    + apply just_bound.
+    + cbn;tauto.
+    + apply Activate,literal_int.
+    + apply just_bound.
+    + apply ReadItem.
+Qed.
+Example index_read_precedes_bounds :
+  pc (execute [indexTrial 0 1] 0 blankWorld 20) = Failed PermissionDenied.
+Proof. reflexivity. Qed.
+Example out_of_bounds_retains_read :
+  stopState (execute [indexTrial 1 1] 0 blankWorld 20) = (Failed BadIndex,0,[]).
+Proof. reflexivity. Qed.
+Example index_read_no_replay :
+  let a := execute [indexTrial 1 0] 0 blankWorld 20 in
+  (answer a,balances (shared a) 0) = (Some (Int 9),0).
+Proof. reflexivity. Qed.
+Example unreadable_left_stops_right :
+  let calc := Function 0 [] ints integers
+    (Result (add (Decorated [Req [] 5 ReadLimit 0] (number 1)) (restricted 2))) in
+  let a := execute [calc] 0 blankWorld 20 in
+  (pc a,frontier (shared a)) = (Failed PermissionDenied,1).
+Proof. reflexivity. Qed.
