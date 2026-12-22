@@ -67,7 +67,7 @@ impl<'a> Checker<'a> {
     ) -> Option<Candidate<'a>> {
         let mut left = self.expr(&terms[0]);
         for (&at, term) in operators.iter().zip(&terms[1..]) {
-            if self.exhausted.is_some() {
+            if self.budget.exhausted.is_some() {
                 return None;
             }
             let take = left
@@ -134,8 +134,8 @@ impl<'a> Checker<'a> {
 
     fn fork(&mut self, span: Span, outer: &Scopes<'a>) -> bool {
         let slots = outer.0.iter().map(HashMap::len).sum::<usize>();
-        if self.exhausted.is_some() || slots > self.scope_budget {
-            self.exhausted.get_or_insert(span);
+        if self.budget.exhausted.is_some() || slots > self.scope_budget {
+            self.budget.exhausted.get_or_insert(span);
             return false;
         }
         self.scope_budget -= slots;
@@ -243,7 +243,7 @@ impl<'a> Checker<'a> {
         }
         self.locals = outer;
         self.skipped = stopped;
-        if self.exhausted.is_some() {
+        if self.budget.exhausted.is_some() {
             return;
         }
         if needs_default {
@@ -276,7 +276,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let value = chosen.and_then(|v| self.parameter(span, v));
-            if self.exhausted.is_some() {
+            if self.budget.exhausted.is_some() {
                 return;
             }
             self.locals.0[depth].get_mut(name).unwrap().value = value;

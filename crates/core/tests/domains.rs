@@ -236,3 +236,158 @@ fn deep_declarations_and_budget_exhaustion_are_iterative() {
             .all(|d| d.code == "ResourceLimit" && d.phase == 0)
     );
 }
+
+#[test]
+fn domain_limits_stop_once_and_preserve_established_resolution_errors() {
+    let points = (0..1024)
+        .map(|n| (2 * n).to_string())
+        .collect::<Vec<_>>()
+        .join("|");
+    let decl = format!("type Big=int[{points}];");
+    // Each size query visits 2,048 boundaries and costs 2,049 units.
+    let reads = "print(Big::size);".repeat(511);
+    for (before, code, token) in [
+        ("", "ResourceLimit", "size"),
+        ("print(absent);", "UnknownName", "absent"),
+    ] {
+        let prefix = format!("{decl}fn main(){{{before}{reads}");
+        let src = format!("{prefix}print(Big::size,Big::size,later);print(1/0);}}");
+        let errors = check_all(src.as_bytes()).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let at = if before.is_empty() {
+            prefix.len() + "print(Big::".len()
+        } else {
+            src.find(token).unwrap()
+        };
+        assert_eq!((errors[0].code, errors[0].span.0), (code, at));
+    }
+}
+
+#[test]
+fn domain_gaps_do_not_hide_independent_failures() {
+    for (s, code, token) in [
+        (
+            "fn main(){if(true){print(lost);}else{print(true in bool|bool);}}",
+            "UnknownName",
+            "lost",
+        ),
+        (
+            "fn main(){if(false){print(true in bool|bool);}else{print(1/0);}}",
+            "ZeroDivisor",
+            "/",
+        ),
+        (
+            "fn main(x:int){print(true in bool|bool);}",
+            "InvalidEntry",
+            "main",
+        ),
+        (
+            "fn main(){print(missing in int[1..3 step 2]);}",
+            "UnknownName",
+            "missing",
+        ),
+        (
+            "fn main(){print(1 in char|Missing);}",
+            "UnknownType",
+            "Missing",
+        ),
+        (
+            "fn main(){print(Unknown::size,bool::size);}",
+            "UnknownType",
+            "Unknown",
+        ),
+        (
+            "type S=bool|bool;fn main(){print(lost);}",
+            "UnknownName",
+            "lost",
+        ),
+    ] {
+        let e = check_all(s.as_bytes()).unwrap_err();
+        assert_eq!(e.len(), 1, "{s}: {e:?}");
+        assert_eq!(
+            (e[0].code, &s[e[0].span.0..e[0].span.1]),
+            (code, token),
+            "{s}"
+        );
+    }
+    for src in [
+        "fn main(){print(true in bool|bool);}",
+        "fn main(){print(1 in int[1..3 step 2]);}",
+        "fn main(){print(bool::size);}",
+    ] {
+        assert_eq!(
+            check(src.as_bytes()).unwrap_err().code,
+            "UnsupportedCore",
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn void_is_a_primitive_but_never_a_metadata_receiver() {
+    for member in ["min", "max", "size"] {
+        let src = format!("fn main(){{print(void::{member});}}");
+        let e = check(src.as_bytes()).unwrap_err();
+        assert_eq!(
+            (e.code, e.phase, &src[e.span.0..e.span.1]),
+            ("InvalidDeclaration", 4, "void")
+        );
+    }
+    for src in ["fn main(){print(void);}", "fn main(){print(void::oops);}"] {
+        assert_eq!(check(src.as_bytes()).unwrap_err().code, "SyntaxError");
+    }
+}
+
+#[test]
+fn incompatible_alternatives_are_invalid_even_in_empty_sets() {
+    for (s, token) in [
+        ("type T=int[1|true];fn main(){}", "[1|true]"),
+        ("type T=int[1..0]&int[0..2.5];fn main(){}", "[0..2.5]"),
+        ("type T=int[1]|N[1/2];type N=int;fn main(){}", "[1/2]"),
+        (
+            r#"type T=int;fn main(){print(0 in T[0|"a"]);}"#,
+            r#"[0|"a"]"#,
+        ),
+        ("fn main(){if(false){let n:int['a'..'b']=1;}}", "['a'..'b']"),
+        ("fn main(){print(1 in int[1..false|0]);}", "[1..false|0]"),
+    ] {
+        let e = check(s.as_bytes()).unwrap_err();
+        assert_eq!(
+            (e.code, e.phase, &s[e.span.0..e.span.1]),
+            ("InvalidDeclaration", 4, token),
+            "{s}"
+        );
+    }
+    for src in [
+        "type B=bool[true];fn main(){}",
+        r#"type S=string["ok"];fn main(){}"#,
+        "type T=int[1..3 step 2];fn main(){}",
+        "type T=int[..2];fn main(){}",
+    ] {
+        assert_eq!(
+            check(src.as_bytes()).unwrap_err().code,
+            "UnsupportedCore",
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn declaration_limits_respect_source_order_across_forward_dependencies() {
+    let big = (0..1030)
+        .map(|n| format!("int[{}]", 2 * n))
+        .collect::<Vec<_>>()
+        .join("|");
+    for (before, code) in [
+        ("type Bad=Missing;", "UnknownType"),
+        ("type Cycle=Cycle;", "DependencyCycle"),
+        ("type First=Huge;type Bad=Missing;", "ResourceLimit"),
+        ("type First=Huge;type Cycle=Cycle;", "ResourceLimit"),
+        ("", "ResourceLimit"),
+    ] {
+        let src = format!("{before}type Huge={big};fn main(){{print(later);}}");
+        let e = check_all(src.as_bytes()).unwrap_err();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].code, code, "{before}: {e:?}");
+    }
+}

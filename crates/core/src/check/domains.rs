@@ -36,15 +36,24 @@ pub(super) fn resolve<'a>(
 
 // Account for work over interval boundaries, never over individual values.
 // Aliases share immutable sets, including when scopes fork.
-pub(super) struct Budget(usize);
+pub(super) struct Budget {
+    remaining: usize,
+    pub(super) exhausted: Option<Span>,
+}
 impl Default for Budget {
     fn default() -> Self {
-        Self(1_048_576)
+        Self {
+            remaining: 1_048_576,
+            exhausted: None,
+        }
     }
 }
 impl Budget {
-    pub(super) fn charge(&mut self, n: usize, at: Span) -> Result<()> {
-        self.0 = self.0.checked_sub(n).ok_or_else(|| at.limit())?;
+    pub(super) fn charge_domain(&mut self, n: usize, at: Span) -> Result<()> {
+        self.remaining = self.remaining.checked_sub(n).ok_or_else(|| {
+            self.exhausted.get_or_insert(at);
+            at.limit()
+        })?;
         Ok(())
     }
 }
@@ -58,31 +67,42 @@ fn atom<'a>(
     let Some(mut d) = resolve(types, name)? else {
         return Ok(None);
     };
-    if let Some(c) = constraint {
-        if !matches!((c.length, d.ty), (true, Type::String) | (false, Type::Int)) {
-            return Err(c.span.error(
+    let (span, length, ranges) = match constraint {
+        None => return Ok(Some(d)),
+        Some(Constraint::NonInteger(at)) if d.ty == Type::Int => {
+            return Err(at.error(
                 "InvalidDeclaration",
-                "constraint does not apply to this type",
+                "integer alternatives require integer constants",
             ));
         }
-        if c.length
-            && c.ranges
-                .iter()
-                .any(|(lo, hi)| lo < &BigInt::ZERO || hi < &BigInt::ZERO)
-        {
-            return Err(c
-                .span
-                .error("InvalidDeclaration", "lengths cannot be negative"));
-        }
-        let set = IntegerSet::from_intervals(c.ranges.clone());
-        d.bounds = Some(Rc::new(if let Some(parent) = d.bounds {
-            budget.charge(parent.cost() + set.cost(), c.span)?;
-            parent.intersection(&set)
-        } else {
-            set
-        }));
-        d.wrap = false;
+        Some(Constraint::NonInteger(at)) => return Err(at.gap("non-integer alternatives")),
+        Some(Constraint::Bounds {
+            span,
+            length,
+            ranges,
+        }) => (*span, *length, ranges),
+    };
+    if !matches!((length, d.ty), (true, Type::String) | (false, Type::Int)) {
+        return Err(span.error(
+            "InvalidDeclaration",
+            "constraint does not apply to this type",
+        ));
     }
+    if length
+        && ranges
+            .iter()
+            .any(|(lo, hi)| lo < &BigInt::ZERO || hi < &BigInt::ZERO)
+    {
+        return Err(span.error("InvalidDeclaration", "lengths cannot be negative"));
+    }
+    let set = IntegerSet::from_intervals(ranges.clone());
+    d.bounds = Some(Rc::new(if let Some(parent) = d.bounds {
+        budget.charge_domain(parent.cost() + set.cost(), span)?;
+        parent.intersection(&set)
+    } else {
+        set
+    }));
+    d.wrap = false;
     Ok(Some(d))
 }
 
@@ -102,7 +122,7 @@ fn combine<'a>(
     let all = IntegerSet::all();
     let left = a.bounds.as_deref().unwrap_or(&all);
     let right = b.bounds.as_deref().unwrap_or(&all);
-    budget.charge(left.cost() + right.cost(), at)?;
+    budget.charge_domain(left.cost() + right.cost(), at)?;
     let set = match op {
         SetOp::Union => left.union(right),
         SetOp::Intersection => left.intersection(right),
@@ -124,6 +144,9 @@ pub(super) fn domain<'a>(
 ) -> Option<Domain<'a>> {
     let mut stack = Vec::new();
     for part in &expr.0 {
+        if budget.exhausted.is_some() {
+            return None;
+        }
         let value = match part {
             TypePart::Atom(name, c) => {
                 record(errors, atom(types, *name, c.as_ref(), budget)).flatten()
@@ -290,20 +313,24 @@ pub(super) fn declarations<'a>(
     }
     // Validate independent operands in cycles and duplicate declarations too.
     // Never publish their results or turn a failed dependency into UnknownType.
-    let invalid: Vec<_> = file
-        .decls
-        .iter()
-        .filter(|d| types.contains_key(d.name.0))
-        .collect();
-    for &i in &order {
+    // Stable partition preserves dependency order among the remaining declarations.
+    order.sort_by_key(|&i| types.contains_key(file.decls[i].name.0));
+    for (position, &i) in order.iter().enumerate() {
         let d = &file.decls[i];
-        if !types.contains_key(d.name.0) {
-            let ty = declared(&types, d, errors, budget);
-            types.insert(d.name.0, ty);
+        let ty = declared(&types, d, errors, budget);
+        if let Some(span) = budget.exhausted {
+            // Forward references change traversal order. Pending declarations
+            // and the entry body may still have earlier phase-four failures.
+            let pending = order[position + 1..]
+                .iter()
+                .map(|&j| file.decls[j].name.1.1);
+            let frontier = pending
+                .chain(file.main.map(|s| s.1))
+                .fold(span.0, usize::min);
+            stop_at_limit(errors, span, frontier);
+            break;
         }
-    }
-    for d in invalid {
-        declared(&types, d, errors, budget);
+        types.entry(d.name.0).or_insert(ty);
     }
     types
 }
@@ -324,7 +351,7 @@ impl<'a> Checker<'a> {
             if let Some(set) = set {
                 record(
                     &mut self.errors,
-                    self.domain_budget.charge(set.cost(), member.1),
+                    self.budget.charge_domain(set.cost(), member.1),
                 )?;
             }
         }
@@ -363,7 +390,7 @@ impl<'a> Checker<'a> {
         // pending write, or corrective policy runs during this observation.
         let id = if let Some(set) = d.bounds {
             // Each pair emits two constants, a comparison and at most one union.
-            self.domain_budget.charge(2 * set.cost(), at)?;
+            self.budget.charge_domain(2 * set.cost(), at)?;
             let input = if d.ty == Type::String {
                 self.apply(at, Op::ScalarCount, vec![v.id])?
             } else {

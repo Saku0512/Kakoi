@@ -57,13 +57,13 @@ impl<'a> Scopes<'a> {
     }
 }
 struct Checker<'a> {
-    // In control flow, retain a feature gap as a fallback diagnostic while
+    // In control flow and domain queries, retain a gap as a fallback while
     // checking independent obligations. Never emit a partial program.
-    control: bool,
+    recover_gaps: bool,
     gap: Option<Diagnostic>,
     skipped: bool,
     scope_budget: usize,
-    domain_budget: Budget,
+    budget: Budget,
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
@@ -73,16 +73,15 @@ struct Checker<'a> {
     // for checking, but always emit the actual operations for both backends.
     facts: Vec<Option<Value>>,
     bits: u64,
-    exhausted: Option<Span>,
 }
 impl<'a> Checker<'a> {
-    fn new(types: Types<'a>, errors: Vec<Diagnostic>, domain_budget: Budget) -> Self {
+    fn new(types: Types<'a>, errors: Vec<Diagnostic>, budget: Budget) -> Self {
         Self {
-            control: false,
+            recover_gaps: false,
             gap: None,
             skipped: false,
             scope_budget: 1_048_576,
-            domain_budget,
+            budget,
             recovering_entry: false,
             errors,
             types,
@@ -90,7 +89,6 @@ impl<'a> Checker<'a> {
             program: Program::default(),
             facts: vec![],
             bits: 0,
-            exhausted: None,
         }
     }
 
@@ -101,7 +99,7 @@ impl<'a> Checker<'a> {
         if let Some(Value::Int(n)) = &fact {
             self.bits += n.bits();
             if n.bits() > 1_048_576 || self.bits > 67_108_864 {
-                self.exhausted = Some(span);
+                self.budget.exhausted = Some(span);
                 return Err(span.limit());
             }
         }
@@ -220,7 +218,7 @@ impl<'a> Checker<'a> {
                 id = self.apply(span, Op::Wrap, vec![id, a, b])?;
             } else if !(self.skipped && v.knowledge == Knowledge::Flow || set.contains(&measure)) {
                 let key = if d.ty == Type::String { "len: " } else { "" };
-                self.domain_budget.charge(set.cost(), span)?;
+                self.budget.charge_domain(set.cost(), span)?;
                 let expected = if !set.inverted() && set.minimum().is_none() {
                     format!("{} (empty domain)", d.name.unwrap_or(base))
                 } else {
@@ -339,7 +337,7 @@ impl<'a> Checker<'a> {
         // A duplicate or invalid entry is already rejected. An implementation
         // gap encountered only during recovery cannot change that verdict.
         if !self.recovering_entry {
-            if self.control {
+            if self.recover_gaps {
                 self.gap.get_or_insert_with(|| span.gap(feature));
             } else {
                 self.errors.push(span.gap(feature));
@@ -349,12 +347,12 @@ impl<'a> Checker<'a> {
     }
 
     fn expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
-        if self.exhausted.is_some() {
+        if self.budget.exhausted.is_some() {
             return None;
         }
         let result = match &e.node {
             Node::Unsupported(span, feature, operands) => {
-                if self.control {
+                if self.recover_gaps {
                     self.operands(operands);
                 }
                 return self.unsupported(*span, feature);
@@ -419,7 +417,7 @@ impl<'a> Checker<'a> {
         }
         for stmt in body {
             self.stmt(stmt);
-            if self.exhausted.is_some() {
+            if self.budget.exhausted.is_some() {
                 break;
             }
         }
@@ -427,7 +425,7 @@ impl<'a> Checker<'a> {
     }
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        domain(&self.types, ty, &mut self.errors, &mut self.domain_budget)
+        domain(&self.types, ty, &mut self.errors, &mut self.budget)
     }
 
     fn stmt(&mut self, stmt: Stmt<'a>) {
@@ -449,7 +447,7 @@ impl<'a> Checker<'a> {
                 let before = self.errors.len();
                 let candidate = self.expr(&expr);
                 let valid_kind = !matches!(annotation, Annotation::Scalar(_))
-                    && self.control
+                    && self.recover_gaps
                     && self.errors.len() == before;
                 let domain = match annotation {
                     Annotation::Scalar(ty) => self.domain(&ty),
@@ -543,18 +541,31 @@ impl<'a> Checker<'a> {
     }
 }
 
+// Only a declaration or name error before all unvisited source can already
+// be primary. Otherwise return one incomplete check, never a partial verdict.
+fn stop_at_limit(errors: &mut Vec<Diagnostic>, span: Span, frontier: usize) {
+    errors.retain(|e| e.phase == 4 && e.span.0 < frontier);
+    if errors.is_empty() {
+        errors.push(span.limit());
+    }
+}
+
 pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let mut budget = Budget::default();
     let types = declarations(&file, &mut errors, &mut budget);
+    if budget.exhausted.is_some() {
+        errors.sort_by_key(Diagnostic::order);
+        return Err(errors);
+    }
     let mut c = Checker::new(types, errors, budget);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
         c.skipped = false;
-        c.control = entry.control;
-        if c.control {
+        c.recover_gaps = entry.recover_gaps;
+        if c.recover_gaps {
             for name in entry.type_uses {
                 record(&mut c.errors, resolve(&c.types, name));
             }
@@ -581,13 +592,8 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         }
         for stmt in entry.body {
             c.stmt(stmt);
-            if let Some(span) = c.exhausted {
-                // Recovery never licenses work past the integer budget. An
-                // earlier resolution error already outranks all later statements.
-                c.errors.retain(|e| e.phase == 4 && e.span.0 < span.0);
-                if c.errors.is_empty() {
-                    return Err(vec![span.limit()]);
-                }
+            if let Some(span) = c.budget.exhausted {
+                stop_at_limit(&mut c.errors, span, span.0);
                 break 'entries;
             }
         }
@@ -597,6 +603,11 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
             return Err(vec![error]);
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
+    }
+    // A domain can be recognized as unsupported only after resolving its
+    // operands. A phase-zero feature gap must not outrank a source error.
+    if c.errors.iter().any(|e| e.phase != 0) {
+        c.errors.retain(|e| e.code != "UnsupportedCore");
     }
     c.errors.sort_by_key(Diagnostic::order);
     c.errors.dedup_by_key(|d| (d.code, d.span));

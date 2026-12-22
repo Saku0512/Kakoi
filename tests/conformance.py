@@ -247,6 +247,23 @@ class Conformance(unittest.TestCase):
             with self.subTest(src=src):
                 self.assert_rejected(src, 1, code, token)
 
+    def test_domain_recovery_and_work_limits(self):
+        for src, code, token in [
+            ("fn main(){print(void::size);}", "InvalidDeclaration", "void"),
+            ("type T=int[1|true];fn main(){}", "InvalidDeclaration", "[1|true]"),
+            ("fn main(){print(lost in bool|bool);}", "UnknownName", "lost"),
+            ("fn main(){print(1 in char|Missing);}", "UnknownType", "Missing"),
+        ]:
+            self.assert_rejected(src, 1, code, token)
+        points = "|".join(str(2*n) for n in range(1024))
+        prefix = f"type T=int[{points}];fn main(){{"
+        queries = "print(T::size);" * 520
+        for first, status, code in [("", 4, "ResourceLimit"), ("print(bad);", 1, "UnknownName")]:
+            self.src.write_text(prefix + first + queries + "print(1/0);}", encoding="utf-8")
+            raw = self.cli("kakoi", "check", self.src, "--diagnostic-format=json", status=status)
+            self.assertEqual(len(raw.splitlines()), 1)
+            self.assertEqual(json.loads(raw)["code"], code)
+
     def test_other_complete_spec_programs(self):
         status, ownership = programs()
         for source, code in [(status, b"UnsupportedCore"),
