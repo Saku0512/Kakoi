@@ -4,7 +4,7 @@ mod domains;
 mod flow;
 mod loops;
 mod text;
-use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
+use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
 use crate::{integer_set::IntegerSet, sampling::Population};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
 use std::{
@@ -142,7 +142,7 @@ impl<'a> Checker<'a> {
         if n.bits() > 1_048_576 || self.bits > 67_108_864 {
             self.budget.exhausted = Some(span);
             return Err(span.error(
-                "ResourceLimit",
+                DiagnosticCode::ResourceLimit,
                 if n.bits() > 1_048_576 {
                     "integer computation exceeded 1048576 magnitude bits"
                 } else {
@@ -171,13 +171,16 @@ impl<'a> Checker<'a> {
         let types = values.iter().map(|v| v.ty()).collect::<Vec<_>>();
         if op.result(&types).is_none() {
             return Err(span.error(
-                "InvalidOperation",
+                DiagnosticCode::InvalidOperation,
                 format!("cannot apply {op:?} to {types:?}"),
             ));
         }
-        let value = op
-            .eval(&values)
-            .map_err(|code| span.error(code, "division or remainder by zero"))?;
+        let value = op.eval(&values).map_err(|code| {
+            span.error(
+                DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
+                "division or remainder by zero",
+            )
+        })?;
         self.push(span, Inst::Apply(op, args), Some(value))
     }
     fn operation(&mut self, op: Op, span: Span, args: &[Candidate<'a>]) -> Result<Candidate<'a>> {
@@ -186,7 +189,7 @@ impl<'a> Checker<'a> {
             if let Some(n) = arg.name {
                 if name.is_some_and(|x| x != n) {
                     return Err(span.error(
-                        "WrongType",
+                        DiagnosticCode::WrongType,
                         format!("incompatible names {} and {n}", name.unwrap()),
                     ));
                 }
@@ -215,7 +218,7 @@ impl<'a> Checker<'a> {
                 Some(Type::Int) => Value::Int(BigInt::ZERO),
                 _ => {
                     return Err(span.error(
-                        "InvalidOperation",
+                        DiagnosticCode::InvalidOperation,
                         format!("cannot apply {op:?} to {types:?}"),
                     ));
                 }
@@ -256,7 +259,7 @@ impl<'a> Checker<'a> {
             let actual = describe(v.name, value.ty());
             return Err(span
                 .error(
-                    "WrongType",
+                    DiagnosticCode::WrongType,
                     format!("'{dest}' expects {expected}, got {actual}"),
                 )
                 .with_evidence(dest, expected, actual));
@@ -316,7 +319,7 @@ impl<'a> Checker<'a> {
                 };
                 return Err(span
                     .error(
-                        "ConstraintViolation",
+                        DiagnosticCode::ConstraintViolation,
                         format!("'{dest}' requires {expected}, got value {actual}"),
                     )
                     .with_evidence(dest, expected, actual)
@@ -336,14 +339,18 @@ impl<'a> Checker<'a> {
     fn missing_local(&mut self, Name(name, span): Name<'a>) {
         let error = match self.types.get(name) {
             Some(None) => return,
-            Some(Some(_)) => {
-                span.error("InvalidOperation", format!("type '{name}' is not a value"))
-            }
+            Some(Some(_)) => span.error(
+                DiagnosticCode::InvalidOperation,
+                format!("type '{name}' is not a value"),
+            ),
             None if matches!(name, "print" | "main") => span.error(
-                "InvalidOperation",
+                DiagnosticCode::InvalidOperation,
                 format!("function '{name}' is not a value"),
             ),
-            None => span.error("UnknownName", format!("unknown value '{name}'")),
+            None => span.error(
+                DiagnosticCode::UnknownName,
+                format!("unknown value '{name}'"),
+            ),
         };
         self.errors.push(error);
     }
@@ -373,14 +380,18 @@ impl<'a> Checker<'a> {
         let values = self.operands(args);
         if let Some(local) = self.locals.get(name) {
             if local.mutable.is_some() {
-                self.errors
-                    .push(span.error("InvalidOperation", format!("'{name}' is not callable")));
+                self.errors.push(span.error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("'{name}' is not callable"),
+                ));
             }
             return None;
         }
         if name == "print" {
-            self.errors
-                .push(span.error("InvalidOperation", "'print' cannot supply a call result"));
+            self.errors.push(span.error(
+                DiagnosticCode::InvalidOperation,
+                "'print' cannot supply a call result",
+            ));
             return None;
         }
         if other_scalar(name) {
@@ -396,15 +407,17 @@ impl<'a> Checker<'a> {
                 Ok(Some(d)) => Some(d),
                 Ok(None) => return None,
                 Err(_) => {
-                    self.errors
-                        .push(span.error("UnknownName", format!("unknown callee '{name}'")));
+                    self.errors.push(span.error(
+                        DiagnosticCode::UnknownName,
+                        format!("unknown callee '{name}'"),
+                    ));
                     return None;
                 }
             }
         };
         let [arg] = args else {
             self.errors.push(span.error(
-                "WrongArity",
+                DiagnosticCode::WrongArity,
                 format!("{name} expects one argument, got {}", args.len()),
             ));
             return None;
@@ -477,7 +490,7 @@ impl<'a> Checker<'a> {
                         if set.minimum().is_none() {
                             // Preserve type information for independent errors.
                             self.errors.push(at.error(
-                                "InvalidDomain",
+                                DiagnosticCode::InvalidDomain,
                                 "a draw requires a finite nonempty integer domain",
                             ));
                         }
@@ -528,8 +541,11 @@ impl<'a> Checker<'a> {
     fn reserve(&mut self, Name(name, span): Name<'a>) -> bool {
         if let Some(first) = self.locals.current().get_mut(name) {
             self.errors.push(
-                span.error("DuplicateBinding", format!("duplicate '{name}'"))
-                    .related(first.span, "first binding"),
+                span.error(
+                    DiagnosticCode::DuplicateBinding,
+                    format!("duplicate '{name}'"),
+                )
+                .related(first.span, "first binding"),
             );
             first.mutable = None;
             first.domain = None;
@@ -665,7 +681,10 @@ impl<'a> Checker<'a> {
                     local.value = None;
                     self.errors.push(
                         dest.1
-                            .error("NotMutable", format!("'{}' is immutable", dest.0))
+                            .error(
+                                DiagnosticCode::NotMutable,
+                                format!("'{}' is immutable", dest.0),
+                            )
                             .related(local.span, "immutable binding"),
                     );
                     return;

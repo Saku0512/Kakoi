@@ -1,4 +1,4 @@
-use crate::{Result, Span};
+use crate::{DiagnosticCode, Result, Span};
 mod pattern;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +24,12 @@ fn quoted(s: &str, start: usize) -> Result<(usize, String)> {
     let mut chars = s[start..].char_indices();
     let quote = chars.next().unwrap().1;
     let mut value = String::new();
-    let bad = |end| Span(start, end).error("InvalidToken", "malformed quoted literal or escape");
+    let bad = |end| {
+        Span(start, end).error(
+            DiagnosticCode::InvalidToken,
+            "malformed quoted literal or escape",
+        )
+    };
     while let Some((offset, c)) = chars.next() {
         let end = start + offset + c.len_utf8();
         if c == quote {
@@ -80,7 +85,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes).map_err(|e| {
         let i = e.valid_up_to();
         Span(i, e.error_len().map_or(bytes.len(), |n| i + n))
-            .error("InvalidEncoding", "expected UTF-8")
+            .error(DiagnosticCode::InvalidEncoding, "expected UTF-8")
     })
 }
 
@@ -123,7 +128,7 @@ pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
             }
             b'/' if rest.starts_with("/*") => {
                 i += 4 + rest[2..].find("*/").ok_or_else(|| {
-                    Span(i, s.len()).error("InvalidToken", "unterminated comment")
+                    Span(i, s.len()).error(DiagnosticCode::InvalidToken, "unterminated comment")
                 })?;
                 Kind::Trivia
             }
@@ -169,7 +174,7 @@ pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
                     i += 1;
                 } else {
                     return Err(Span(i, i + rest.chars().next().unwrap().len_utf8())
-                        .error("InvalidToken", "unexpected character"));
+                        .error(DiagnosticCode::InvalidToken, "unexpected character"));
                 }
                 Kind::Symbol
             }

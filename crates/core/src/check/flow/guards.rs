@@ -62,7 +62,7 @@ impl<'a> Flow<'_, 'a> {
         let (mut yes, no, unknown) = self.split(e, std::mem::take(paths))?;
         if yes.len() + no.len() + unknown.len() > MAX_PATHS {
             return Err(e.span.error(
-                "ResourceLimit",
+                DiagnosticCode::ResourceLimit,
                 "Boolean evaluation exceeded 4096 alternatives",
             ));
         }
@@ -126,7 +126,7 @@ impl<'a> Flow<'_, 'a> {
                     }
                     if done.len() + paths.len() + unknown.len() > MAX_PATHS {
                         return Err(e.span.error(
-                            "ResourceLimit",
+                            DiagnosticCode::ResourceLimit,
                             "short-circuit evaluation exceeded 4096 alternatives",
                         ));
                     }

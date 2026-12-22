@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 mod diagnostics;
+mod explain;
+mod ja;
+use diagnostics::Language;
 use kakoi_core::sampling::Choices;
 use kakoi_llvm::{Emit, LLVM, Optimization, TARGET};
 use std::{
@@ -35,7 +38,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi check FILE [--lang en|ja] | explain CODE | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -44,6 +47,7 @@ struct Options {
     command: String,
     interpret: bool,
     seed: Option<u64>,
+    language: Language,
     optimization: Optimization,
 }
 const JSON_FLAG: &str = "--diagnostic-format=json";
@@ -81,12 +85,20 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
     let mut emit = None;
     let mut interpret = false;
     let mut seed = None;
+    let mut language = None;
     let mut optimization = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some(JSON_FLAG) if !seen_json => seen_json = true,
             Some("-o") if output.is_none() && command == "build" => {
                 output = Some(args.next()?.into())
+            }
+            Some("--lang") if command == "check" && language.is_none() => {
+                language = Some(match args.next()?.to_str()? {
+                    "en" => Language::English,
+                    "ja" => Language::Japanese,
+                    _ => return None,
+                });
             }
             Some("--seed") if command == "run" && seed.is_none() => {
                 let value = args.next()?;
@@ -135,6 +147,7 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
         emit: emit.unwrap_or(Emit::Exe),
         interpret,
         seed,
+        language: language.unwrap_or(Language::English),
     })
 }
 type Error = (u8, String);
@@ -144,7 +157,13 @@ fn failed(e: impl std::fmt::Display) -> Error {
 
 fn execute(opts: Options, json: bool) -> Result<u8, Error> {
     let file = &opts.file;
-    let input = fs::read(file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    let input = fs::read(file).map_err(|e| {
+        if !json && opts.language == Language::Japanese {
+            failed(format!("{}: {}", file.display(), ja::read_error(&e)))
+        } else {
+            failed(format!("{}: {e}", file.display()))
+        }
+    })?;
     let result = if opts.command == "check" {
         kakoi_core::validate(&input).map(|()| None)
     } else {
@@ -156,7 +175,7 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         Err(errors) => {
             let code = diagnostics::status(errors[0].code);
             // A secondary stderr failure must preserve the primary status.
-            let _ = diagnostics::report(file, &input, &errors, json);
+            let _ = diagnostics::report(file, &input, &errors, json, opts.language);
             return Ok(code);
         }
     };
@@ -277,6 +296,12 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
         return Ok(0);
     }
     *json = requests_json(tool, &args);
+    if tool == "kakoi" && !*json && args.first().is_some_and(|arg| arg == "explain") {
+        let [_, code] = args.as_slice() else {
+            return Err((2, "Usage: kakoi explain CODE".into()));
+        };
+        return explain::run(code.to_str().unwrap_or_default());
+    }
     let opts = parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?;
     *file = Some(opts.file.clone());
     execute(opts, *json)

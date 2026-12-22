@@ -101,7 +101,7 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 
 [Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。文法の全生成規則をテストしています。
 
-プロジェクトの標準言語は英語です。日本語版の README に加えて、今後はコンパイラの診断メッセージも日本語で表示できるようにする予定です。
+プロジェクトの標準言語は英語です。[`kakoi check FILE --lang ja`](docs/compiler.md#explain-a-code-or-check-in-japanese) で、エラーの原因や修正のヒントを日本語で確認できます。`kakoi explain ConstraintViolation` のように診断コードを指定すると、英語の解説と修正例をオフラインで表示できます。JSON の診断は英語のままです。
 
 ## 開発への参加とライセンス
 

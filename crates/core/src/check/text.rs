@@ -77,7 +77,7 @@ impl TextRules {
             let expected = format!("{}[{key}: {wanted}]", name.unwrap_or("string"));
             return Err(at
                 .error(
-                    "ConstraintViolation",
+                    DiagnosticCode::ConstraintViolation,
                     format!("'{dest}' requires {expected}, got {actual}"),
                 )
                 .with_evidence(dest, expected, actual));

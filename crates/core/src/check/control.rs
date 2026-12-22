@@ -52,9 +52,12 @@ impl<'a> Checker<'a> {
             return Some(*b);
         }
         self.errors.push(if condition {
-            span.error("WrongType", "if condition must be Boolean")
+            span.error(DiagnosticCode::WrongType, "if condition must be Boolean")
         } else {
-            span.error("InvalidOperation", "logical operands must be Boolean")
+            span.error(
+                DiagnosticCode::InvalidOperation,
+                "logical operands must be Boolean",
+            )
         });
         None
     }
@@ -89,7 +92,7 @@ impl<'a> Checker<'a> {
             };
             if a.name.is_some() && b.name.is_some() && a.name != b.name {
                 self.errors.push(at.error(
-                    "WrongType",
+                    DiagnosticCode::WrongType,
                     "logical operands have incompatible nominal types",
                 ));
                 left = None;

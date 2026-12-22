@@ -97,7 +97,7 @@ The [0.1.0 compiler](docs/compiler.md#supported-source) runs the clock above. Th
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 
-English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
+English is the default language for the project. A [Japanese README](README.ja.md) is available. Use [`kakoi check FILE --lang ja`](docs/compiler.md#explain-a-code-or-check-in-japanese) for Japanese diagnostics and `kakoi explain CODE` for an offline English explanation with an example.
 
 ## Contributing and licensing
 

@@ -338,6 +338,21 @@ For parsed scalar programs, `kakoi_core::check_all` returns either a verified pr
 
 The [primary diagnostic rules](language-specification.md#primary-diagnostic) order failures by phase, byte start, byte end, zero-based loop ranks from outermost to innermost, then code order. A failure on one path leaves other paths free to reach later ranks. For the same code and location, the first failing rank leads the related notes in text and JSON. Distinct details from later failures appear under that same diagnostic. An error involving a mutable read can belong to reachable flow even when the stored number is known. An independent closed error takes precedence. Decoding, scanning, parsing and unsupported syntax may stop checking before semantic diagnostics can be collected.
 
+### Explain a code or check in Japanese
+
+Run these commands from a source checkout. The first command intentionally reports a constraint violation and exits with 1. The second needs only the installed driver.
+
+```sh
+kakoi check examples/scalars/rejected/strict.koi --lang ja
+kakoi explain ConstraintViolation
+```
+
+`kakoi explain CODE` writes an English explanation and a complete, checkable example to stdout. Names are case-sensitive. Use the code alone, without the location or surrounding punctuation. The built-in reference covers the [source diagnostic registry](../crates/core/src/lib.rs), including unsupported features, incomplete checks and internal errors. It also covers `UsageError`, `DriverError` and the runtime reasons `InvalidRank`, `ChoiceExhausted` and `ChoiceUnavailable`. A sample for a tool failure is a small input to retry. It cannot repair a broken installation. No network, source checkout, LLVM or external help reader is needed. Unknown codes and malformed requests exit with 2. An output failure exits with 5.
+
+`kakoi check` accepts one `--lang en` or `--lang ja` after the command, before or after the filename. English is the default regardless of the process locale. Japanese changes the human-readable heading, cause, related notes and hint. It preserves diagnostic order, codes, byte coordinates, source excerpts, underlines and exit status. Redirected diagnostics still use stderr without styling. Checking never forwards a language option to the native tools. The other commands and `kakoic` do not accept it.
+
+Use separate arguments. Unknown languages, missing values, repetitions and `--lang=ja` are usage errors (exit 2). Usage and command help stay in English. The JSON renderer takes precedence over language selection and keeps the original English fields, even when reporting an invalid option.
+
 ### JSON diagnostics
 
 Add `--diagnostic-format=json` to a file command. The flag selects JSON even if an earlier argument is invalid. In `kakoi build` and `kakoic`, the argument immediately after `-o` is a literal output path. To pass a source filename starting with `-`, prefix it with `./`, including when the name contains non-UTF-8 bytes.
