@@ -251,6 +251,9 @@ class Conformance(unittest.TestCase):
         self.src.write_bytes(example())
         self.cli("kakoic", self.src, "--emit", "kir", "-o", flag)
         self.assertTrue((self.dir / flag).is_file())
+        for tool in [("kakoi", "build"), ("kakoic",)]:
+            raw = self.cli(*tool, "missing", "-o", flag, status=5)
+            self.assertTrue(raw.startswith(b"missing:"), raw)
 
     def test_seed_usage_before_file_access(self):
         # No source exists. Bad arguments must fail before opening it.
@@ -262,6 +265,7 @@ class Conformance(unittest.TestCase):
         cases.extend([
             (*run, flag, "--seed"), (*run, "--seed", flag), (*run, "--seed=1", flag),
             (*run, "--seed", "0", "--seed", "0", flag),
+            (*run, "--seed", "-o", flag),
             (*run, "--interpret", "--seed", "1", "-O0", flag),
             ("kakoi", "--seed", "1", "run", self.src, flag),
             ("kakoi", "check", self.src, "--seed", "1", flag),
@@ -275,6 +279,19 @@ class Conformance(unittest.TestCase):
         self.assertIn(b"--seed", self.cli(*run, "--seed", status=2))
         self.assertIn(b"--seed", self.cli("kakoi", "--help"))
         self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_seed_option_bytes_are_not_a_source_path(self):
+        # Invalid UTF-8 must not turn an option into a runnable input.
+        name = b"--seed=\xff"
+        (self.dir / os.fsdecode(name)).write_bytes(example())
+        for args in [(), ("--seed", "1")]:
+            with self.subTest(args=args):
+                raw = self.cli("kakoi", "run", "--interpret", *args, name,
+                               "--diagnostic-format=json", status=2)
+                self.assertEqual(json.loads(raw)["code"], "UsageError")
+        # Explicit paths still accept arbitrary Unix filename bytes.
+        self.assertEqual(self.cli("kakoi", "run", b"./" + name, "--interpret", "--seed", "1"),
+                         b"Saku 0\n")
 
     def test_plain_text_diagnostics_are_single_line_safe(self):
         for tool in [("kakoi", "check"), ("kakoic",)]:

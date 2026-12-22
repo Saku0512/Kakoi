@@ -50,10 +50,13 @@ const JSON_FLAG: &str = "--diagnostic-format=json";
 
 // Select the renderer before validating the command. A malformed option
 // earlier in argv must not force a text response. Preserve literal -o paths.
-fn requests_json(args: &[OsString]) -> bool {
+fn requests_json(tool: &str, args: &[OsString]) -> bool {
+    // Only build commands take an output path. On run, an invalid seed
+    // such as "-o" must not hide a following JSON request.
+    let builds = tool == "kakoic" || args.first().is_some_and(|arg| arg == "build");
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "-o" {
+        if builds && arg == "-o" {
             args.next();
         } else if arg == JSON_FLAG {
             return true;
@@ -115,7 +118,8 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
                     _ => return None,
                 });
             }
-            Some(s) if s.starts_with('-') => return None,
+            // An invalid UTF-8 suffix must not turn an option into a path.
+            _ if arg.as_encoded_bytes().starts_with(b"-") => return None,
             _ if file.is_none() => file = Some(arg.into()),
             _ => return None,
         }
@@ -272,7 +276,7 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
             .map_err(kakoi_core::output_failure)?;
         return Ok(0);
     }
-    *json = requests_json(&args);
+    *json = requests_json(tool, &args);
     let opts = parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?;
     *file = Some(opts.file.clone());
     execute(opts, *json)

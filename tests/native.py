@@ -325,6 +325,8 @@ esac""")
         # draw rejects three 17-byte candidates. The last byte checks alignment.
         zero = b"9 4 4 true\n80642024665750080763273630552902133054 166\n"
         maximum = b"9 -4 -4 true\n329893733400300526253580426433632687918 71\n"
+        # Truncation to a signed 32-bit seed would also preserve 0 and u64::MAX.
+        high = b"9 -4 -4 false\n287152174395481080675168215102433290887 36\n"
         ranks = {"KAKOI_TEST_RANKS": "invalid"}
         for mode in ["--interpret", *LEVELS]:
             with self.subTest(mode=mode):
@@ -332,6 +334,8 @@ esac""")
                                           env=ranks), zero)
                 self.assertEqual(self.cli("kakoi", "run", "--seed", "18446744073709551615",
                                           self.src, mode, env=ranks), maximum)
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode, "--seed", "4294967296"),
+                                 high)
                 self.assertEqual(self.cli("kakoi", "run", "--seed", "000", mode, self.src), zero)
 
     def test_seeded_failure_and_next_run(self):

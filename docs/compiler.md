@@ -177,7 +177,7 @@ The [flow checker](../crates/core/src/check/flow.rs) keeps combinations of value
 
 ### Single draws
 
-Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. Both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. Counted draws and weighted sampling remain outside this subset.
+Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. With the default source of randomness, both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. Counted draws and weighted sampling remain outside this subset.
 
 ```sh
 kakoi run examples/die.koi
@@ -222,7 +222,7 @@ To force four maximum hits, run `KAKOI_TEST_RANKS=7,7,7,7 kakoi run examples/bat
 - Use `kakoi run FILE --seed N` or `kakoi run --seed N FILE`. Supply one separate argument containing ASCII decimal digits from `0` through `18446744073709551615`. Leading zeros are allowed. Signs, whitespace, separators, hexadecimal, `--seed=N`, missing values, repeats and use on other commands give a usage error (exit 2) before file access. Choose either `--interpret` or one optimization level. Native execution defaults to `-O0`.
 - With the same compiler version, matching runtime and unchanged program, the same seed reproduces the sequence of choices, output and program failures across both engines and all four optimization levels. It takes precedence over `KAKOI_TEST_RANKS`. Without either setting the program uses system randomness. Pure expressions and skipped paths leave the stream unchanged. Checking still covers all possible candidates.
 - Each run starts a fresh SplitMix64 stream from the unsigned seed. Each step increments the state by `0x9e3779b97f4a7c15` modulo 2⁶⁴ before mixing. The [implementation](../crates/core/src/sampling.rs) emits each word least significant byte first, preserving unused bytes between requests. The sampler reads each candidate as big-endian, masks excess high bits and retries rejected candidates. A singleton consumes no bytes.
-- The interpreter uses `Choices::from_seed`. Native `run` initializes the same stream once in the temporary executable. The seed does not affect ordinary builds. Replay is for repeatable experiments. A finite seed cannot represent every possible choice sequence. There is no cross-version guarantee or recorded choice trace. General trace replay is planned for [v0.5.0](../ROADMAP.md#v050).
+- The interpreter uses `Choices::from_seed`. Native `run` initializes the same stream once in the temporary executable. The seed does not affect ordinary builds. Replay is for repeatable experiments. A fixed seed determines one sequence. Even across all seeds, a population larger than 2⁶⁴ has values that cannot occur on the first draw. There is no cross-version guarantee or recorded choice trace. General trace replay is planned for [v0.5.0](../ROADMAP.md#v050).
 
 ### Finite integer loops
 
@@ -340,7 +340,7 @@ The [primary diagnostic rules](language-specification.md#primary-diagnostic) ord
 
 ### JSON diagnostics
 
-Add `--diagnostic-format=json` to a file command. The flag selects JSON even if an earlier argument is invalid. An argument immediately after `-o` is a literal output path.
+Add `--diagnostic-format=json` to a file command. The flag selects JSON even if an earlier argument is invalid. In `kakoi build` and `kakoic`, the argument immediately after `-o` is a literal output path. To pass a source filename starting with `-`, prefix it with `./`, including when the name contains non-UTF-8 bytes.
 
 ```sh
 kakoi check example.koi --diagnostic-format=json
