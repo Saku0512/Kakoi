@@ -30,7 +30,7 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 
 ## Linux で時計を動かす
 
-開発版のコンパイラは glibc を使う Linux x86-64 に対応しています。[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意し、リポジトリのルートで次のコマンドを実行します。
+コンパイラは glibc を使う Linux x86-64 に対応しています。[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意し、リポジトリのルートで次のコマンドを実行します。
 
 ```sh
 sh scripts/install.sh
@@ -64,7 +64,7 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。開発版のコンパイラは `main` 内でスカラー値を順に処理するプログラムに対応しています。`main` 以外のユーザー定義関数、分岐、ループ、集約型、確率機能などは未対応です。
+どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。コンパイラは `main` 内でスカラー値を順に処理するプログラムに対応しています。`main` 以外のユーザー定義関数、分岐、ループ、集約型、確率機能などは未対応です。
 
 ## Coq での検証
 
@@ -82,9 +82,9 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 
 ## 開発状況
 
-[Kakoi 言語仕様 v0.3.0](docs/language-specification.md) を正式版として公開しました。コンパイラは言語仕様と別にバージョンを管理し、現在は初回リリース前です。
+[Kakoi 言語仕様 v0.3.0](docs/language-specification.md) を正式版として公開しました。コンパイラは言語仕様と別にバージョンを管理しています。[リリース一覧](https://github.com/Saku0512/Kakoi/releases)と[Linux への導入手順（英語）](docs/install.md)を参照してください。
 
-[開発版 0.1.0-dev](docs/compiler.md#supported-source) で上の時計の例をネイティブ実行できます。[Rust + LLVM による開発計画](ROADMAP.md)では、v0.5.0 で仕様書の5ターンの攻撃ダメージ計算例に対応する予定です。安定版の目標は v1.0.0 です。
+[コンパイラ 0.1.0](docs/compiler.md#supported-source) で上の時計の例をネイティブ実行できます。[Rust + LLVM による開発計画](ROADMAP.md)では、v0.5.0 で仕様書の5ターンの攻撃ダメージ計算例に対応する予定です。安定版の目標は v1.0.0 です。
 
 [Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。文法の全生成規則をテストしています。
 

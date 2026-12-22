@@ -115,20 +115,25 @@ Definition placeName c :=
   match c with
   | FunctionSite x => "fn " ++ x | StatementSite n => "statement " ++ decimalNat n
   | LocalSite x => "binding " ++ x | ParameterSite x => "parameter " ++ x
-  | CallSite x => "call " ++ x | ReturnSite => "return"
+  | CallSite x | CallAt x _ => "call " ++ x | ReturnSite => "return"
   | PrintSite n => "print argument " ++ decimalNat n | FieldSite x => "field " ++ x
   | ElementSite n => "element " ++ decimalNat n | ThenSite => "then" | ElseSite => "else"
   | LoopSite => "loop" | GuardSite => "condition" | OddsSite => "odds"
-  | RankSite j => "rank " ++ decimalText j | NameSite x => "name " ++ x
-  | OperatorSite op => "operator " ++ op end%string.
+  | RankSite j => "rank " ++ decimalText j | FlowSite => "flow"
+  | NameSite x | NameAt x _ => "name " ++ x
+  | OperatorSite op _ _ => "operator " ++ op
+  | ClauseSite x _ _ => "declaration " ++ x end%string.
 Definition intervalText (p:Z*Z) :=
   if Z.eqb (fst p) (snd p) then decimalText (fst p)
   else (decimalText (fst p) ++ ".." ++ decimalText (snd p))%string.
 Definition spanText xs := ("[" ++ String.concat " | " (map intervalText xs) ++ "]")%string.
 Definition detail label s :=
   match s with Some xs => ("  " ++ label ++ " " ++ spanText xs)%string | _ => "" end.
+(* Evidence affects ordering only. It is not a source location. *)
+Definition sourcePath d :=
+  filter (fun c => match c with FlowSite => false | _ => true end) (location d).
 Definition renderIssue d :=
-  let loc := match location d with
+  let loc := match sourcePath d with
     | [] => "" | path => (String.concat " / " (map placeName path) ++ "  ")%string end in
   let dst := match expectedName d with "" => "" | name => ("  expected " ++ name)%string end in
   (loc ++ heading (cause d) ++ dst ++ detail "allowed" (expectedSet d) ++

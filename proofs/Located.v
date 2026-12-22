@@ -28,6 +28,31 @@ Inductive scanResult :=
 | Malformed (position:interval).
 Definition erasePositions r :=
   match r with LocatedTokens ts _ => Some ts | Malformed _ => None end.
+(* A malformed quoted token starts at the opening quote and ends at the
+   first failed decoding step. Return the suffix not consumed by that step. *)
+Fixpoint afterHex n xs :=
+  match xs with
+  | [] => []
+  | c::r => match hex c with
+    | Some _ => afterHex (S n) r
+    | None => if (c =? 125) && (0 <? n) && (n <=? 6) then r else xs end end.
+Definition failedEscape xs :=
+  match xs with
+  | 117::123::r => afterHex 0 r
+  | 117::_::r => r
+  | _::r => r
+  | [] => [] end.
+Fixpoint failedQuote fuel q xs : input :=
+  match fuel,xs with
+  | S n,c::r =>
+    if (c =? q) || negb (oneline c) then r else
+    if c =? 92 then match escaped false r with
+      | Some (_,tail) => failedQuote n q tail
+      | None => failedEscape r end
+    else failedQuote n q r
+  | _,_ => [] end.
+Definition failureEnd q rest :=
+  if (q =? 34) || (q =? 39) then failedQuote (List.length rest) q rest else rest.
 Fixpoint traceTokens total (acc:list interval) fuel angles prev spaced (xs : Escapes.input) : scanResult :=
   match xs,fuel with
   | [],_ => LocatedTokens (rev prev) (rev acc)
@@ -41,7 +66,7 @@ Fixpoint traceTokens total (acc:list interval) fuel angles prev spaced (xs : Esc
         if adjacent prev spaced t then
           traceTokens total (atBytes total xs tail::acc) k (advanceAngles angles prev t) (t::prev) false tail
         else bad
-      | _ => bad end in
+      | _ => Malformed (atBytes total xs (failureEnd c rest)) end in
     if (c =? 32) || (c =? 9) || (c =? 10) then skip rest else
     if c =? 13 then match rest with d::tail => if d =? 10 then skip tail else bad
                     | [] => bad end else

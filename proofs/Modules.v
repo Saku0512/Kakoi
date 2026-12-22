@@ -28,7 +28,7 @@ Definition followed f g :=
   BlockResult (allocated g) (falls f && falls g) (fun k => emit f (emit g k)) (outgoing g).
 Definition walker := scopes -> layout -> tokens -> diagnosed fragment.
 Definition parameterScope (ps : fields) :=
-  map (fun p => (fst (snd p), Local (fst p) (snd (snd p)) false None))
+  map (fun p => (fst (snd p), Bind (fst p) (snd (snd p)) false None None true))
       (List.combine (seq 0 (List.length ps)) ps).
 Definition forgetFacts (env:scopes) :=
   map (map (fun p => let l := snd p in
@@ -62,13 +62,16 @@ Definition install env i v :=
   | Invoke id (Arg a Nil) => match sourceOwner env a with
     | Some x => PassOwner x id i | None => StoreIn i (tree v) end
   | _ => StoreIn i (tree v) end.
+(* Flow-dependent evidence follows immutable aliases without granting write access. *)
+Definition boundLocal env i mut v :=
+  Bind i (label v) mut (known v) None (mut || mutableRead env v).
 Definition bindLocal env d x mut v :=
   match env with
   | [] => None
   | frame::outer =>
     if absent frame x && noVoid v then
       let i := List.length d in
-      let l := Local i (label v) mut (known v) in
+      let l := boundLocal env i mut v in
       Some (Frag (d++[(kind (label v),true)]) true (install env i v),
             ((x,l)::frame)::outer)
     else None end.
@@ -80,9 +83,9 @@ Definition bindSource ds parse env d x mut ts :=
   let! rhs := requireMark "=" r in
   let! (a,tail) := parseDestination annotation parse rhs in
   let! after := requireMark ";" tail in
-  let! v := match annotation with Some t => checkWrite false t a
+  let! v := withFlow env a (match annotation with Some t => checkWrite false t a
     | _ => if mut && anonymous (label a) && integral (label a) && pending a then
-          Accepted (payload a) else checkObservation a end in
+          Accepted (payload a) else checkObservation a end) in
   let! (f,next) := demand (if noVoid v then DuplicateBinding else WrongType)
                            (bindLocal env d x mut v) in Accepted (f,next,after).
 (* A conditional invalidation borrows the computed operand in place. No
@@ -147,26 +150,26 @@ Definition assignSource (parse : reportReader expr) env d x op ts :=
           | _ => rangeOf candidate end in
         if mayInvalidate dest candidate bounds then
           Accepted (Frag d true (MayEnd i (raw candidate) (assignmentRule dest)),withFact env i None,after)
-        else Rejected (writeIssue dest candidate bounds) end
+        else withFlow env candidate (Rejected (writeIssue dest candidate bounds)) end
   else refusal NotMutable.
-Fixpoint printed i xs :=
+Fixpoint printed env i xs :=
   match xs with
   | [] => Accepted Nil
   | a::tail =>
-    let! v := withinSite (PrintSite i)
+    let! v := withFlow env a (withinSite (PrintSite i)
       (if noVoid a then
          if eqTy (kind (label a)) Boolean then Accepted a else checkObservation a
-       else refusal WrongType) in
-    let! rest := printed (S i) tail in Accepted (Arg (tree v) rest) end.
+       else refusal WrongType)) in
+    let! rest := printed env (S i) tail in Accepted (Arg (tree v) rest) end.
 Definition callStatement fuel ds fs parse env d x ts :=
   let! (args,r) := withinSite (CallSite x) (callArgs fuel ds fs x parse ts) in
   let! tail := requireMark ";" r in
   if String.eqb x "print" then
     match local env x with
     | Some _ => refusal BindingConflict
-    | _ => let! es := printed 1 args in
+    | _ => let! es := printed env 1 args in
       Accepted (Frag d true (OutputLine (renderLine (map label args)) es),env,tail) end
-  else let! v := call ds fs env x args in
+  else let! v := call (CallSite x) ds fs env x args in
     let discard := Frag d true (Discard (tree v)) in
     let action := match tree v with
       | Invoke id (Arg a Nil) => match sourceOwner env a with
@@ -181,7 +184,7 @@ Definition returnSource env out (parse : reportReader expr) d ts :=
   | _,Nothing => refusal WrongType
   | _,_ => let! (a,rest) := parseDestination (Some out) parse ts in
     let! tail := requireMark ";" rest in
-    let! v := checkWrite false out a in
+    let! v := withFlow env a (checkWrite false out a) in
     let code := match sourceOwner env (tree v) with
       | Some i => ReturnOwner i | None => ExitWith (tree v) end in
     Accepted (Frag d false (fun _ => code),tail) end.
@@ -228,7 +231,7 @@ Definition joinedFacts (env left right:scopes) :=
     (fst p,if mutable l then
       match read i left,read i right,limits (info t) with
       | Some a,Some b,[] =>
-        Bind i t true None (Some (narrowed t (simple (Finite (unionZ a b)))))
+        Bind i t true None (Some (narrowed t (simple (Finite (unionZ a b))))) true
       | _,_,_ => Local i t true None end
     else l))) env.
 Fixpoint branchFacts n ds env yes ts :=
@@ -417,7 +420,7 @@ Definition nextStatement fuel ds fs out walk env d ts :=
    predecessor. Emit two continuations only if both are certified. Each
    branch keeps its own layout and evaluation still takes a single arm. *)
 Definition sameSites (a b:list contextPart) : {a=b}+{a<>b}.
-Proof. decide equality. decide equality;auto using Nat.eq_dec,Z.eq_dec,string_dec. Defined.
+Proof. decide equality. decide equality;auto using Nat.eq_dec,Z.eq_dec,string_dec,Bool.bool_dec. Defined.
 Definition onAlternatives (walk:walker) current env suffix original : diagnosed fragment :=
   match cause original,splitExit current with
   | MissingEvidence,Some branches =>
@@ -498,7 +501,7 @@ Definition phase r :=
 Definition priority (e:diagnostic) :=
   match cause e with
   | ZeroDivisor | InvalidIndex | PredicateError | InvalidCorrection | ConstraintViolation | MissingEvidence =>
-    if existsb (fun c => match c with RankSite _ => true | _ => false end) (location e)
+    if existsb (fun c => match c with FlowSite | RankSite _ | OperatorSite _ _ true => true | _ => false end) (location e)
     then 7 else phase (cause e)
   | r => phase r end.
 Definition prefer (a b:diagnostic) := if priority a <=? priority b then a else b.
@@ -519,53 +522,78 @@ Definition suppress ts blocked :=
   match ts with
   | Name "var"::Name x::_ | Name "let"::Name x::_ => x::blocked
   | _ => blocked end.
-Fixpoint siblingFailures (parse:reportReader expr) depth (ts:tokens) :=
+(* Replay only independent expression roots. Keep each original suffix for
+   byte positions, and respect precedence so a failed operand never becomes
+   a fictitious left operand of a lower-precedence operator. *)
+Definition failedRead (parse:nat -> reportReader expr) prec r :=
+  match parse prec r with Rejected e => [e] | _ => [] end.
+Fixpoint siblingFailures (parse:nat -> reportReader expr) operand (ts:tokens) :=
+  match ts with
+  | [] | Mark ";"::_ | Mark "{"::_ => []
+  | Mark ","::r => failedRead parse 1 r ++ siblingFailures parse false r
+  | Mark s::r =>
+      let next := match infixInfo s with
+        | Some (p,_) => if operand then failedRead parse (S p) r else []
+        | _ => [] end in
+      next ++ siblingFailures parse (String.eqb s ")" || String.eqb s "]") r
+  | _::r => siblingFailures parse true r end.
+Fixpoint initializer ts :=
   match ts with
   | [] => []
-  | Mark "["::r | Mark "("::r | Mark "{"::r => siblingFailures parse (S depth) r
-  | Mark "]"::r | Mark ")"::r | Mark "}"::r =>
-      match depth with 0 => [] | S k => siblingFailures parse k r end
-  | Mark ","::r =>
-      let more := siblingFailures parse depth r in
-      match depth with
-      | 0 => match parse r with Rejected e => e::more | _ => more end
-      | _ => more end
-  | _::r => siblingFailures parse depth r end.
-Fixpoint collectFailures fuel ds hs out pos env d blocked ts : list diagnostic :=
+  | Mark "="::r => r
+  | _::r => initializer r end.
+Definition independentReads parse ts :=
+  match ts with
+  | Name "let"::Name _::r | Name "var"::Name _::r =>
+      siblingFailures parse false (initializer r)
+  | Name "return"::r | Name "if"::Mark "("::r => siblingFailures parse false r
+  | Name x::Mark "("::r => map (pushSite (CallSite x)) (siblingFailures parse false r)
+  | Name _::Mark _::r => siblingFailures parse false r
+  | _ => [] end.
+(* A failed initializer registers a name but supplies no value. Suppress
+   just the dependent lookup, not a whole statement mentioning that name. *)
+Definition independent blocked e :=
+  match cause e,rev (location e) with
+  | UnknownName,(NameAt x _ | NameSite x | LocalSite x | CallSite x | CallAt x _)::_ =>
+      negb (existsb (String.eqb x) blocked)
+  | _,_ => true end.
+Definition duplicateLocal (env:scopes) blocked ts :=
+  match env,ts with
+  | frame::_,Name "var"::Name x::_ | frame::_,Name "let"::Name x::_ =>
+      if absent frame x && negb (existsb (String.eqb x) blocked) then []
+      else [Issue DuplicateBinding [LocalSite x] "" None None]
+  | _,_ => [] end.
+Fixpoint collectFailures fuel ds hs out pos env d outer blocked ts : list diagnostic :=
   match fuel,ts with
   | S n,_::_ =>
     let walk := buildBlock n ds hs out 1 in
+    map (pushSite (StatementSite pos)) (duplicateLocal env blocked ts) ++
     match nextStatement fuel ds hs out walk env d ts with
-    | Accepted (a,next,rest) => collectFailures n ds hs out (S pos) next (allocated a) blocked rest
+    | Accepted (a,next,rest) => collectFailures n ds hs out (S pos) next (allocated a) outer blocked rest
     | Rejected e =>
       let rest := match resumeStatement fuel ts with Some r => r | None => [] end in
       let here := firstn (List.length ts - List.length rest) ts in
-      let later := collectFailures n ds hs out (S pos) env d (suppress ts blocked) rest in
-      if existsb (fun t => match t with
-        | Name x => existsb (String.eqb x) blocked | _ => false end) here then later
-      else
-        let siblings := match here with
-        | Name "print"::Mark "("::r =>
-          map (pushSite (CallSite "print")) (siblingFailures (readExpression fuel ds hs env 1) 0 r)
-        | _ => [] end in
-        let nested := match here with
-        | Name "if"::Mark "("::start =>
-          match balancedEnd 0 start with
-          | Some rest => match blockTokens rest with
-            | Some (yes,tail) =>
-              let test := firstn (List.length start - S (List.length rest)) start in
-              let branch := fun b part body =>
-                map (pushSite part) (collectFailures n ds hs out 1
-                  ([]::refineGuard ds env b test) d blocked body) in
-              branch true ThenSite yes ++
-              match tail with
-              | Name "else"::r => match blockTokens r with
-                | Some (no,_) => branch false ElseSite no | None => [] end
-              | _ => [] end
+      let later := collectFailures n ds hs out (S pos) env d outer (suppress ts blocked) rest in
+      let siblings := independentReads (readExpression fuel ds hs env) here in
+      let nested := match here with
+      | Name "if"::Mark "("::start =>
+        match balancedEnd 0 start with
+        | Some rest => match blockTokens rest with
+          | Some (yes,tail) =>
+            let test := firstn (List.length start - S (List.length rest)) start in
+            let branch := fun b part body =>
+              map (pushSite part) (collectFailures n ds hs out 1
+                ([]::refineGuard ds env b test) d (blocked ++ outer) [] body) in
+            branch true ThenSite yes ++
+            match tail with
+            | Name "else"::r => match blockTokens r with
+              | Some (no,_) => branch false ElseSite no | None => [] end
             | _ => [] end
           | _ => [] end
-        | _ => [] end in
-        map (pushSite (StatementSite pos)) (e::siblings++nested) ++ later
+        | _ => [] end
+      | _ => [] end in
+      map (pushSite (StatementSite pos))
+      (filter (independent (blocked ++ outer)) (e::siblings) ++ nested) ++ later
     end
   | _,_ => [] end.
 Definition candidates fuel ds hs :=
@@ -573,7 +601,7 @@ Definition candidates fuel ds hs :=
     let h := snd p in
     map (pushSite (FunctionSite (fst p)))
       (collectFailures fuel ds hs (returns h) 1 [parameterScope (formals h)]
-        (map (fun a => (kind (snd a),false)) (formals h)) [] (sourceBody h))) hs.
+        (map (fun a => (kind (snd a),false)) (formals h)) [] [] (sourceBody h))) hs.
 (* A replay with a joined environment can return a weaker answer at
    the very site already checked on both predecessors. Keep the refined
    finding and compare it only with independent alternatives. *)
@@ -679,7 +707,7 @@ Lemma nested_lookup env x : local ([]::env) x = local env x.
 Proof. reflexivity. Qed.
 Lemma binding_shadows env d x mut v f next :
   bindLocal env d x mut v = Some (f,next) ->
-  local next x = Some (Local (List.length d) (label v) mut (known v)).
+  local next x = Some (boundLocal env (List.length d) mut v).
 Proof.
   destruct env as [|frame rest];[discriminate|].
   unfold bindLocal. destruct (_ && _);inversion 1;subst.

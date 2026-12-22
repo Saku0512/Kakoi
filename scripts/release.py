@@ -59,7 +59,7 @@ def verify_bundle(out, version):
         actual = "".join(checksum(prefix / name, name) for name in sorted(BIN | {RUNTIME}))
         require(actual == (out / "installation.sha256").read_text("ascii"),
                 "archive differs from the tested installation")
-        verify_packaged_sources(prefix, ROOT)
+        verify_packaged_sources(prefix, ROOT, version)
 
 
 def candidate_files(version, sha):
