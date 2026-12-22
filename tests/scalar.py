@@ -1,14 +1,35 @@
 """Exercise independent specification judgments through the installed CLI."""
+from dataclasses import asdict
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
+from expanded_cases import PROBES, expanded
 from scalar_cases import CASES, UNTESTED
 
 
-def diagnostics(raw, filename, size):
+# Pin the whole executable inventory separately from the shared checker corpus.
+# A deleted case must fail before it can disappear from the success count.
+INVENTORY_SHA256 = "5e3c4ab028a40f966fad4a90d70a1c86e3ee18c5578da2e670f69e348d0fb64f"
+
+
+def inventory():
+    cases = [*CASES, *expanded(), *PROBES]
+    if len({case.name for case in cases}) != len(cases):
+        raise ValueError("duplicate scalar case name")
+    rows = [asdict(c) for c in sorted(cases, key=lambda c: c.name)]
+    raw = json.dumps([rows, UNTESTED], default=bytes.hex, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    if digest != INVENTORY_SHA256:
+        raise ValueError(f"review executable fixture inventory (SHA-256 {digest})")
+    return cases
+
+
+def diagnostics(raw, filename, size, loop_rank=None):
     """Validate JSON Lines framing and v1 source records before comparing them."""
     if not raw.endswith(b"\n"):
         raise ValueError("missing line terminator")
@@ -31,6 +52,10 @@ def diagnostics(raw, filename, size):
             bounds(note["span"])
             if not isinstance(note["message"], str):
                 raise ValueError("invalid related message")
+        if not records and loop_rank is not None:
+            expected = {"span": d["span"], "message": f"zero-based loop ranks {list(loop_rank)}"}
+            if not d["related"] or d["related"][0] != expected:
+                raise ValueError(f"expected primary loop note {expected!r}")
         if d["evidence"] is not None:
             for key in ("destination", "expected", "actual"):
                 if not isinstance(d["evidence"][key], str):
@@ -40,8 +65,15 @@ def diagnostics(raw, filename, size):
 
 
 def verify(case, path):
+    # A deterministic empty stream also catches unexpected draws in pure cases.
+    if case.seed is not None and case.ranks is not None:
+        return "fixture", "ambiguous draw configuration"
+    env = dict(os.environ, KAKOI_TEST_RANKS=case.ranks or "")
+    flags = [] if case.seed is None else ["--seed", str(case.seed)]
+
     def run(*args):
-        return subprocess.run(["kakoi", *args], cwd=path.parent, capture_output=True, timeout=30)
+        return subprocess.run(["kakoi", *args], cwd=path.parent, env=env,
+                              capture_output=True, timeout=30)
 
     if (case.mode, case.extensions) != ("executable", ()):
         return "fixture", "unexpected mode or extensions"
@@ -55,19 +87,19 @@ def verify(case, path):
         if case.diagnostics or case.stdout is None or case.exit_status is None:
             return "fixture", "missing execution expectation or unexpected diagnostic"
         for backend, mode in [("interpreter", ["--interpret"]), ("native", [])]:
-            result = run("run", path.name, *mode)
+            result = run("run", path.name, *mode, *flags)
             got = (result.returncode, result.stdout, result.stderr)
             expected = (case.exit_status, case.stdout, b"")
             if got != expected:
                 return backend, f"expected {expected!r}, got {got!r}"
     else:
-        status = {"reject": 1, "unsupported": 3}[case.verdict]
+        status = {"reject": 1, "unsupported": 3, "limit": 4}[case.verdict]
         if result.returncode != status:
             return "compiler", f"expected status {status}, got {result.returncode} {result.stderr!r}"
         if not case.diagnostics or case.stdout is not None or case.exit_status is not None:
             return "fixture", "missing diagnostics or unexpected execution expectation"
         try:
-            got = diagnostics(result.stderr, path.name, len(case.source))
+            got = diagnostics(result.stderr, path.name, len(case.source), case.loop_rank)
         except (ValueError, KeyError, TypeError) as exc:
             return "driver", f"invalid diagnostics ({exc}): {result.stderr!r}"
         if got != case.diagnostics:
@@ -78,11 +110,9 @@ def verify(case, path):
 def main():
     spec = (Path(__file__).resolve().parents[1] / "docs/language-specification.md").read_text("utf-8")
     headings = {line.lstrip("# ") for line in spec.splitlines() if line.startswith("##")}
-    if len({case.name for case in CASES}) != len(CASES):
-        sys.exit("Duplicate scalar case name")
-    passed = unsupported = failures = 0
+    passed = unsupported = limits = failures = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for case in CASES:
+        for case in inventory():
             label = f"{case.clause} / {case.name}"
             if case.clause not in headings:
                 sys.exit(f"Unknown specification clause in {label}")
@@ -90,7 +120,11 @@ def main():
             if failure:
                 failures += 1
                 cause, reason = failure
-                print(f"DISAGREEMENT [{cause}] {label}: {reason}, source={case.source!r}")
+                print(f"DISAGREEMENT [{cause}] {label}: {reason}, source={case.source!r}, "
+                      f"seed={case.seed!r}, ranks={case.ranks!r}")
+            elif case.verdict == "limit":
+                limits += 1
+                print(f"LIMIT {label} ({case.diagnostics[0][1]})")
             elif case.verdict == "unsupported":
                 unsupported += 1
                 print(f"UNSUPPORTED {label} ({case.diagnostics[0][1]})")
@@ -102,7 +136,7 @@ def main():
             sys.exit(f"Unknown specification clause {clause}")
         print(f"UNTESTED {clause} / {obligation}")
     print(f"Kakoi v0.3.0 executable, extensions none: {passed} passed, "
-          f"{unsupported} unsupported, {len(UNTESTED)} untested, {failures} disagreements")
+          f"{unsupported} unsupported, {limits} limit, {len(UNTESTED)} untested, {failures} disagreements")
     return int(bool(failures))
 
 

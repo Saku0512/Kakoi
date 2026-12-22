@@ -1,6 +1,12 @@
 //! Reproducible, bounded front-end properties. No unbounded recursion,
 //! filesystem inputs or nondeterministic seed selection.
-use kakoi_core::{Kind, Span, check_all, scan};
+use kakoi_core::{
+    BigInt, Diagnostic, Kind, Span, check_all,
+    integer_set::{IntegerSet, RankError},
+    sampling::Choices,
+    scan,
+};
+use std::collections::BTreeSet;
 
 struct Rng(u64);
 impl Rng {
@@ -97,12 +103,13 @@ fn properties(input: &[u8], expected: Option<&[u8]>) {
     let actual = validate();
     assert_eq!(actual, validate());
     if let Some(expected) = expected {
-        assert_eq!(actual.unwrap().1, expected);
+        let src = std::str::from_utf8(input).unwrap();
+        let (_, out) = actual.unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        assert_eq!(out, expected, "{src}");
     }
 }
 
-#[test]
-fn generated_bytes_expressions_and_mutations() {
+fn settings() -> (u64, usize) {
     let seed = std::env::var("KAKOI_SEED")
         .unwrap_or_else(|_| "317".into())
         .parse::<u64>()
@@ -112,6 +119,12 @@ fn generated_bytes_expressions_and_mutations() {
         .parse::<usize>()
         .unwrap();
     assert!(seed != 0 && (1..=100_000).contains(&count));
+    (seed, count)
+}
+
+#[test]
+fn generated_bytes_expressions_and_mutations() {
+    let (seed, count) = settings();
     const INSERT: &[u8] = b"(){}[];/+*=!\t\r\n";
     let mut rng = Rng(seed);
     // Keep the historical mutation stream reproducible. A separate stream
@@ -162,14 +175,10 @@ fn limits_distinguish_last_valid_input_from_exhaustion() {
         for extra in 0..=1 {
             let suffix = if atom == "!" { "true" } else { "" };
             let src = format!("fn main(){{let a={}{suffix};}}", atom.repeat(n + extra));
-            let result = check_all(src.as_bytes());
             if extra == 0 {
-                result.unwrap();
+                check_all(src.as_bytes()).unwrap();
             } else {
-                let errors = result.unwrap_err();
-                assert_eq!(errors.len(), 1);
-                assert_eq!(errors[0].code, "ResourceLimit");
-                assert_eq!(errors[0].phase, 0);
+                rejection(&src, "ResourceLimit", 0);
             }
         }
     }
@@ -184,8 +193,291 @@ fn integer_work_budgets_apply_to_computed_values() {
     check_all(valid.as_bytes()).unwrap();
     for extra in ["x=x*x;".to_owned(), "x=-x;".repeat(126)] {
         let src = format!("{prefix}{extra}}}");
-        let errors = check_all(src.as_bytes()).unwrap_err();
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].code, "ResourceLimit");
+        rejection(&src, "ResourceLimit", 0);
     }
+}
+
+// Isolate each single-property reproducer from the rest of the stream.
+// The reported case seed replays that input as the very first iteration.
+fn generated(case: fn(&mut Rng)) {
+    let (seed, count) = settings();
+    let mut stream = Rng(seed);
+    for i in 0..count {
+        let case_seed = stream.0;
+        stream = std::panic::catch_unwind(|| {
+            let mut rng = Rng(case_seed);
+            case(&mut rng);
+            rng
+        })
+        .unwrap_or_else(|_| {
+            panic!("seed={seed} iteration={i}; reproduce with KAKOI_SEED={case_seed} KAKOI_CASES=1")
+        });
+    }
+}
+
+type Interval = (i32, i32);
+
+fn model(ranges: &[Interval]) -> (IntegerSet, BTreeSet<i32>) {
+    let values = ranges.iter().flat_map(|&(a, b)| a..=b).collect();
+    let set =
+        IntegerSet::from_intervals(ranges.iter().map(|&(a, b)| (a.into(), b.into())).collect());
+    (set, values)
+}
+
+fn disagreement(inputs: &[Vec<Interval>; 2]) -> Option<(&'static str, &'static str)> {
+    let (a, x) = model(&inputs[0]);
+    let (b, y) = model(&inputs[1]);
+    for (op, set, values) in [
+        ("union", a.union(&b), &x | &y),
+        ("intersection", a.intersection(&b), &x & &y),
+        ("difference", a.difference(&b), &x - &y),
+    ] {
+        let size = BigInt::from(values.len());
+        if set.cardinality().as_ref() != Some(&size) {
+            return Some((op, "cardinality"));
+        }
+        if set.select(&size) != Err(RankError::OutOfRange) {
+            return Some((op, "past end"));
+        }
+        for (rank, value) in values.iter().enumerate() {
+            if set.select(&rank.into()) != Ok((*value).into()) {
+                return Some((op, "rank"));
+            }
+        }
+        for n in -17..=17 {
+            if set.contains(&n.into()) != values.contains(&n) {
+                return Some((op, "membership"));
+            }
+        }
+    }
+    None
+}
+
+// On a mismatch, drop redundant intervals from either operand. Repeat because
+// removing a range on one side can make a range on the other side redundant.
+fn reduce(
+    mut pair: [Vec<Interval>; 2],
+    fails: impl Fn(&[Vec<Interval>; 2]) -> bool,
+) -> [Vec<Interval>; 2] {
+    loop {
+        let mut changed = false;
+        for side in 0..2 {
+            for i in (0..pair[side].len()).rev() {
+                let removed = pair[side].remove(i);
+                if fails(&pair) {
+                    changed = true;
+                } else {
+                    pair[side].insert(i, removed);
+                }
+            }
+        }
+        if !changed {
+            return pair;
+        }
+    }
+}
+
+#[test]
+fn reduction_preserves_the_trigger() {
+    let pair = [vec![(-5, 0), (2, 4), (2, 4)], vec![(4, 7), (8, 8)]];
+    let minimal = reduce(pair, |[x, y]| x.contains(&(2, 4)) && y.contains(&(4, 7)));
+    assert_eq!(minimal, [vec![(2, 4)], vec![(4, 7)]]);
+}
+
+#[test]
+fn generated_interval_algebra_and_ranks() {
+    generated(|rng| {
+        let pair = std::array::from_fn(|_| {
+            (0..rng.index(7))
+                .map(|_| (rng.index(33) as i32 - 16, rng.index(33) as i32 - 16))
+                .collect()
+        });
+        if let Some(issue) = disagreement(&pair) {
+            let minimal = reduce(pair.clone(), |p| disagreement(p) == Some(issue));
+            panic!("{issue:?} inputs={pair:?} reduced={minimal:?}");
+        }
+    });
+}
+
+#[test]
+fn ranks_across_a_huge_removed_interval() {
+    // Two runs of length n and n+1. Never iterate over the represented values.
+    let n = BigInt::from(1) << 4096usize;
+    let whole = IntegerSet::from_intervals(vec![(-&n * 2, &n * 2)]);
+    let gap = IntegerSet::from_intervals(vec![(-&n, &n - 1)]);
+    let set = whole.difference(&gap);
+    assert_eq!(set.cardinality(), Some(&n * 2 + 1));
+    assert_eq!(set.select(&(&n - 1)), Ok(-&n - 1));
+    assert_eq!(set.select(&n), Ok(n.clone()));
+    assert_eq!(set.select(&(&n * 2)), Ok(&n * 2));
+    assert_eq!(set.select(&(&n * 2 + 1)), Err(RankError::OutOfRange));
+}
+
+// Step through successive reflections instead of computing a modular period.
+fn bounce(mut x: i32, lo: i32, hi: i32) -> i32 {
+    if lo == hi {
+        return lo;
+    }
+    while x < lo || x > hi {
+        x = if x < lo { 2 * lo - x } else { 2 * hi - x };
+    }
+    x
+}
+
+#[test]
+fn generated_guarded_writes() {
+    generated(|rng| {
+        let lo = rng.index(13) as i32 - 8;
+        let hi = lo + rng.index(8) as i32;
+        let start = rng.index(41) as i32 - 20;
+        let delta = rng.index(41) as i32 - 20;
+        let a = rng.index(5) as i32 - 4;
+        let b = rng.index(5) as i32;
+        let k = rng.index(9) as i32 - 4;
+        // Every generated interval contains zero, so the three forms agree.
+        let guard = match rng.index(3) {
+            0 => format!("x in int[{a}..{b}] && (x!={k} || x==0)"),
+            1 => format!("!({a}>x || x>{b}) && !(x=={k} && x!=0)"),
+            _ => format!("x==0 || (x!={k} && x>={a} && x<={b})"),
+        };
+        let src = format!(
+            "type B=int[{lo}..{hi}]=>bounce;type C=int[{lo}..{hi}]=>clamp;
+            fn main(){{let x=?int[-4..4];var y:B={start};var z:C={start};
+            if({guard}){{
+                let v:int[{a}..{b}]=x;
+                if(v<0){{y+={delta};z+={delta};}}else{{y-={delta};z-={delta};}}
+            }}else{{y=x;z=x;}}print(y,z);}}"
+        );
+        let program = check_all(src.as_bytes()).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        for x in -4..=4 {
+            let (mut y, mut z) = (bounce(start, lo, hi), start.clamp(lo, hi));
+            if (a..=b).contains(&x) && (x != k || x == 0) {
+                let step = if x < 0 { delta } else { -delta };
+                y += step;
+                z += step;
+            } else {
+                (y, z) = (x, x);
+            }
+            let mut out = vec![];
+            program
+                .interpret_with(&mut out, &mut Choices::from_ranks([(x + 4).into()]))
+                .unwrap();
+            let want = format!("{} {}\n", bounce(y, lo, hi), z.clamp(lo, hi));
+            assert_eq!(out, want.as_bytes(), "{src} x={x}");
+        }
+    });
+}
+
+fn rejection(src: &str, code: &str, phase: u8) -> Diagnostic {
+    let mut errors = check_all(src.as_bytes()).expect_err(src);
+    assert_eq!(errors, check_all(src.as_bytes()).unwrap_err(), "{src}");
+    assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+    let e = errors.remove(0);
+    assert_eq!((e.code, e.phase), (code, phase), "{src}: {e:?}");
+    e
+}
+
+#[test]
+fn generated_nested_loop_ranks() {
+    generated(|rng| {
+        let mut points = || {
+            let p: Vec<_> = (0..1 + rng.index(5))
+                .map(|_| rng.index(11) as i32 - 5)
+                .collect();
+            let domain = p.iter().map(i32::to_string).collect::<Vec<_>>().join("|");
+            (domain, p.into_iter().collect::<BTreeSet<_>>())
+        };
+        let (outer, xs) = points();
+        let (inner, ys) = points();
+        let mut want = String::new();
+        let mut n = 0;
+        for x in xs {
+            for y in &ys {
+                n += 1;
+                want.push_str(&format!("{x} {y} {n}\n"));
+            }
+        }
+        let src = format!(
+            "fn main(){{var n:int[0..{n}]=0;for(i in int[{outer}]){{for(j in int[{inner}]){{n+=1;print(i,j,n);}}}}}}"
+        );
+        properties(src.as_bytes(), Some(want.as_bytes()));
+        // Lower just the capacity. The first rejected update is rank k.
+        let k = rng.index(n);
+        let bad = src.replacen(&format!("0..{n}"), &format!("0..{k}"), 1);
+        let e = rejection(&bad, "ConstraintViolation", 7);
+        assert_eq!(e.span.0, bad.find("n+=").unwrap(), "{bad}");
+        assert_eq!(e.evidence.unwrap().actual, (k + 1).to_string(), "{bad}");
+        let ranks = [k / ys.len(), k % ys.len()];
+        assert_eq!(
+            e.related[0].message,
+            format!("zero-based loop ranks {ranks:?}"),
+            "{bad}"
+        );
+    });
+}
+
+#[test]
+fn generated_unicode_refinements() {
+    generated(|rng| {
+        let mut word = || {
+            const CHARS: &[char] = &[
+                '\0',
+                'e',
+                'é',
+                '\u{301}',
+                '\u{d7ff}',
+                '\u{e000}',
+                '猫',
+                '🌙',
+                char::MAX,
+            ];
+            (0..rng.index(7))
+                .map(|_| CHARS[rng.index(CHARS.len())])
+                .collect::<String>()
+        };
+        let s = word();
+        let other = word();
+        let n = s.chars().count();
+        let cut = rng.index(n + 1);
+        let affix = match rng.index(3) {
+            0 => s.chars().take(cut).collect(),
+            1 => s.chars().skip(cut).collect(),
+            _ => other,
+        };
+        let bytes = s.len();
+        // Compare raw UTF-8 against rules encoded with scalar escapes.
+        let text = s.replace('\0', r"\u{0}");
+        let part = affix.escape_unicode();
+        let src = format!(
+            r#"fn main(){{let s:string[len:{n},bytes:{bytes}]="{text}";
+            print(s,s in string[prefix:"{part}"],s in string[suffix:"{part}"]);}}"#
+        );
+        let want = format!("{s} {} {}\n", s.starts_with(&affix), s.ends_with(&affix));
+        properties(src.as_bytes(), Some(want.as_bytes()));
+        let bad = src.replace(&format!("bytes:{bytes}"), &format!("bytes:{}", bytes + 1));
+        rejection(&bad, "ConstraintViolation", 6);
+    });
+}
+
+#[test]
+fn generated_expression_depth_boundary() {
+    generated(|rng| {
+        // Parentheses and negation both spend a parser level, but only one
+        // increases the height of the expression tree.
+        let mut prefix = String::new();
+        let mut suffix = String::new();
+        for _ in 0..63 {
+            if rng.index(2) == 0 {
+                prefix.push('!');
+            } else {
+                prefix.push('(');
+                suffix.push(')');
+            }
+        }
+        let src = format!("fn main(){{let x={prefix}true{suffix};}}");
+        check_all(src.as_bytes()).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let bad = src.replace("true", "!true");
+        let e = rejection(&bad, "ResourceLimit", 0);
+        assert_eq!(e.span.0, bad.find("true").unwrap(), "{bad}");
+    });
 }

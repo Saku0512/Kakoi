@@ -27,6 +27,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 
 ### Installation and verification
 
+- Expand the [executable coverage map](docs/compiler.md#scalar-coverage-map) and [generated checks](docs/compiler.md#reproducible-generated-checks). Compare [control flow, boundary policies and draw effects](docs/compiler.md#differential-execution) with independent expected results across both engines.
 - Target Linux x86-64 with glibc. A [source build](docs/compiler.md#install-from-source) requires Rust 1.85 or newer and Cargo. Native compilation uses LLVM 19.1.7 and a system C linker driver. Debian 13 is the tested baseline.
 - Provide a [tutorial](docs/tutorial.md), [benchmarks](docs/benchmarks.md), a relocatable archive with the matching runtime and [candidate checks](docs/release.md) with checksums and per-revision evidence.
 - Test the installed tools, generated arithmetic, malformed IR, checked examples, native optimization levels and shared Rust/Coq inputs. Coq 8.20.1 and Python are used for verification. Linked programs need neither.

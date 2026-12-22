@@ -344,6 +344,33 @@ class Conformance(unittest.TestCase):
                 self.assertIsNotNone(check(*rows))
         self.assertIsNotNone(check(first, second, terminator=b""))
 
+    def test_executable_inventory_rejects_drift(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        import scalar
+
+        cases = {case.name: case for case in scalar.inventory()}
+        good = cases["integer-draw-positive"]
+        bad = cases["loop-diagnostics-negative"]
+        rows = list(scalar.expanded())
+        for changed in [rows[:-1], rows + [rows[0]],
+                        [replace(c, seed=0) if c == good else c for c in rows],
+                        [replace(c, stdout=b"") if c == good else c for c in rows]]:
+            with patch.object(scalar, "expanded", return_value=changed), self.assertRaises(ValueError):
+                scalar.inventory()
+
+        # Simulate a checker silently accepting a rejection, or one engine
+        # disagreeing with the expected bytes. Neither can earn a pass.
+        success = subprocess.CompletedProcess([], 0, b"", b"")
+        output = subprocess.CompletedProcess([], 0, good.stdout, b"")
+        for case, results, stage in [(bad, [success], "compiler"),
+                                     (good, [success, success], "interpreter"),
+                                     (good, [success, output, success], "native")]:
+            with self.subTest(stage=stage), patch("scalar.subprocess.run", side_effect=results):
+                self.assertEqual(scalar.verify(case, self.src)[0], stage)
+        self.assertIsNone(scalar.verify(bad, self.src))
+        self.assertEqual(scalar.verify(replace(bad, loop_rank=(1, 0)), self.src)[0], "driver")
+
     def test_pattern_constraint(self):
         self.assert_rejected(
             'type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'

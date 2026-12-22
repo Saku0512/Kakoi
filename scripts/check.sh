@@ -25,3 +25,4 @@ python3 -B tests/conformance.py -v
 python3 -B tests/scalar.py
 python3 -B tests/release_checks.py -v
 python3 -B tests/native.py -v
+python3 -B tests/differential.py -v
