@@ -20,14 +20,19 @@ pub enum TextRule {
     Suffix(std::sync::Arc<str>),
 }
 pub enum Constraint {
-    Text(Span, Vec<(Span, std::rc::Rc<TextRule>)>),
+    Text(Span, Vec<std::rc::Rc<TextRule>>),
     Bounds {
         span: Span,
         base: Type,
         ranges: Vec<(BigInt, BigInt)>,
     },
     Other(Span),
-    InvalidCount(Span),
+    Invalid(Span, &'static str),
+    Extended {
+        span: Span,
+        base: Type,
+        at: Span,
+    },
 }
 #[derive(Clone, Copy)]
 pub enum SetOp {

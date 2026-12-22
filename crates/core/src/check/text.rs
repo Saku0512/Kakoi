@@ -1,7 +1,6 @@
 //! Inherited constraints precede local ones. Only one bracketed list
 //! participates in duplicate detection and ASCII ordering at a time.
 use super::*;
-use std::collections::BTreeMap;
 
 #[derive(Clone, Default)]
 pub(super) struct TextRules(Rc<Vec<Rc<TextRule>>>);
@@ -26,27 +25,12 @@ impl TextRule {
 impl TextRules {
     pub(super) fn refine(
         &mut self,
-        rules: &[(Span, Rc<TextRule>)],
+        rules: &[Rc<TextRule>],
         at: Span,
         budget: &mut Budget,
     ) -> Result<()> {
-        let mut local = BTreeMap::new();
-        for (span, rule) in rules {
-            let key = rule.key();
-            if local.insert(key, rule.clone()).is_some() {
-                return Err(span.error(
-                    "InvalidDeclaration",
-                    format!("duplicate '{key}' constraint"),
-                ));
-            }
-            if let TextRule::Bytes(a, b) | TextRule::Len(a, b) = rule.as_ref() {
-                if a < &BigInt::ZERO || b < &BigInt::ZERO {
-                    return Err(at.error("InvalidDeclaration", "lengths cannot be negative"));
-                }
-            }
-        }
-        budget.charge_domain(self.0.len() + local.len(), at)?;
-        Rc::make_mut(&mut self.0).extend(local.into_values());
+        budget.charge_domain(self.0.len() + rules.len(), at)?;
+        Rc::make_mut(&mut self.0).extend_from_slice(rules);
         Ok(())
     }
 

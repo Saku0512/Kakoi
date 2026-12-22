@@ -477,8 +477,23 @@ class Conformance(unittest.TestCase):
                      print("a" < "あ", true>false);print();}""",
                      b"true true false true true false false\ntrue true\n\n")
 
+    def test_unicode_declaration_errors_and_feature_gaps(self):
+        for source, status, code, token in [
+            ("type T=C['あ'..'ん' step 2];type C=char;fn main(){}",
+             1, "InvalidDeclaration", "step"),
+            ("type T=char[1..];fn main(){}", 1, "InvalidDeclaration", "[1..]"),
+            ("type S=string[bytes:..-1];fn main(){}", 1, "InvalidDeclaration", "[bytes:..-1]"),
+            ("type S=string[len:1..4 step 0];fn main(){}", 1, "InvalidDeclaration", "step"),
+            ("type T=char['あ'..];fn main(){}", 3, "UnsupportedCore", "["),
+            ("type S=string[bytes:1..4 step 2];fn main(){}", 3, "UnsupportedCore", "bytes"),
+        ]:
+            with self.subTest(source=source):
+                self.assert_rejected(source, status, code, token)
+
     def test_unicode_diagnostic_bytes(self):
         for source, code, phase, token in [
+            (r"fn main(){print('海','\u{日}');}", "InvalidToken", 1, r"'\u{日"),
+            (r"fn main(){print('海','\u{12345678}');}", "InvalidToken", 1, r"'\u{1234567"),
             ("fn main(){print('海','猫犬');}", "InvalidToken", 1, "'猫犬'"),
             (r"fn main(){print('海','\u{dfff}');}", "InvalidToken", 1, r"'\u{dfff}"),
             ("fn main(){var c:char['猫']='猫';c='犬';}", "ConstraintViolation", 6, "c"),

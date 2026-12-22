@@ -4,7 +4,7 @@ use super::{
     Constraint, Kind, Name, Parser, SetOp, TextRule, Type, TypeExpr, TypePart, other_scalar,
 };
 use crate::{BigInt, Diagnostic, Result, Span, ir::scalar_rank};
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 enum Form<'a> {
     Scalar(TypeExpr<'a>),
@@ -12,33 +12,39 @@ enum Form<'a> {
     Unsupported(Diagnostic),
 }
 
-// A closed alternative with a character or integer still needs its base
-// checked after alias resolution. Open and strided ranges remain deferred.
+// Preserve the supplied endpoints' type even when the range cannot be
+// lowered. The destination may be a forward reference or a refinement.
 enum Range {
     Point(Option<(Type, BigInt)>),
     Closed(Option<(Type, BigInt, BigInt)>),
-    Extended,
+    Extended { base: Option<Type>, negative: bool },
+    InvalidStep(Span),
 }
 impl Range {
     fn bounds(self) -> Option<(Type, BigInt, BigInt)> {
         match self {
             Self::Point(n) => n.map(|(base, n)| (base, n.clone(), n)),
             Self::Closed(bounds) => bounds,
-            Self::Extended => None,
+            Self::Extended { .. } | Self::InvalidStep(_) => None,
         }
     }
 }
 
+const STEP_ERROR: &str =
+    "step requires an integer range, an included lower bound and a positive stride";
+
 enum Condition {
+    ExtendedCount,
     Rule(TextRule),
-    InvalidCount,
+    Invalid(Option<Span>, &'static str),
     Unsupported,
 }
 
 enum ParsedConstraint {
-    InvalidCount,
+    Extended(Type, Span),
+    Invalid(Option<Span>, &'static str),
     Other,
-    Text(Vec<(Span, Rc<TextRule>)>),
+    Text(Vec<Rc<TextRule>>),
     Bounds(Type, Vec<(BigInt, BigInt)>),
     Unsupported(Diagnostic),
 }
@@ -185,7 +191,10 @@ impl<'a> Parser<'a> {
                     ParsedConstraint::Bounds(base, ranges) => {
                         Constraint::Bounds { span, base, ranges }
                     }
-                    ParsedConstraint::InvalidCount => Constraint::InvalidCount(span),
+                    ParsedConstraint::Invalid(at, reason) => {
+                        Constraint::Invalid(at.unwrap_or(span), reason)
+                    }
+                    ParsedConstraint::Extended(base, at) => Constraint::Extended { span, base, at },
                     ParsedConstraint::Other => Constraint::Other(span),
                     ParsedConstraint::Text(rules) => Constraint::Text(span, rules),
                     ParsedConstraint::Unsupported(gap) => return Ok(Form::Unsupported(gap)),
@@ -201,70 +210,97 @@ impl<'a> Parser<'a> {
         let open = self.peek();
         self.pos += 1;
         let first = self.peek();
-        let gap = || ParsedConstraint::Unsupported(open.span.gap("extended range"));
-        if open.raw == "(" {
-            self.range(true)?;
-            if !self.take("]") {
-                self.expect(")")?
-            }
-            return Ok(gap());
-        }
-        if first.kind == Kind::Word && !matches!(first.raw, "true" | "false") {
-            let mut rules = vec![];
+        if open.raw == "[" && first.kind == Kind::Word && !matches!(first.raw, "true" | "false") {
+            // Validate one list independently of inherited conditions. Keep
+            // parsing through later syntax errors, even after a feature gap.
+            let mut local = BTreeMap::new();
             let mut gap = None;
-            let mut invalid_count = false;
+            let mut invalid = None;
             loop {
                 let key = self.peek();
-                match self.condition(depth)? {
-                    Condition::Rule(rule) => rules.push((key.span, Rc::new(rule))),
-                    Condition::InvalidCount => invalid_count = true,
-                    Condition::Unsupported => {
-                        gap.get_or_insert_with(|| key.span.gap(key.raw));
+                let rule = match self.condition(depth)? {
+                    Condition::Rule(rule) => Some(Rc::new(rule)),
+                    Condition::Invalid(at, reason) => {
+                        invalid.get_or_insert(ParsedConstraint::Invalid(at, reason));
+                        None
                     }
+                    Condition::ExtendedCount => {
+                        gap.get_or_insert(ParsedConstraint::Extended(Type::String, key.span));
+                        None
+                    }
+                    Condition::Unsupported => {
+                        gap.get_or_insert_with(|| {
+                            ParsedConstraint::Unsupported(key.span.gap(key.raw))
+                        });
+                        None
+                    }
+                };
+                if local.insert(key.raw, rule).is_some() {
+                    invalid.get_or_insert(ParsedConstraint::Invalid(
+                        Some(key.span),
+                        "duplicate condition name",
+                    ));
                 }
                 if !self.take(",") {
                     break;
                 }
             }
             self.expect("]")?;
-            return Ok(match gap {
-                Some(reason) => ParsedConstraint::Unsupported(reason),
-                None if invalid_count => ParsedConstraint::InvalidCount,
-                None => ParsedConstraint::Text(rules),
-            });
+            // ASCII order within this list, never across refinement layers.
+            return Ok(invalid.or(gap).unwrap_or_else(|| {
+                ParsedConstraint::Text(local.into_values().flatten().collect())
+            }));
         }
         let mut ranges = vec![];
-        let first_pos = self.pos;
-        let mut extended = false;
+        let mut extended = open.raw == "(";
         let mut base = None;
         let mut incompatible = false;
+        let mut bad_step = None;
+        let first_pos = self.pos;
         loop {
             let first = self.pos == first_pos;
-            let range = self.range(false)?;
-            if first && !matches!(range, Range::Point(_)) && self.take(")") {
-                return Ok(gap());
+            let range = self.range(open.raw == "(", open.raw == "[")?;
+            let single_span = first && !matches!(range, Range::Point(_));
+            let ty = match range {
+                Range::InvalidStep(at) => {
+                    bad_step.get_or_insert(at);
+                    None
+                }
+                Range::Extended { base, .. } => {
+                    extended = true;
+                    base
+                }
+                other => other.bounds().map(|(ty, lo, hi)| {
+                    ranges.push((lo, hi));
+                    ty
+                }),
+            };
+            if let Some(ty) = ty {
+                incompatible |= base.replace(ty).is_some_and(|previous| previous != ty);
+            } else {
+                incompatible = true;
             }
-            match range {
-                Range::Extended => extended = true,
-                other => match other.bounds() {
-                    Some((ty, lo, hi)) => {
-                        incompatible |= base.replace(ty).is_some_and(|previous| previous != ty);
-                        ranges.push((lo, hi));
-                    }
-                    None => incompatible = true,
-                },
+            if single_span && self.take(")") {
+                extended = true;
+                break;
             }
-            if !self.take("|") {
+            if open.raw == "(" || !self.take("|") {
+                self.expect("]")?;
                 break;
             }
         }
-        self.expect("]")?;
-        Ok(if incompatible {
+        Ok(if let Some(at) = bad_step {
+            ParsedConstraint::Invalid(Some(at), STEP_ERROR)
+        } else if incompatible {
             ParsedConstraint::Other
-        } else if extended {
-            gap()
+        } else if let Some(base) = base {
+            if extended {
+                ParsedConstraint::Extended(base, open.span)
+            } else {
+                ParsedConstraint::Bounds(base, ranges)
+            }
         } else {
-            ParsedConstraint::Bounds(base.expect("at least one point or range"), ranges)
+            ParsedConstraint::Other
         })
     }
 
@@ -290,27 +326,37 @@ impl<'a> Parser<'a> {
         let value = self.peek();
         match key.raw {
             "len" | "bytes" => {
-                let range = self.range(value.kind != Kind::Integer)?;
+                let range = self.range(value.kind != Kind::Integer, true)?;
                 if matches!(range, Range::Point(None)) {
                     return Err(self.syntax("expected '..' after a fraction"));
                 }
-                if matches!(range, Range::Extended) {
-                    return Ok(Condition::Unsupported);
+                match range {
+                    Range::InvalidStep(at) => return Ok(Condition::Invalid(Some(at), STEP_ERROR)),
+                    Range::Extended {
+                        base: Some(Type::Int),
+                        negative: false,
+                    } => return Ok(Condition::ExtendedCount),
+                    _ => {}
                 }
                 if let Some((Type::Int, lo, hi)) = range.bounds() {
-                    return Ok(Condition::Rule(if key.raw == "len" {
-                        TextRule::Len(lo, hi)
-                    } else {
-                        TextRule::Bytes(lo, hi)
-                    }));
+                    if lo >= BigInt::ZERO && hi >= BigInt::ZERO {
+                        return Ok(Condition::Rule(if key.raw == "len" {
+                            TextRule::Len(lo, hi)
+                        } else {
+                            TextRule::Bytes(lo, hi)
+                        }));
+                    }
                 }
-                return Ok(Condition::InvalidCount);
+                return Ok(Condition::Invalid(
+                    None,
+                    "lengths require nonnegative integer constants",
+                ));
             }
             "chars" => {
                 self.type_expr(depth + 1)?;
             }
             "lex" => {
-                self.range(true)?;
+                self.range(true, true)?;
             }
             "pattern" if value.kind == Kind::Pattern => self.pos += 1,
             "prefix" | "suffix" | "contains" => {
@@ -331,7 +377,7 @@ impl<'a> Parser<'a> {
         Ok(Condition::Unsupported)
     }
 
-    fn range(&mut self, require_span: bool) -> Result<Range> {
+    fn range(&mut self, require_span: bool, lower_included: bool) -> Result<Range> {
         let has_lower = self.peek().raw != "..";
         let lo = if !has_lower {
             None
@@ -348,18 +394,31 @@ impl<'a> Parser<'a> {
         self.expect("..")?;
         let omitted = has_lower && matches!(self.peek().raw, "]" | ")" | "," | "|" | "step");
         let hi = if omitted { None } else { self.constant()? };
-        if self.take("step") {
-            self.number()?;
-            return Ok(Range::Extended);
+        let step = self.peek().span;
+        let strided = self.take("step");
+        if strided || !has_lower || omitted {
+            let base = match (&lo, &hi) {
+                (Some((a, _)), Some((b, _))) if a == b => Some(*a),
+                (Some((a, _)), None) if omitted => Some(*a),
+                (None, Some((b, _))) if !has_lower => Some(*b),
+                _ => None,
+            };
+            if strided {
+                let stride = self.number()?;
+                if !has_lower
+                    || !lower_included
+                    || base != Some(Type::Int)
+                    || stride == BigInt::ZERO
+                {
+                    return Ok(Range::InvalidStep(step));
+                }
+            }
+            let negative = lo.iter().chain(&hi).any(|(_, n)| n < &BigInt::ZERO);
+            return Ok(Range::Extended { base, negative });
         }
-        Ok(if !has_lower || omitted {
-            Range::Extended
-        } else {
-            Range::Closed(
-                lo.zip(hi)
-                    .and_then(|((a, lo), (b, hi))| (a == b).then_some((a, lo, hi))),
-            )
-        })
+        Ok(Range::Closed(lo.zip(hi).and_then(|((a, lo), (b, hi))| {
+            (a == b).then_some((a, lo, hi))
+        })))
     }
 
     pub(super) fn constant(&mut self) -> Result<Option<(Type, BigInt)>> {

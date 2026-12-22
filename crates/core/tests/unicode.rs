@@ -165,3 +165,72 @@ fn char_membership_uses_dense_ranks_and_preserves_the_candidate() {
         reject(&src, "InvalidPolicy", policy);
     }
 }
+
+#[test]
+fn invalid_ranges_are_not_feature_gaps() {
+    for (ty, at) in [
+        ("char['a'..'z' step 2]", "step"),
+        ("C['あ'..'ん' step 1]", "step"),
+        ("C('あ'..'ん' step 1]", "step"),
+        ("C[bytes:..2]", "[bytes:..2]"),
+        ("C[1..]", "[1..]"),
+        ("C[..1]", "[..1]"),
+        ("C[1|'a'..]", "[1|'a'..]"),
+        ("C['a'..'z'|..1]", "['a'..'z'|..1]"),
+        ("string[bytes:-1..]", "[bytes:-1..]"),
+        ("string[bytes:..-1]", "[bytes:..-1]"),
+        ("string[bytes:..'a']", "[bytes:..'a']"),
+        ("string[bytes:0..8 step 0]", "step"),
+        ("string[len:..4 step 2]", "step"),
+        ("string[len:1..,bytes:-1..4]", "[len:1..,bytes:-1..4]"),
+        ("string[len:1..,len:2]", "len"),
+    ] {
+        let src = format!("type T={ty};type C=char;fn main(){{}}");
+        let e = check(src.as_bytes()).unwrap_err();
+        let pos = src.rfind(at).unwrap();
+        assert_eq!(
+            (e.code, e.phase, e.span),
+            ("InvalidDeclaration", 4, Span(pos, pos + at.len())),
+            "{src}"
+        );
+    }
+    for ty in [
+        "char['a'..]",
+        "char(..'z']",
+        "string[bytes:..4]",
+        "string[len:1..4 step 2]",
+    ] {
+        let src = format!("type T={ty};fn main(){{}}");
+        assert_eq!(
+            check(src.as_bytes()).unwrap_err().code,
+            "UnsupportedCore",
+            "{src}"
+        );
+    }
+    reject(
+        "type T=char['a'..'z' step 2];fn main(){let x=;}",
+        "SyntaxError",
+        ";",
+    );
+}
+
+#[test]
+fn unicode_escape_diagnostic_includes_the_first_invalid_scalar() {
+    for (literal, marked) in [
+        (r"'\u{}'", r"'\u{}"),
+        (r"'\u{日}'", r"'\u{日"),
+        (r"'\u{12345678}'", r"'\u{1234567"),
+        (r#""\u{41X}""#, r#""\u{41X"#),
+    ] {
+        let prefix = "/*猫*/";
+        let e = scan(format!("{prefix}{literal}").as_bytes()).unwrap_err();
+        assert_eq!(
+            (e.code, e.span),
+            (
+                "InvalidToken",
+                Span(prefix.len(), prefix.len() + marked.len())
+            ),
+            "{literal}"
+        );
+    }
+}

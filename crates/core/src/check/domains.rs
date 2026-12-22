@@ -72,8 +72,11 @@ fn atom<'a>(
     };
     let (span, ranges) = match constraint {
         None => return Ok(Some(d)),
-        Some(Constraint::InvalidCount(at)) => {
-            return Err(at.error("InvalidDeclaration", "lengths require integer constants"));
+        Some(Constraint::Invalid(at, reason)) => {
+            return Err(at.error("InvalidDeclaration", *reason));
+        }
+        Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
+            return Err(at.gap("extended range"));
         }
         Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char) => {
             return Err(at.error(
@@ -87,7 +90,11 @@ fn atom<'a>(
             return Ok(Some(d));
         }
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
-        Some(Constraint::Bounds { span, .. } | Constraint::Text(span, _)) => {
+        Some(
+            Constraint::Bounds { span, .. }
+            | Constraint::Text(span, _)
+            | Constraint::Extended { span, .. },
+        ) => {
             return Err(span.error(
                 "InvalidDeclaration",
                 "constraint does not apply to this type",
