@@ -2,14 +2,14 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline, nested conditionals, short-circuit Boolean expressions, integer sets, integer metadata, scalar membership, [integer boundary policies](docs/compiler.md#integer-boundary-policies) and [characters and strings](docs/compiler.md#characters-and-strings). The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline, nested conditionals, short-circuit Boolean expressions, integer sets, integer metadata, scalar membership, [integer boundary policies](docs/compiler.md#integer-boundary-policies), [characters and strings](docs/compiler.md#characters-and-strings) and [finite integer loops](docs/compiler.md#finite-integer-loops). The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
 Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
 
 | Compiler | What users can do | Release demonstration |
 | --- | --- | --- |
 | [v0.1.0](#v010) | Build native programs with branches, loops and finite integer draws | Replay a five-turn battle from a seed |
-| [v0.2.0](#v020) | Write reusable functions, recurse and return early | Compute 8,385 over 129 ranks |
+| [v0.2.0](#v020) | Write reusable functions, recurse and return early | Sum 129 ranks in a function and return 8,385 |
 | [v0.3.0](#v030) | Use fixed widths, rationals, floats and custom corrections | Guard a port number and catch an invalid money correction |
 | [v0.4.0](#v040) | Validate patterns and structured data | Enforce a username policy and validate nested records |
 | [v0.5.0](#v050) | Sample composite domains, weight enums and replay choice traces | Run the specification's five-turn `attack` program |

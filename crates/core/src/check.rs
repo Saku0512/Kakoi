@@ -1,6 +1,7 @@
 mod blocks;
 mod control;
 mod domains;
+mod loops;
 mod text;
 use crate::integer_set::IntegerSet;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
@@ -64,6 +65,10 @@ struct Checker<'a> {
     gap: Option<Diagnostic>,
     skipped: bool,
     scope_budget: usize,
+    ranks: usize,
+    loop_work: usize,
+    loop_site: Option<Span>,
+    loop_domains: HashMap<usize, Option<Domain<'a>>>,
     budget: Budget,
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
@@ -82,6 +87,10 @@ impl<'a> Checker<'a> {
             gap: None,
             skipped: false,
             scope_budget: 1_048_576,
+            ranks: 65536,
+            loop_work: 1_048_576,
+            loop_site: None,
+            loop_domains: HashMap::new(),
             budget,
             recovering_entry: false,
             errors,
@@ -96,14 +105,18 @@ impl<'a> Checker<'a> {
     fn fact(&self, id: Reg) -> &Value {
         self.facts[id].as_ref().unwrap()
     }
-    fn push(&mut self, span: Span, inst: Inst, fact: Option<Value>) -> Result<Reg> {
-        if let Some(Value::Int(n)) = &fact {
+    fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
+        if let Some(Value::Int(n)) = fact {
             self.bits += n.bits();
             if n.bits() > 1_048_576 || self.bits > 67_108_864 {
                 self.budget.exhausted = Some(span);
                 return Err(span.limit());
             }
         }
+        Ok(())
+    }
+    fn push(&mut self, span: Span, inst: Inst, fact: Option<Value>) -> Result<Reg> {
+        self.charge_fact(span, fact.as_ref())?;
         let id = self.facts.len();
         self.program.0.push(Step {
             span,
@@ -369,6 +382,9 @@ impl<'a> Checker<'a> {
         if self.budget.exhausted.is_some() {
             return None;
         }
+        if !self.loop_step() {
+            return None;
+        }
         let result = match &e.node {
             Node::Unsupported(span, feature, operands) => {
                 if self.recover_gaps {
@@ -421,20 +437,15 @@ impl<'a> Checker<'a> {
         true
     }
 
-    fn block(&mut self, binder: Option<(Name<'a>, Option<Domain<'a>>)>, body: Vec<Stmt<'a>>) {
+    fn block(&mut self, binder: Option<(Name<'a>, Local<'a>)>, body: &[Stmt<'a>]) {
         self.locals.0.push(HashMap::new());
-        if let Some((Name(name, span), domain)) = binder {
-            self.locals.insert(
-                name,
-                Local {
-                    mutable: Some(false),
-                    span,
-                    domain,
-                    value: None,
-                },
-            );
+        if let Some((name, slot)) = binder {
+            self.locals.insert(name.0, slot);
         }
         for stmt in body {
+            if !self.loop_step() {
+                break;
+            }
             self.stmt(stmt);
             if self.budget.exhausted.is_some() {
                 break;
@@ -444,56 +455,81 @@ impl<'a> Checker<'a> {
     }
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        domain(&self.types, ty, &mut self.errors, &mut self.budget)
+        if self.loop_site.is_none() {
+            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        }
+        // A type expression starts at a unique source atom. Its domain
+        // depends only on module types, never on the current rank. Reuse
+        // normalized inline sets rather than sorting them on each visit.
+        let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
+            unreachable!()
+        };
+        if let Some(d) = self.loop_domains.get(start) {
+            return d.clone();
+        }
+        let before = self.errors.len();
+        let d = domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        // A feature gap cannot end the trace before an independent source
+        // error at a later rank. Keep other diagnostics at their normal phase.
+        if self.errors[before..]
+            .iter()
+            .all(|e| e.code == "UnsupportedCore")
+        {
+            for gap in self.errors.drain(before..) {
+                self.gap.get_or_insert(gap);
+            }
+            self.loop_domains.insert(*start, d.clone());
+        }
+        d
     }
 
-    fn stmt(&mut self, stmt: Stmt<'a>) {
+    fn stmt(&mut self, stmt: &Stmt<'a>) {
         match stmt {
-            Stmt::If(span, arms) => self.conditional(span, arms),
+            Stmt::If(span, arms) => self.conditional(*span, arms),
             Stmt::For(span, name, ty, body) => {
-                self.unsupported(span, "for");
-                let d = ty.and_then(|ty| self.domain(&ty));
-                self.check_loop_body(span, name, d, body);
+                if let Err(e) = self.integer_loop(*span, *name, ty.as_ref(), body) {
+                    self.errors.push(e);
+                }
             }
             Stmt::Return(span, result) => {
-                self.unsupported(span, "return");
+                self.unsupported(*span, "return");
                 if let Some(expr) = result {
-                    self.expr(&expr);
+                    self.expr(expr);
                 }
                 self.skipped = true;
             }
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
                 let before = self.errors.len();
-                let candidate = self.expr(&expr);
+                let candidate = self.expr(expr);
                 let valid_kind = !matches!(annotation, Annotation::Scalar(_))
                     && self.recover_gaps
                     && self.errors.len() == before;
                 let domain = match annotation {
-                    Annotation::Scalar(ty) => self.domain(&ty),
+                    Annotation::Scalar(ty) => self.domain(ty),
                     Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
                     Annotation::Unsupported => None,
                 };
-                if !self.reserve(dest) {
+                if !self.reserve(*dest) {
                     return;
                 }
                 let value = domain.as_ref().zip(candidate).and_then(|(d, v)| {
-                    let result = self.write(dest, d, v);
+                    let result = self.write(*dest, d, v);
                     record(&mut self.errors, result)
                 });
                 self.locals.insert(
                     name,
                     Local {
-                        span,
-                        mutable: (domain.is_some() || valid_kind).then_some(mutable),
+                        span: *span,
+                        mutable: (domain.is_some() || valid_kind).then_some(*mutable),
                         domain,
                         value,
                     },
                 );
             }
             Stmt::Set(dest, op, expr) => {
-                let rhs = self.expr(&expr);
+                let rhs = self.expr(expr);
                 let Some(local) = self.locals.get_mut(dest.0) else {
-                    self.missing_local(dest);
+                    self.missing_local(*dest);
                     return;
                 };
                 if local.mutable == Some(false) {
@@ -509,21 +545,21 @@ impl<'a> Checker<'a> {
                     return;
                 };
                 let candidate = match op {
-                    Some((op, span)) => self.read(dest).zip(rhs).and_then(|(old, v)| {
-                        let result = self.operation(op, span, &[old, v]);
+                    Some((op, span)) => self.read(*dest).zip(rhs).and_then(|(old, v)| {
+                        let result = self.operation(*op, *span, &[old, v]);
                         record(&mut self.errors, result)
                     }),
                     None => rhs,
                 };
                 let value = candidate.and_then(|v| {
-                    let result = self.write(dest, &d, v);
+                    let result = self.write(*dest, &d, v);
                     record(&mut self.errors, result)
                 });
                 self.locals.get_mut(dest.0).unwrap().value = value;
             }
             Stmt::Call(Name("print", span), args) if self.locals.get("print").is_none() => {
                 let mut regs = vec![];
-                for e in &args {
+                for e in args {
                     let Some(mut v) = self.expr(e) else { continue };
                     if v.pending {
                         let name = v.name.unwrap();
@@ -537,12 +573,12 @@ impl<'a> Checker<'a> {
                     regs.push(v.id);
                 }
                 if regs.len() == args.len() {
-                    let result = self.push(span, Inst::Print(regs), None);
+                    let result = self.push(*span, Inst::Print(regs), None);
                     record(&mut self.errors, result);
                 }
             }
             Stmt::Call(name, args) => {
-                self.call(name, &args);
+                self.call(*name, args);
             }
         }
     }
@@ -610,7 +646,7 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
                 );
             }
         }
-        for stmt in entry.body {
+        for stmt in &entry.body {
             c.stmt(stmt);
             if let Some(span) = c.budget.exhausted {
                 stop_at_limit(&mut c.errors, span, span.0);

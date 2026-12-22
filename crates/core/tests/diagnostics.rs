@@ -278,7 +278,7 @@ fn well_formed_features_still_stop_before_lowering() {
         "fn main(){let a=[1,2];print(a[1]);}",
         "fn main(){let p={left:1,right:2};}",
         "fn main(){print((?T)[1],2?int[1..3]);}",
-        "fn main(){for(x in int[0..3]){print(x);}}",
+        "fn main(){for(i in bool){print(i);}}",
         "fn helper(x:int)->int{return x;}fn main(){}",
         "type T=int where { value > 0 } {underflow => 1; overflow => wrap;};",
         "type T=int => respawn(1);",

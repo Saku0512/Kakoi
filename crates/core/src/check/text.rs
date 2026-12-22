@@ -23,6 +23,10 @@ impl TextRule {
     }
 }
 impl TextRules {
+    pub(super) fn unrestricted(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(super) fn refine(
         &mut self,
         rules: &[Rc<TextRule>],

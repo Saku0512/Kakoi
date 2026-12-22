@@ -16,7 +16,7 @@ impl Local<'_> {
             .map(|v| (v.id, v.knowledge != Knowledge::TypeOnly))
     }
 
-    fn forget_payload(&mut self) {
+    pub(super) fn forget_payload(&mut self) {
         if let Some(value) = &mut self.value {
             value.knowledge = Knowledge::TypeOnly;
         }
@@ -24,7 +24,7 @@ impl Local<'_> {
 }
 
 impl<'a> Checker<'a> {
-    fn mark(&mut self, span: Span, inst: Inst) -> Reg {
+    pub(super) fn mark(&mut self, span: Span, inst: Inst) -> Reg {
         let id = self.program.0.len();
         self.program.0.push(Step {
             span,
@@ -132,7 +132,7 @@ impl<'a> Checker<'a> {
         left
     }
 
-    fn fork(&mut self, span: Span, outer: &Scopes<'a>) -> bool {
+    pub(super) fn fork(&mut self, span: Span, outer: &Scopes<'a>) -> bool {
         let slots = outer.0.iter().map(HashMap::len).sum::<usize>();
         if self.budget.exhausted.is_some() || slots > self.scope_budget {
             self.budget.exhausted.get_or_insert(span);
@@ -143,33 +143,7 @@ impl<'a> Checker<'a> {
         true
     }
 
-    // Iteration is outside this subset. Check the body without pretending
-    // that it ran once or that the pre-loop values survived every write.
-    pub(super) fn check_loop_body(
-        &mut self,
-        span: Span,
-        name: Name<'a>,
-        domain: Option<Domain<'a>>,
-        body: Vec<Stmt<'a>>,
-    ) {
-        let mut outer = std::mem::take(&mut self.locals);
-        if self.fork(span, &outer) {
-            let skipped = self.skipped;
-            self.skipped = true;
-            self.block(Some((name, domain)), body);
-            self.skipped = skipped;
-            for (depth, frame) in outer.0.iter_mut().enumerate() {
-                for (&name, local) in frame {
-                    if local.payload() != self.locals.0[depth][name].payload() {
-                        local.forget_payload();
-                    }
-                }
-            }
-        }
-        self.locals = outer;
-    }
-
-    pub(super) fn conditional(&mut self, span: Span, arms: Vec<Arm<'a>>) {
+    pub(super) fn conditional(&mut self, span: Span, arms: &[Arm<'a>]) {
         // All inputs in the executable scalar subset have exact payloads.
         // Select one fact environment, but emit and type-check every arm.
         // A false edge leads to the next test, not to the next body.
@@ -190,9 +164,9 @@ impl<'a> Checker<'a> {
             let mut branch = None;
             let mut take = true;
             let mut possible = falls_through;
-            let at = if let Some(test) = arm.condition {
+            let at = if let Some(test) = &arm.condition {
                 let condition = self
-                    .expr(&test)
+                    .expr(test)
                     .and_then(|v| self.boolean(v, test.span, true).map(|b| (v, b)))
                     .filter(|(v, _)| v.knowledge != Knowledge::TypeOnly);
                 if let Some((v, b)) = condition {
@@ -219,7 +193,7 @@ impl<'a> Checker<'a> {
                 span
             };
             self.skipped |= !take;
-            self.block(None, arm.body);
+            self.block(None, &arm.body);
             if take && selected.is_none() && !unresolved {
                 selected = Some(exits.len());
                 stopped = self.skipped;

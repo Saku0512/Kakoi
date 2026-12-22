@@ -62,11 +62,11 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Scalar programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and scalar membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including UTF-8 byte limits and exact prefix and suffix checks. User-defined functions beyond `main`, loops, aggregates and probability features remain unsupported.
+Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Scalar programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and scalar membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including UTF-8 byte limits and exact prefix and suffix checks. [Finite integer loops](docs/compiler.md#finite-integer-loops) visit each distinct value in ascending order. Run `kakoi run examples/sum.koi` to print `8385`. User-defined functions beyond `main`, aggregates and probability features remain unsupported.
 
 ## Check the example in Coq
 
-Coq checks the exact UTF-8 source of [the program above](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
+Coq checks the exact UTF-8 source of [the clock program](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
 
 Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later. To include a file in the [supported subset](docs/type-safety.md#checking-function-modules), run `sh proofs/check.sh path/to/program.koi`.
 

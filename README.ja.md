@@ -64,11 +64,11 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。`main` 以外のユーザー定義関数、ループ、集約型、確率機能などは未対応です。
+どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。[有限整数集合のループ](docs/compiler.md#finite-integer-loops)では、重複する値をまとめ、小さい順に1回ずつ処理します。`kakoi run examples/sum.koi` を実行すると、1 から 129 までの合計 `8385` が表示されます。`main` 以外のユーザー定義関数、集約型、確率機能などは未対応です。
 
 ## Coq での検証
 
-[上の例](proofs/SpecProgram.v)と、[仕様書の攻撃ダメージ計算例](proofs/Attack.v)を UTF-8 の原文から検証しています。前者は `Saku` と `0` を出力して正常終了します。後者は任意の乱数入力に対して型安全で、5回とも最大ダメージなら HP は 60、20、0、0、0 と変化します。
+[冒頭の時計の例](proofs/SpecProgram.v)と、[仕様書の攻撃ダメージ計算例](proofs/Attack.v)を UTF-8 の原文から検証しています。前者は `Saku` と `0` を出力して正常終了します。後者は任意の乱数入力に対して型安全で、5回とも最大ダメージなら HP は 60、20、0、0、0 と変化します。
 
 Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、仕様書の原文との一致と証明を再検証できます。[検査器の対応範囲](docs/type-safety.md#checking-function-modules)で書いた別のファイルは `sh proofs/check.sh path/to/program.koi` で検証できます。
 
