@@ -267,3 +267,59 @@ fn replay_keeps_aliases_and_assignments_before_shadowing() {
         "3\n0 6 6\n",
     );
 }
+
+#[test]
+fn unavailable_enumeration_distinguishes_self_writes_from_aliases() {
+    for ty in ["bool", "int[1..3 step 2]"] {
+        let same = format!("fn main(){{var x=0;for(i in {ty}){{x=x;}}print(1/x);}}");
+        assert_eq!(check(same.as_bytes()).unwrap_err().code, "ZeroDivisor");
+        // Initially x and y share a register, but the second rank can copy 1.
+        let alias =
+            format!("fn main(){{var z=0;var x=z;var y=x;for(i in {ty}){{x=y;y=1;}}print(1/x);}}");
+        assert_eq!(check(alias.as_bytes()).unwrap_err().code, "UnsupportedCore");
+    }
+}
+
+#[test]
+fn uncertain_nested_write_cannot_restore_an_entry_fact() {
+    let src = b"fn main(){var x=0;if(?bool){for(i in int[1..2]){if(?bool){x=1;}}}print(1/x);}";
+    assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
+}
+
+#[test]
+fn definite_return_stops_replay_but_keeps_closed_checks() {
+    for (tail, code) in [("", "UnsupportedCore"), ("print(1/0);", "ZeroDivisor")] {
+        let src = format!(
+            "fn main(){{for(i in int[1..100000]){{if(i==2){{return;}}print(1/(3-i));}}{tail}}}"
+        );
+        assert_eq!(check(src.as_bytes()).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn cursor_replay_counts_toward_the_integer_budget() {
+    let lo = kakoi_core::BigInt::from(1u8) << 16384usize;
+    let hi = &lo + 4100u32;
+    let src = format!("fn main(){{for(i in int[{lo}..{hi}]){{let alias=i;}}}}");
+    assert_eq!(
+        check(src.as_bytes()).err().map(|e| e.code),
+        Some("ResourceLimit")
+    );
+}
+
+#[test]
+fn carried_replay_counts_toward_the_integer_budget() {
+    let x = kakoi_core::BigInt::from(1u8) << 16384usize;
+    let src = format!("fn main(){{var x={x};for(i in int[1..4100]){{x=x;}}}}");
+    assert_eq!(
+        check(src.as_bytes()).err().map(|e| e.code),
+        Some("ResourceLimit")
+    );
+}
+
+#[test]
+fn missing_output_does_not_hide_an_unchanged_sibling() {
+    let src = b"fn main(){var x=0;var z:int=?int[1..2];
+        if(?bool){for(i in int[1..2]){x=x;z=?int[1..2];}}print(1/x);}";
+    assert_eq!(check(src).unwrap_err().code, "ZeroDivisor");
+}

@@ -9,7 +9,7 @@ Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for nati
 | Compiler | What users can do | Release demonstration |
 | --- | --- | --- |
 | [v0.1.0](#v010) | Build native programs with branches, loops and finite integer draws | Replay a five-turn battle from a seed |
-| [v0.2.0](#v020) | Write reusable functions, recurse and return early | Compute 8,385 over 129 ranks |
+| [v0.2.0](#v020) | Write reusable functions, recurse and return early | Sum 129 ranks in a function and return 8,385 |
 | [v0.3.0](#v030) | Use fixed widths, rationals, floats and custom corrections | Guard a port number and catch an invalid money correction |
 | [v0.4.0](#v040) | Validate patterns and structured data | Enforce a username policy and validate nested records |
 | [v0.5.0](#v050) | Sample composite domains, weight enums and replay choice traces | Run the specification's five-turn `attack` program |

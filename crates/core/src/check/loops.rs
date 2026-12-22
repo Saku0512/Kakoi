@@ -76,6 +76,41 @@ impl<'a> Checker<'a> {
         self.facts.truncate(pos);
     }
 
+    fn loop_slots(&self, name: Name<'a>, body: &[Stmt<'a>]) -> Vec<&'a str> {
+        let mut writes = outer_writes(body);
+        writes.remove(name.0);
+        // Use the nearest binding. Unchanged values are ordinary live-ins,
+        // not writes to invalidate when the loop occurs in an uncertain arm.
+        writes
+            .into_iter()
+            .filter(|key| {
+                self.locals
+                    .get(key)
+                    .is_some_and(|s| s.mutable == Some(true))
+            })
+            .collect()
+    }
+
+    // Give each destination its own identity even if two inputs currently
+    // share a register. They can diverge after the first iteration.
+    fn loop_params(
+        &mut self,
+        at: Span,
+        slots: &[&str],
+        inputs: &[Option<Candidate<'a>>],
+    ) -> Result<Vec<Reg>> {
+        let mut params = vec![];
+        for (&key, input) in slots.iter().zip(inputs) {
+            let fact = input.map(|v| self.fact(v.id).clone());
+            let id = self.push(at, Inst::Param, fact)?;
+            if let Some(v) = &mut self.locals.get_mut(key).unwrap().value {
+                v.id = id;
+            }
+            params.push(id);
+        }
+        Ok(params)
+    }
+
     pub(super) fn integer_loop(
         &mut self,
         at: Span,
@@ -166,16 +201,23 @@ impl<'a> Checker<'a> {
                     self.constant(name.1, placeholder)
                 })
                 .transpose()?;
+            let slots = if empty {
+                vec![]
+            } else {
+                self.loop_slots(name, body)
+            };
+            let inputs = slots
+                .iter()
+                .map(|key| outer.get(key).unwrap().value)
+                .collect::<Vec<_>>();
+            let params = self.loop_params(at, &slots, &inputs)?;
             self.block(Some((name, binder(name, d, id))), body);
-            if !empty {
-                // When enumeration is unresolved, a possible write must
-                // not leave the entry payload available after the loop.
-                for (depth, frame) in outer.0.iter_mut().enumerate() {
-                    for (&key, old) in frame {
-                        if self.locals.0[depth][key].value != old.value {
-                            old.forget_payload();
-                        }
-                    }
+            // An unresolved loop may run more than once. Only an unchanged,
+            // still known parameter proves that the entry fact survives.
+            for (key, param) in slots.iter().zip(params) {
+                let output = self.locals.get(key).unwrap().value;
+                if !output.is_some_and(|v| v.id == param && v.knowledge != Knowledge::TypeOnly) {
+                    outer.get_mut(key).unwrap().forget_payload();
                 }
             }
         }
@@ -193,25 +235,14 @@ impl<'a> Checker<'a> {
         set: &IntegerSet,
         body: &[Stmt<'a>],
     ) -> Result<()> {
-        let mut writes = outer_writes(body);
-        writes.remove(name.0);
-        // Use the nearest binding. Unchanged values are ordinary live-ins,
-        // not writes to invalidate when the loop occurs in an uncertain arm.
-        let slots: Vec<_> = writes
-            .into_iter()
-            .filter(|key| {
-                self.locals
-                    .get(key)
-                    .is_some_and(|s| s.mutable == Some(true))
-            })
-            .collect();
+        let slots = self.loop_slots(name, body);
         let carried = |scope: &Scopes<'a>| {
             slots
                 .iter()
                 .map(|key| scope.get(key).unwrap().value)
                 .collect::<Vec<_>>()
         };
-        let first = set.minimum().unwrap().clone();
+        let first = set.minimum().unwrap();
         let maximum = set.maximum().unwrap();
         let start = self.constant(at, Value::Int(first.clone()))?;
         let header = self.facts.len() + 1;
@@ -220,21 +251,14 @@ impl<'a> Checker<'a> {
         args.extend(inputs.iter().flatten().map(|v| v.id));
         self.mark(at, Inst::Jump(edge(header, args)));
         self.mark(at, Inst::Block);
-        let cursor = self.push(name.1, Inst::Param, Some(Value::Int(first)))?;
+        let cursor = self.push(name.1, Inst::Param, Some(Value::Int(first.clone())))?;
         // A failed prerequisite can leave one slot without a value.
         // Keep its absence local to that slot while checking later ranks.
         // Such a program already has a diagnostic and cannot reach lowering.
-        let mut params = vec![];
-        for (&key, input) in slots.iter().zip(&inputs) {
-            let fact = input.map(|v| self.fact(v.id).clone());
-            let id = self.push(at, Inst::Param, fact)?;
-            if let Some(v) = &mut self.locals.get_mut(key).unwrap().value {
-                v.id = id;
-            }
-            params.push(id);
-        }
+        let params = self.loop_params(at, &slots, &inputs)?;
         let pos = self.facts.len();
-        let summarize = self.skipped || output_only(body);
+        let skipped_on_entry = self.skipped;
+        let summarize = skipped_on_entry || output_only(body);
         let before = self.errors.len();
         'runs: for (lo, hi) in set.runs() {
             let mut n = lo.clone();
@@ -247,7 +271,12 @@ impl<'a> Checker<'a> {
                     self.ranks -= 1;
                 }
                 self.budget.charge_domain(1 + slots.len(), at)?;
-                self.facts[cursor] = Some(Value::Int(n.clone()));
+                // The initial parameter was charged when it was emitted.
+                if &n != first {
+                    let next = Value::Int(n.clone());
+                    self.charge_fact(name.1, Some(&next))?;
+                    self.facts[cursor] = Some(next);
+                }
                 self.block(
                     Some((name, binder(name, Some(d.clone()), Some(cursor)))),
                     body,
@@ -260,6 +289,11 @@ impl<'a> Checker<'a> {
                     }
                     return Ok(());
                 }
+                if !skipped_on_entry && self.skipped {
+                    // A definite return has no back edge. Structural and
+                    // closed checks have already visited the entire body.
+                    return Ok(());
+                }
                 if summarize || n == maximum {
                     break 'runs;
                 }
@@ -269,6 +303,9 @@ impl<'a> Checker<'a> {
                     .into_iter()
                     .map(|value| value.map(|v| self.fact(v.id).clone()))
                     .collect::<Vec<_>>();
+                for fact in &facts {
+                    self.charge_fact(at, fact.as_ref())?;
+                }
                 self.rewind(pos);
                 for ((key, &id), fact) in slots.iter().zip(&params).zip(facts) {
                     self.facts[id] = fact;
@@ -282,22 +319,19 @@ impl<'a> Checker<'a> {
                 n += 1u8;
             }
         }
-        let Some(values) = carried(&self.locals)
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(());
-        };
-        if self.skipped {
-            // In an unresolved arm even a syntactic assignment may be
-            // dead. An unchanged header parameter is the incoming value.
-            // Keep the actual back-edge registers for code generation.
-            for (((key, id), input), output) in slots.iter().zip(params).zip(inputs).zip(&values) {
-                if output.id == id {
+        let outputs = carried(&self.locals);
+        if skipped_on_entry {
+            // Restore each unchanged input independently. A missing output
+            // in another slot prevents lowering but cannot obscure this fact.
+            for (((key, id), input), output) in slots.iter().zip(params).zip(inputs).zip(&outputs) {
+                if output.is_some_and(|v| v.id == id && v.knowledge != Knowledge::TypeOnly) {
                     self.locals.get_mut(key).unwrap().value = input;
                 }
             }
         }
+        let Some(values) = outputs.into_iter().collect::<Option<Vec<_>>>() else {
+            return Ok(());
+        };
         self.latch(at, header, cursor, set, &values)
     }
 

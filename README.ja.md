@@ -68,7 +68,7 @@ kakoi check examples/scalars/rejected/strict.koi
 
 ## Coq での検証
 
-[上の例](proofs/SpecProgram.v)と、[仕様書の攻撃ダメージ計算例](proofs/Attack.v)を UTF-8 の原文から検証しています。前者は `Saku` と `0` を出力して正常終了します。後者は任意の乱数入力に対して型安全で、5回とも最大ダメージなら HP は 60、20、0、0、0 と変化します。
+[冒頭の時計の例](proofs/SpecProgram.v)と、[仕様書の攻撃ダメージ計算例](proofs/Attack.v)を UTF-8 の原文から検証しています。前者は `Saku` と `0` を出力して正常終了します。後者は任意の乱数入力に対して型安全で、5回とも最大ダメージなら HP は 60、20、0、0、0 と変化します。
 
 Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、仕様書の原文との一致と証明を再検証できます。[検査器の対応範囲](docs/type-safety.md#checking-function-modules)で書いた別のファイルは `sh proofs/check.sh path/to/program.koi` で検証できます。
 

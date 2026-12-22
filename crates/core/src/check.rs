@@ -105,14 +105,18 @@ impl<'a> Checker<'a> {
     fn fact(&self, id: Reg) -> &Value {
         self.facts[id].as_ref().unwrap()
     }
-    fn push(&mut self, span: Span, inst: Inst, fact: Option<Value>) -> Result<Reg> {
-        if let Some(Value::Int(n)) = &fact {
+    fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
+        if let Some(Value::Int(n)) = fact {
             self.bits += n.bits();
             if n.bits() > 1_048_576 || self.bits > 67_108_864 {
                 self.budget.exhausted = Some(span);
                 return Err(span.limit());
             }
         }
+        Ok(())
+    }
+    fn push(&mut self, span: Span, inst: Inst, fact: Option<Value>) -> Result<Reg> {
+        self.charge_fact(span, fact.as_ref())?;
         let id = self.facts.len();
         self.program.0.push(Step {
             span,

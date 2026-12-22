@@ -66,7 +66,7 @@ Both runs print `0` and `23` on separate lines. The last check fails because 99 
 
 ## Check the example in Coq
 
-Coq checks the exact UTF-8 source of [the program above](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
+Coq checks the exact UTF-8 source of [the clock program](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
 
 Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later. To include a file in the [supported subset](docs/type-safety.md#checking-function-modules), run `sh proofs/check.sh path/to/program.koi`.
 

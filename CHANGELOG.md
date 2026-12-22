@@ -34,4 +34,4 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 
 ### Known limits
 
-General functions, control flow, aggregates, patterns, lifetime features and probability are outside the [compiler subset](docs/compiler.md#supported-source). Work budgets can stop checking without a source verdict. The [shared checks](docs/release.md#shared-checker-evidence) compare decisions, primary codes and byte spans on a fixed corpus. The [proofs](docs/type-safety.md#proof-boundaries) concern formal models. End-to-end correctness of Rust, LLVM and generated machine code remains open.
+User-defined functions beyond `main`, explicit returns, non-integer loops, aggregates, patterns, lifetime features and probability are outside the [compiler subset](docs/compiler.md#supported-source). Work budgets can stop checking without a source verdict. The [shared checks](docs/release.md#shared-checker-evidence) compare decisions, primary codes and byte spans on a fixed corpus. The [proofs](docs/type-safety.md#proof-boundaries) concern formal models. End-to-end correctness of Rust, LLVM and generated machine code remains open.

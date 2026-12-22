@@ -325,7 +325,7 @@ esac""")
     def test_finite_integer_loops_at_every_level(self):
         # Compute the reference trace without using either Kakoi engine.
         big = 1 << 128
-        trace = [b"8385\n"]
+        trace = []
         x, y = 1, 2
         for i in sorted({-5, -4, -3, -2, -1, 1, big}):
             for j in [0, 1, 2]:
@@ -335,8 +335,11 @@ esac""")
                     x += i + j
                 trace.append(f"{i} {j} {x} {y} あ\n".encode())
         trace.append(f"{x} {y}\n".encode())
-        total = (Path(__file__).resolve().parents[1] / "examples/sum.koi").read_text()
-        self.src.write_text(total.rstrip()[:-1] + f"""
+        total = Path(__file__).resolve().parents[1] / "examples/sum.koi"
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(example=total.name, mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", total, mode), b"8385\n")
+        self.src.write_text(f"""fn main() {{
             let tag="あ"; var x=1; var y=2;
             for (i in int[2..1]) {{ print(0); x=0; }}
             for (i in int[{big}|-5..-3|-4..-1|1]) {{
