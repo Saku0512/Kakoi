@@ -147,7 +147,27 @@ This prints `2 true`. Tests run once in source order until an arm is selected. A
 
 [Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. The current scalar subset has no external inputs, so it can determine which facts hold after a join. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments. More general analysis of correlated inputs remains tracked in #37.
 
-Source `for` loops, explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, sampling, additional policies and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+Explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, sampling, additional policies and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+
+### Finite integer loops
+
+Run [sum.koi](../examples/sum.koi) with `kakoi run examples/sum.koi` or add `--interpret`. Both print `8385`.
+
+```kakoi
+fn main() {
+    var total = 0;
+    for (i in int[1..129]) {
+        total += i;
+    }
+    print(total);
+}
+```
+
+In `for (i in T)`, the immutable binding has type `T`, including any nominal identity. Use `base(i)` to obtain the underlying integer. The loop visits each distinct integer in ascending order. For example, `int[3..5 | -2 | 4..6]` visits −2, 3, 4, 5 and 6. An empty set such as `int[5..3]` leaves the entry state unchanged. Its body still needs to pass structural and closed constant checks. An infinite domain such as `int` fails with `InvalidDomain`.
+
+The [checker](../crates/core/src/check/loops.rs) tracks exact values in enumeration order. Each iteration sees the previous iteration’s writes. Nested loops use the same rule. After the last iteration, the next statement sees the final values. A failed write that depends on the current rank is a phase 7 error at the destination.
+
+Both engines reuse one KIR body. The back edge carries the next integer and mutable bindings. At a gap the loop jumps to the next interval. The last rank exits directly. Empty bodies and bodies that only print literals or bindings have identical static obligations at every rank. The checker verifies them once even for huge domains. Every print still runs at execution time.
 
 ### Integer sets and membership
 
@@ -280,7 +300,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 
 Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
 
-The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. Conditional lowering allows 1,048,576 copied binding slots across arms and 1,048,576 edge arguments per program. Domain operations share a budget of 1,048,576 units. A set scan costs one unit plus one per boundary and one per complete 64 magnitude bits in each boundary. Combining sets charges both inputs. Membership lowering charges twice the target cost. Character ranges use the same boundary costs. String refinements charge for inherited and new rules. Each rule check costs three units plus one per complete 64 combined endpoint bits for counts, or one unit plus one per eight affix bytes. The number of represented integers does not enter the budget. When the domain budget runs out, checking stops. An earlier name or declaration failure remains primary only if no unvisited declaration or body can precede it. Otherwise the compiler reports a single incomplete check. These implementation limits never authorize truncation or alter the language's integer type.
+The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. Scope forks allow 1,048,576 copied binding slots. Block lowering allows 1,048,576 units for edges and arguments across all passes, including propagation around cycles. Loop checking allows 65,536 explicit rank transfers and 1,048,576 visits to statements and expressions inside nonempty loops per program. Nested loops share these limits. Summarized and skipped paths do not consume explicit ranks. Exhaustion reports `ResourceLimit` (exit 4) without emitting a partial program. Domain operations share a budget of 1,048,576 units. A set scan costs one unit plus one per boundary and one per complete 64 magnitude bits in each boundary. Combining sets charges both inputs. Membership lowering charges twice the target cost. Character ranges use the same boundary costs. String refinements charge for inherited and new rules. Each rule check costs three units plus one per complete 64 combined endpoint bits for counts, or one unit plus one per eight affix bytes. Set algebra does not charge for each represented integer. Loop checking charges for scanning the set and outer bindings, plus one unit and one per carried slot for each checked body and interval gap. When the domain budget runs out, checking stops. An earlier name or declaration failure remains primary only if no unvisited declaration or body can precede it. Otherwise the compiler reports a single incomplete check. These implementation limits never authorize truncation or alter the language's integer type.
 
 ## Test
 

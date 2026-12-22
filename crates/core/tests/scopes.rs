@@ -40,7 +40,7 @@ fn nested_binders_are_distinct_and_types_have_their_own_namespace() {
         check(src.as_bytes()).unwrap();
     }
     let loop_src = b"type T=int[1];fn main(){let T=1;for(T in T){let x:T=T;if(true){let T=T;}}}";
-    assert_eq!(check(loop_src).unwrap_err().code, "UnsupportedCore");
+    check(loop_src).unwrap();
     let src = "fn main(){let x=1;if(true){let x=x; x=2;} x=3;}";
     let errors = check_all(src.as_bytes()).unwrap_err();
     assert_eq!(errors.len(), 2);

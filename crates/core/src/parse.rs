@@ -32,6 +32,7 @@ pub enum Constraint {
         span: Span,
         base: Type,
         at: Span,
+        unbounded: bool,
     },
 }
 #[derive(Clone, Copy)]
@@ -327,7 +328,6 @@ impl<'a> Parser<'a> {
                 statements.push(Stmt::If(token.span, arms));
             } else if self.take("for") {
                 self.recover_gaps = true;
-                self.defer(token.span.gap("for"));
                 self.expect("(")?;
                 let name = self.name()?;
                 self.expect("in")?;

@@ -17,7 +17,11 @@ enum Form<'a> {
 enum Range {
     Point(Option<(Type, BigInt)>),
     Closed(Option<(Type, BigInt, BigInt)>),
-    Extended { base: Option<Type>, negative: bool },
+    Extended {
+        base: Option<Type>,
+        negative: bool,
+        unbounded: bool,
+    },
     InvalidStep(Span),
 }
 impl Range {
@@ -41,7 +45,7 @@ enum Condition {
 }
 
 enum ParsedConstraint {
-    Extended(Type, Span),
+    Extended(Type, Span, bool),
     Invalid(Option<Span>, &'static str),
     Other,
     Text(Vec<Rc<TextRule>>),
@@ -194,7 +198,12 @@ impl<'a> Parser<'a> {
                     ParsedConstraint::Invalid(at, reason) => {
                         Constraint::Invalid(at.unwrap_or(span), reason)
                     }
-                    ParsedConstraint::Extended(base, at) => Constraint::Extended { span, base, at },
+                    ParsedConstraint::Extended(base, at, unbounded) => Constraint::Extended {
+                        span,
+                        base,
+                        at,
+                        unbounded,
+                    },
                     ParsedConstraint::Other => Constraint::Other(span),
                     ParsedConstraint::Text(rules) => Constraint::Text(span, rules),
                     ParsedConstraint::Unsupported(gap) => return Ok(Form::Unsupported(gap)),
@@ -225,7 +234,11 @@ impl<'a> Parser<'a> {
                         None
                     }
                     Condition::ExtendedCount => {
-                        gap.get_or_insert(ParsedConstraint::Extended(Type::String, key.span));
+                        gap.get_or_insert(ParsedConstraint::Extended(
+                            Type::String,
+                            key.span,
+                            false,
+                        ));
                         None
                     }
                     Condition::Unsupported => {
@@ -253,6 +266,7 @@ impl<'a> Parser<'a> {
         }
         let mut ranges = vec![];
         let mut extended = open.raw == "(";
+        let mut unbounded = false;
         let mut base = None;
         let mut incompatible = false;
         let mut bad_step = None;
@@ -266,7 +280,12 @@ impl<'a> Parser<'a> {
                     bad_step.get_or_insert(at);
                     None
                 }
-                Range::Extended { base, .. } => {
+                Range::Extended {
+                    base,
+                    unbounded: infinite,
+                    ..
+                } => {
+                    unbounded |= infinite;
                     extended = true;
                     base
                 }
@@ -295,7 +314,7 @@ impl<'a> Parser<'a> {
             ParsedConstraint::Other
         } else if let Some(base) = base {
             if extended {
-                ParsedConstraint::Extended(base, open.span)
+                ParsedConstraint::Extended(base, open.span, unbounded)
             } else {
                 ParsedConstraint::Bounds(base, ranges)
             }
@@ -335,6 +354,7 @@ impl<'a> Parser<'a> {
                     Range::Extended {
                         base: Some(Type::Int),
                         negative: false,
+                        ..
                     } => return Ok(Condition::ExtendedCount),
                     _ => {}
                 }
@@ -414,7 +434,11 @@ impl<'a> Parser<'a> {
                 }
             }
             let negative = lo.iter().chain(&hi).any(|(_, n)| n < &BigInt::ZERO);
-            return Ok(Range::Extended { base, negative });
+            return Ok(Range::Extended {
+                base,
+                negative,
+                unbounded: !has_lower || omitted,
+            });
         }
         Ok(Range::Closed(lo.zip(hi).and_then(|((a, lo), (b, hi))| {
             (a == b).then_some((a, lo, hi))

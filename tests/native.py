@@ -322,6 +322,37 @@ esac""")
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),
                                  ("\n".join(expected) + "\n").encode())
 
+    def test_finite_integer_loops_at_every_level(self):
+        # Compute the reference trace without using either Kakoi engine.
+        big = 1 << 128
+        trace = [b"8385\n"]
+        x, y = 1, 2
+        for i in sorted({-5, -4, -3, -2, -1, 1, big}):
+            for j in [0, 1, 2]:
+                if i < 0 and j != 1:
+                    x, y = y, x
+                else:
+                    x += i + j
+                trace.append(f"{i} {j} {x} {y} あ\n".encode())
+        trace.append(f"{x} {y}\n".encode())
+        total = (Path(__file__).resolve().parents[1] / "examples/sum.koi").read_text()
+        self.src.write_text(total.rstrip()[:-1] + f"""
+            let tag="あ"; var x=1; var y=2;
+            for (i in int[2..1]) {{ print(0); x=0; }}
+            for (i in int[{big}|-5..-3|-4..-1|1]) {{
+                for (j in int[0..2]) {{
+                    if (i<0 && j!=1) {{ let old=x; x=y; y=old; }}
+                    else {{ x+=i+j; }}
+                    print(i,j,x,y,tag);
+                }}
+            }}
+            let finalX:int[{x}]=x; let finalY:int[{y}]=y;
+            print(finalX, finalY);
+        }}""", encoding="utf-8")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"".join(trace))
+
     def test_domains_and_membership_at_every_level(self):
         bound = 1 << 160
         rows = [rf"""

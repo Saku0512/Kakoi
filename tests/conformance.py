@@ -128,7 +128,7 @@ class Conformance(unittest.TestCase):
             for data, status, code in [
                 (b"\xe3\x80", 1, "InvalidEncoding"),
                 (b"fn main(){let x=1;x=2;}", 1, "NotMutable"),
-                (b"fn main(){for(i in int[1]){}}", 3, "UnsupportedCore"),
+                (b"fn main(){for(i in bool){print(i);}}", 3, "UnsupportedCore"),
                 (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
             ]:
@@ -490,6 +490,20 @@ class Conformance(unittest.TestCase):
             with self.subTest(source=source):
                 self.assert_rejected(source, status, code, token)
 
+    def test_finite_loop_diagnostics(self):
+        self.assert_rejected("fn main(){for(i in int){}}", 1, "InvalidDomain", "for")
+        self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "[")
+        self.assert_rejected("fn main(){for(i in int[0..65536]){let x=i;}}",
+                             4, "ResourceLimit", "for")
+        data = 'fn main(){print("貝");var x:int[0..3]=0;for(i in int[1..4]){x+=1;}}'.encode()
+        self.src.write_bytes(data)
+        pos = data.index(b"x+=")
+        for tool in [("kakoi", "check"), ("kakoic",)]:
+            record = json.loads(self.cli(*tool, "--diagnostic-format=json", self.src, status=1))
+            self.assertEqual((record["phase"], record["code"], record["span"]),
+                             (7, "ConstraintViolation", {"start": pos, "end": pos+1}))
+            self.assertEqual(record["evidence"]["actual"], "4")
+
     def test_unicode_diagnostic_bytes(self):
         for source, code, phase, token in [
             (r"fn main(){print('海','\u{日}');}", "InvalidToken", 1, r"'\u{日"),
@@ -544,7 +558,7 @@ class Conformance(unittest.TestCase):
             (b"fn main(){let x=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
             (attack(), b"UnsupportedCore", 3),
-            (b"fn main(){for(i in int[1]){}}", b"UnsupportedCore", 3),
+            (b"fn main(){for(i in bool){print(i);}}", b"UnsupportedCore", 3),
             (b"fn main(){let x=odds{true};}", b"UnsupportedExtension", 3),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:

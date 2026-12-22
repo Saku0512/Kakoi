@@ -15,7 +15,8 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Run `kakoi check`, `build`, `run`, `run --interpret` and `doctor`. Emit KIR, LLVM IR, assembly, objects or executables with `kakoic`. Native optimization levels range from `-O0` (default) through `-O3`.
 - Report English source diagnostics and versioned JSON Lines records with byte spans, related locations and constraint evidence. Distinguish [source errors, unsupported features and work limits](docs/compiler.md#results-and-limits).
 - Resolve nested local names in branch and loop bodies. Check shadowing, initializer visibility, immutable writes and scope exit.
-- Verify and run [typed KIR blocks](docs/compiler.md#control-flow-blocks) with branches, joins and back edges in the interpreter and LLVM backend. Source-level `for` execution is still pending.
+- Verify and run [typed KIR blocks](docs/compiler.md#control-flow-blocks) with branches, joins and back edges in the interpreter and LLVM backend.
+- Compile [finite integer loops](docs/compiler.md#finite-integer-loops) with a shared body and direct transitions between disjoint intervals. Check rank-dependent writes and propagate the final state.
 - Compile nested `if`, `else if` and `else` arms and short-circuit `&&` and `||`. Check skipped operands and bodies for structural and closed constant errors.
 - Support integer unions, intersections, differences, `::size`, `::min` and `::max`. Check scalar membership with `in` on the original value before any destination correction.
 - Add [`=> clamp` and `=> bounce`](docs/compiler.md#integer-boundary-policies) for contiguous integer destinations. Check eligibility at declaration and apply the policy when finalizing a write. The native link probe checks both new runtime symbols.
