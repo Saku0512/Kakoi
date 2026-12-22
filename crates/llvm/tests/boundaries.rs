@@ -484,9 +484,10 @@ mod blocks {
         ])
     }
 
-    fn cases() -> [(Program, &'static str); 7] {
+    fn cases() -> [(Program, &'static str); 8] {
         [
             (sum(), "8385\n"),
+            (traced_conditions(), "1\n3\n91\n6\n7\n8\n9\ntrue true\n"),
             (self_loop(), "2 1 false false\n"),
             (diamond(true), "海\0\n"),
             (diamond(false), "else\n"),
@@ -534,4 +535,60 @@ mod blocks {
             }
         }
     }
+}
+
+// Each comparison has a distinct left operand. Trace its evaluation using
+// ordinary KIR prints so duplication, reordering and skipped work are visible
+// in both engines without adding user-visible effects to the language.
+fn traced_conditions() -> Program {
+    let src = br#"fn main(){
+        if(1==0 && 2==2){print(90);}
+        else if(3==3 || 4==4){print(91);}
+        else if(5==5){print(92);}
+        let x=6==6 && 7==7;
+        print(x,8==0 || 9==9);
+    }"#;
+    let ir = kakoi_core::check(src).unwrap();
+    let mut extra = 0;
+    let ids: Vec<_> =
+        ir.0.iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if matches!(s.inst, Inst::Apply(Op::Eq, _)) {
+                    extra += 1;
+                }
+                i + extra
+            })
+            .collect();
+    let mut steps = vec![];
+    let remap = |e: &mut kakoi_core::ir::Edge| {
+        e.target = ids[e.target];
+        for i in &mut e.args {
+            *i = ids[*i];
+        }
+    };
+    for mut step in ir.0 {
+        match &mut step.inst {
+            Inst::Apply(_, args) | Inst::Print(args) => {
+                for i in args {
+                    *i = ids[*i];
+                }
+            }
+            Inst::Branch(cond, yes, no) => {
+                *cond = ids[*cond];
+                remap(yes);
+                remap(no);
+            }
+            Inst::Jump(e) => remap(e),
+            _ => {}
+        }
+        if let Inst::Apply(Op::Eq, args) = &step.inst {
+            steps.push(Step {
+                span: step.span,
+                ..print(&[args[0]])
+            });
+        }
+        steps.push(step);
+    }
+    Program(steps)
 }

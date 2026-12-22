@@ -128,7 +128,7 @@ class Conformance(unittest.TestCase):
             for data, status, code in [
                 (b"\xe3\x80", 1, "InvalidEncoding"),
                 (b"fn main(){let x=1;x=2;}", 1, "NotMutable"),
-                (b"fn main(){if(true){}}", 3, "UnsupportedCore"),
+                (b"fn main(){for(i in int[1]){}}", 3, "UnsupportedCore"),
                 (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
             ]:
@@ -480,7 +480,7 @@ class Conformance(unittest.TestCase):
             (b"fn main(){let x=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
             (attack(), b"UnsupportedCore", 3),
-            (b"fn main(){if(true){}}", b"UnsupportedCore", 3),
+            (b"fn main(){for(i in int[1]){}}", b"UnsupportedCore", 3),
             (b"fn main(){let x=odds{true};}", b"UnsupportedExtension", 3),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:

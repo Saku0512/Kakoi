@@ -47,14 +47,14 @@ Choose a new report path. The comparison refuses to overwrite a file. Each JSON 
 
 | v0.1.0 comparison | Cases | Interpretation |
 | --- | ---: | --- |
-| Identical primary result | 140 | Includes clock, strict write, nominal mismatch and Unicode length |
-| Different verdict | 0 | Both checkers agree on acceptance or rejection for 140 comparable inputs |
+| Identical primary result | 141 | Includes clock, strict write, nominal mismatch and Unicode length |
+| Different verdict | 0 | Both checkers agree on acceptance or rejection for 141 comparable inputs |
 | Different diagnostic code | 0 | All comparable primary codes match |
 | Only the span differs | 0 | All comparable primary spans match |
-| Unsupported | 3 | Control flow, pattern constraints and the probability extension |
+| Unsupported | 2 | Pattern constraints and the probability extension |
 | Resource limit | 1 | Rust stops at its nesting budget, Coq accepts |
 
-The original 53 inputs retain their expectations. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. Another 91 inputs exercise competing failures and successful controls. Before the follow-up fixes, 19 of these differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
+The original 53 inputs retain their source bytes. The empty `if (true)` probe now expects acceptance in both checkers. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. Another 91 inputs exercise competing failures and successful controls. Before the follow-up fixes, 19 of these differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
 
 The checker records flow dependence on the failing obligation. It considers independent operands and arguments when an expression fails and retains failed bindings for duplicate detection. Registration errors use the same ordering key as body diagnostics. An occurrence within a statement identifies the operator or name even when its spelling repeats. For syntax errors the EBNF recognizer supplies the viable parse endpoints used to locate the first unexpected token.
 

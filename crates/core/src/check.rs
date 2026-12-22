@@ -1,3 +1,5 @@
+mod blocks;
+mod control;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
 use std::{collections::HashMap, rc::Rc};
 
@@ -166,13 +168,23 @@ fn declarations<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Types<'a> 
     types
 }
 
-#[derive(Clone, Copy)]
+// A failed guard can invalidate a payload without changing its declared
+// type. Combining operands preserves the least precise available evidence.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Knowledge {
+    Constant,
+    Flow,
+    TypeOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate<'a> {
     id: Reg,
     name: Option<&'a str>,
     pending: bool,
-    flow: bool,
+    knowledge: Knowledge,
 }
+#[derive(Clone)]
 struct Local<'a> {
     // None reserves a conflicting or unresolved binding during recovery.
     // Such a slot shadows outer names but cannot justify a call/write error.
@@ -182,9 +194,9 @@ struct Local<'a> {
     value: Option<Candidate<'a>>,
 }
 // A declaration owns its slot (identified in diagnostics by its source span).
-// Inner frames do not clone the outer environment: an unshadowed write
-// updates the original slot, while popping a frame drops only its bindings.
-#[derive(Default)]
+// Within an arm, writes target the nearest slot. The arm's frame is
+// popped before its outer writes are compared with the incoming scope.
+#[derive(Clone, Default)]
 struct Scopes<'a>(Vec<HashMap<&'a str, Local<'a>>>);
 impl<'a> Scopes<'a> {
     fn get(&self, name: &str) -> Option<&Local<'a>> {
@@ -204,15 +216,18 @@ impl<'a> Scopes<'a> {
     }
 }
 struct Checker<'a> {
-    // Until source control flow is compiled, resolve all lexical obligations
-    // without evaluating skipped expressions or committing speculative writes.
-    names_only: bool,
+    // In control flow, retain a feature gap as a fallback diagnostic while
+    // checking independent obligations. Never emit a partial program.
+    control: bool,
+    gap: Option<Diagnostic>,
+    skipped: bool,
+    scope_budget: usize,
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     locals: Scopes<'a>,
     program: Program,
-    // The straight-line subset has no external inputs. Retain exact payloads
+    // The executable scalar subset has no external inputs. Retain exact payloads
     // for checking, but always emit the actual operations for both backends.
     facts: Vec<Option<Value>>,
     bits: u64,
@@ -221,7 +236,10 @@ struct Checker<'a> {
 impl<'a> Checker<'a> {
     fn new(types: Types<'a>, errors: Vec<Diagnostic>) -> Self {
         Self {
-            names_only: false,
+            control: false,
+            gap: None,
+            skipped: false,
+            scope_budget: 1_048_576,
             recovering_entry: false,
             errors,
             types,
@@ -283,10 +301,27 @@ impl<'a> Checker<'a> {
                 name = Some(n)
             }
         }
-        let flow = args.iter().any(|a| a.flow);
-        let id = self
-            .apply(span, op, args.iter().map(|a| a.id).collect())
-            .map_err(|e| e.in_flow(flow))?;
+        let knowledge = args.iter().map(|a| a.knowledge).max().unwrap();
+        let flow = knowledge == Knowledge::Flow;
+        let regs = args.iter().map(|a| a.id).collect::<Vec<_>>();
+        let id = if knowledge == Knowledge::TypeOnly || (self.skipped && flow) {
+            // Only the result type is needed. A placeholder in an unselected
+            // arm or after a failed guard must never justify a payload check.
+            let types = regs.iter().map(|&i| self.fact(i).ty()).collect::<Vec<_>>();
+            let placeholder = match op.result(&types) {
+                Some(Type::Bool) => Value::Bool(false),
+                Some(Type::Int) => Value::Int(BigInt::ZERO),
+                _ => {
+                    return Err(span.error(
+                        "InvalidOperation",
+                        format!("cannot apply {op:?} to {types:?}"),
+                    ));
+                }
+            };
+            self.push(span, Inst::Apply(op, regs), Some(placeholder))?
+        } else {
+            self.apply(span, op, regs).map_err(|e| e.in_flow(flow))?
+        };
         if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge) {
             name = None
         }
@@ -294,7 +329,7 @@ impl<'a> Checker<'a> {
             id,
             name,
             pending: name.is_some(),
-            flow,
+            knowledge,
         })
     }
     fn write(
@@ -323,6 +358,13 @@ impl<'a> Checker<'a> {
                 )
                 .with_evidence(dest, expected, actual));
         }
+        if v.knowledge == Knowledge::TypeOnly {
+            return Ok(Candidate {
+                name: d.name,
+                pending: false,
+                ..v
+            });
+        }
         if let Some((lo, hi)) = d.bounds.as_deref() {
             let (measure, what, base) = match value {
                 Value::Int(n) => (n.clone(), "value", "int"),
@@ -333,7 +375,9 @@ impl<'a> Checker<'a> {
                 let a = self.constant(span, Value::Int(lo.clone()))?;
                 let b = self.constant(span, Value::Int(hi.clone()))?;
                 id = self.apply(span, Op::Wrap, vec![id, a, b])?;
-            } else if &measure < lo || &measure > hi {
+            } else if !(self.skipped && v.knowledge == Knowledge::Flow)
+                && (&measure < lo || &measure > hi)
+            {
                 let key = if d.ty == Type::String { "len: " } else { "" };
                 let expected = if lo > hi {
                     format!("{} (empty domain)", d.name.unwrap_or(base))
@@ -346,14 +390,14 @@ impl<'a> Checker<'a> {
                         format!("'{dest}' requires {expected}, got {what} {measure}"),
                     )
                     .with_evidence(dest, expected, measure.to_string())
-                    .in_flow(v.flow));
+                    .in_flow(v.knowledge == Knowledge::Flow));
             }
         }
         Ok(Candidate {
             id,
             name: d.name,
             pending: false,
-            flow: v.flow,
+            knowledge: v.knowledge,
         })
     }
 
@@ -377,7 +421,9 @@ impl<'a> Checker<'a> {
     fn read(&mut self, Name(name, span): Name<'a>) -> Option<Candidate<'a>> {
         match self.locals.get(name) {
             Some(local) => local.value.map(|mut v| {
-                v.flow |= local.mutable == Some(true);
+                if local.mutable == Some(true) {
+                    v.knowledge = v.knowledge.max(Knowledge::Flow);
+                }
                 v
             }),
             None => {
@@ -442,7 +488,7 @@ impl<'a> Checker<'a> {
                 id: v.id,
                 name: None,
                 pending: false,
-                flow: v.flow,
+                knowledge: v.knowledge,
             })
         }
     }
@@ -450,8 +496,12 @@ impl<'a> Checker<'a> {
     fn unsupported(&mut self, span: Span, feature: &str) -> Option<Candidate<'a>> {
         // A duplicate or invalid entry is already rejected. An implementation
         // gap encountered only during recovery cannot change that verdict.
-        if !self.recovering_entry && !self.names_only {
-            self.errors.push(span.gap(feature));
+        if !self.recovering_entry {
+            if self.control {
+                self.gap.get_or_insert_with(|| span.gap(feature));
+            } else {
+                self.errors.push(span.gap(feature));
+            }
         }
         None
     }
@@ -462,18 +512,22 @@ impl<'a> Checker<'a> {
         }
         let result = match &e.node {
             Node::Unsupported(span, feature, operands) => {
-                if self.names_only {
+                if self.control {
                     self.operands(operands);
                 }
                 return self.unsupported(*span, feature);
             }
-            Node::Lit(_) if self.names_only => return None,
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
                 name: None,
                 pending: false,
-                flow: false,
+                knowledge: Knowledge::Constant,
             }),
+            Node::Logic {
+                and,
+                operators,
+                terms,
+            } => return self.logic(*and, operators, terms),
             Node::Read(name) => return self.read(*name),
             Node::Call(name, args) => return self.call(*name, args),
             Node::Apply(op, span, args) => {
@@ -525,43 +579,32 @@ impl<'a> Checker<'a> {
 
     fn stmt(&mut self, stmt: Stmt<'a>) {
         match stmt {
-            Stmt::If(span, arms) => {
-                if !self.names_only {
-                    self.unsupported(span, "if");
-                    return;
-                }
-                for arm in arms {
-                    if let Some(condition) = arm.condition {
-                        self.expr(&condition);
-                    }
-                    self.block(None, arm.body);
-                }
-            }
+            Stmt::If(span, arms) => self.conditional(span, arms),
             Stmt::For(span, name, ty, body) => {
-                if !self.names_only {
-                    self.unsupported(span, "for");
-                    return;
-                }
+                self.unsupported(span, "for");
                 let d =
                     ty.and_then(|ty| record(&mut self.errors, domain(&self.types, &ty)).flatten());
-                self.block(Some((name, d)), body);
+                self.check_loop_body(span, name, d, body);
             }
             Stmt::Return(span, result) => {
-                if self.names_only {
-                    if let Some(expr) = result {
-                        self.expr(&expr);
-                    }
-                } else {
-                    self.unsupported(span, "return");
+                self.unsupported(span, "return");
+                if let Some(expr) = result {
+                    self.expr(&expr);
                 }
+                self.skipped = true;
             }
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
                 let before = self.errors.len();
                 let candidate = self.expr(&expr);
-                let inferred = annotation.is_none();
+                let valid_kind = !matches!(annotation, Annotation::Scalar(_))
+                    && self.control
+                    && self.errors.len() == before;
                 let domain = match annotation {
-                    Some(ty) => record(&mut self.errors, domain(&self.types, &ty)).flatten(),
-                    None => candidate.and_then(|v| self.infer(v)),
+                    Annotation::Scalar(ty) => {
+                        record(&mut self.errors, domain(&self.types, &ty)).flatten()
+                    }
+                    Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
+                    Annotation::Unsupported => None,
                 };
                 if !self.reserve(dest) {
                     return;
@@ -574,9 +617,7 @@ impl<'a> Checker<'a> {
                     name,
                     Local {
                         span,
-                        mutable: (domain.is_some()
-                            || (self.names_only && inferred && before == self.errors.len()))
-                        .then_some(mutable),
+                        mutable: (domain.is_some() || valid_kind).then_some(mutable),
                         domain,
                         value,
                     },
@@ -595,9 +636,6 @@ impl<'a> Checker<'a> {
                             .error("NotMutable", format!("'{}' is immutable", dest.0))
                             .related(local.span, "immutable binding"),
                     );
-                    return;
-                }
-                if self.names_only {
                     return;
                 }
                 let Some(d) = local.domain.clone() else {
@@ -631,7 +669,7 @@ impl<'a> Checker<'a> {
                     }
                     regs.push(v.id);
                 }
-                if !self.names_only && regs.len() == args.len() {
+                if regs.len() == args.len() {
                     let result = self.push(span, Inst::Print(regs), None);
                     record(&mut self.errors, result);
                 }
@@ -658,20 +696,20 @@ impl<'a> Checker<'a> {
 pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let types = declarations(&file, &mut errors);
-    let mut gap = None;
     let mut c = Checker::new(types, errors);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        c.names_only = entry.control.is_some();
-        if c.names_only {
+        c.skipped = false;
+        c.control = entry.control;
+        if c.control {
             for name in entry.type_uses {
                 record(&mut c.errors, resolve(&c.types, name));
             }
         }
-        if !entry.recovery && gap.is_none() {
-            gap = entry.control;
+        if !entry.recovery {
+            c.gap = entry.gap;
         }
         c.locals.0.clear();
         c.locals.0.push(HashMap::new());
@@ -683,7 +721,7 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
                         span: param.1,
                         // Even without argument values, scope checking
                         // knows that a parameter cannot be reassigned.
-                        mutable: c.names_only.then_some(false),
+                        mutable: Some(false),
                         domain: None,
                         value: None,
                     },
@@ -704,80 +742,12 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         }
     }
     if c.errors.is_empty() {
-        if let Some(error) = gap {
+        if let Some(error) = c.gap {
             return Err(vec![error]);
         }
-        return Ok(c.program);
+        return blocks::finish(c.program).map_err(|e| vec![e]);
     }
     c.errors.sort_by_key(Diagnostic::order);
     c.errors.dedup_by_key(|d| (d.code, d.span));
     Err(c.errors)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Select exactly one parsed arm independently of the branch selector
-    // in #28. Exercise the real statement lowering path in each test.
-    fn with_selected_arm(source: &str, inspect: impl FnOnce(&Checker<'_>)) {
-        let tokens = crate::scan(source.as_bytes()).unwrap();
-        let mut file = crate::parse::file(&tokens).unwrap();
-        let mut errors = vec![];
-        let types = declarations(&file, &mut errors);
-        let mut c = Checker::new(types, errors);
-        c.locals.0.push(HashMap::new());
-        for stmt in file.entries.pop().unwrap().body {
-            match stmt {
-                Stmt::If(_, arms) => c.block(None, arms.into_iter().next().unwrap().body),
-                other => c.stmt(other),
-            }
-        }
-        inspect(&c);
-    }
-
-    #[test]
-    fn straight_line_lowering_never_executes_nested_control_speculatively() {
-        let source = "fn main(){if(true){
-            if(false){print(1);}else{print(2);}
-            for(i in int[1]){print(i);}
-            return;
-        }}";
-        with_selected_arm(source, |c| {
-            assert!(c.program.0.is_empty());
-            assert_eq!(c.errors.len(), 3);
-            assert!(c.errors.iter().all(|e| e.code == "UnsupportedCore"));
-        });
-    }
-
-    #[test]
-    fn lowering_reports_the_inner_immutable_slot_and_expired_names() {
-        let source = "fn main(){var x=3;if(true){let x=x;let inner=x;x=4;}x+=1;print(inner);}";
-        with_selected_arm(source, |c| {
-            assert_eq!(c.errors.len(), 2);
-            assert_eq!(c.errors[0].code, "NotMutable");
-            assert_eq!(c.errors[0].related[0].span.0, source.find("x=x").unwrap());
-            assert_eq!(c.errors[1].code, "UnknownName");
-            assert_eq!(c.errors[1].span.0, source.rfind("inner").unwrap());
-            let outer = c.locals.get("x").unwrap().value.unwrap();
-            assert_eq!(c.fact(outer.id), &Value::Int(4.into()));
-        });
-    }
-
-    #[test]
-    fn lowering_a_selected_arm_keeps_outer_writes_and_drops_shadows() {
-        let source = "type X=int; fn main(){
-            var x=3; var y=1;
-            if(true){ let x=x+1; let X:X=7; y+=x; print(x,X); }
-            print(x,y);
-        }";
-        with_selected_arm(source, |c| {
-            assert!(c.errors.is_empty(), "{:?}", c.errors);
-            assert!(c.locals.get("X").is_none());
-            c.program.verify_source(source).unwrap();
-            let mut out = Vec::new();
-            c.program.interpret(&mut out).unwrap();
-            assert_eq!(out, b"4 7\n3 5\n");
-        });
-    }
 }

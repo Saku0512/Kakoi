@@ -18,7 +18,8 @@ pub struct Decl<'a> {
 }
 pub struct Entry<'a> {
     pub recovery: bool,
-    pub control: Option<Diagnostic>,
+    pub control: bool,
+    pub gap: Option<Diagnostic>,
     pub type_uses: Vec<Name<'a>>,
     pub parameters: Vec<Name<'a>>,
     pub body: Vec<Stmt<'a>>,
@@ -34,11 +35,16 @@ pub struct Arm<'a> {
     pub condition: Option<Expr<'a>>,
     pub body: Vec<Stmt<'a>>,
 }
+pub enum Annotation<'a> {
+    Inferred,
+    Scalar(TypeExpr<'a>),
+    Unsupported,
+}
 pub enum Stmt<'a> {
     If(Span, Vec<Arm<'a>>),
     For(Span, Name<'a>, Option<TypeExpr<'a>>, Vec<Stmt<'a>>),
     Return(Span, Option<Expr<'a>>),
-    Bind(bool, Name<'a>, Option<TypeExpr<'a>>, Expr<'a>),
+    Bind(bool, Name<'a>, Annotation<'a>, Expr<'a>),
     Set(Name<'a>, Option<(Op, Span)>, Expr<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
 }
@@ -53,6 +59,11 @@ pub enum Node<'a> {
     Read(Name<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
     Apply(Op, Span, Vec<Expr<'a>>),
+    Logic {
+        and: bool,
+        operators: Vec<Span>,
+        terms: Vec<Expr<'a>>,
+    },
 }
 
 struct Parser<'a> {
@@ -64,6 +75,7 @@ struct Parser<'a> {
     // Grammar failures propagate immediately. These later-phase diagnostics
     // must never prevent a syntax check of the remaining tokens.
     deferred: Option<Diagnostic>,
+    control: bool,
     disabled: Option<Diagnostic>,
 }
 fn reserved(name: &str) -> bool {
@@ -107,6 +119,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         pos: 0,
         type_uses: vec![],
         deferred: None,
+        control: false,
         disabled: None,
     };
     let mut f = File {
@@ -144,22 +157,21 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             }
             let before = p.deferred.is_some();
             p.type_uses.clear();
+            p.control = false;
             let body = p.body(0)?;
-            let control = body.iter().find_map(|stmt| match stmt {
-                Stmt::If(span, _) => Some(span.gap("if")),
-                Stmt::For(span, ..) => Some(span.gap("for")),
-                _ => None,
-            });
-            // A control-flow entry is always gated after name resolution.
-            // A body-local gap (return or an unsupported type) must not
-            // discard the surrounding scopes. Keep earlier module errors.
-            if !before && control.is_some() {
-                p.deferred = None;
-            }
+            // A feature gap inside a control-flow entry must still prevent
+            // execution, but independent checks in its other arms can run.
+            // Never consume an earlier module-level diagnostic here.
+            let gap = if !before && p.control {
+                p.deferred.take()
+            } else {
+                None
+            };
             if name == "main" && p.deferred.is_none() {
                 f.entries.push(Entry {
                     recovery: !primary,
-                    control,
+                    control: p.control,
+                    gap,
                     type_uses: std::mem::take(&mut p.type_uses),
                     parameters,
                     body,
@@ -238,6 +250,7 @@ impl<'a> Parser<'a> {
         while !self.take("}") {
             let token = self.peek();
             if self.take("if") {
+                self.control = true;
                 // Keep an else-if chain flat. Only brace nesting consumes depth.
                 let mut arms = Vec::new();
                 loop {
@@ -261,6 +274,8 @@ impl<'a> Parser<'a> {
                 }
                 statements.push(Stmt::If(token.span, arms));
             } else if self.take("for") {
+                self.control = true;
+                self.defer(token.span.gap("for"));
                 self.expect("(")?;
                 let name = self.name()?;
                 self.expect("in")?;
@@ -294,7 +309,12 @@ impl<'a> Parser<'a> {
         let mutable = self.take("var");
         if mutable || self.take("let") {
             let name = self.name()?;
-            let ty = if self.take(":") { self.ty()? } else { None };
+            let ty = if self.take(":") {
+                self.ty()?
+                    .map_or(Annotation::Unsupported, Annotation::Scalar)
+            } else {
+                Annotation::Inferred
+            };
             self.expect("=")?;
             return Ok(Stmt::Bind(mutable, name, ty, self.expr(0, 0)?));
         }
@@ -397,7 +417,10 @@ impl<'a> Parser<'a> {
     // still retain their children for name lookup, including skipped operands.
     fn expression(&self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
         let height = match &node {
-            Node::Call(_, args) | Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
+            Node::Call(_, args)
+            | Node::Apply(_, _, args)
+            | Node::Unsupported(_, _, args)
+            | Node::Logic { terms: args, .. } => {
                 1 + args.iter().map(|arg| arg.height).max().unwrap_or(0)
             }
             _ => 1,
@@ -551,17 +574,50 @@ impl<'a> Parser<'a> {
             left = self.expression(t.span, Node::Unsupported(span, "membership", vec![left]))?;
         }
         if min == 0 && matches!(self.peek().raw, "&&" | "||") {
-            let span = self.peek().span;
-            // Keep the chain flat until short-circuit lowering is available.
-            let mut operands = vec![left];
-            while self.take("&&") || self.take("||") {
-                operands.push(self.expr(1, depth + 1)?);
+            let first = self.conjunction(left, depth)?;
+            let mut terms = vec![first];
+            let mut operators = vec![];
+            while self.peek().raw == "||" {
+                operators.push(self.peek().span);
+                self.pos += 1;
+                let next = self.expr(1, depth + 1)?;
+                terms.push(self.conjunction(next, depth)?);
             }
-            left = self.expression(
-                t.span,
-                Node::Unsupported(span, "short-circuit logic", operands),
-            )?;
+            return self.logic(false, operators, terms);
         }
         Ok(left)
+    }
+
+    // Each level is a flat, left-to-right chain. Only parentheses and
+    // nested expressions consume parser stack space.
+    fn conjunction(&mut self, first: Expr<'a>, depth: usize) -> Result<Expr<'a>> {
+        let mut terms = vec![first];
+        let mut operators = vec![];
+        while self.peek().raw == "&&" {
+            operators.push(self.peek().span);
+            self.pos += 1;
+            terms.push(self.expr(1, depth + 1)?);
+        }
+        self.logic(true, operators, terms)
+    }
+
+    fn logic(
+        &mut self,
+        and: bool,
+        operators: Vec<Span>,
+        mut terms: Vec<Expr<'a>>,
+    ) -> Result<Expr<'a>> {
+        if operators.is_empty() {
+            return Ok(terms.pop().unwrap());
+        }
+        self.control = true;
+        self.expression(
+            terms[0].span,
+            Node::Logic {
+                and,
+                operators,
+                terms,
+            },
+        )
     }
 }
