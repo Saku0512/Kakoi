@@ -553,3 +553,35 @@ fn failed_ranks_preserve_payloads_untouched_by_reachable_writes() {
         assert_eq!(diagnostics(&src).len(), 1, "{src}");
     }
 }
+
+#[test]
+fn recovery_tracks_writes_reached_across_the_current_loop_invocation() {
+    for suffix in ["", "print(?bool);"] {
+        for (domain, guard) in [("0", "i==1"), ("-2|0", "i>0"), ("0", "i!=0&&d==0")] {
+            let src = format!(
+                "var d=0;for(i in int[{domain}]){{if({guard}){{d=1;}}print(1/i);}}print(1/d);{suffix}"
+            );
+            let errors = diagnostics(&src);
+            assert_eq!(
+                errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+                ["ZeroDivisor", "ZeroDivisor"],
+                "{src}"
+            );
+        }
+        // A real assignment on the preceding rank invalidates the exit.
+        let src = format!(
+            "var d=1;for(i in int[-1..0]){{if(i<0){{d=0;}}print(1/i);}}print(1/d);{suffix}"
+        );
+        assert_eq!(diagnostics(&src).len(), 1, "{src}");
+        // The same inner statement ran on a previous invocation only.
+        let src = format!(
+            "for(j in int[0..1]){{var d=0;for(i in int[0]){{if(j==0){{d=1;}}print(1/(1-j));}}print(1/d);}}{suffix}"
+        );
+        let errors = diagnostics(&src);
+        assert_eq!(
+            errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+            ["ZeroDivisor", "ZeroDivisor"],
+            "{src}"
+        );
+    }
+}

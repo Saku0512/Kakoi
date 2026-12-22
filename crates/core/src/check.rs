@@ -70,6 +70,8 @@ struct Checker<'a> {
     skipped: bool,
     scope_budget: usize,
     ranks: usize,
+    // Remaining rank budget at the last visit to each assignment.
+    reached_writes: HashMap<Span, usize>,
     rank_path: Vec<u32>,
     symbolic: bool,
     // Source offsets where the scalar flow pass can raise a phase 7
@@ -102,6 +104,7 @@ impl<'a> Checker<'a> {
             skipped: false,
             scope_budget: 1_048_576,
             ranks: 65536,
+            reached_writes: HashMap::new(),
             rank_path: vec![],
             symbolic: false,
             flow_sites: HashSet::new(),
@@ -433,19 +436,16 @@ impl<'a> Checker<'a> {
 
     fn expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
         let result = self.check_expr(e);
-        if self.symbolic || self.loop_site.is_some() {
-            // Recovery after a failed rank also needs closed guards in
-            // programs without draws. A singleton flow fact is insufficient.
+        if self.symbolic {
+            // A singleton flow domain alone cannot certify a constant.
             match result {
                 Some(v) if v.knowledge == Knowledge::Constant => {
-                    if self.symbolic {
-                        self.constants.insert(e.span);
-                    }
+                    self.constants.insert(e.span);
                     if let Value::Bool(value) = self.fact(v.id) {
                         self.known_guards.insert(e.span, *value);
                     }
                 }
-                None if self.symbolic => {
+                None => {
                     self.invalid_exprs.insert(e.span);
                 }
                 _ => {}
@@ -627,6 +627,9 @@ impl<'a> Checker<'a> {
                 );
             }
             Stmt::Set(dest, op, expr) => {
+                if self.loop_site.is_some() && !self.skipped {
+                    self.reached_writes.insert(dest.1, self.ranks);
+                }
                 let rhs = self.expr(expr);
                 let Some(local) = self.locals.get_mut(dest.0) else {
                     self.missing_local(*dest);

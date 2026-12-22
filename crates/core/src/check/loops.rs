@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 // Walk backwards: a declaration hides only assignments that follow it.
 // Nested binders and branch-local declarations never escape their blocks.
 pub(super) fn outer_writes<'a>(body: &[Stmt<'a>]) -> BTreeSet<&'a str> {
-    assigned(body, None)
+    assigned(body, Writes::All)
 }
 
 // For recovery an identity assignment leaves a known payload intact.
 // Actual loop parameters must still include that slot for KIR and budgets.
 pub(super) fn changes<'a>(body: &[Stmt<'a>], checker: &Checker<'a>) -> BTreeSet<&'a str> {
-    assigned(body, Some(checker))
+    assigned(body, Writes::Possible(checker))
 }
 
 pub(super) fn arm_changes<'a>(arms: &[Arm<'a>], checker: &Checker<'a>) -> BTreeSet<&'a str> {
@@ -23,7 +23,7 @@ pub(super) fn arm_changes<'a>(arms: &[Arm<'a>], checker: &Checker<'a>) -> BTreeS
             .as_ref()
             .map_or(Some(true), |e| checker.known_guards.get(&e.span).copied());
         if take != Some(false) {
-            changes.extend(assigned(&arm.body, Some(checker)));
+            changes.extend(assigned(&arm.body, Writes::Possible(checker)));
         }
         if take == Some(true) {
             break;
@@ -32,7 +32,25 @@ pub(super) fn arm_changes<'a>(arms: &[Arm<'a>], checker: &Checker<'a>) -> BTreeS
     changes
 }
 
-fn assigned<'a>(body: &[Stmt<'a>], recovery: Option<&Checker<'a>>) -> BTreeSet<&'a str> {
+// The shared rank counter decreases once per explicit transfer, including
+// nested transfers. Comparing against the entry count excludes visits from
+// previous invocations without storing a separate trace for every rank.
+pub(super) fn reached<'a>(
+    body: &[Stmt<'a>],
+    checker: &Checker<'a>,
+    entry: usize,
+) -> BTreeSet<&'a str> {
+    assigned(body, Writes::Reached(&checker.reached_writes, entry))
+}
+
+#[derive(Clone, Copy)]
+enum Writes<'c, 'a> {
+    All,
+    Possible(&'c Checker<'a>),
+    Reached(&'c HashMap<Span, usize>, usize),
+}
+
+fn assigned<'a>(body: &[Stmt<'a>], mode: Writes<'_, 'a>) -> BTreeSet<&'a str> {
     let mut writes = BTreeSet::new();
     for stmt in body.iter().rev() {
         match stmt {
@@ -43,27 +61,32 @@ fn assigned<'a>(body: &[Stmt<'a>], recovery: Option<&Checker<'a>>) -> BTreeSet<&
                     node: Node::Read(src),
                     ..
                 },
-            ) if recovery.is_some() && name.0 == src.0 => {}
+            ) if !matches!(mode, Writes::All) && name.0 == src.0 => {}
             Stmt::Set(name, ..) => {
+                if let Writes::Reached(visits, entry) = mode {
+                    if visits.get(&name.1).is_none_or(|rank| *rank >= entry) {
+                        continue;
+                    }
+                }
                 writes.insert(name.0);
             }
             Stmt::Bind(_, name, ..) => {
                 writes.remove(name.0);
             }
             Stmt::If(_, arms) => {
-                if let Some(checker) = recovery {
+                if let Writes::Possible(checker) = mode {
                     writes.extend(arm_changes(arms, checker));
                 } else {
                     for arm in arms {
-                        writes.extend(outer_writes(&arm.body));
+                        writes.extend(assigned(&arm.body, mode));
                     }
                 }
             }
             Stmt::For(at, name, _, body) => {
-                if recovery.is_some_and(|c| c.empty_loops.contains(at)) {
+                if matches!(mode, Writes::Possible(c) if c.empty_loops.contains(at)) {
                     continue;
                 }
-                let mut nested = assigned(body, recovery);
+                let mut nested = assigned(body, mode);
                 nested.remove(name.0);
                 writes.extend(nested);
             }
@@ -213,7 +236,9 @@ impl<'a> Checker<'a> {
                     self.loop_site = site;
                     return result;
                 }
-                self.empty_loops.insert(at);
+                if self.symbolic {
+                    self.empty_loops.insert(at);
+                }
                 empty = true;
             } else {
                 self.errors.push(at.error(
@@ -303,6 +328,7 @@ impl<'a> Checker<'a> {
         let skipped_on_entry = self.skipped;
         let summarize = skipped_on_entry || output_only(body);
         let before = self.errors.len();
+        let entry = self.ranks;
         let mut rank = 0;
         'runs: for (lo, hi) in set.runs() {
             let mut n = lo.clone();
@@ -334,7 +360,11 @@ impl<'a> Checker<'a> {
                 if self.budget.exhausted.is_some() || self.errors.len() != before {
                     // The failed transfer has no final state. Invalidate
                     // only destinations this loop could have written.
-                    let changed = changes(body, self);
+                    let changed = if summarize {
+                        changes(body, self)
+                    } else {
+                        reached(body, self, entry)
+                    };
                     for key in &slots {
                         if changed.contains(key) {
                             self.locals.get_mut(key).unwrap().forget_payload();

@@ -307,6 +307,9 @@ impl<'a> Flow<'_, 'a> {
             let incoming = paths.len();
             match stmt {
                 Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
+                    if !self.ranks.is_empty() && matches!(stmt, Stmt::Set(..)) {
+                        self.c.reached_writes.insert(name.1, self.c.ranks);
+                    }
                     let outer = self.enter_site(name.1);
                     let mut values = self.expr(rhs, &mut paths)?;
                     if let Stmt::Set(_, Some((op, at)), _) = stmt {
@@ -424,6 +427,7 @@ impl<'a> Flow<'_, 'a> {
                     let mut writes = loops::outer_writes(body);
                     writes.remove(name.0);
                     let last = set.maximum();
+                    let entry = self.c.ranks;
                     let mut rank = 0;
                     'runs: for (lo, hi) in set.runs() {
                         let mut n = lo.clone();
@@ -471,7 +475,7 @@ impl<'a> Flow<'_, 'a> {
                                 // Syntactic writes count towards the budget,
                                 // but an unreachable write or self-copy cannot
                                 // invalidate an independent diagnostic.
-                                let mut changed = loops::changes(body, self.c);
+                                let mut changed = loops::reached(body, self.c, entry);
                                 changed.remove(name.0);
                                 for path in &mut paths {
                                     for &key in &changed {
