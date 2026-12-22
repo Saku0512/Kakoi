@@ -445,9 +445,49 @@ mod blocks {
         ])
     }
 
-    fn cases() -> [(Program, &'static str); 6] {
+    fn self_loop() -> Program {
+        use Inst::*;
+        let boolean = |inst| Step {
+            ty: Some(Type::Bool),
+            ..unit(inst)
+        };
+        Program(vec![
+            unit(Block),
+            int(1),
+            int(2),
+            int(5001),
+            flag(true),
+            unit(Jump(edge(6, &[1, 2, 3, 4]))),
+            // Swap the first two parameters and toggle the last one.
+            unit(Block),
+            param(),
+            param(),
+            param(),
+            boolean(Param),
+            int(1),
+            apply(Op::Sub, &[9, 11]),
+            int(0),
+            boolean(Apply(Op::Gt, vec![12, 13])),
+            boolean(Apply(Op::Not, vec![10])),
+            unit(Branch(
+                14,
+                edge(6, &[8, 7, 12, 15]),
+                edge(17, &[8, 7, 15, 15]),
+            )),
+            unit(Block),
+            param(),
+            param(),
+            boolean(Param),
+            boolean(Param),
+            print(&[18, 19, 20, 21]),
+            unit(Exit),
+        ])
+    }
+
+    fn cases() -> [(Program, &'static str); 7] {
         [
             (sum(), "8385\n"),
+            (self_loop(), "2 1 false false\n"),
             (diamond(true), "海\0\n"),
             (diamond(false), "else\n"),
             (swap(true), "20 10\n"),

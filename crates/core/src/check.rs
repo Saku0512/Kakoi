@@ -174,7 +174,9 @@ struct Candidate<'a> {
     flow: bool,
 }
 struct Local<'a> {
-    mutable: bool,
+    // None reserves a conflicting or unresolved binding during recovery.
+    // Such a slot shadows outer names but cannot justify a call/write error.
+    mutable: Option<bool>,
     span: Span,
     domain: Option<Domain<'a>>,
     value: Option<Candidate<'a>>,
@@ -375,7 +377,7 @@ impl<'a> Checker<'a> {
     fn read(&mut self, Name(name, span): Name<'a>) -> Option<Candidate<'a>> {
         match self.locals.get(name) {
             Some(local) => local.value.map(|mut v| {
-                v.flow |= local.mutable;
+                v.flow |= local.mutable == Some(true);
                 v
             }),
             None => {
@@ -394,7 +396,7 @@ impl<'a> Checker<'a> {
     fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Option<Candidate<'a>> {
         let values = self.operands(args);
         if let Some(local) = self.locals.get(name) {
-            if self.names_only || local.domain.is_some() {
+            if local.mutable.is_some() {
                 self.errors
                     .push(span.error("InvalidOperation", format!("'{name}' is not callable")));
             }
@@ -404,6 +406,9 @@ impl<'a> Checker<'a> {
             self.errors
                 .push(span.error("InvalidOperation", "'print' cannot supply a call result"));
             return None;
+        }
+        if other_scalar(name) {
+            return self.unsupported(span, name);
         }
         if name == "main" {
             return self.unsupported(span, "function call");
@@ -456,7 +461,12 @@ impl<'a> Checker<'a> {
             return None;
         }
         let result = match &e.node {
-            Node::Unsupported(span, feature) => return self.unsupported(*span, feature),
+            Node::Unsupported(span, feature, operands) => {
+                if self.names_only {
+                    self.operands(operands);
+                }
+                return self.unsupported(*span, feature);
+            }
             Node::Lit(_) if self.names_only => return None,
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
@@ -483,6 +493,7 @@ impl<'a> Checker<'a> {
                 span.error("DuplicateBinding", format!("duplicate '{name}'"))
                     .related(first.span, "first binding"),
             );
+            first.mutable = None;
             first.domain = None;
             first.value = None;
             return false;
@@ -496,7 +507,7 @@ impl<'a> Checker<'a> {
             self.locals.insert(
                 name,
                 Local {
-                    mutable: false,
+                    mutable: Some(false),
                     span,
                     domain,
                     value: None,
@@ -514,7 +525,11 @@ impl<'a> Checker<'a> {
 
     fn stmt(&mut self, stmt: Stmt<'a>) {
         match stmt {
-            Stmt::If(_, arms) => {
+            Stmt::If(span, arms) => {
+                if !self.names_only {
+                    self.unsupported(span, "if");
+                    return;
+                }
                 for arm in arms {
                     if let Some(condition) = arm.condition {
                         self.expr(&condition);
@@ -522,12 +537,28 @@ impl<'a> Checker<'a> {
                     self.block(None, arm.body);
                 }
             }
-            Stmt::For(_, name, ty, body) => {
-                let d = record(&mut self.errors, domain(&self.types, &ty)).flatten();
+            Stmt::For(span, name, ty, body) => {
+                if !self.names_only {
+                    self.unsupported(span, "for");
+                    return;
+                }
+                let d =
+                    ty.and_then(|ty| record(&mut self.errors, domain(&self.types, &ty)).flatten());
                 self.block(Some((name, d)), body);
             }
+            Stmt::Return(span, result) => {
+                if self.names_only {
+                    if let Some(expr) = result {
+                        self.expr(&expr);
+                    }
+                } else {
+                    self.unsupported(span, "return");
+                }
+            }
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
+                let before = self.errors.len();
                 let candidate = self.expr(&expr);
+                let inferred = annotation.is_none();
                 let domain = match annotation {
                     Some(ty) => record(&mut self.errors, domain(&self.types, &ty)).flatten(),
                     None => candidate.and_then(|v| self.infer(v)),
@@ -543,7 +574,9 @@ impl<'a> Checker<'a> {
                     name,
                     Local {
                         span,
-                        mutable,
+                        mutable: (domain.is_some()
+                            || (self.names_only && inferred && before == self.errors.len()))
+                        .then_some(mutable),
                         domain,
                         value,
                     },
@@ -555,7 +588,7 @@ impl<'a> Checker<'a> {
                     self.missing_local(dest);
                     return;
                 };
-                if !local.mutable && (self.names_only || local.domain.is_some()) {
+                if local.mutable == Some(false) {
                     local.value = None;
                     self.errors.push(
                         dest.1
@@ -631,14 +664,14 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        let control = entry.body.iter().find_map(|stmt| match stmt {
-            Stmt::If(span, _) => Some(span.gap("if")),
-            Stmt::For(span, ..) => Some(span.gap("for")),
-            _ => None,
-        });
-        c.names_only = control.is_some();
+        c.names_only = entry.control.is_some();
+        if c.names_only {
+            for name in entry.type_uses {
+                record(&mut c.errors, resolve(&c.types, name));
+            }
+        }
         if !entry.recovery && gap.is_none() {
-            gap = control;
+            gap = entry.control;
         }
         c.locals.0.clear();
         c.locals.0.push(HashMap::new());
@@ -648,7 +681,9 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
                     param.0,
                     Local {
                         span: param.1,
-                        mutable: false,
+                        // Even without argument values, scope checking
+                        // knows that a parameter cannot be reassigned.
+                        mutable: c.names_only.then_some(false),
                         domain: None,
                         value: None,
                     },
@@ -683,15 +718,9 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn lowering_a_selected_arm_keeps_outer_writes_and_drops_shadows() {
-        // Select exactly one parsed arm here, independently of the source
-        // branch selector in #28. Exercise the real statement lowering path.
-        let source = "type X=int; fn main(){
-            var x=3; var y=1;
-            if(true){ let x=x+1; let X:X=7; y+=x; print(x,X); }
-            print(x,y);
-        }";
+    // Select exactly one parsed arm independently of the branch selector
+    // in #28. Exercise the real statement lowering path in each test.
+    fn with_selected_arm(source: &str, inspect: impl FnOnce(&Checker<'_>)) {
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let mut file = crate::parse::file(&tokens).unwrap();
         let mut errors = vec![];
@@ -700,15 +729,55 @@ mod tests {
         c.locals.0.push(HashMap::new());
         for stmt in file.entries.pop().unwrap().body {
             match stmt {
-                Stmt::If(_, mut arms) => c.block(None, arms.pop().unwrap().body),
+                Stmt::If(_, arms) => c.block(None, arms.into_iter().next().unwrap().body),
                 other => c.stmt(other),
             }
         }
-        assert!(c.errors.is_empty(), "{:?}", c.errors);
-        assert!(c.locals.get("X").is_none());
-        c.program.verify_source(source).unwrap();
-        let mut out = Vec::new();
-        c.program.interpret(&mut out).unwrap();
-        assert_eq!(out, b"4 7\n3 5\n");
+        inspect(&c);
+    }
+
+    #[test]
+    fn straight_line_lowering_never_executes_nested_control_speculatively() {
+        let source = "fn main(){if(true){
+            if(false){print(1);}else{print(2);}
+            for(i in int[1]){print(i);}
+            return;
+        }}";
+        with_selected_arm(source, |c| {
+            assert!(c.program.0.is_empty());
+            assert_eq!(c.errors.len(), 3);
+            assert!(c.errors.iter().all(|e| e.code == "UnsupportedCore"));
+        });
+    }
+
+    #[test]
+    fn lowering_reports_the_inner_immutable_slot_and_expired_names() {
+        let source = "fn main(){var x=3;if(true){let x=x;let inner=x;x=4;}x+=1;print(inner);}";
+        with_selected_arm(source, |c| {
+            assert_eq!(c.errors.len(), 2);
+            assert_eq!(c.errors[0].code, "NotMutable");
+            assert_eq!(c.errors[0].related[0].span.0, source.find("x=x").unwrap());
+            assert_eq!(c.errors[1].code, "UnknownName");
+            assert_eq!(c.errors[1].span.0, source.rfind("inner").unwrap());
+            let outer = c.locals.get("x").unwrap().value.unwrap();
+            assert_eq!(c.fact(outer.id), &Value::Int(4.into()));
+        });
+    }
+
+    #[test]
+    fn lowering_a_selected_arm_keeps_outer_writes_and_drops_shadows() {
+        let source = "type X=int; fn main(){
+            var x=3; var y=1;
+            if(true){ let x=x+1; let X:X=7; y+=x; print(x,X); }
+            print(x,y);
+        }";
+        with_selected_arm(source, |c| {
+            assert!(c.errors.is_empty(), "{:?}", c.errors);
+            assert!(c.locals.get("X").is_none());
+            c.program.verify_source(source).unwrap();
+            let mut out = Vec::new();
+            c.program.interpret(&mut out).unwrap();
+            assert_eq!(out, b"4 7\n3 5\n");
+        });
     }
 }

@@ -42,8 +42,13 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn ty(&mut self) -> Result<Option<TypeExpr<'a>>> {
+        let start = self.type_uses.len();
         let diagnostic = match self.type_expr(0)? {
-            Form::Scalar(ty) => return Ok(Some(ty)),
+            Form::Scalar(ty) => {
+                // This name already travels with its checked annotation.
+                self.type_uses.truncate(start);
+                return Ok(Some(ty));
+            }
             Form::Void(span) => {
                 return Ok(Some(TypeExpr {
                     base: Name("void", span),
@@ -132,7 +137,9 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 Name(t.raw, t.span)
             } else {
-                self.name()?
+                let name = self.name()?;
+                self.type_uses.push(name);
+                name
             };
             Form::Scalar(TypeExpr { base, bounds: None })
         };

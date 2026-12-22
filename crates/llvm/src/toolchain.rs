@@ -97,6 +97,56 @@ pub(super) fn runtime() -> Result<PathBuf, String> {
     path.canonicalize().map_err(|e| e.to_string())
 }
 
+// Keep a single link check for the complete runtime ABI. The scalar
+// frontend does not yet generate edges, so wrap its output in a branch
+// with a payload. A scalar-only archive must fail here too.
+fn link_probe() -> Result<kakoi_core::ir::Program, String> {
+    use kakoi_core::{
+        Span,
+        ir::{Edge, Inst, Step, Type},
+    };
+    let source = br#"type N=int[0..2]=>wrap; fn main(){
+            print(N(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
+                  1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok");
+        }"#;
+    let mut ir = kakoi_core::check(source).map_err(|d| d.message)?;
+    let step = |inst, ty| Step {
+        inst,
+        ty,
+        span: Span(0, 1),
+    };
+    // Inserting the entry marker shifts every scalar register by one.
+    for instruction in &mut ir.0 {
+        match &mut instruction.inst {
+            Inst::Const(_) => {}
+            Inst::Apply(_, args) | Inst::Print(args) => {
+                for reg in args {
+                    *reg += 1;
+                }
+            }
+            _ => return Err("expected scalar link probe".into()),
+        }
+    }
+    ir.0.insert(0, step(Inst::Block, None));
+    let flag =
+        ir.0.iter()
+            .position(|s| s.ty == Some(Type::Bool))
+            .ok_or("missing link probe condition")?;
+    let target = ir.0.len() + 1;
+    let edge = || Edge {
+        target,
+        args: vec![flag],
+    };
+    ir.0.extend([
+        step(Inst::Branch(flag, edge(), edge()), None),
+        step(Inst::Block, None),
+        step(Inst::Param, Some(Type::Bool)),
+        step(Inst::Print(vec![target + 1]), None),
+        step(Inst::Exit, None),
+    ]);
+    Ok(ir)
+}
+
 /// Probe all components independently and then exercise the actual link
 /// path. The caller owns a private temporary directory and removes it.
 /// Keep component rows separate so the CLI can escape each row, including
@@ -151,15 +201,7 @@ pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<St
         }
     };
     if ok {
-        // Reference every scalar operation and the output ABI so an empty
-        // archive or a driver which cannot link fails the compatibility check.
-        let source = br#"type N=int[0..2]=>wrap; fn main(){
-            print(N(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
-                  1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok");
-        }"#;
-        let link = kakoi_core::check(source)
-            .map_err(|d| d.message)
-            .and_then(|ir| emit(&ir, Emit::Exe, dir));
+        let link = link_probe().and_then(|ir| emit(&ir, Emit::Exe, dir));
         match link {
             Ok(_) => report.push("Native link check passed".into()),
             Err(e) => {

@@ -318,12 +318,12 @@ impl Program {
         let mut regs: Vec<Option<Value>> = Vec::new();
         let mut pc = 0;
         let mut start = 0;
-        let mut incoming = Vec::new().into_iter();
+        let mut incoming = Vec::new();
         while let Some(step) = self.0.get(pc) {
             let get = |i: &usize| regs[*i - start].as_ref().unwrap();
             let result = match &step.inst {
                 Inst::Block => None,
-                Inst::Param => incoming.next(),
+                Inst::Param => incoming.pop(),
                 Inst::Exit => break,
                 Inst::Jump(_) | Inst::Branch(..) => {
                     let edge = match &step.inst {
@@ -337,13 +337,11 @@ impl Program {
                         }
                         _ => unreachable!(),
                     };
-                    incoming = edge
-                        .args
-                        .iter()
-                        .map(get)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .into_iter();
+                    // Stage all arguments before dropping any old value.
+                    // Reverse once so parameters can pop in order, reusing
+                    // the same buffer on every trip around a loop.
+                    debug_assert!(incoming.is_empty());
+                    incoming.extend(edge.args.iter().rev().map(get).cloned());
                     regs.clear();
                     start = edge.target;
                     pc = start;
