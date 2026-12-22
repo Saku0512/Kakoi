@@ -114,9 +114,18 @@ def verify_kir(src, populations):
         raise ValueError("expected a population or an explicit skip for every source draw")
     expected = {at: domain for at, domain in zip(sites, populations) if domain is not None}
     kir = src.with_suffix(".kir").read_bytes()
+    # A dictionary alone would silently hide a duplicate declaration.
+    lines = kir.splitlines()
+    declarations = [line for line in lines if line.startswith(b"@population")]
     domains = dict(re.findall(rb"^(@population\d+) = (.+)$", kir, re.M))
+    if len(domains) != len(declarations) or sorted(domains.values()) != sorted(set(expected.values())):
+        raise ValueError(f"unexpected KIR populations: {declarations!r}")
+    # Both fixtures finish with one print and a single exit.
+    if (not lines or not re.fullmatch(rb"exit +; bytes \d+\.\.\d+", lines[-1])
+            or any(line.startswith(b"exit") for line in lines[:-1])):
+        raise ValueError(f"expected one final KIR exit, got {kir!r}")
     draws = {}
-    for line in kir.splitlines():
+    for line in lines:
         if b" = draw " not in line:
             continue
         match = re.fullmatch(rb"%\d+: (Int|Bool) = draw (@population\d+) +; bytes (\d+)\.\.(\d+)", line)
@@ -128,8 +137,8 @@ def verify_kir(src, populations):
                 or not domains[ref].startswith(kind.lower())):
             raise ValueError(f"invalid draw: {line!r}")
         draws[offset] = domains[ref]
-    if draws != expected or not re.search(rb"^exit +; bytes \d+\.\.\d+$", kir, re.M):
-        raise ValueError(f"expected KIR exit and draws {expected!r}, got {kir!r}")
+    if draws != expected:
+        raise ValueError(f"expected KIR draws {expected!r}, got {kir!r}")
 
 
 def verify_module(path):
@@ -229,7 +238,9 @@ class FailureReporting(unittest.TestCase):
         valid = b"@population1 = bool\n%1: Bool = draw @population1  ; bytes 16..17\nexit  ; bytes 0..1\n"
         kir.write_bytes(valid)
         verify_kir(self.src, (b"bool",))
-        for data in (valid.replace(b"16..17", b"17..18"), valid.replace(b"exit ", b"exit bogus "),
+        for data in (b"@population1 = int[0..1]\n" + valid,
+                     b"@population2 = bool\n" + valid, valid + b"exit  ; bytes 0..1\n",
+                     valid.replace(b"16..17", b"17..18"), valid.replace(b"exit ", b"exit bogus "),
                      valid.replace(b"draw @population1", b"draw @population2"),
                      valid.replace(b"bool", b"int[0..1]")):
             kir.write_bytes(data)
