@@ -97,22 +97,60 @@ class Conformance(unittest.TestCase):
                       for d in map(json.loads, raw.splitlines())]
             self.assertEqual(actual, sorted(expected), source)
 
-    def test_static_draw_and_executable_boundary(self):
-        self.src.write_text("fn main(){let x=?int[0..2];if(x>0){let y:int[1..2]=x;}}")
+    def test_draw_check_and_emit_do_not_sample(self):
+        self.src.write_text("fn main(){let x=?int[0..2];if(x>0){let y:int[1..2]=x;print(y);}}")
         flag = "--diagnostic-format=json"
-        self.assertEqual(self.cli("kakoi", "check", self.src, flag), b"")
+        kir = self.src.with_suffix(".kir")
+        outputs = []
+        for stream in ("", "malformed", "0", "2"):
+            env = {"KAKOI_TEST_RANKS": stream}
+            self.assertEqual(self.cli("kakoi", "check", self.src, flag, env=env), b"")
+            self.cli("kakoic", "--emit", "kir", self.src, flag, env=env)
+            outputs.append(kir.read_bytes())
+            kir.unlink()
+        self.assertIn(b"draw", outputs[0])
+        self.assertEqual(len(set(outputs)), 1)
+        for mode in [("--interpret",), ()]:
+            self.assertEqual(self.cli("kakoi", "run", self.src, flag, *mode,
+                                      env={"KAKOI_TEST_RANKS": "2"}), b"2\n")
+
+        # Even a supplied rank that would make the write succeed cannot
+        # discharge the obligation to check the full domain.
+        self.src.write_text("fn main(){let x=?int[0..2];let y:int[1..2]=x;}")
         tools = [("kakoi", "run"), ("kakoi", "run", "--interpret"),
                  ("kakoi", "build"), ("kakoic", "--emit", "kir")]
-        for tool in tools:
-            d = json.loads(self.cli(*tool, self.src, flag, status=3))
-            self.assertEqual((d["code"], d["phase"]), ("UnsupportedCore", None))
-        self.src.write_text("fn main(){let x=?int[0..2];let y:int[1..2]=x;}")
         for tool in [("kakoi", "check"), *tools]:
-            d = json.loads(self.cli(*tool, self.src, flag, status=1))
+            d = json.loads(self.cli(*tool, self.src, flag, status=1,
+                                    env={"KAKOI_TEST_RANKS": "2"}))
             self.assertEqual((d["code"], d["phase"]), ("MissingEvidence", 7))
             self.assertEqual(d["evidence"], {"destination": "y", "expected": "int[1..2]",
                                              "actual": "int[0..2]"})
         self.assertEqual(list(self.dir.iterdir()), [self.src])
+
+    def test_draw_diagnostics(self):
+        self.assert_rejected("type A=int[1..6];type B=int[1..6];fn main(){let x:B=?A;}",
+                             1, "WrongType", "x")
+        self.assert_rejected("fn main(){print(?int);}", 1, "InvalidDomain", "?")
+        self.assert_rejected("fn main(){print(?int[2..1]);}", 1, "InvalidDomain", "?")
+        self.assert_rejected("fn main(){print(1?bool);}", 3, "UnsupportedCore", "1")
+        self.assert_rejected("fn main(){print(?char['a'..'z']);}", 3, "UnsupportedCore", "?")
+        self.assert_rejected("fn main(){print(1/?int[0]);}", 1, "ZeroDivisor", "/")
+
+    def test_draw_runtime_json(self):
+        self.src.write_text('fn main(){print(42);print("partial",6/?int[0..2],?bool);}')
+        for stream, code in [("1", "ChoiceExhausted"), ("1,2", "InvalidRank"),
+                             ("0,invalid", "ZeroDivisor")]:
+            for mode in [("--interpret",), ()]:
+                with self.subTest(stream=stream, mode=mode):
+                    p = subprocess.run(["kakoi", "run", self.src, "--diagnostic-format=json", *mode],
+                                       cwd=self.dir, capture_output=True, timeout=30,
+                                       env={**os.environ, "KAKOI_TEST_RANKS": stream})
+                    self.assertEqual((p.returncode, p.stdout), (1, b"42\n"), p.stderr)
+                    self.assertEqual(json.loads(p.stderr), {
+                        "version": 1, "severity": "error", "code": "DriverError",
+                        "message": f"Kakoi runtime error: {code}", "file": str(self.src),
+                        "phase": None, "span": None, "related": [], "evidence": None,
+                    })
 
     def test_ranked_diagnostics(self):
         self.src.write_text('fn main(){\nprint("貝",missing);\nif(false){print(1/0);}\n'

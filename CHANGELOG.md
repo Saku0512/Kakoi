@@ -16,7 +16,8 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Report English source diagnostics and versioned JSON Lines records with byte spans, related locations and constraint evidence. Distinguish [source errors, unsupported features and work limits](docs/compiler.md#results-and-limits).
 - Resolve nested local names in branch and loop bodies. Check shadowing, initializer visibility, immutable writes and scope exit.
 - Verify and run [typed KIR blocks](docs/compiler.md#control-flow-blocks) with branches, joins and back edges in the interpreter and LLVM backend.
-- Check [guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) with `kakoi check` and `kakoi_core::validate`. Distinguish partial overlap from disjoint candidates. Report nested loop ranks in text and JSON diagnostics. Execution of draws remains unsupported.
+- Check [guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) with `kakoi check` and `kakoi_core::validate`. Distinguish partial overlap from disjoint candidates. Report nested loop ranks in text and JSON diagnostics.
+- Execute [single draws](docs/compiler.md#single-draws) from finite integer sets and Boolean types in the interpreter and linked programs. Preserve evaluation order and binding reuse at every optimization level. Use `KAKOI_TEST_RANKS` to test exact choices.
 - Compile [finite integer loops](docs/compiler.md#finite-integer-loops) with a shared body and direct transitions between disjoint intervals. Check rank-dependent writes and propagate the final state.
 - Compile nested `if`, `else if` and `else` arms and short-circuit `&&` and `||`. Check skipped operands and bodies for structural and closed constant errors.
 - Support integer unions, intersections, differences, `::size`, `::min` and `::max`. Check scalar membership with `in` on the original value before any destination correction.

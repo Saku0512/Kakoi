@@ -144,8 +144,8 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn conditional(&mut self, span: Span, arms: &[Arm<'a>]) {
-        // All inputs in the executable scalar subset have exact payloads.
-        // Select one fact environment, but emit and type-check every arm.
+        // Select one representative environment for KIR types. When draws
+        // are present, the flow pass independently checks all feasible paths.
         // A false edge leads to the next test, not to the next body.
         let outer = std::mem::take(&mut self.locals);
         let parent_skipped = self.skipped;
@@ -168,7 +168,8 @@ impl<'a> Checker<'a> {
                 let condition = self
                     .expr(test)
                     .and_then(|v| self.boolean(v, test.span, true).map(|b| (v, b)))
-                    .filter(|(v, _)| v.knowledge != Knowledge::TypeOnly);
+                    // A symbolic Boolean has a real register at runtime.
+                    .filter(|(v, _)| self.symbolic || v.knowledge != Knowledge::TypeOnly);
                 if let Some((v, b)) = condition {
                     let id = v.id;
                     take = b;

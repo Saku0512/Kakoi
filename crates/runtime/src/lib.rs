@@ -1,15 +1,27 @@
 //! Private ABI for generated, single-threaded programs.
 //! A handle is an index into the current thread's arena. No interior
 //! pointers escape a call. Edges stage live values before the arena is recycled.
-use kakoi_core::ir::{Op, Value};
+use kakoi_core::{
+    ir::{Op, Value},
+    sampling::{Choices, Population},
+};
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     io::{self, Write},
 };
+
+// This state survives block transfers. Cache decoded populations by immutable
+// global address and length, never the results of individual draws.
+struct Draws {
+    choices: Choices<'static>,
+    populations: BTreeMap<(usize, usize), Population>,
+}
 
 thread_local! {
     static ARENA:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
     static INCOMING:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
+    static DRAWS: RefCell<Option<Draws>> = const { RefCell::new(None) };
 }
 
 fn store(value: Value) -> u64 {
@@ -71,21 +83,44 @@ pub extern "C" fn koi_v1_char(scalar: u32) -> u64 {
     ))
 }
 
+fn runtime_error(code: &str) -> ! {
+    // Preserve prior output and never unwind through the native ABI.
+    output(io::stdout().flush());
+    let _ = writeln!(io::stderr().lock(), "Kakoi runtime error: {code}");
+    std::process::exit(1)
+}
+
+/// # Safety
+/// The caller supplies a non-null pointer to an immutable generated global
+/// containing at least len bytes. It stays live until koi_v1_finish so its
+/// address cannot be reused for another population during this execution.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn koi_v1_draw(ptr: *const u8, len: usize) -> u64 {
+    let value = DRAWS.with_borrow_mut(|state| {
+        let draws = state.get_or_insert_with(|| Draws {
+            choices: Choices::from_env(),
+            populations: BTreeMap::new(),
+        });
+        let population = draws
+            .populations
+            .entry((ptr.addr(), len))
+            .or_insert_with(|| {
+                // SAFETY: the backend passes the exact payload size of a live
+                // global. Decode into owned data without retaining the slice.
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                Population::decode(bytes).unwrap_or_else(|code| runtime_error(code))
+            });
+        draws.choices.draw(population)
+    });
+    store(value.unwrap_or_else(|code| runtime_error(code)))
+}
+
 macro_rules! export {
     ($symbol:ident,$op:ident,$($arg:ident),+) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol($($arg:u64),+)->u64{
             let value=ARENA.with_borrow(|a|Op::$op.eval(&[$(&a[$arg as usize]),+]));
-            match value {
-                Ok(value) => store(value),
-                Err(code) => {
-                    // Hand-built IR can be structurally valid but divide by zero.
-                    // Never unwind across the native ABI.
-                    output(io::stdout().flush());
-                    let _ = writeln!(io::stderr().lock(), "Kakoi runtime error: {code}");
-                    std::process::exit(1)
-                }
-            }
+            store(value.unwrap_or_else(|code| runtime_error(code)))
         }
     };
 }
@@ -124,10 +159,17 @@ fn output(result: io::Result<()>) {
     }
 }
 
+fn reset() {
+    ARENA.with_borrow_mut(Vec::clear);
+    INCOMING.with_borrow_mut(Vec::clear);
+    DRAWS.set(None);
+}
+
 /// Native programs enter through the generated C main, bypassing Rust's
 /// normal SIGPIPE setup. Let writes report EPIPE just as the interpreter does.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_init() {
+    reset();
     // SAFETY: called once by main before any program output or threads.
     // SIG_IGN is a system disposition, with no Rust callback or borrowed data.
     // It remains in effect for the lifetime of this standalone executable.
@@ -149,9 +191,42 @@ pub extern "C" fn koi_v1_line() {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_finish() {
-    ARENA.with_borrow_mut(Vec::clear);
-    INCOMING.with_borrow_mut(Vec::clear);
+    reset();
     output(io::stdout().flush())
+}
+
+#[test]
+fn draws_continue_across_edges_and_restart_on_init() {
+    const CHILD: &str = "KAKOI_TEST_DRAW_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let bytes = Population::Bool.encode();
+        // SAFETY: the same immutable buffer stays live for both executions.
+        let draw = || unsafe { koi_v1_draw(bytes.as_ptr(), bytes.len()) };
+        koi_v1_init();
+        assert_eq!(koi_v1_condition(draw()), 0);
+        koi_v1_init();
+        assert_eq!(koi_v1_condition(draw()), 0);
+        koi_v1_enter();
+        let second = draw();
+        assert_eq!(koi_v1_condition(second), 1);
+        // A pending write without a newline must survive the failure.
+        koi_v1_print(second, 0);
+        draw();
+        panic!("exhausted choice stream returned to generated code");
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "draws_continue_across_edges_and_restart_on_init",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("KAKOI_TEST_RANKS", "0,1")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stdout.ends_with(b"true"));
+    assert_eq!(result.stderr, b"Kakoi runtime error: ChoiceExhausted\n");
 }
 
 // An arithmetic failure terminates the native process. Isolate it so a

@@ -34,8 +34,8 @@ impl<'a> Test<'a> {
             update: key.map(|k| {
                 (
                     k,
-                    Some(Fact::Int(Rc::new(yes))),
-                    Some(Fact::Int(Rc::new(no))),
+                    Some(Fact::Int(Arc::new(yes))),
+                    Some(Fact::Int(Arc::new(no))),
                 )
             }),
         }

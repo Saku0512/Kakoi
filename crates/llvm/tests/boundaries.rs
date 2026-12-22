@@ -1,6 +1,8 @@
 use kakoi_core::{
     Span,
+    integer_set::IntegerSet,
     ir::{Inst, Op, Program, Step, Type, Value},
+    sampling::Population,
 };
 use kakoi_llvm::{Emit, Optimization, emit, emit_with, lower};
 use std::{env, fs, io::ErrorKind, path::PathBuf};
@@ -68,6 +70,26 @@ fn print(regs: &[usize]) -> Step {
 }
 
 #[test]
+fn equal_populations_share_data_but_each_draw_is_a_call() {
+    let ir = kakoi_core::check(
+        b"fn main(){let x=?int[3|2..4];let y=?int[2..4];let z=?int[7];print(x,x,?bool);}",
+    )
+    .unwrap();
+    let llvm = lower(&ir).unwrap();
+    assert_eq!(
+        llvm.matches("declare i64 @koi_v1_draw(ptr, i64)").count(),
+        1
+    );
+    assert_eq!(llvm.matches("call i64 @koi_v1_draw(").count(), 4);
+    assert_eq!(
+        llvm.lines()
+            .filter(|s| s.starts_with("@population"))
+            .count(),
+        3
+    );
+}
+
+#[test]
 fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
     let scratch = TestDir::new("invalid-ir");
     let dir = &scratch.0;
@@ -94,6 +116,18 @@ fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
         Step {
             ty: Some(Type::Int),
             ..print(&[])
+        },
+        Step {
+            inst: Inst::Draw(Population::Bool),
+            ..int(0)
+        },
+        Step {
+            inst: Inst::Draw(Population::Int(IntegerSet::default().into())),
+            ..int(0)
+        },
+        Step {
+            inst: Inst::Draw(Population::Int(IntegerSet::all().into())),
+            ..int(0)
         },
         Step {
             ty: None,

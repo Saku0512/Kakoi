@@ -5,6 +5,7 @@ pub mod integer_set;
 pub mod ir;
 mod lex;
 mod parse;
+pub mod sampling;
 pub use lex::{Kind, Token, scan};
 pub use num_bigint::BigInt;
 
@@ -127,30 +128,20 @@ pub fn check(bytes: &[u8]) -> Result<ir::Program> {
 
 /// Check one executable. No partial program escapes on failure.
 pub fn check_all(bytes: &[u8]) -> std::result::Result<ir::Program, Vec<Diagnostic>> {
-    analyze(bytes, false)?
-        .ok_or_else(|| vec![Span(0, 0).error("InternalError", "missing executable program")])
-}
-
-/// Validate source without requesting executable code. Single integer and
-/// Boolean draws can supply static facts before runtime sampling is available.
-pub fn validate(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
-    analyze(bytes, true).map(drop)
-}
-
-fn analyze(
-    bytes: &[u8],
-    static_only: bool,
-) -> std::result::Result<Option<ir::Program>, Vec<Diagnostic>> {
     let source = lex::decode(bytes).map_err(|e| vec![e])?;
     let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
     let file = parse::file(&tokens).map_err(|e| vec![e])?;
-    let Some(program) = check::lower(file, static_only)? else {
-        return Ok(None);
-    };
+    let program = check::lower(file)?;
     program
         .verify_source(source)
         .map_err(|message| vec![Span(0, 0).error("InternalError", message)])?;
-    Ok(Some(program))
+    Ok(program)
+}
+
+/// Validate with the same KIR verification and work limits as a build.
+/// Neither path executes the program or consumes choices.
+pub fn validate(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
+    check_all(bytes).map(drop)
 }
 
 #[cfg(test)]

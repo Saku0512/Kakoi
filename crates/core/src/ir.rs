@@ -1,8 +1,12 @@
 //! A value register is the step index of its definition. In block form
 //! every live-in must be a parameter, including on loop back edges.
 //! Nominal checks happen before lowering. Integer correction stays explicit in the IR.
-use crate::{BigInt, Span};
+use crate::{
+    BigInt, Span,
+    sampling::{Choices, Population},
+};
 use std::{
+    collections::BTreeMap,
     fmt,
     io::{self, Write},
     sync::Arc,
@@ -185,6 +189,8 @@ pub enum Inst {
     Branch(Reg, Edge, Edge),
     Exit,
     Const(Value),
+    /// One fresh choice when control reaches this instruction.
+    Draw(Population),
     Apply(Op, Vec<Reg>),
     Print(Vec<Reg>),
 }
@@ -194,9 +200,41 @@ pub struct Step {
     pub ty: Option<Type>,
     pub inst: Inst,
 }
+/// Distinguish execution failures from writes to the output stream.
+#[derive(Debug)]
+pub struct RuntimeError(&'static str);
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for RuntimeError {}
+
 #[derive(Debug, Default)]
 pub struct Program(pub Vec<Step>);
 impl Program {
+    /// Each draw refers to immutable data named after its first use.
+    /// Resolve shared named domains by address before comparing full sets.
+    /// Addresses never enter the dump and all sets live for this traversal.
+    pub fn draw_globals(&self) -> BTreeMap<Reg, Reg> {
+        let mut shared = BTreeMap::new();
+        let mut canonical = BTreeMap::new();
+        let mut globals = BTreeMap::new();
+        for (id, step) in self.0.iter().enumerate() {
+            if let Inst::Draw(population) = &step.inst {
+                let key = match population {
+                    Population::Int(set) => Some(Arc::as_ptr(set)),
+                    Population::Bool => None,
+                };
+                let global = *shared
+                    .entry(key)
+                    .or_insert_with(|| *canonical.entry(population).or_insert(id));
+                globals.insert(id, global);
+            }
+        }
+        globals
+    }
+
     pub fn has_blocks(&self) -> bool {
         matches!(self.0.first().map(|step| &step.inst), Some(Inst::Block))
     }
@@ -322,6 +360,7 @@ impl Program {
                     None
                 }
                 Inst::Const(v) => Some(v.ty()),
+                Inst::Draw(population) if population.valid() => Some(population.ty()),
                 Inst::Apply(op, args) => {
                     // No scalar operation takes more than three operands.
                     let mut types = [Type::Int; 3];
@@ -367,7 +406,13 @@ impl Program {
         Ok(())
     }
 
-    pub fn interpret(&self, mut out: impl Write) -> io::Result<()> {
+    pub fn interpret(&self, out: impl Write) -> io::Result<()> {
+        self.interpret_with(out, &mut Choices::from_env())
+    }
+
+    /// Use the supplied stream in execution order. Verification is independent
+    /// of the stream and completes before the first observable effect.
+    pub fn interpret_with(&self, mut out: impl Write, choices: &mut Choices) -> io::Result<()> {
         self.verify()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut regs: Vec<Option<Value>> = Vec::new();
@@ -403,13 +448,18 @@ impl Program {
                     continue;
                 }
                 Inst::Const(v) => Some(v.clone()),
-                Inst::Apply(op, args) => {
-                    match op.eval(&args.iter().map(get).collect::<Vec<_>>()) {
+                Inst::Apply(..) | Inst::Draw(_) => {
+                    let value = match &step.inst {
+                        Inst::Apply(op, args) => op.eval(&args.iter().map(get).collect::<Vec<_>>()),
+                        Inst::Draw(population) => choices.draw(population),
+                        _ => unreachable!(),
+                    };
+                    match value {
                         Ok(value) => Some(value),
                         Err(code) => {
                             // Match the runtime's error order for buffered writers.
                             out.flush()?;
-                            return Err(io::Error::other(code));
+                            return Err(io::Error::other(RuntimeError(code)));
                         }
                     }
                 }
@@ -432,6 +482,18 @@ impl Program {
 }
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let globals = self.draw_globals();
+        for (&site, &first) in &globals {
+            if site == first {
+                match &self.0[first].inst {
+                    Inst::Draw(Population::Int(set)) => {
+                        writeln!(f, "@population{first} = int[{set}]")?
+                    }
+                    Inst::Draw(Population::Bool) => writeln!(f, "@population{first} = bool")?,
+                    _ => unreachable!(),
+                }
+            }
+        }
         for (i, step) in self.0.iter().enumerate() {
             if let Some(ty) = step.ty {
                 write!(f, "%{i}: {ty:?} = ")?
@@ -455,6 +517,10 @@ impl fmt::Display for Program {
                 }
                 Inst::Branch(cond, a, b) => {
                     write!(f, "branch %{cond}, {a}, {b}")?;
+                    &[][..]
+                }
+                Inst::Draw(_) => {
+                    write!(f, "draw @population{}", globals[&i])?;
                     &[][..]
                 }
                 Inst::Const(v) => {

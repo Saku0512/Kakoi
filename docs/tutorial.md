@@ -99,4 +99,4 @@ The compiler has [work limits](compiler.md#results-and-limits) on very large com
 
 ## Scope
 
-These files exercise the straight-line scalar subset of language v0.3.0. The compiler also supports nested conditionals and short-circuit logic. It does not yet execute user-defined functions beyond `main`, loops, aggregates, pattern constraints, sampling or extensions. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source) and [conformance tests](../tests/conformance.py).
+These files exercise the straight-line scalar subset of language v0.3.0. The compiler also supports nested conditionals, short-circuit logic, [finite integer loops](compiler.md#finite-integer-loops) and [single integer and Boolean draws](compiler.md#single-draws). User-defined functions beyond `main`, aggregates, pattern constraints, counted draws and extensions remain unsupported. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source) and [conformance tests](../tests/conformance.py).

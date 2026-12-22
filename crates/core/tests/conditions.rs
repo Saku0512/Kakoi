@@ -252,7 +252,7 @@ fn independent_errors_survive_unsupported_control_flow_features() {
         "if(true){let x:i8=1;print(x);}",
         "if(false){print([1,2]);}else{print(3);}",
         "if(true){return;}else{print(1);}",
-        "print(true||?bool);",
+        "print(true||2?bool);",
         "if(false){var x:i8=1;x=2;}",
     ] {
         let src = format!("fn main(){{{body}}}");
@@ -300,6 +300,27 @@ fn failed_guards_do_not_select_fallback_paths_or_reuse_stale_writes() {
 
 #[test]
 fn uncertain_joins_keep_declared_types_but_never_supply_payloads() {
+    for body in [
+        "var x=0;if(?bool){x=1;}print(1/x);",
+        "var x=0;if(?bool){if(true){x=1;}}print(1/x);",
+        "var x=0;if(?bool){x=1;}let y=x+1;print(1/(y-1));",
+    ] {
+        let src = format!("fn main(){{{body}}}");
+        let ir = check(src.as_bytes()).unwrap();
+        for rank in [0, 1] {
+            let mut out = vec![];
+            let result = ir.interpret_with(
+                &mut out,
+                &mut kakoi_core::sampling::Choices::from_ranks([rank.into()]),
+            );
+            if rank == 0 {
+                assert_eq!(result.unwrap_err().to_string(), "ZeroDivisor");
+            } else {
+                result.unwrap();
+                assert_eq!(out, b"1\n");
+            }
+        }
+    }
     for (body, code) in [
         ("var x=0;if(?bool){x=1;}if(x){}", "WrongType"),
         (
@@ -312,11 +333,6 @@ fn uncertain_joins_keep_declared_types_but_never_supply_payloads() {
         ),
         ("var x=0;if(true){if(?bool){x=1;}}if(x){}", "WrongType"),
         ("var x=0;for(i in int[1]){x=1;}if(x){}", "WrongType"),
-        ("var x=0;if(?bool){x=1;}print(1/x);", "UnsupportedCore"),
-        (
-            "var x=0;if(?bool){if(true){x=1;}}print(1/x);",
-            "UnsupportedCore",
-        ),
         (
             "var x=0;if(?bool){if(false){x=1;}}print(1/x);",
             "ZeroDivisor",
@@ -329,10 +345,6 @@ fn uncertain_joins_keep_declared_types_but_never_supply_payloads() {
         (
             "var x=0;for(i in int[1]){if(false){x=1;}}print(1/x);",
             "ZeroDivisor",
-        ),
-        (
-            "var x=0;if(?bool){x=1;}let y=x+1;print(1/(y-1));",
-            "UnsupportedCore",
         ),
         (
             "var x=0;if(?bool){x=1;}if(x==0){print(1/x);}",

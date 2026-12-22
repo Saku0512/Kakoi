@@ -5,7 +5,7 @@ pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
     pub(super) text: text::TextRules,
-    pub(super) bounds: Option<Rc<IntegerSet>>,
+    pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
 // None reserves a declared name whose prerequisites failed. It must not
@@ -102,7 +102,7 @@ fn atom<'a>(
         }
     };
     let set = IntegerSet::from_intervals(ranges.clone());
-    d.bounds = Some(Rc::new(if let Some(parent) = d.bounds {
+    d.bounds = Some(Arc::new(if let Some(parent) = d.bounds {
         budget.charge_domain(parent.cost() + set.cost(), span)?;
         parent.intersection(&set)
     } else {
@@ -139,7 +139,7 @@ fn combine<'a>(
         name: None,
         correction: None,
         text: Default::default(),
-        bounds: Some(Rc::new(set)),
+        bounds: Some(Arc::new(set)),
     })
 }
 

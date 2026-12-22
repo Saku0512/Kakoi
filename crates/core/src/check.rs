@@ -4,12 +4,13 @@ mod domains;
 mod flow;
 mod loops;
 mod text;
-use crate::integer_set::IntegerSet;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
+use crate::{integer_set::IntegerSet, sampling::Population};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
 };
 
 fn record<T>(errors: &mut Vec<Diagnostic>, result: Result<T>) -> Option<T> {
@@ -91,8 +92,8 @@ struct Checker<'a> {
     types: Types<'a>,
     locals: Scopes<'a>,
     program: Program,
-    // The executable scalar subset has no external inputs. Retain exact payloads
-    // for checking, but always emit the actual operations for both backends.
+    // A draw has a type placeholder here. The flow pass owns its payload
+    // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
     bits: u64,
 }
@@ -270,7 +271,8 @@ impl<'a> Checker<'a> {
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
         }
-        if v.knowledge == Knowledge::TypeOnly {
+        // Type-only inputs still need an executable correction instruction.
+        if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
             return Ok(Candidate {
                 name: d.name,
                 pending: false,
@@ -468,29 +470,29 @@ impl<'a> Checker<'a> {
                 return self.unsupported(*span, feature);
             }
             Node::Draw(at, ty) => {
-                let d = self.domain(ty)?;
-                let placeholder = match d.ty {
+                let d = self.draw_domain(ty)?;
+                let (population, placeholder) = match d.ty {
                     Type::Int => {
-                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_none() {
+                        let set = d.bounds.unwrap_or_else(|| Arc::new(IntegerSet::all()));
+                        if set.minimum().is_none() {
+                            // Preserve type information for independent errors.
                             self.errors.push(at.error(
                                 "InvalidDomain",
                                 "a draw requires a finite nonempty integer domain",
                             ));
-                            // The base and nominal types are still known.
-                            // Flow will supply no payload for this draw.
                         }
-                        Value::Int(BigInt::ZERO)
+                        (Population::Int(set), Value::Int(BigInt::ZERO))
                     }
-                    Type::Bool => Value::Bool(false),
+                    Type::Bool => (Population::Bool, Value::Bool(false)),
                     _ => return self.unsupported(*at, "non-integer or non-Boolean draw"),
                 };
-                // Never choose a sample. This pass needs only the type.
-                self.constant(*at, placeholder).map(|id| Candidate {
-                    id,
-                    name: d.name,
-                    knowledge: Knowledge::TypeOnly,
-                    pending: false,
-                })
+                self.push(*at, Inst::Draw(population), Some(placeholder))
+                    .map(|id| Candidate {
+                        id,
+                        name: d.name,
+                        knowledge: Knowledge::TypeOnly,
+                        pending: false,
+                    })
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
@@ -552,6 +554,30 @@ impl<'a> Checker<'a> {
             }
         }
         self.locals.0.pop();
+    }
+
+    // A one-sided integer range on all integers or a cofinite base
+    // is provably infinite. Preserve its nominal type for recovery.
+    // Bounded refinements and compound sets still need full resolution.
+    fn draw_domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
+        if let [
+            TypePart::Atom(
+                base,
+                Some(Constraint::Extended {
+                    base: Type::Int,
+                    unbounded: true,
+                    ..
+                }),
+            ),
+        ] = ty.0.as_slice()
+        {
+            if let Ok(Some(d)) = resolve(&self.types, *base) {
+                if d.ty == Type::Int && d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
+                    return Some(d);
+                }
+            }
+        }
+        self.domain(ty)
     }
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
@@ -709,10 +735,7 @@ fn stop_at_limit(errors: &mut Vec<Diagnostic>, span: Span, frontier: usize) {
     }
 }
 
-pub fn lower(
-    mut file: File,
-    static_only: bool,
-) -> std::result::Result<Option<Program>, Vec<Diagnostic>> {
+pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let mut budget = Budget::default();
     let types = declarations(&file, &mut errors, &mut budget);
@@ -721,14 +744,10 @@ pub fn lower(
         return Err(errors);
     }
     let mut c = Checker::new(types, errors, budget);
-    let mut draw = None;
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        if !entry.recovery {
-            draw = entry.draw;
-        }
         // The structural pass visits even unreachable source. For a symbolic
         // entry the alternative pass owns all reachable payload obligations.
         c.symbolic = entry.draw.is_some() && !entry.recovery;
@@ -777,15 +796,7 @@ pub fn lower(
         if let Some(error) = c.gap {
             return Err(vec![error]);
         }
-        if let Some(at) = draw {
-            // No placeholder or partially lowered program may escape.
-            return if static_only {
-                Ok(None)
-            } else {
-                Err(vec![at.gap("draw execution")])
-            };
-        }
-        return blocks::finish(c.program).map(Some).map_err(|e| vec![e]);
+        return blocks::finish(c.program).map_err(|e| vec![e]);
     }
     // A domain can be recognized as unsupported only after resolving its
     // operands. A phase-zero feature gap must not outrank a source error.
