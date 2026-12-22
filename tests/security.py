@@ -85,6 +85,17 @@ class Workflows(unittest.TestCase):
             with self.subTest(job=job, value=value), self.assertRaises(ValueError):
                 policy.workflow(name + ".yml", doc)
 
+    def test_checks_cannot_be_silently_removed(self):
+        for filename, key in [("security.yml", "schedule"), ("security.yml", "workflow_call"),
+                              ("candidate.yml", "pull_request")]:
+            doc = policy.read(ROOT / ".github/workflows" / filename)
+            if key == "pull_request":
+                doc["on"][key]["branches"] = ["main"]
+            else:
+                del doc["on"][key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                policy.workflow(filename, doc)
+
     def test_checkout_and_failure_propagation(self):
         for changes in [{}, {"persist-credentials": "true"}]:
             with self.assertRaises(ValueError):
@@ -175,6 +186,15 @@ class BranchDeletion(unittest.TestCase):
             cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
             self.assertEqual(self.remote(), self.git("rev-parse", "HEAD"))
 
+    def test_incomplete_or_inconsistent_metadata_retains_the_ref(self):
+        for changes in [{"protected": None}, {"name": "other"}, {"commit": {"sha": "f" * 40}}]:
+            with patch.object(cleanup, "api", return_value=dict(self.branch, **changes)):
+                cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
+                self.assertEqual(self.remote(), self.head)
+        with patch.object(cleanup, "api", side_effect=OSError), self.assertRaises(OSError):
+            cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
+        self.assertEqual(self.remote(), self.head)
+
     def test_lease_rejects_push_during_metadata_checks(self):
         def advance(repo, path, **params):
             if path.startswith("branches/"):
@@ -182,8 +202,9 @@ class BranchDeletion(unittest.TestCase):
                 return self.branch
             return []
 
-        with patch.object(cleanup, "api", side_effect=advance), self.assertRaises(subprocess.CalledProcessError):
+        with patch.object(cleanup, "api", side_effect=advance), self.assertRaises(subprocess.CalledProcessError) as error:
             cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
+        self.assertIn("--force-with-lease=" + self.ref + ":" + self.head, error.exception.cmd)
         self.assertEqual(self.remote(), self.git("rev-parse", "HEAD"))
 
 

@@ -32,11 +32,30 @@ TOML
 cargo generate-lockfile --offline
 cargo deny --locked --offline check licenses
 sed -i 's/"MIT"/"GPL-3.0-only"/' Cargo.toml
-if cargo deny --locked --offline check licenses >result.log 2>&1; then
-    echo "License policy accepted the forbidden fixture" >&2
-    exit 1
-fi
-cat result.log
-grep -Fq 'GPL-3.0-only' result.log
-grep -Fq 'error[rejected]' result.log
-echo "License controls passed"
+expect_rejection() {
+    if cargo deny --locked --offline check "$1" > result.log 2>&1; then
+        echo "Policy unexpectedly allowed the $1 fixture" >&2
+        exit 1
+    fi
+    if ! grep -Fq "error[$2]" result.log || ! grep -Fq "$3" result.log; then
+        cat result.log >&2
+        exit 1
+    fi
+    echo "Expected rejection confirmed for $1 ($2)"
+}
+expect_rejection licenses rejected GPL-3.0-only
+
+# Resolve a local Git dependency in a disposable Cargo home. No registry or
+# external repository is needed to prove the source restriction is effective.
+sed -i 's/"GPL-3.0-only"/"MIT"/' Cargo.toml
+mkdir -p upstream/src
+touch upstream/src/lib.rs
+sed 's/license-control/source-control/' Cargo.toml > upstream/Cargo.toml
+git -C upstream init -q
+git -C upstream add Cargo.toml src/lib.rs
+git -C upstream -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+url=$(python3 -c 'from pathlib import Path; print(Path("upstream").resolve().as_uri())')
+printf '\n[dependencies]\nsource-control = { git = "%s" }\n' "$url" >> Cargo.toml
+export CARGO_HOME="$work/cargo-home"
+cargo generate-lockfile
+expect_rejection sources source-not-allowed source-control

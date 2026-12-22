@@ -36,7 +36,7 @@ def read(path):
 
 def check_action(step):
     for key in step:
-        if key.lower() in {"uses", "with", "permissions"}:
+        if key.lower() in {"uses", "with", "permissions", "steps", "secrets"}:
             require(key == key.lower(), f"noncanonical key {key}")
     if "uses" not in step:
         return
@@ -84,6 +84,11 @@ def workflow(name, doc):
                 and "publish" in jobs, "required verification must fail on policy errors")
         require(doc["on"]["pull_request"]["branches"] == ["main", "release/v*"],
                 "missing PR coverage")
+    if name == "cleanup.yml":
+        require(set(doc["jobs"]) == {"cleanup"}, "unexpected cleanup jobs")
+    if name == "security.yml":
+        require("workflow_call" in doc["on"] and doc["on"].get("schedule")
+                and "policy" in doc["jobs"], "missing scheduled or callable security job")
     if name == "compiler.yml":
         require("linux" in doc["jobs"], "missing required linux job")
 
@@ -114,8 +119,6 @@ def audit(root=ROOT):
         workflow(name, read(path))
     for pattern in ("action.yml", "action.yaml"):
         for path in root.rglob(pattern):
-            if "target" in path.relative_to(root).parts:
-                continue
             for step in read(path)["runs"].get("steps", []):
                 check_action(step)
 

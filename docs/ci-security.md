@@ -41,8 +41,8 @@ cargo-deny 0.22.3 Linux musl archive into a temporary directory. It checks the
 pinned SHA-256 before extraction. When upgrading, review the release and confirm
 the exact asset digest independently before changing both values. The script
 runs `cargo deny --workspace --locked check advisories bans licenses sources`
-and isolated positive and negative license controls. A rejected GPL-only fixture
-is the expected outcome. The workspace policy covers normal, build and development
+and isolated controls. The MIT fixture must pass. A GPL-only fixture and a local
+Git dependency must fail with the expected license and source diagnostics. The workspace policy covers normal, build and development
 dependencies with all features on x86_64-unknown-linux-gnu. It checks RustSec,
 yanked crates, duplicate versions, wildcard dependencies, allowed licenses and
 crates.io sources. The private local path exception is documented in
