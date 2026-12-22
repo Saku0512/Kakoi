@@ -8,4 +8,6 @@ This Linux x86-64 build includes the Kakoi driver, compiler and matching static 
 
 Use `kakoi check FILE --lang ja` for Japanese text diagnostics and `kakoi explain CODE` for an offline explanation and example. English remains the default and JSON diagnostics stay in English.
 
+Use `kakoi fmt --check examples/clock.koi` to check formatting. Exit 6 means the layout would change. Without `--check`, a path is formatted in place and standard input is formatted to standard output. Use `kakoi repl` for interactive scalar entries. Earlier prints and draws run once. A failed entry leaves the previous bindings intact. Use `:reset` to clear the session and `:quit` to exit.
+
 Verify the archive against its SHA-256 file before extracting it. Read INSTALL.md in the archive for the tested system and upgrade instructions. See KNOWN_LIMITS.md for compatibility and proof boundaries. The attached candidate manifest, logs and shared fixture report identify the tested revision and results.

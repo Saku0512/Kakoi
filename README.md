@@ -66,6 +66,8 @@ Both runs print `0` and `23` on separate lines. The last check fails because 99 
 
 `kakoi check` can [check guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) for single integer and Boolean draws. It considers all possible values. Both engines support [single draws](docs/compiler.md#single-draws). Run `kakoi run examples/die.koi` to roll a six-sided die. To select the fourth distinct value from a set with a gap, run `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret`. It prints `2`.
 
+Use [`kakoi fmt --check examples/clock.koi`](docs/compiler.md#format-a-program) to check formatting without editing the file. Omit `--check` to format in place. In [`kakoi repl`](docs/compiler.md#interactive-sessions), enter `var h = 23;`, `h += 1;` and `h` on separate lines to print `24`. Use `:reset` to start over or `:quit` to leave.
+
 ## Replay a five-turn battle
 
 The [battle demo](examples/battle.koi) starts with 25 HP and draws damage from 1 through 8 on each active turn. Run it with the same seed in both engines.

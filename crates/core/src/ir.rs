@@ -412,7 +412,16 @@ impl Program {
 
     /// Use the supplied stream in execution order. Verification is independent
     /// of the stream and completes before the first observable effect.
-    pub fn interpret_with(&self, mut out: impl Write, choices: &mut Choices) -> io::Result<()> {
+    pub fn interpret_with(&self, out: impl Write, choices: &mut Choices) -> io::Result<()> {
+        self.execute(out, choices, None).map(drop)
+    }
+
+    pub(crate) fn execute(
+        &self,
+        mut out: impl Write,
+        choices: &mut Choices,
+        capture: Option<Span>,
+    ) -> io::Result<Vec<Value>> {
         self.verify()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut regs: Vec<Option<Value>> = Vec::new();
@@ -463,6 +472,10 @@ impl Program {
                         }
                     }
                 }
+                Inst::Print(args) if capture == Some(step.span) => {
+                    out.flush()?;
+                    return Ok(args.iter().map(get).cloned().collect());
+                }
                 Inst::Print(args) => {
                     for (i, v) in args.iter().map(get).enumerate() {
                         if i > 0 {
@@ -477,7 +490,11 @@ impl Program {
             regs.push(result);
             pc += 1;
         }
-        out.flush()
+        out.flush()?;
+        if capture.is_some() {
+            return Err(io::Error::other("missing session result"));
+        }
+        Ok(Vec::new())
     }
 }
 impl fmt::Display for Program {

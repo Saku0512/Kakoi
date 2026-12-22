@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 mod diagnostics;
 mod explain;
+mod format;
 mod ja;
+mod repl;
 use diagnostics::Language;
 use kakoi_core::sampling::Choices;
 use kakoi_llvm::{Emit, LLVM, Optimization, TARGET};
@@ -38,7 +40,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE [--lang en|ja] | explain CODE | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi check FILE [--lang en|ja] | explain CODE | fmt [--check] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -296,6 +298,13 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
         return Ok(0);
     }
     *json = requests_json(tool, &args);
+    if tool == "kakoi" && args == ["repl"] {
+        return repl::run();
+    }
+    let start = usize::from(args.first().is_some_and(|arg| arg == JSON_FLAG));
+    if tool == "kakoi" && args.get(start).is_some_and(|arg| arg == "fmt") {
+        return format::run(&args[start + 1..], start == 1, file);
+    }
     if tool == "kakoi" && !*json && args.first().is_some_and(|arg| arg == "explain") {
         let [_, code] = args.as_slice() else {
             return Err((2, "Usage: kakoi explain CODE".into()));

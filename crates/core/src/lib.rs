@@ -5,6 +5,7 @@ pub mod integer_set;
 pub mod ir;
 mod lex;
 mod parse;
+pub mod repl;
 pub mod sampling;
 pub use lex::{Kind, Token, scan};
 pub use num_bigint::BigInt;

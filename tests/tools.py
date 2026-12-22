@@ -1,0 +1,233 @@
+"""Installed formatter and REPL contracts. Run outside the checkout."""
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+import signal
+import subprocess
+import tempfile
+import unittest
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="kakoi tools ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.file = self.root / "海 時計.koi"
+
+    def cli(self, *args, data=b"", status=0, ranks="", stdout=subprocess.PIPE):
+        result = subprocess.run(
+            [shutil.which("kakoi"), *args], cwd=self.root, input=data,
+            env={**os.environ, "PATH": "", "KAKOI_TEST_RANKS": ranks},
+            stdout=stdout, stderr=subprocess.PIPE, timeout=10)
+        self.assertEqual(result.returncode, status, (args, result.stdout, result.stderr))
+        if status in (0, 6):
+            self.assertEqual(result.stderr, b"")
+        else:
+            self.assertTrue(result.stderr)
+        return result.stdout, result.stderr
+
+    def test_fmt_stream_check_and_comments(self):
+        raw = ('// 海\r\nfn main(){let s="} // a  b\\n";/*before*/print(s); // finish\r\n'
+               'if(true){print(-1+2*3);}else{print(0);}}').encode()
+        out = self.cli("fmt", data=raw)[0]
+        self.assertIn(b'    let s = "} // a  b\\n";', out)
+        self.assertIn(b'/*before*/', out)
+        self.assertIn(b'print(s);  // finish\n', out)
+        self.assertIn(b'if (true) {\n        print(-1 + 2 * 3);\n    } else {', out)
+        self.assertTrue(out.startswith("// 海\n".encode()))
+        self.assertEqual(self.cli("fmt", "-", data=out)[0], out)
+        self.assertEqual(self.cli("fmt", "--check", "-", data=raw, status=6)[0], b"")
+        self.assertEqual(self.cli("fmt", "--check", data=out)[0], b"")
+
+    def test_fmt_file(self):
+        raw = b"fn main(){print(1);}"
+        self.file.write_bytes(raw)
+        self.file.chmod(0o640)
+        self.assertEqual(self.cli("fmt", self.file, "--check", status=6)[0], b"")
+        self.assertEqual(self.file.read_bytes(), raw)
+        self.assertEqual(self.cli("fmt", self.file)[0], b"")
+        self.assertEqual(self.file.read_bytes(), b"fn main() {\n    print(1);\n}\n")
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o640)
+        before = self.file.stat().st_ino
+        self.cli("fmt", "--check", self.file)
+        self.cli("fmt", self.file)
+        self.assertEqual(before, self.file.stat().st_ino)
+        self.assertEqual(list(self.root.iterdir()), [self.file])
+
+    def test_fmt_examples(self):
+        for file in sorted(EXAMPLES.rglob("*.koi")):
+            if file.parent.name == "rejected":
+                continue
+            with self.subTest(file=file.name):
+                raw = file.read_bytes()
+                formatted = self.cli("fmt", "-", data=raw)[0]
+                self.assertEqual(self.cli("fmt", data=formatted)[0], formatted)
+                self.file.write_bytes(formatted)
+                self.cli("check", self.file)
+                def run(path):
+                    return self.cli("run", path, "--interpret", "--seed", "2026")
+                self.assertEqual(run(file), run(self.file))
+
+    def test_fmt_rejection_does_not_write(self):
+        for raw, status, code in [
+                (b"fn main(){\xff}", 1, b"InvalidEncoding"),
+                (b"fn main(){let x=1}", 1, b"SyntaxError"),
+                (b"fn main(){let x:int[2]=3;}", 1, b"ConstraintViolation"),
+                (b"fn main(){print(3?bool);}", 3, b"UnsupportedCore"),
+                (b"fn main(){print(odds{true});}", 3, b"UnsupportedExtension"),
+                (b"fn main(){print(" + b"!" * 100 + b"true);}", 4, b"ResourceLimit")]:
+            with self.subTest(code=code):
+                self.file.write_bytes(raw)
+                for flags in [(), ("--check",)]:
+                    out, err = self.cli("fmt", *flags, self.file, status=status)
+                    self.assertIn(code, err)
+                    self.assertEqual(out, b"")
+                    self.assertEqual(self.file.read_bytes(), raw)
+
+    def test_fmt_operator_and_comment_boundaries(self):
+        raw = (b'/* top */fn main(){var x= -2;x-= -1; // note\n'
+               b'/* { } */print((x - -3)*2,8/ /* div */ 2,"a  b\\n");}')
+        formatted = self.cli("fmt", data=raw)[0]
+        self.assertIn(b'x -= -1;  // note\n    /* { } */', formatted)
+        self.assertIn(b'(x - -3) * 2, 8 / /* div */ 2', formatted)
+        self.assertEqual(self.cli("fmt", data=formatted)[0], formatted)
+        self.file.write_bytes(formatted)
+        self.assertEqual(self.cli("run", self.file, "--interpret")[0], b"4 4 a  b\n\n")
+        flag = "--diagnostic-format=json"
+        for args in [(flag, "fmt"), ("fmt", "--check", flag)]:
+            out, err = self.cli(*args, data=b"fn main(){let a=;}", status=1)
+            self.assertEqual(out, b"")
+            self.assertEqual(json.loads(err)["code"], "SyntaxError")
+        self.cli(flag, "fmt", flag, status=2)
+
+    def test_io(self):
+        raw = b"fn main(){}"
+        self.file.write_bytes(raw)
+        link = self.root / "link.koi"
+        link.symlink_to(self.file)
+        self.cli("fmt", link, status=5)
+        self.assertTrue(link.is_symlink())
+        link.unlink()
+        os.link(self.file, link)
+        self.cli("fmt", self.file, status=5)
+        link.unlink()
+        self.file.chmod(0o444)
+        self.cli("fmt", self.file, status=5)
+        self.cli("fmt", "--check", self.file, status=6)
+        self.assertEqual(self.file.read_bytes(), raw)
+        with open("/dev/full", "wb") as sink:
+            self.cli("fmt", data=raw, stdout=sink, status=5)
+            self.cli("repl", data=b"123\n", stdout=sink, status=5)
+
+    def test_fmt_staged_write_failure(self):
+        # Make writing the temporary file fail even when CI runs as root.
+        def limited():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (8, 8))
+
+        raw = b"fn main(){print(123);}"
+        self.file.write_bytes(raw)
+        before = self.file.stat()
+        result = subprocess.run(["kakoi", "fmt", self.file], cwd=self.root,
+                                preexec_fn=limited, capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (5, b""))
+        self.assertTrue(result.stderr)
+        self.assertEqual(self.file.stat().st_ino, before.st_ino)
+        self.assertEqual(self.file.read_bytes(), raw)
+        self.assertEqual(list(self.root.iterdir()), [self.file])
+
+    def test_repl_values_effects_and_scope(self):
+        script = b"""type Die=int[1..6];
+var n:Die=1;
+let d=?Die;
+print(d);
+for(i in int[0..1]){
+    n+=1;
+    if(i==0){let n=42;print(n);}
+}
+n
+d
+?Die
+"""
+        self.assertEqual(self.cli("repl", data=script, ranks="4,1")[0], b"5\n42\n3\n5\n2\n")
+
+    def test_repl_rollback(self):
+        script = b"""type T=int[0..3];
+var n=T(2);
+n=8;
+n
+let n=7;
+n
+n=1; let bad=missing;
+n
+let x=?bool; n=1; print(1 / ?int[0..1]);
+n
+x
+?bool
+"""
+        out, err = self.cli("repl", data=script, ranks="1,0,0", status=1)
+        self.assertEqual(out, b"2\n2\n2\n2\nfalse\n")
+        for code in [b"ConstraintViolation", b"DuplicateBinding", b"UnknownName", b"ZeroDivisor"]:
+            self.assertIn(code, err)
+        self.assertIn(b"unknown value 'x'", err)
+
+    def test_repl_multiline_and_eof(self):
+        out, err = self.cli("repl", status=1, data=(
+            b"/* { \n } */\nlet x=(1+\n2);\nprint(\"}\",x); // {\n"
+            b"if(true){let y=; \nx\nif(false){\n"))
+        self.assertEqual(out, b"} 3\n3\n")
+        self.assertIn(b"SyntaxError", err)
+        self.assertIn(b"incomplete", err)
+        self.assertEqual(self.cli("repl", data=b"1 +\n2")[0], b"3\n")
+
+    def test_repl_commands_only_at_boundaries(self):
+        data = b"let n=12\n/*\n:reset\n:quit\n*/\nn\n:quit\n42\n"
+        self.assertEqual(self.cli("repl", data=data)[0], b"12\n")
+
+    def test_repl_atomicity_and_stream(self):
+        data = (b"let x=1\nprint(999);let y=?bool;let z=missing;\n"
+                b"type Bad=bool; let a:Bad=1;\nlet b:Bad=true;\n"
+                b"var n=1;\nn=4;print(5);print(1/?int[0..1]);\nn\n?bool\nx\n")
+        out, err = self.cli("repl", data=data, ranks="0,1", status=1)
+        self.assertEqual(out, b"5\n1\ntrue\n1\n")
+        self.assertIn(b"UnknownType", err)
+        self.assertIn(b"Kakoi runtime error: ZeroDivisor", err)
+
+    def test_repl_nominal_policy_and_loop_state(self):
+        data = (b"let x=10;\ntype Hour=int[0..23]=>wrap;\nvar h=Hour(22);\n"
+                b"for(i in int[1..3]){h+=1;}\nh\n"
+                b"var i:int[1..2]=1;\ni+=1;\ni+=1;\ni\n"
+                b"let x=11;\nx\n")
+        out, err = self.cli("repl", data=data, status=1)
+        self.assertEqual(out, b"1\n2\n10\n")
+        self.assertIn(b"ConstraintViolation", err)
+        self.assertIn(b"first binding in an earlier entry", err)
+
+    def test_repl_reset(self):
+        out, err = self.cli("repl", status=1, data=(
+            b"type F=int[0..2];\nlet x=F(1);\n:reset\nx\nlet t:F=1;\nlet x=7;\nx\n:quit\n8\n"))
+        self.assertEqual(out, b"7\n")
+        self.assertIn(b"UnknownName", err)
+        self.assertIn(b"UnknownType", err)
+
+    def test_repl_no_text_roundtrip(self):
+        script = ('let s="a\\n海\\u{0}";\nlet c=\'海\';\n'
+                  'var n:int[1..5]=1;\nif(?bool){n=5;}else{n=2;}\n'
+                  'print(n,c,s);\nn=7;\nn\n').encode()
+        out, err = self.cli("repl", data=script, status=1, ranks="0")
+        self.assertEqual(out, "2 海 a\n海\0\n2\n".encode())
+        self.assertIn(b"ConstraintViolation", err)
+
+    def test_bad_options(self):
+        for args in [("fmt", "a", "b"), ("fmt", "--check", "--check"),
+                     ("fmt", "--unknown"), ("repl", "x"), ("repl", "--lang", "ja")]:
+            self.cli(*args, status=2)
+
+
+if __name__ == "__main__":
+    unittest.main()
