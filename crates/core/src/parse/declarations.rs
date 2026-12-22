@@ -1,5 +1,5 @@
 //! Recognize the complete declaration before reporting a feature gap.
-use super::{Decl, Node, Parser};
+use super::{Correction, Decl, Node, Parser};
 use crate::{Result, Span};
 
 impl<'a> Parser<'a> {
@@ -8,7 +8,7 @@ impl<'a> Parser<'a> {
         self.expect("=")?;
         let ty = self.ty()?;
         self.predicate()?;
-        let wrap = if self.take("=>") {
+        let correction = if self.take("=>") {
             self.short_policy()?
         } else {
             let open = self.peek();
@@ -24,7 +24,11 @@ impl<'a> Parser<'a> {
         };
         self.attributes()?;
         self.expect(";")?;
-        Ok(ty.map(|ty| Decl { name, ty, wrap }))
+        Ok(ty.map(|ty| Decl {
+            name,
+            ty,
+            correction,
+        }))
     }
 
     pub(super) fn family_decl(&mut self) -> Result<()> {
@@ -56,16 +60,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn short_policy(&mut self) -> Result<Option<Span>> {
+    fn short_policy(&mut self) -> Result<Option<(Correction, Span)>> {
         let action = self.peek();
-        let wrap = match action.raw {
-            "wrap" => Some(action.span),
+        let correction = match action.raw {
+            "wrap" => Some(Correction::Wrap),
+            "clamp" => Some(Correction::Clamp),
+            "bounce" => Some(Correction::Bounce),
             "strict" => None,
             "die" => {
                 self.extension();
                 None
             }
-            "clamp" | "bounce" | "random" | "respawn" => {
+            "random" | "respawn" => {
                 self.defer(action.span.gap("boundary policy"));
                 None
             }
@@ -77,7 +83,7 @@ impl<'a> Parser<'a> {
             self.constant()?;
             self.expect(")")?;
         }
-        Ok(wrap)
+        Ok(correction.map(|kind| (kind, action.span)))
     }
 
     fn branch(&mut self) -> Result<()> {

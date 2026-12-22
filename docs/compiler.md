@@ -48,7 +48,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations, Unicode scalar counting, interval comparisons, membership in a union, Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), Unicode scalar counting, interval comparisons, membership in a union, Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
@@ -79,7 +79,7 @@ Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a registe
 | `Apply Neg`, `Apply Not` | Exactly one integer or one Boolean, respectively. Return the same scalar type. |
 | `Apply Add/Sub/Mul/Div/Rem` | Exactly two integers. Return an arbitrary-precision integer. Division truncates toward zero. |
 | `Apply Eq/Ne/Lt/Le/Gt/Ge` | Exactly two values of the same scalar type. Return a Boolean. |
-| `Apply Wrap` | Three integers in candidate, lower, upper order. Both endpoints must be integer constants with lower ≤ upper. A singleton is valid. Return an integer. |
+| `Apply Wrap`, `Apply Clamp`, `Apply Bounce` | Three integers in candidate, lower, upper order. Both endpoints must be integer constants with lower ≤ upper. A singleton is valid. Return an integer. |
 | `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
 
 Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and zero divisors on reachable paths before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
@@ -107,7 +107,7 @@ kakoic examples/clock.koi --emit exe -o clock
 
 1. [The scanner](../crates/core/src/lex.rs) validates UTF-8 and retains the original byte spans and separators. [The parser](../crates/core/src/parse.rs) builds expressions using the language precedence rules.
 2. [The checker](../crates/core/src/check.rs) resolves declarations, tracks nominal identity and computes exact payloads for this deterministic subset. In `hour += 1` the addition yields 24. Writing that value to `Hour` applies `wrap` on the inclusive interval from 0 to 23. Remove `=> wrap` to see `ConstraintViolation` on the destination `hour`.
-3. [Typed Kakoi IR](../crates/core/src/ir.rs) uses immutable register definitions. Look for `Add` followed by `Wrap` and finally `print`. The verifier checks register order, operand and result types, arity and wrap bounds. `--interpret` executes this IR directly.
+3. [Typed Kakoi IR](../crates/core/src/ir.rs) uses immutable register definitions. Look for `Add` followed by `Wrap` and finally `print`. The verifier checks register order, operand and result types, arity and integer correction bounds. `--interpret` executes this IR directly.
 4. [The LLVM backend](../crates/llvm/src/lib.rs) emits calls to `koi_v1_add` and `koi_v1_wrap`. The `i64` arguments for these calls are handles into a runtime arena. The integers themselves use arbitrary precision. `opt` verifies the module before `llc` emits position-independent assembly or an object.
 5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs), `-ldl -lpthread -lm` and the system startup files. Each generated program owns one arena on its main thread. A block transfer keeps its arguments and releases other values. Completion clears the arena. Literal data is length-delimited UTF-8, including embedded zero bytes.
 
@@ -118,7 +118,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 - One `fn main()` with an optional `-> void` and top-level `type` declarations, including forward references.
 - Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, `base` and `print`.
 - `int`, `bool` and `string`, integer points and closed intervals, `string[len: n]` and `string[len: lo..hi]` measured in Unicode scalar values.
-- Distinct nominal types, strict writes, direct refinements and `=> wrap` on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
+- Distinct nominal types, strict writes, direct refinements and [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies) on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
 The [scope checker](../crates/core/src/check.rs) resolves names inside parsed `if` arms and `for` bodies. Each arm gets its own frame. The immutable loop variable shares its body frame. An initializer sees the previous binding, and a second declaration in the same frame is an error. The nearest value binding wins on reads and writes. Type annotations, membership domains, draws and metadata such as `T::size` use the module type namespace. On scope exit, inner bindings disappear and writes through unshadowed outer bindings remain in their original slots.
@@ -169,6 +169,33 @@ Integer points and closed endpoints must be integer constants, even in an altern
 Metadata uses the type namespace even when a local has the same spelling. `T::size` yields an unnamed integer. `T::min` and `T::max` carry the name of `T`. An empty integer set has size zero. Querying either extremum of an empty set or requesting unavailable metadata on an unbounded integer set reports `InvalidDomain`. Metadata for other base types and open or strided intervals remain outside this subset.
 
 Membership observes its operand once, compares compatible base values across nominal names and returns an unnamed Boolean. The target never corrects the input. A pending arithmetic value is tested directly. For a string, `len` counts Unicode scalar values. The KIR operations `ScalarCount`, `Between` and `Either` share the saved operand or the pure comparisons derived from it. Source `||` continues to short-circuit.
+
+### Integer boundary policies
+
+A declaration can select a policy for both directions. The checker first normalizes the integer set. A single finite closed interval qualifies, including a singleton. A gap, an empty or unbounded set, or a non-integer base produces `InvalidPolicy` at the policy name, even for an unused declaration. A new named type defaults to strict checking, including when its base has a policy.
+
+```kakoi
+type Level = int[0..10] => clamp;
+type Position = int[0..10] => bounce;
+type Dial = int[0..10] => wrap;
+
+fn main() {
+    print(Level(13), Position(13), Dial(13));
+    print(Level(-3), Position(-3), Dial(-3));
+    var x: Level = 9;
+    x = x + 4 - 4;
+    print(x);
+    x += 4;
+    x -= 4;
+    print(x);
+}
+```
+
+The first two lines are `10 7 2` and `0 3 8`. A clamp stops at the nearest endpoint. A bounce reflects the remaining distance at each endpoint. A wrap crosses to the opposite endpoint on the next step. All three preserve values already in range. For a singleton they always return its sole value.
+
+The last two lines are `9` and `6`. The first assignment keeps the intermediate sum exact. The two compound assignments finalize separate writes, so the second starts at 10. A constructor also finalizes its argument. Comparisons, membership and `base` can observe a pending value before correction. A policy cannot convert a different nominal type.
+
+For a positive interval width `d = upper - lower`, the runtime reduces the offset from the lower endpoint modulo `2*d` and folds the second half of that period back toward the lower endpoint. It uses arbitrary-precision integers and skips whole periods in one operation. The [native tests](../tests/native.py) compare both engines against stepwise reflection at all four optimization levels.
 
 ## Diagnostics
 

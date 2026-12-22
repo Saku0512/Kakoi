@@ -10,7 +10,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 
 ### Compiler and runtime
 
-- Check straight-line programs with `fn main()`, named types, initialized bindings, reassignment, scalar expressions and `print`. Support integer intervals, strict writes, explicit wrap, `base` conversion and Unicode scalar length constraints.
+- Check straight-line programs with `fn main()`, named types, initialized bindings, reassignment, scalar expressions and `print`. Support integer intervals, strict writes, explicit `wrap`, `base` conversion and Unicode scalar length constraints.
 - Use arbitrary-precision integers, division toward zero and length-delimited UTF-8 strings. Preserve embedded NUL bytes and output order.
 - Run `kakoi check`, `build`, `run`, `run --interpret` and `doctor`. Emit KIR, LLVM IR, assembly, objects or executables with `kakoic`. Native optimization levels range from `-O0` (default) through `-O3`.
 - Report English source diagnostics and versioned JSON Lines records with byte spans, related locations and constraint evidence. Distinguish [source errors, unsupported features and work limits](docs/compiler.md#results-and-limits).
@@ -18,6 +18,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Verify and run [typed KIR blocks](docs/compiler.md#control-flow-blocks) with branches, joins and back edges in the interpreter and LLVM backend. Source-level `for` execution is still pending.
 - Compile nested `if`, `else if` and `else` arms and short-circuit `&&` and `||`. Check skipped operands and bodies for structural and closed constant errors.
 - Support integer unions, intersections, differences, `::size`, `::min` and `::max`. Check scalar membership with `in` on the original value before any destination correction.
+- Add [`=> clamp` and `=> bounce`](docs/compiler.md#integer-boundary-policies) for contiguous integer destinations. Check eligibility at declaration and apply the policy when finalizing a write. The native link probe checks both new runtime symbols.
 
 ### Installation and verification
 

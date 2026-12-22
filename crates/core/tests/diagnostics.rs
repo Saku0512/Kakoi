@@ -282,7 +282,7 @@ fn well_formed_features_still_stop_before_lowering() {
         "fn helper(x:int)->int{return x;}fn main(){}",
         "type T=int where { value > 0 } {underflow => 1; overflow => wrap;};",
         "type T=int => respawn(1);",
-        "type T=int[1..3] => clamp;",
+        "type T=int[1..3] => random;",
         "fn main(){let x=i8(1);}",
     ] {
         assert_eq!(
