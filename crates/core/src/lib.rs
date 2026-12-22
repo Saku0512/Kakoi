@@ -29,6 +29,13 @@ pub struct Related {
     pub message: String,
 }
 
+// Preserve data behind the stable English related messages for other renderers.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NoteDetail {
+    ranks: Box<[u32]>,
+    evidence: Option<Box<Evidence>>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
@@ -36,7 +43,7 @@ pub struct Diagnostic {
     pub phase: u8,
     pub evidence: Option<Box<Evidence>>,
     pub related: Vec<Related>,
-    ranks: Box<[u32]>,
+    note_details: Vec<NoteDetail>,
     pub code: &'static str,
     pub message: String,
 }
@@ -84,7 +91,7 @@ impl Span {
             phase: code.phase(),
             evidence: None,
             related: vec![],
-            ranks: Box::default(),
+            note_details: vec![],
             code: code.name(),
             message: message.into(),
         }
@@ -119,21 +126,48 @@ impl Diagnostic {
         self
     }
 
+    fn push_related(&mut self, note: Related, detail: NoteDetail) {
+        self.related.push(note);
+        self.note_details.push(detail);
+    }
+
+    /// Loop positions and any distinct evidence for a related message.
+    pub fn related_details(&self, index: usize) -> (&[u32], Option<&Evidence>) {
+        self.note_details
+            .get(index)
+            .map_or((&[], None), |n| (&n.ranks, n.evidence.as_deref()))
+    }
+
     fn related(mut self, span: Span, message: &str) -> Self {
-        self.related.push(Related {
-            span,
-            message: message.into(),
-        });
+        self.push_related(
+            Related {
+                span,
+                message: message.into(),
+            },
+            NoteDetail::default(),
+        );
         self
     }
 
+    fn ranks(&self) -> &[u32] {
+        self.note_details
+            .iter()
+            .find(|n| !n.ranks.is_empty())
+            .map_or(&[], |n| &n.ranks)
+    }
+
     fn set_ranks(&mut self, ranks: &[u32]) {
-        if self.phase == 7 && !ranks.is_empty() && self.ranks.is_empty() {
-            self.ranks = ranks.into();
-            self.related.push(Related {
-                span: self.span,
-                message: format!("zero-based loop ranks {ranks:?}"),
-            });
+        if self.phase == 7 && !ranks.is_empty() && self.ranks().is_empty() {
+            self.push_related(
+                Related {
+                    span: self.span,
+                    message: format!("zero-based loop ranks {ranks:?}"),
+                },
+                NoteDetail {
+                    ranks: ranks.into(),
+                    evidence: None,
+                },
+            );
         }
     }
 
@@ -146,7 +180,7 @@ impl Diagnostic {
             "DependencyCycle" | "InvalidPolicy" => 4,
             _ => 5,
         };
-        (self.phase, self.span.0, self.span.1, &self.ranks, tie)
+        (self.phase, self.span.0, self.span.1, self.ranks(), tie)
     }
 }
 

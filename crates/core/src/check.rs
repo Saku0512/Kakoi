@@ -826,36 +826,45 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut seen = HashMap::<_, usize>::new();
     let mut errors: Vec<Diagnostic> = vec![];
     let mut details = HashSet::new();
-    for d in c.errors {
+    for mut d in c.errors {
         if let Some(&i) = seen.get(&(d.code, d.span)) {
             let first = &mut errors[i];
             // A shared diagnostic message need not imply identical
             // candidate evidence. Keep each detail tied to its own rank.
-            let detail =
-                if let Some(ev) = d.evidence.as_ref().filter(|_| d.evidence != first.evidence) {
-                    Some(format!(
-                        "'{}' requires {}, got {}",
-                        ev.destination, ev.expected, ev.actual
-                    ))
-                } else if d.message != first.message {
-                    Some(d.message)
-                } else {
-                    None
-                };
-            let mut related = d.related;
+            let evidence = d
+                .evidence
+                .take()
+                .filter(|ev| Some(ev) != first.evidence.as_ref());
+            let detail = if let Some(ev) = &evidence {
+                Some(format!(
+                    "'{}' requires {}, got {}",
+                    ev.destination, ev.expected, ev.actual
+                ))
+            } else if d.message != first.message {
+                Some(std::mem::take(&mut d.message))
+            } else {
+                None
+            };
             if let Some(message) = detail {
-                if let Some(note) = related.first_mut().filter(|_| !d.ranks.is_empty()) {
-                    note.message.push_str(&format!(", {message}"));
+                if let Some(index) = d.note_details.iter().position(|n| !n.ranks.is_empty()) {
+                    d.related[index].message.push_str(&format!(", {message}"));
+                    d.note_details[index].evidence = evidence;
                 } else {
-                    related.push(crate::Related {
-                        span: d.span,
-                        message,
-                    });
+                    d.push_related(
+                        crate::Related {
+                            span: d.span,
+                            message,
+                        },
+                        crate::NoteDetail {
+                            evidence,
+                            ..Default::default()
+                        },
+                    );
                 }
             }
-            for note in related {
+            for (note, info) in d.related.into_iter().zip(d.note_details) {
                 if details.insert((i, note.span, note.message.clone())) {
-                    first.related.push(note);
+                    first.push_related(note, info);
                 }
             }
         } else {

@@ -1,5 +1,5 @@
 //! Human diagnostics only. JSON always uses the original English records.
-use kakoi_core::{Diagnostic, DiagnosticCode};
+use kakoi_core::{Diagnostic, DiagnosticCode, Evidence};
 use std::io;
 
 pub fn read_error(error: &io::Error) -> String {
@@ -28,7 +28,7 @@ fn syntax(message: &str) -> String {
         "expected a lifetime attribute" => "有効期間の属性",
         "expected an adjacent duration unit" => "数値の直後に時間の単位",
         "expected a constraint name or a constant" => "制約名または定数",
-        "expected '..' after a fraction" => "小数の後に '..'",
+        "expected '..' after a fraction" => "分数の後に '..'",
         "expected a number" => "数値",
         "expected a constant" => "定数",
         "comparisons cannot be chained" => return "比較演算子は連続して書けません。".into(),
@@ -51,24 +51,47 @@ fn actual(value: &str) -> String {
     }
 }
 
+// Identical wording for the primary error and subsequent loop positions.
+// Never split rendered English messages: literals can contain any delimiter.
+fn evidence(code: DiagnosticCode, ev: &Evidence) -> String {
+    let dest = &ev.destination;
+    let expected = ev.expected.as_str();
+    let got = actual(&ev.actual);
+    if code == DiagnosticCode::WrongType {
+        return format!("「{dest}」には {expected} 型が必要ですが、実際の型は {got} です。");
+    }
+    if let Some(ty) = expected
+        .strip_suffix(" (empty domain)")
+        .or_else(|| expected.strip_suffix("[empty]"))
+    {
+        return format!(
+            "「{dest}」の型 {ty} が許す値の集合は空集合です。検査した候補は {got} です。"
+        );
+    }
+    // Flow evidence for a character can name just the destination type.
+    let condition = if ev.actual.starts_with('\'') && !expected.contains('[') {
+        format!("文字の制約（型 {expected}）")
+    } else {
+        format!("制約 {expected}")
+    };
+    let observation = match expected.split_once('[') {
+        Some((_, rule)) if rule.starts_with("len: ") => "検査した文字列の Unicode スカラー値の数",
+        Some((_, rule)) if rule.starts_with("bytes: ") => "検査した文字列の UTF-8 バイト数",
+        _ => "検査した候補",
+    };
+    if code == DiagnosticCode::MissingEvidence {
+        format!(
+            "「{dest}」のすべての候補が {condition} を満たすと証明できません。{observation}は {got} です。"
+        )
+    } else {
+        format!("「{dest}」の{condition} を満たしません。{observation}は {got} です。")
+    }
+}
+
 pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
     use DiagnosticCode::*;
-    // Reuse typed evidence, never substitute inside a user literal.
     if let Some(ev) = &d.evidence {
-        let dest = &ev.destination;
-        let expected = &ev.expected;
-        let got = actual(&ev.actual);
-        return match code {
-            WrongType => {
-                format!("「{dest}」には {expected} 型が必要ですが、実際の型は {got} です。")
-            }
-            MissingEvidence => format!(
-                "「{dest}」のすべての候補が {expected} を満たすと証明できません。違反し得る候補は {got} です。"
-            ),
-            _ => format!(
-                "「{dest}」の制約を満たしません。必要な値は {expected}、実際の値は {got} です。"
-            ),
-        };
+        return evidence(code, ev);
     }
     let message = d.message.as_str();
     let name = || String::from_utf8_lossy(&input[d.span.0..d.span.1]);
@@ -230,36 +253,26 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
     .into()
 }
 
-pub fn note(d: &Diagnostic, message: &str) -> String {
-    match message {
-        "first declaration" => "最初の宣言".into(),
-        "first binding" => "最初の束縛".into(),
-        "immutable binding" => "変更できない束縛の宣言".into(),
-        "cycle member" => "循環に含まれる型".into(),
-        _ => {
-            let (ranks, detail) = match message.strip_prefix("zero-based loop ranks ") {
-                Some(rest) => match rest.split_once("], ") {
-                    Some((list, detail)) => (format!("ループの位置（0 始まり）{list}]、"), detail),
-                    None => return format!("ループの位置（0 始まり）{rest}"),
-                },
-                None => (String::new(), message),
-            };
-            if let Some((dest, values)) = detail.split_once(" requires ") {
-                // A quoted affix can itself contain ", got ". Match the known
-                // constraint before splitting a later rank's evidence.
-                let same_target = d.evidence.as_ref().and_then(|ev| {
-                    let expected = ev.expected.as_str();
-                    let got = values.strip_prefix(expected)?.strip_prefix(", got ")?;
-                    Some((expected, got))
-                });
-                if let Some((expected, got)) = same_target.or_else(|| values.split_once(", got ")) {
-                    return format!(
-                        "{ranks}{dest} に必要な値は {expected}、実際の値は {} です。",
-                        actual(got)
-                    );
-                }
-            }
-            format!("{ranks}同じ位置で別の違反が発生しました。")
-        }
+pub fn note(d: &Diagnostic, code: DiagnosticCode, index: usize) -> String {
+    let (ranks, detail) = d.related_details(index);
+    let position = if ranks.is_empty() {
+        String::new()
+    } else {
+        format!("ループの位置（0 始まり）{ranks:?}")
+    };
+    if let Some(ev) = detail {
+        let separator = if ranks.is_empty() { "" } else { "、" };
+        return format!("{position}{separator}{}", evidence(code, ev));
     }
+    if !ranks.is_empty() {
+        return position;
+    }
+    match d.related[index].message.as_str() {
+        "first declaration" => "最初の宣言",
+        "first binding" => "最初の束縛",
+        "immutable binding" => "変更できない束縛の宣言",
+        "cycle member" => "循環に含まれる型",
+        _ => "同じ位置で別の違反が発生しました。",
+    }
+    .into()
 }

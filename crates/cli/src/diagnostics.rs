@@ -96,13 +96,13 @@ pub fn report(
                 )?;
             }
             lines.excerpt(&mut out, line, d.span)?;
-            for note in &d.related {
+            for (index, note) in d.related.iter().enumerate() {
                 let (line, col) = lines.position(note.span.0);
                 if japanese {
                     writeln!(
                         out,
                         "  = {line}:{col}: {}",
-                        clean(&ja::note(d, &note.message))
+                        clean(&ja::note(d, code, index))
                     )?;
                 } else {
                     writeln!(out, "  = {line}:{col}: {}", note.message)?;

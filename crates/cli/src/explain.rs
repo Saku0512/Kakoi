@@ -97,9 +97,9 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "範囲の上下限と空集合の扱いを確認してください。整数の抽選には有限で空でない集合が必要です。",
         ),
         ConstraintViolation => (
-            "The value or all possible candidates violate a constraint. Supply a value admitted by the destination.",
+            "The value or all possible candidates violate a constraint. Check the destination constraints and supply an admitted value. If the domain is empty, revise its bounds.",
             "fn main(){let hour:int[0..23]=23;print(hour);}",
-            "代入先の範囲や文字列の条件を満たす値を指定してください。",
+            "代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。",
         ),
         MissingEvidence => (
             "The checker cannot prove that every candidate fits. Guard the same value before the write instead of drawing again.",

@@ -131,7 +131,7 @@ class Guidance(unittest.TestCase):
         for i, note in enumerate(lines[3:-1]):
             self.assertIn(f"[{i}]", note)
             if i:
-                self.assertIn(f"int[{i}..{i+2}]", note)
+                self.assertIn(f"検査した候補は int[{i}..{i+2}]", note)
                 self.assertNotIn("requires", note)
 
     def test_phase_order_and_notes_before_hints(self):
@@ -192,6 +192,41 @@ class Guidance(unittest.TestCase):
         self.assertIn('string[prefix: "a, got b"]', lines[0])
         self.assertIn('"c, got d"', lines[0])
         self.assertEqual(lines[1], "  | " + source)
+
+    def test_different_constraints_on_later_ranks(self):
+        # Neither the expected suffix nor the observed string is a message delimiter.
+        src = ('fn main(){for(i in int[0..1]){var s="a, got c";'
+               'if(?bool){if(i==0){s="bad";}else{s="apple, got q";}}'
+               'let x:string[prefix:"a",suffix:", got c"]=s;}}')
+        self.src.write_text(src, encoding="utf-8")
+        raw = self.cli("check", self.src, JSON, status=1)
+        self.assertEqual(raw, self.cli("check", self.src, "--lang", "ja", JSON, status=1))
+        self.assertEqual(json.loads(raw)["related"][1]["message"],
+                         "zero-based loop ranks [1], 'x' requires "
+                         'string[suffix: ", got c"], got "apple, got q"')
+        lines = self.cli("check", self.src, "--lang", "ja", status=1).splitlines()
+        self.assertIn('string[prefix: "a"]', lines[0])
+        self.assertIn('[0]', lines[3])
+        self.assertIn('[1]', lines[4])
+        self.assertIn('string[suffix: ", got c"]', lines[4])
+        self.assertIn('"apple, got q"', lines[4])
+        self.assertNotIn("requires", lines[4])
+
+    def test_japanese_preserves_the_kind_of_evidence(self):
+        for source, required, misleading in [
+            ('fn main(){let y:int[0..3]=?int[0..5];}', "検査した候補", "違反し得る候補は int[0..5]"),
+            ('type T=string[len:1/2];fn main(){}', "分数", "小数"),
+            ('fn main(){let x:int[2..1]=1;}', "空集合", "empty domain"),
+            ('fn main(){let x:int[2..1]=?int[0..5];}', "空集合", "[empty]"),
+            ('fn main(){let x:string[len:2]="海";}', "スカラー値の数は 1", "候補は 1"),
+            ('fn main(){let x:string[bytes:2]="海";}', "バイト数は 3", "候補は 3"),
+            ("fn main(){var c='k';if(?bool){c='a';}let x:char['z']=c;}", "文字の制約", "必要な値は char、"),
+        ]:
+            with self.subTest(source=source):
+                self.src.write_text(source, encoding="utf-8")
+                cause = self.cli("check", self.src, "--lang", "ja", status=1).splitlines()[0]
+                self.assertIn(required, cause)
+                self.assertNotIn(misleading, cause)
 
     def test_failed_redirect_preserves_primary_status(self):
         self.src.write_bytes(SOURCES["ResourceLimit"])
