@@ -232,8 +232,37 @@ class Conformance(unittest.TestCase):
                              1, "SyntaxError", "bad")
         self.assert_rejected("fn main(){ let x = 1 & 2; }",
                              1, "SyntaxError", "&")
-        self.assert_rejected("type T = int[1..5] & int[3..8]; fn main(){}",
-                             3, "UnsupportedCore", "&")
+        self.compare("type T = int[1..5] & int[3..8]; fn main(){print(T::size);}", b"3\n")
+
+    def test_domain_diagnostics(self):
+        for src, code, token in [
+            ("type T=int[1..0];fn main(){print(T::max);}", "InvalidDomain", "max"),
+            ("type T=int[1|3];fn main(){let hole:T=2;}", "ConstraintViolation", "hole"),
+            ("fn main(){print(int::size);}", "InvalidDomain", "size"),
+            ("fn main(){print(0 in Absent);}", "UnknownType", "Absent"),
+            ("type T=int[1];fn main(){print(T::count);}", "SyntaxError", "count"),
+            ("type T=int[1];fn main(){let bad:int=T::min;}", "WrongType", "bad"),
+            ("type T=int[1]|string;fn main(){}", "WrongType", "|"),
+        ]:
+            with self.subTest(src=src):
+                self.assert_rejected(src, 1, code, token)
+
+    def test_domain_recovery_and_work_limits(self):
+        for src, code, token in [
+            ("fn main(){print(void::size);}", "InvalidDeclaration", "void"),
+            ("type T=int[1|true];fn main(){}", "InvalidDeclaration", "[1|true]"),
+            ("fn main(){print(lost in bool|bool);}", "UnknownName", "lost"),
+            ("fn main(){print(1 in char|Missing);}", "UnknownType", "Missing"),
+        ]:
+            self.assert_rejected(src, 1, code, token)
+        points = "|".join(str(2*n) for n in range(1024))
+        prefix = f"type T=int[{points}];fn main(){{"
+        queries = "print(T::size);" * 520
+        for first, status, code in [("", 4, "ResourceLimit"), ("print(bad);", 1, "UnknownName")]:
+            self.src.write_text(prefix + first + queries + "print(1/0);}", encoding="utf-8")
+            raw = self.cli("kakoi", "check", self.src, "--diagnostic-format=json", status=status)
+            self.assertEqual(len(raw.splitlines()), 1)
+            self.assertEqual(json.loads(raw)["code"], code)
 
     def test_other_complete_spec_programs(self):
         status, ownership = programs()

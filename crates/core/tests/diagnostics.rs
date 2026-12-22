@@ -106,11 +106,16 @@ fn syntax_depends_on_position() {
     ] {
         reject(src, "SyntaxError", bad)
     }
+    for src in [
+        "type T=int[1..5] & int[3..7];fn main(){}",
+        "type T=int[1] | int[2];fn main(){}",
+        r"type T=int[1..2] \ int[1];fn main(){}",
+        "type T=int[2];fn main(){let x=2 in T;}",
+    ] {
+        check(src.as_bytes()).unwrap();
+    }
+    reject("fn main(){let x=2 in T;}", "UnknownType", "T");
     for (src, at) in [
-        ("type T=int[1..5] & int[3..7];fn main(){}", "&"),
-        ("type T=int[1] | int[2];fn main(){}", "|"),
-        (r"type T=int[1..2] \ int[1];fn main(){}", r"\"),
-        ("fn main(){let x=2 in T;}", "in"),
         ("type C=char['a'..];fn main(){}", "char"),
         ("type T=string[lex:\"abc\"..];fn main(){}", "lex"),
         ("fn main(){let a:array<int>= [1];}", "array"),

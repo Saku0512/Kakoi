@@ -1,6 +1,6 @@
 //! Parse type syntax before deciding whether this compiler can lower it.
 //! A syntactically valid type can still make a main signature invalid.
-use super::{Kind, Name, Parser, TypeExpr, other_scalar};
+use super::{Constraint, Kind, Name, Parser, SetOp, TypeExpr, TypePart, other_scalar};
 use crate::{BigInt, Diagnostic, Result, Span};
 
 enum Form<'a> {
@@ -9,8 +9,26 @@ enum Form<'a> {
     Unsupported(Diagnostic),
 }
 
-enum Constraint {
-    Bounds(bool, BigInt, BigInt),
+// A closed alternative with a non-integer literal still needs its base
+// checked after alias resolution. Open and strided ranges remain deferred.
+enum Range {
+    Point(Option<BigInt>),
+    Closed(Option<(BigInt, BigInt)>),
+    Extended,
+}
+impl Range {
+    fn bounds(self) -> Option<(BigInt, BigInt)> {
+        match self {
+            Self::Point(n) => n.map(|n| (n.clone(), n)),
+            Self::Closed(bounds) => bounds,
+            Self::Extended => None,
+        }
+    }
+}
+
+enum ParsedConstraint {
+    NonInteger,
+    Bounds(bool, Vec<(BigInt, BigInt)>),
     Unsupported(Diagnostic),
 }
 
@@ -50,10 +68,7 @@ impl<'a> Parser<'a> {
                 return Ok(Some(ty));
             }
             Form::Void(span) => {
-                return Ok(Some(TypeExpr {
-                    base: Name("void", span),
-                    bounds: None,
-                }));
+                return Ok(Some(TypeExpr::atom(Name("void", span))));
             }
             Form::Unsupported(gap) => gap,
         };
@@ -66,24 +81,28 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    pub(super) fn membership_type(&mut self) -> Result<()> {
-        self.type_expr(0)?;
-        Ok(())
-    }
-
     fn type_expr(&mut self, depth: usize) -> Result<Form<'a>> {
-        let mut form = self.type_atom(depth)?;
-        // All set operators are outside this subset. Validate every operand
-        // without constructing a set AST or imposing an evaluation order.
-        while matches!(self.peek().raw, "|" | "&" | "\\") {
-            let op = self.peek();
+        let mut form = self.set_term(depth)?;
+        while self.peek().raw == "|" {
+            let span = self.peek().span;
             self.pos += 1;
-            self.type_atom(depth)?;
-            if !matches!(form, Form::Unsupported(_)) {
-                form = Form::Unsupported(op.span.gap("set operation"));
-            }
+            form = form.combine(self.set_term(depth)?, SetOp::Union, span);
         }
         Ok(form)
+    }
+
+    fn set_term(&mut self, depth: usize) -> Result<Form<'a>> {
+        let mut form = self.type_atom(depth)?;
+        loop {
+            let op = match self.peek().raw {
+                "&" => SetOp::Intersection,
+                "\\" => SetOp::Difference,
+                _ => return Ok(form),
+            };
+            let span = self.peek().span;
+            self.pos += 1;
+            form = form.combine(self.type_atom(depth)?, op, span);
+        }
     }
 
     fn type_atom(&mut self, depth: usize) -> Result<Form<'a>> {
@@ -93,9 +112,9 @@ impl<'a> Parser<'a> {
         }
         let other = || Form::Unsupported(t.span.gap(t.raw));
         if self.take("(") {
-            self.type_expr(depth + 1)?;
+            let inner = self.type_expr(depth + 1)?;
             self.expect(")")?;
-            return Ok(other());
+            return Ok(inner);
         }
         if self.take("struct") {
             self.expect("{")?;
@@ -141,32 +160,37 @@ impl<'a> Parser<'a> {
                 self.type_uses.push(name);
                 name
             };
-            Form::Scalar(TypeExpr { base, bounds: None })
+            Form::Scalar(TypeExpr::atom(base))
         };
         if matches!(self.peek().raw, "[" | "(") {
             let start = self.peek().span.0;
             let constraint = self.constraint(depth)?;
             let span = Span(start, self.tokens[self.pos - 1].span.1);
             if let Form::Scalar(ty) = &mut form {
-                match constraint {
-                    Constraint::Bounds(len, lo, hi) => ty.bounds = Some((span, len, lo, hi)),
-                    Constraint::Unsupported(gap) => form = Form::Unsupported(gap),
-                }
-            } else if matches!(form, Form::Void(_)) {
-                form = Form::Scalar(TypeExpr {
-                    base: Name("void", t.span),
-                    bounds: None,
+                let TypePart::Atom(_, slot) = &mut ty.0[0] else {
+                    unreachable!()
+                };
+                *slot = Some(match constraint {
+                    ParsedConstraint::Bounds(length, ranges) => Constraint::Bounds {
+                        span,
+                        length,
+                        ranges,
+                    },
+                    ParsedConstraint::NonInteger => Constraint::NonInteger(span),
+                    ParsedConstraint::Unsupported(gap) => return Ok(Form::Unsupported(gap)),
                 });
+            } else if matches!(form, Form::Void(_)) {
+                form = Form::Scalar(TypeExpr::atom(Name("void", t.span)));
             }
         }
         Ok(form)
     }
 
-    fn constraint(&mut self, depth: usize) -> Result<Constraint> {
+    fn constraint(&mut self, depth: usize) -> Result<ParsedConstraint> {
         let open = self.peek();
         self.pos += 1;
         let first = self.peek();
-        let gap = || Constraint::Unsupported(open.span.gap("extended range"));
+        let gap = || ParsedConstraint::Unsupported(open.span.gap("extended range"));
         if open.raw == "(" {
             self.range(true)?;
             if !self.take("]") {
@@ -178,38 +202,48 @@ impl<'a> Parser<'a> {
             let mut condition = self.condition(depth)?;
             while self.take(",") {
                 let next = self.condition(depth)?;
-                if matches!(condition, Constraint::Bounds(..)) {
+                if matches!(condition, ParsedConstraint::Bounds(..)) {
                     condition = match next {
-                        Constraint::Unsupported(_) => next,
-                        _ => Constraint::Unsupported(first.span.gap("multiple conditions")),
+                        ParsedConstraint::Unsupported(_) => next,
+                        _ => ParsedConstraint::Unsupported(first.span.gap("multiple conditions")),
                     }
                 }
             }
             self.expect("]")?;
             return Ok(condition);
         }
-        let (bounds, is_span) = self.range(false)?;
-        if is_span && self.take(")") {
-            return Ok(gap());
-        }
-        if self.take("|") {
-            loop {
-                self.range(false)?;
-                if !self.take("|") {
-                    break;
-                }
+        let mut ranges = vec![];
+        let first_pos = self.pos;
+        let mut extended = false;
+        let mut non_integer = false;
+        loop {
+            let first = self.pos == first_pos;
+            let range = self.range(false)?;
+            if first && !matches!(range, Range::Point(_)) && self.take(")") {
+                return Ok(gap());
             }
-            self.expect("]")?;
-            return Ok(gap());
+            match range {
+                Range::Extended => extended = true,
+                other => match other.bounds() {
+                    Some(pair) => ranges.push(pair),
+                    None => non_integer = true,
+                },
+            }
+            if !self.take("|") {
+                break;
+            }
         }
         self.expect("]")?;
-        Ok(match bounds {
-            Some((lo, hi)) => Constraint::Bounds(false, lo, hi),
-            None => gap(),
+        Ok(if non_integer {
+            ParsedConstraint::NonInteger
+        } else if extended {
+            gap()
+        } else {
+            ParsedConstraint::Bounds(false, ranges)
         })
     }
 
-    fn condition(&mut self, depth: usize) -> Result<Constraint> {
+    fn condition(&mut self, depth: usize) -> Result<ParsedConstraint> {
         let key = self.peek();
         if !matches!(
             key.raw,
@@ -231,12 +265,12 @@ impl<'a> Parser<'a> {
         let value = self.peek();
         match key.raw {
             "len" | "bytes" => {
-                let (bounds, is_span) = self.range(value.kind != Kind::Integer)?;
-                if !is_span && bounds.is_none() {
+                let range = self.range(value.kind != Kind::Integer)?;
+                if matches!(range, Range::Point(None)) {
                     return Err(self.syntax("expected '..' after a fraction"));
                 }
-                if let ("len", Some((lo, hi))) = (key.raw, bounds) {
-                    return Ok(Constraint::Bounds(true, lo, hi));
+                if let ("len", Some((lo, hi))) = (key.raw, range.bounds()) {
+                    return Ok(ParsedConstraint::Bounds(true, vec![(lo, hi)]));
                 }
             }
             "chars" => {
@@ -253,13 +287,10 @@ impl<'a> Parser<'a> {
             "sorted" if matches!(value.raw, "asc" | "desc") => self.pos += 1,
             _ => return Err(self.syntax(&format!("invalid {} constraint value", key.raw))),
         }
-        Ok(Constraint::Unsupported(key.span.gap(key.raw)))
+        Ok(ParsedConstraint::Unsupported(key.span.gap(key.raw)))
     }
 
-    // A closed integer interval has payloads. Other well-formed alternatives
-    // are consumed for syntax checking only. The flag distinguishes a span
-    // (which can have an open end) from a singleton.
-    fn range(&mut self, require_span: bool) -> Result<(Option<(BigInt, BigInt)>, bool)> {
+    fn range(&mut self, require_span: bool) -> Result<Range> {
         let has_lower = self.peek().raw != "..";
         let lo = if !has_lower {
             None
@@ -269,21 +300,22 @@ impl<'a> Parser<'a> {
                 if require_span {
                     return Err(self.syntax("expected '..'"));
                 }
-                return Ok((n.map(|v| (v.clone(), v)), false));
+                return Ok(Range::Point(n));
             }
             n
         };
         self.expect("..")?;
-        let hi = if has_lower && matches!(self.peek().raw, "]" | ")" | "," | "|" | "step") {
-            None
-        } else {
-            self.constant()?
-        };
+        let omitted = has_lower && matches!(self.peek().raw, "]" | ")" | "," | "|" | "step");
+        let hi = if omitted { None } else { self.constant()? };
         if self.take("step") {
             self.number()?;
-            return Ok((None, true));
+            return Ok(Range::Extended);
         }
-        Ok((lo.zip(hi), true))
+        Ok(if !has_lower || omitted {
+            Range::Extended
+        } else {
+            Range::Closed(lo.zip(hi))
+        })
     }
 
     pub(super) fn constant(&mut self) -> Result<Option<BigInt>> {
@@ -306,5 +338,24 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         Err(self.syntax("expected a constant"))
+    }
+}
+
+impl Form<'_> {
+    fn combine(self, other: Self, op: SetOp, span: Span) -> Self {
+        let scalar = |part| match part {
+            Self::Scalar(ty) => ty,
+            Self::Void(at) => TypeExpr::atom(Name("void", at)),
+            Self::Unsupported(_) => unreachable!(),
+        };
+        match (self, other) {
+            (Self::Unsupported(d), _) | (_, Self::Unsupported(d)) => Self::Unsupported(d),
+            (left, right) => {
+                let mut expr = scalar(left);
+                expr.0.extend(scalar(right).0);
+                expr.0.push(TypePart::Combine(op, span));
+                Self::Scalar(expr)
+            }
+        }
     }
 }

@@ -7,9 +7,30 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub struct Name<'a>(pub &'a str, pub Span);
-pub struct TypeExpr<'a> {
-    pub base: Name<'a>,
-    pub bounds: Option<(Span, bool, BigInt, BigInt)>, // true for len
+// Postfix order keeps long, left-associative chains flat, including on drop.
+pub struct TypeExpr<'a>(pub Vec<TypePart<'a>>);
+pub enum TypePart<'a> {
+    Atom(Name<'a>, Option<Constraint>),
+    Combine(SetOp, Span),
+}
+pub enum Constraint {
+    Bounds {
+        span: Span,
+        length: bool,
+        ranges: Vec<(BigInt, BigInt)>,
+    },
+    NonInteger(Span),
+}
+#[derive(Clone, Copy)]
+pub enum SetOp {
+    Union,
+    Intersection,
+    Difference,
+}
+impl<'a> TypeExpr<'a> {
+    fn atom(name: Name<'a>) -> Self {
+        Self(vec![TypePart::Atom(name, None)])
+    }
 }
 pub struct Decl<'a> {
     pub name: Name<'a>,
@@ -18,7 +39,7 @@ pub struct Decl<'a> {
 }
 pub struct Entry<'a> {
     pub recovery: bool,
-    pub control: bool,
+    pub recover_gaps: bool,
     pub gap: Option<Diagnostic>,
     pub type_uses: Vec<Name<'a>>,
     pub parameters: Vec<Name<'a>>,
@@ -56,6 +77,8 @@ pub struct Expr<'a> {
 pub enum Node<'a> {
     Lit(Value),
     Unsupported(Span, &'static str, Vec<Expr<'a>>),
+    Metadata(Name<'a>, Name<'a>),
+    Membership(Span, Box<Expr<'a>>, TypeExpr<'a>),
     Read(Name<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
     Apply(Op, Span, Vec<Expr<'a>>),
@@ -75,7 +98,7 @@ struct Parser<'a> {
     // Grammar failures propagate immediately. These later-phase diagnostics
     // must never prevent a syntax check of the remaining tokens.
     deferred: Option<Diagnostic>,
-    control: bool,
+    recover_gaps: bool,
     disabled: Option<Diagnostic>,
 }
 fn reserved(name: &str) -> bool {
@@ -119,7 +142,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         pos: 0,
         type_uses: vec![],
         deferred: None,
-        control: false,
+        recover_gaps: false,
         disabled: None,
     };
     let mut f = File {
@@ -157,12 +180,12 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             }
             let before = p.deferred.is_some();
             p.type_uses.clear();
-            p.control = false;
+            p.recover_gaps = false;
             let body = p.body(0)?;
-            // A feature gap inside a control-flow entry must still prevent
-            // execution, but independent checks in its other arms can run.
+            // A feature gap in control flow or a domain query must prevent
+            // execution, but independent checks in the same entry can run.
             // Never consume an earlier module-level diagnostic here.
-            let gap = if !before && p.control {
+            let gap = if !before && p.recover_gaps {
                 p.deferred.take()
             } else {
                 None
@@ -170,7 +193,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             if name == "main" && p.deferred.is_none() {
                 f.entries.push(Entry {
                     recovery: !primary,
-                    control: p.control,
+                    recover_gaps: p.recover_gaps,
                     gap,
                     type_uses: std::mem::take(&mut p.type_uses),
                     parameters,
@@ -250,7 +273,7 @@ impl<'a> Parser<'a> {
         while !self.take("}") {
             let token = self.peek();
             if self.take("if") {
-                self.control = true;
+                self.recover_gaps = true;
                 // Keep an else-if chain flat. Only brace nesting consumes depth.
                 let mut arms = Vec::new();
                 loop {
@@ -274,7 +297,7 @@ impl<'a> Parser<'a> {
                 }
                 statements.push(Stmt::If(token.span, arms));
             } else if self.take("for") {
-                self.control = true;
+                self.recover_gaps = true;
                 self.defer(token.span.gap("for"));
                 self.expect("(")?;
                 let name = self.name()?;
@@ -417,6 +440,7 @@ impl<'a> Parser<'a> {
     // still retain their children for name lookup, including skipped operands.
     fn expression(&self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
         let height = match &node {
+            Node::Membership(_, value, _) => 1 + value.height,
             Node::Call(_, args)
             | Node::Apply(_, _, args)
             | Node::Unsupported(_, _, args)
@@ -494,17 +518,27 @@ impl<'a> Parser<'a> {
                 vec![self.expr(4, depth + 1)?],
             ),
             _ => {
-                let name = self.callee()?;
+                // The grammar includes void among primitive receivers. Its
+                // use as a value type is rejected by type resolution.
+                let name = if t.raw == "void" && self.tokens[self.pos + 1].raw == "::" {
+                    self.pos += 1;
+                    Name(t.raw, t.span)
+                } else {
+                    self.callee()?
+                };
                 let op = self.peek();
                 if !matches!(name.0, "base" | "typeof") && self.take("::") {
                     if !matches!(self.peek().raw, "min" | "max" | "size") {
                         return Err(self.syntax("expected min, max or size"));
                     }
+                    self.recover_gaps = true;
+                    let member = self.peek();
                     self.pos += 1;
-                    if !reserved(name.0) {
-                        self.type_uses.push(name);
+                    if other_scalar(name.0) {
+                        Node::Unsupported(op.span, "type metadata", vec![])
+                    } else {
+                        Node::Metadata(name, Name(member.raw, member.span))
                     }
-                    Node::Unsupported(op.span, "type metadata", vec![])
                 } else if self.take("(") {
                     Node::Call(name, self.args(depth)?)
                 } else if reserved(name.0) {
@@ -570,8 +604,12 @@ impl<'a> Parser<'a> {
         if min <= 1 && !comparison && self.peek().raw == "in" {
             let span = self.peek().span;
             self.pos += 1;
-            self.membership_type()?;
-            left = self.expression(t.span, Node::Unsupported(span, "membership", vec![left]))?;
+            self.recover_gaps = true;
+            let node = match self.ty()? {
+                Some(ty) => Node::Membership(span, Box::new(left), ty),
+                None => Node::Unsupported(span, "membership", vec![left]),
+            };
+            left = self.expression(t.span, node)?;
         }
         if min == 0 && matches!(self.peek().raw, "&&" | "||") {
             let first = self.conjunction(left, depth)?;
@@ -610,7 +648,7 @@ impl<'a> Parser<'a> {
         if operators.is_empty() {
             return Ok(terms.pop().unwrap());
         }
-        self.control = true;
+        self.recover_gaps = true;
         self.expression(
             terms[0].span,
             Node::Logic {

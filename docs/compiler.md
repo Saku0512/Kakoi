@@ -48,7 +48,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations, Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations, Unicode scalar counting, interval comparisons, membership in a union, Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
@@ -142,7 +142,33 @@ This prints `2 true`. Tests run once in source order until an arm is selected. A
 
 [Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. The current scalar subset has no external inputs, so it can determine which facts hold after a join. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments. More general analysis of correlated inputs remains tracked in #37.
 
-Source `for` loops, explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, sampling, additional policies and extensions remain outside the executable subset. In a control-flow body containing unsupported syntax the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+Source `for` loops, explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, sampling, additional policies and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+
+### Integer sets and membership
+
+```text
+type A = int[1..10];
+type B = int[5..15];
+type OnlyA = A \ B;
+type Slots = OnlyA | int[7 | 10..12];
+type Hour = int[0..23] => wrap;
+
+fn main() {
+    print(Slots::size, Slots::min, Slots::max);
+    print(4 in Slots, 5 in Slots, 7 in Slots);
+    print(24 in Hour, Hour(24), "海🌙" in string[len: 2]);
+}
+```
+
+This prints `8 1 12`, `true false true` and `false 0 true` on separate lines. Intersection (`&`) and difference (`\`) have equal precedence and group to the left. Both bind more tightly than union (`|`). Use parentheses to change the grouping. A set operation creates an unnamed strict destination. A declaration gives its result a fresh name and defaults to strict even if an operand wraps. Grouping a single name preserves its identity. A direct refinement keeps that identity and checks the intersection strictly.
+
+The [integer set representation](../crates/core/src/integer_set.rs) merges adjacent ranges and overlaps, discards reversed ranges and preserves holes. It stores boundaries and supports ascending zero-based rank selection without enumerating the domain. `int` denotes every mathematical integer. Subtracting a finite set from it leaves an infinite set whose membership is still decidable.
+
+Integer points and closed endpoints must be integer constants, even in an alternative removed by a later set operation. The checker resolves aliases before checking the literal category.
+
+Metadata uses the type namespace even when a local has the same spelling. `T::size` yields an unnamed integer. `T::min` and `T::max` carry the name of `T`. An empty integer set has size zero. Querying either extremum of an empty set or requesting unavailable metadata on an unbounded integer set reports `InvalidDomain`. Metadata for other base types and open or strided intervals remain outside this subset.
+
+Membership observes its operand once, compares compatible base values across nominal names and returns an unnamed Boolean. The target never corrects the input. A pending arithmetic value is tested directly. For a string, `len` counts Unicode scalar values. The KIR operations `ScalarCount`, `Between` and `Either` share the saved operand or the pure comparisons derived from it. Source `||` continues to short-circuit.
 
 ## Diagnostics
 
@@ -197,7 +223,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 
 Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
 
-The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. Conditional lowering allows 1,048,576 copied binding slots across arms and 1,048,576 edge arguments per program. These implementation limits never authorize truncation or alter the language's integer type.
+The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. Conditional lowering allows 1,048,576 copied binding slots across arms and 1,048,576 edge arguments per program. Domain operations share a budget of 1,048,576 units. A set scan costs one unit plus one per boundary and one per complete 64 magnitude bits in each boundary. Combining sets charges both inputs. Membership lowering charges twice the target cost. The number of represented integers does not enter the budget. When the domain budget runs out, checking stops. An earlier name or declaration failure remains primary only if no unvisited declaration or body can precede it. Otherwise the compiler reports a single incomplete check. These implementation limits never authorize truncation or alter the language's integer type.
 
 ## Test
 
