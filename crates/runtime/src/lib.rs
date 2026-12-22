@@ -178,6 +178,17 @@ pub extern "C" fn koi_v1_init() {
     }
 }
 
+/// Generated only for seeded runs, once after init and before any draw.
+/// An older archive without this symbol must fail to link rather than
+/// silently select the default stream.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_seed(seed: u64) {
+    DRAWS.set(Some(Draws {
+        choices: Choices::from_seed(seed),
+        populations: BTreeMap::new(),
+    }));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_print(id: u64, space: u8) {
     ARENA.with_borrow(|a| {

@@ -49,7 +49,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, single draws, a Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, seed initialization, single draws, a Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
@@ -177,7 +177,7 @@ The [flow checker](../crates/core/src/check/flow.rs) keeps combinations of value
 
 ### Single draws
 
-Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. Both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. Counted draws, weighted sampling and `run --seed` remain outside this subset.
+Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. With the default source of randomness, both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. Counted draws and weighted sampling remain outside this subset.
 
 ```sh
 kakoi run examples/die.koi
@@ -189,11 +189,40 @@ The first command prints a value from 1 through 6. The next two print `2`, the v
 
 KIR lists each distinct population once. Each executed `draw @populationN` requests a fresh choice in source order, even if its result goes unused. Reading a binding reuses its value. Skipped branches, skipped operands and empty loops consume nothing. The interpreter and linked runtime start a new stream for each execution. Checking, building and emitting KIR never sample.
 
-The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and normalized integer intervals. For a population of size N greater than one, it reads random bytes from `/dev/urandom`, keeps the number of bits needed for N − 1 and retries with fresh bytes if the candidate is at least N. A singleton needs no random bits. A read failure stops execution with `ChoiceUnavailable`.
+The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and normalized integer intervals. By default, for a population of size N greater than one, it reads random bytes from `/dev/urandom`, keeps the number of bits needed for N − 1 and retries with fresh bytes if the candidate is at least N. A singleton needs no random bits. A read failure stops execution with `ChoiceUnavailable`.
 
-For tests, set `KAKOI_TEST_RANKS` to a comma-separated sequence of unsigned ASCII decimal ranks. Each draw consumes one entry, including a singleton. An empty variable supplies zero entries. A missing entry raises `ChoiceExhausted`. A malformed field (including an empty field) or a rank outside the current population raises `InvalidRank`. Unused entries have no effect. The test stream never falls back to random bytes. Rust callers can pass `Choices::from_ranks` or `Choices::from_reader` to `Program::interpret_with` to control the stream directly.
+For tests without `--seed`, set `KAKOI_TEST_RANKS` to a comma-separated sequence of unsigned ASCII decimal ranks. Each draw consumes one entry, including a singleton. An empty variable supplies zero entries. A missing entry raises `ChoiceExhausted`. A malformed field (including an empty field) or a rank outside the current population raises `InvalidRank`. Unused entries have no effect. The test stream never falls back to random bytes. Rust callers can pass `Choices::from_ranks` or `Choices::from_reader` to `Program::interpret_with` to control the stream directly.
 
 Both engines flush earlier output on a runtime failure, omit the failing print and stop. The CLI exits with status 1 and reports `Kakoi runtime error` followed by the reason. With JSON diagnostics, `kakoi run` uses the version 1 `DriverError` record. Output failures take precedence.
+
+### Replay a five-turn battle
+
+Run [battle.koi](../examples/battle.koi) from the repository or the extracted archive with its matching compiler. Both commands print the same lines.
+
+```sh
+kakoi run examples/battle.koi --seed 2026 --interpret
+kakoi run examples/battle.koi --seed 2026 -O3
+```
+
+```text
+Turn 1 damage 4 HP 21
+Turn 2 damage 6 HP 15
+Turn 3 damage 5 HP 10
+Turn 4 damage 2 HP 8
+Turn 5 damage 1 HP 7
+Survived
+```
+
+The loop visits turns 1 through 5. While HP is positive, `?Damage` draws one value from 1 through 8. `Damage` and `HP` are distinct nominal types. `base(hit)` exposes the integer for subtraction. Writing the result back to `hp` clamps it to 0 through 25. The printed damage is the original roll, even when the last hit exceeds the remaining HP.
+
+To force four maximum hits, run `KAKOI_TEST_RANKS=7,7,7,7 kakoi run examples/battle.koi --interpret`. HP falls to 17, 9, 1 and 0. Every remaining turn prints its number and `KO` without consuming another choice. At the end the program prints `Defeated` if HP is zero, otherwise `Survived`.
+
+#### Seed contract
+
+- Use `kakoi run FILE --seed N` or `kakoi run --seed N FILE`. Supply one separate argument containing ASCII decimal digits from `0` through `18446744073709551615`. Leading zeros are allowed. Signs, whitespace, separators, hexadecimal, `--seed=N`, missing values, repeats and use on other commands give a usage error (exit 2) before file access. Choose either `--interpret` or one optimization level. Native execution defaults to `-O0`.
+- With the same compiler version, matching runtime and unchanged program, the same seed reproduces the sequence of choices, output and program failures across both engines and all four optimization levels. It takes precedence over `KAKOI_TEST_RANKS`. Without either setting the program uses system randomness. Pure expressions and skipped paths leave the stream unchanged. Checking still covers all possible candidates.
+- Each run starts a fresh SplitMix64 stream from the unsigned seed. Each step increments the state by `0x9e3779b97f4a7c15` modulo 2⁶⁴ before mixing. The [implementation](../crates/core/src/sampling.rs) emits each word least significant byte first, preserving unused bytes between requests. The sampler reads each candidate as big-endian, masks excess high bits and retries rejected candidates. A singleton consumes no bytes.
+- The interpreter uses `Choices::from_seed`. Native `run` initializes the same stream once in the temporary executable. The seed does not affect ordinary builds. Replay is for repeatable experiments. A fixed seed determines one sequence. Even across all seeds, a population larger than 2⁶⁴ has values that cannot occur on the first draw. There is no cross-version guarantee or recorded choice trace. General trace replay is planned for [v0.5.0](../ROADMAP.md#v050).
 
 ### Finite integer loops
 
@@ -311,7 +340,7 @@ The [primary diagnostic rules](language-specification.md#primary-diagnostic) ord
 
 ### JSON diagnostics
 
-Add `--diagnostic-format=json` to a file command. The flag selects JSON even if an earlier argument is invalid. An argument immediately after `-o` is a literal output path.
+Add `--diagnostic-format=json` to a file command. The flag selects JSON even if an earlier argument is invalid. In `kakoi build` and `kakoic`, the argument immediately after `-o` is a literal output path. To pass a source filename starting with `-`, prefix it with `./`, including when the name contains non-UTF-8 bytes.
 
 ```sh
 kakoi check example.koi --diagnostic-format=json
@@ -360,7 +389,7 @@ The script checks formatting, runs Rust tests, installs a release build into a t
 
 ### Reproducible generated checks
 
-The ordinary CI run uses seed 317. The [front-end suite](../crates/core/tests/properties.rs) runs 256 bounded iterations, each with a generated scalar program, one mutation, a byte string and an independently generated valid program. It checks contiguous token spans, a unique end token, invalid UTF-8 ranges, deterministic diagnostics, KIR verification and execution for accepted programs. The valid program must succeed and match a separate Rust `i128` calculation for arithmetic, wrap and comparison. Separate boundary tests exercise the token, digit, expression-depth and integer budgets. [Backend tests](../crates/llvm/tests/boundaries.rs) check rejection before observable output. After installation, the script explicitly runs the LLVM-dependent test that links hand-built KIR for division and remainder by zero at all four levels.
+The test generators use seed 317 by default. Their `KAKOI_SEED` setting is independent of `kakoi run --seed`. The [front-end suite](../crates/core/tests/properties.rs) runs 256 bounded iterations, each with a generated scalar program, one mutation, a byte string and an independently generated valid program. It checks contiguous token spans, a unique end token, invalid UTF-8 ranges, deterministic diagnostics, KIR verification and execution for accepted programs. The valid program must succeed and match a separate Rust `i128` calculation for arithmetic, wrap and comparison. Separate boundary tests exercise the token, digit, expression-depth and integer budgets. [Backend tests](../crates/llvm/tests/boundaries.rs) check rejection before observable output. After installation, the script explicitly runs the LLVM-dependent test that links hand-built KIR for division and remainder by zero at all four levels.
 
 The [installed native suite](../tests/native.py) runs 24 generated arithmetic rows against the interpreter and all four optimization levels. Expected sums, differences and products use Python integers. The quotient uses nonnegative floor division followed by sign restoration, the remainder uses `a - q*b`, and wrap uses the positive interval width. The suite also exercises embedded NULs, print order, failure behavior and temporary-directory cleanup.
 

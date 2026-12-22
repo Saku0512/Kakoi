@@ -23,7 +23,19 @@ NOTICE_SHA256 = {
     "THIRD_PARTY_NOTICES.md": "4e18bbbb83d0b686405e9a651d3b1460f48a2a537180c1f08445d76dda61e032",
 }
 NOTICES = set(NOTICE_SHA256)
-GUIDE_FILES = {"INSTALL.md": "docs/install.md", "examples/clock.koi": "examples/clock.koi"}
+GUIDE_FILES = {
+    "INSTALL.md": "docs/install.md",
+    "examples/clock.koi": "examples/clock.koi",
+    "examples/battle.koi": "examples/battle.koi",
+}
+BATTLE_OUTPUT = (
+    b"Turn 1 damage 4 HP 21\n"
+    b"Turn 2 damage 6 HP 15\n"
+    b"Turn 3 damage 5 HP 10\n"
+    b"Turn 4 damage 2 HP 8\n"
+    b"Turn 5 damage 1 HP 7\n"
+    b"Survived\n"
+)
 REQUIRED = BIN | NOTICES | {RUNTIME} | set(GUIDE_FILES)
 WORKSPACE = {"kakoi-cli", "kakoi-core", "kakoi-runtime", "kakoi-llvm"}
 
@@ -167,6 +179,10 @@ def smoke(path, version):
         run("kakoi", "check", source)
         for flag in ("-O2", "--interpret"):
             run("kakoi", "run", source, flag, expected=b"Saku 0\n")
+        battle = prefix / "examples/battle.koi"
+        run("kakoi", "check", battle)
+        for flag in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            run("kakoi", "run", battle, "--seed", "2026", flag, expected=BATTLE_OUTPUT)
         for kind, marker in [("kir", b"Wrap"), ("llvm-ir", b"@main("), ("asm", b"main:"), ("obj", b"\x7fELF")]:
             out = root / kind
             run("kakoic", source, "--emit", kind, "-o", out)
@@ -177,7 +193,8 @@ def smoke(path, version):
         shutil.rmtree(prefix)
         shutil.rmtree(tools)
         run(exe, standalone=True, expected=b"Saku 0\n")
-        print(f"Verified {path.name} in a relocated prefix and executed the standalone clock")
+        print(f"Verified {path.name} in a relocated prefix, replayed the seeded battle "
+              "and executed the standalone clock")
 
 
 def package(out, installed=None):

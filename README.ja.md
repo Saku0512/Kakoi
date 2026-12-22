@@ -68,6 +68,17 @@ kakoi check examples/scalars/rejected/strict.koi
 
 `kakoi check` では、整数または真偽値を1つ抽選する式について、[条件による候補の絞り込みと、分岐後の変数の組み合わせ](docs/compiler.md#guarded-writes-and-correlated-branches)を検査できます。抽選で取り得る値をすべて考慮します。どちらの実行方式でも[1つの値を抽選](docs/compiler.md#single-draws)できます。`kakoi run examples/die.koi` で6面のサイコロを振れます。途中に空きがある集合で、小さい順に4番目の値を指定するには `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret` を実行します。`2` が表示されます。
 
+## 5ターンの戦闘を再現する
+
+[戦闘デモ](examples/battle.koi)では、HP 25 から始めて、HP が残っているターンごとに 1〜8 のダメージを抽選します。同じシードを指定して、両方の実行方式で試せます。
+
+```sh
+kakoi run examples/battle.koi --seed 2026 --interpret
+kakoi run examples/battle.koi --seed 2026 -O3
+```
+
+どちらも HP が 7 残り、最後に `Survived` と表示されます。[出力の全文と再現条件](docs/compiler.md#replay-a-five-turn-battle)も確認できます。このデモは `main` だけで動きます。次の節で扱う言語仕様の例では、別途 `attack` 関数を定義しています。
+
 ## Coq での検証
 
 [冒頭の時計の例](proofs/SpecProgram.v)と、[仕様書の攻撃ダメージ計算例](proofs/Attack.v)を UTF-8 の原文から検証しています。前者は `Saku` と `0` を出力して正常終了します。後者は任意の乱数入力に対して型安全で、5回とも最大ダメージなら HP は 60、20、0、0、0 と変化します。

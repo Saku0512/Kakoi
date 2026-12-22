@@ -66,6 +66,17 @@ Both runs print `0` and `23` on separate lines. The last check fails because 99 
 
 `kakoi check` can [check guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) for single integer and Boolean draws. It considers all possible values. Both engines support [single draws](docs/compiler.md#single-draws). Run `kakoi run examples/die.koi` to roll a six-sided die. To select the fourth distinct value from a set with a gap, run `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret`. It prints `2`.
 
+## Replay a five-turn battle
+
+The [battle demo](examples/battle.koi) starts with 25 HP and draws damage from 1 through 8 on each active turn. Run it with the same seed in both engines.
+
+```sh
+kakoi run examples/battle.koi --seed 2026 --interpret
+kakoi run examples/battle.koi --seed 2026 -O3
+```
+
+Both runs end with 7 HP and print `Survived`. See the [full transcript and replay rules](docs/compiler.md#replay-a-five-turn-battle). This demo uses one `main` function. The specification's `attack` example below uses a separate function.
+
 ## Check the example in Coq
 
 Coq checks the exact UTF-8 source of [the clock program](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.

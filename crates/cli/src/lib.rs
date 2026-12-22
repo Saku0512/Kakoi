@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod diagnostics;
+use kakoi_core::sampling::Choices;
 use kakoi_llvm::{Emit, LLVM, Optimization, TARGET};
 use std::{
     env,
@@ -34,7 +35,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-O0..-O3] [-o PATH] | run FILE [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -42,16 +43,20 @@ struct Options {
     emit: Emit,
     command: String,
     interpret: bool,
+    seed: Option<u64>,
     optimization: Optimization,
 }
 const JSON_FLAG: &str = "--diagnostic-format=json";
 
 // Select the renderer before validating the command. A malformed option
 // earlier in argv must not force a text response. Preserve literal -o paths.
-fn requests_json(args: &[OsString]) -> bool {
+fn requests_json(tool: &str, args: &[OsString]) -> bool {
+    // Only build commands take an output path. On run, an invalid seed
+    // such as "-o" must not hide a following JSON request.
+    let builds = tool == "kakoic" || args.first().is_some_and(|arg| arg == "build");
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "-o" {
+        if builds && arg == "-o" {
             args.next();
         } else if arg == JSON_FLAG {
             return true;
@@ -75,12 +80,21 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
     let mut output = None;
     let mut emit = None;
     let mut interpret = false;
+    let mut seed = None;
     let mut optimization = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some(JSON_FLAG) if !seen_json => seen_json = true,
             Some("-o") if output.is_none() && command == "build" => {
                 output = Some(args.next()?.into())
+            }
+            Some("--seed") if command == "run" && seed.is_none() => {
+                let value = args.next()?;
+                let digits = value.to_str()?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                seed = Some(digits.parse::<u64>().ok()?);
             }
             Some("--interpret") if !interpret && command == "run" => interpret = true,
             Some("--emit") if tool == "kakoic" && emit.is_none() => {
@@ -104,7 +118,8 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
                     _ => return None,
                 });
             }
-            Some(s) if s.starts_with('-') => return None,
+            // An invalid UTF-8 suffix must not turn an option into a path.
+            _ if arg.as_encoded_bytes().starts_with(b"-") => return None,
             _ if file.is_none() => file = Some(arg.into()),
             _ => return None,
         }
@@ -119,6 +134,7 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
         output,
         emit: emit.unwrap_or(Emit::Exe),
         interpret,
+        seed,
     })
 }
 type Error = (u8, String);
@@ -145,22 +161,24 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         }
     };
     if opts.interpret {
-        ir.interpret(io::stdout().lock()).map_err(|e| {
-            if e.get_ref()
-                .is_some_and(|cause| cause.is::<kakoi_core::ir::RuntimeError>())
-            {
-                (1, format!("Kakoi runtime error: {e}"))
-            } else {
-                kakoi_core::output_failure(e)
-            }
-        })?;
+        let mut choices = opts.seed.map_or_else(Choices::from_env, Choices::from_seed);
+        ir.interpret_with(io::stdout().lock(), &mut choices)
+            .map_err(|e| {
+                if e.get_ref()
+                    .is_some_and(|cause| cause.is::<kakoi_core::ir::RuntimeError>())
+                {
+                    (1, format!("Kakoi runtime error: {e}"))
+                } else {
+                    kakoi_core::output_failure(e)
+                }
+            })?;
         return Ok(0);
     }
     if opts.command == "run" {
         // Never select an existing executable by its source basename.
         let temp = Temp::make(&env::temp_dir()).map_err(failed)?;
         let exe =
-            kakoi_llvm::emit_with(&ir, Emit::Exe, &temp.0, opts.optimization).map_err(failed)?;
+            kakoi_llvm::emit_for_run(&ir, &temp.0, opts.optimization, opts.seed).map_err(failed)?;
         if json {
             let output = Command::new(exe)
                 .stdout(process::Stdio::inherit())
@@ -258,7 +276,7 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
             .map_err(kakoi_core::output_failure)?;
         return Ok(0);
     }
-    *json = requests_json(&args);
+    *json = requests_json(tool, &args);
     let opts = parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?;
     *file = Some(opts.file.clone());
     execute(opts, *json)

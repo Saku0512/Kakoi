@@ -1,6 +1,6 @@
 //! Both emission and doctor go through the same component lookups. Keep
 //! lookup lazy so a KIR dump never needs a host compiler or LLVM.
-use super::{Emit, LLVM, emit, run};
+use super::{Emit, LLVM, Optimization, emit_for_run, run};
 use std::{
     env,
     ffi::OsStr,
@@ -167,7 +167,7 @@ pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<St
         }
     };
     if ok {
-        let link = link_probe().and_then(|ir| emit(&ir, Emit::Exe, dir));
+        let link = link_probe().and_then(|ir| emit_for_run(&ir, dir, Optimization::O0, Some(0)));
         match link {
             Ok(_) => report.push("Native link check passed".into()),
             Err(e) => {
