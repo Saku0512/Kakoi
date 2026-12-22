@@ -433,16 +433,19 @@ impl<'a> Checker<'a> {
 
     fn expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
         let result = self.check_expr(e);
-        if self.symbolic {
-            // A singleton flow domain alone cannot certify a constant.
+        if self.symbolic || self.loop_site.is_some() {
+            // Recovery after a failed rank also needs closed guards in
+            // programs without draws. A singleton flow fact is insufficient.
             match result {
                 Some(v) if v.knowledge == Knowledge::Constant => {
-                    self.constants.insert(e.span);
+                    if self.symbolic {
+                        self.constants.insert(e.span);
+                    }
                     if let Value::Bool(value) = self.fact(v.id) {
                         self.known_guards.insert(e.span, *value);
                     }
                 }
-                None => {
+                None if self.symbolic => {
                     self.invalid_exprs.insert(e.span);
                 }
                 _ => {}

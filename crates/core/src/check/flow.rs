@@ -468,8 +468,13 @@ impl<'a> Flow<'_, 'a> {
                             // reaching an earlier source site at a later rank.
                             if paths.iter().all(|p| p.failed) {
                                 self.replay = self.suspended;
+                                // Syntactic writes count towards the budget,
+                                // but an unreachable write or self-copy cannot
+                                // invalidate an independent diagnostic.
+                                let mut changed = loops::changes(body, self.c);
+                                changed.remove(name.0);
                                 for path in &mut paths {
-                                    for &key in &writes {
+                                    for &key in &changed {
                                         path.assign(key, None);
                                     }
                                 }

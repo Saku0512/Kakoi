@@ -213,9 +213,7 @@ impl<'a> Checker<'a> {
                     self.loop_site = site;
                     return result;
                 }
-                if self.symbolic {
-                    self.empty_loops.insert(at);
-                }
+                self.empty_loops.insert(at);
                 empty = true;
             } else {
                 self.errors.push(at.error(
@@ -336,8 +334,11 @@ impl<'a> Checker<'a> {
                 if self.budget.exhausted.is_some() || self.errors.len() != before {
                     // The failed transfer has no final state. Invalidate
                     // only destinations this loop could have written.
+                    let changed = changes(body, self);
                     for key in &slots {
-                        self.locals.get_mut(key).unwrap().forget_payload();
+                        if changed.contains(key) {
+                            self.locals.get_mut(key).unwrap().forget_payload();
+                        }
                     }
                     return Ok(());
                 }

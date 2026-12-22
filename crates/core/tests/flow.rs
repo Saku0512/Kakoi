@@ -526,3 +526,30 @@ fn failed_inputs_disqualify_pending_consumers_but_not_surviving_ranks() {
         assert_eq!(diagnostics(&src)[0].code, "ResourceLimit", "{src}");
     }
 }
+
+#[test]
+fn failed_ranks_preserve_payloads_untouched_by_reachable_writes() {
+    for prefix in [
+        "if(false){d=1;}",
+        "if(true){}else{d=1;}",
+        "d=d;",
+        "for(k in int[1..0]){d=1;}",
+        "if(false){d=1;}else{var d=1;d=2;}",
+    ] {
+        for suffix in ["", "print(?bool);"] {
+            let src = format!("var d=0;for(i in int[0]){{{prefix}print(1/i);}}print(1/d);{suffix}");
+            let errors = diagnostics(&src);
+            assert_eq!(
+                errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+                ["ZeroDivisor", "ZeroDivisor"],
+                "{src}"
+            );
+            assert_eq!(errors[0].related[0].message, "zero-based loop ranks [0]");
+            assert!(errors[1].related.is_empty());
+        }
+    }
+    for suffix in ["", "print(?bool);"] {
+        let src = format!("var d=1;for(i in int[0]){{d=0;print(1/i);}}print(1/d);{suffix}");
+        assert_eq!(diagnostics(&src).len(), 1, "{src}");
+    }
+}
