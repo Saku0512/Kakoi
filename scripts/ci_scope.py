@@ -9,7 +9,7 @@ import subprocess
 # specification is executable proof input, despite its .md extension.
 PROSE = {
     "ROADMAP.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "SECURITY.ja.md",
-    "docs/benchmarks.md", "docs/compiler.md", "docs/release.md", "docs/type-safety.md",
+    "docs/ci-security.md", "docs/benchmarks.md", "docs/compiler.md", "docs/release.md", "docs/type-safety.md",
     "docs/KNOWN_LIMITS.md", "docs/RELEASE_NOTES.md",
 }
 CHECKED_DOCS = {"README.md", "README.ja.md", "docs/tutorial.md", "docs/install.md",

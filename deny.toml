@@ -1,0 +1,27 @@
+# Reviewed 2026-12-22 for the Linux compiler. Include dev and build dependencies.
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.9
+exceptions = []
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# Reviewed 2026-12-22. Unpublished workspace members refer to one another
+# by local path without a version. Registry wildcards remain disallowed.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -27,6 +27,8 @@ The suite checks formatting, Rust tests, the installed commands, [tutorial examp
 
 When changing the specification or proofs, run `sh proofs/check.sh` with Coq 8.20.1 and its standard library. For shared checker changes, run the [Rust and Coq comparison](docs/release.md#shared-checker-evidence). Retain changed outcomes for review. Do not update an expectation just to make a test pass.
 
+See [CI security and branch retention](docs/ci-security.md) for dependency checks, Action updates and automatic cleanup of merged work branches.
+
 For a dependency change, review Cargo.lock, the Linux target graph and [third-party notices](THIRD_PARTY_NOTICES.md). The release checks compare the active Cargo package names, versions and license expressions against the notice table. Review the Rust standard library and bundled objects separately when the distribution toolchain changes.
 
 The package checks the complete bytes of both notice files. When a notice needs to change, compare the upstream license texts, copyright lines and dependency versions before updating the corresponding `NOTICE_SHA256` entry in [the packaging script](scripts/package.py) with the output of `sha256sum LICENSE THIRD_PARTY_NOTICES.md`. Include the reason and the sources reviewed in the PR. A matching digest only confirms the reviewed bytes were preserved.

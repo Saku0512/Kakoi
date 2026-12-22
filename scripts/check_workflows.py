@@ -1,0 +1,218 @@
+"""Validate the repository's Actions and Dependabot policy with Python 3.11+ and PyYAML."""
+from pathlib import Path
+import re
+import tomllib
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+READ = {"contents": "read"}
+PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+           "&& inputs.publish_tag != ''")
+CLEANUP = ("github.run_attempt == '1' && github.event.pull_request.merge_commit_sha != '' && "
+           "github.event.pull_request.merged == true && "
+           "github.event.pull_request.head.repo.full_name == github.repository && "
+           "github.event.pull_request.head.ref != github.event.repository.default_branch && "
+           "github.event.pull_request.head.ref != 'main' && "
+           "!startsWith(github.event.pull_request.head.ref, 'release/v')")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+class UniqueKeys(yaml.BaseLoader):
+    # BaseLoader keeps 'on' and Boolean-like values as strings.
+    def construct_mapping(self, node, deep=False):
+        names = [key.value.casefold() for key, _ in node.value]
+        require(len(set(names)) == len(names) and "<<" not in names, "duplicate or merged keys")
+        return super().construct_mapping(node, deep)
+
+
+def read(path):
+    require(not path.is_symlink(), f"unexpected symlink {path}")
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeys)
+
+
+def check_action(step):
+    for key in step:
+        if key.lower() in {"uses", "with", "permissions", "steps", "secrets"}:
+            require(key == key.lower(), f"noncanonical key {key}")
+    if "uses" not in step:
+        return
+    uses = step["uses"]
+    if uses.startswith("./"):
+        require(".." not in Path(uses).parts and "@" not in uses, f"invalid local path {uses}")
+        return
+    require(re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-fA-F]{40}", uses),
+            f"expected full commit SHA for {uses}")
+    if uses.lower().startswith("actions/checkout@"):
+        require(step.get("with", {}).get("persist-credentials") == "false",
+                "checkout must disable persisted credentials")
+
+
+def require_enforced(job, label):
+    require("continue-on-error" not in job and
+            all("continue-on-error" not in s for s in job.get("steps", [])),
+            f"{label} must propagate failures")
+
+
+def checkout(step):
+    require(step.get("uses", "").startswith("actions/checkout@")
+            and step.get("with", {}).get("persist-credentials") == "false",
+            "expected checkout without persisted credentials")
+
+
+def cleanup(job, triggers, defaults):
+    require(job.get("permissions") == {"contents": "write", "pull-requests": "read"}
+            and job.get("if") == CLEANUP and defaults == {}
+            and triggers == {"pull_request": {"types": ["closed"], "branches": ["release/v*"]}},
+            "cleanup must be limited to a merged release PR")
+    first, remove = job["steps"]
+    checkout(first)
+    require(first["with"] == {"ref": "${{ github.event.pull_request.merge_commit_sha }}",
+                              "persist-credentials": "false"}
+            and "if" not in first and remove.get("run") == "python3 -I scripts/cleanup_branch.py"
+            and remove.get("env") == {"GH_TOKEN": "${{ github.token }}"},
+            "cleanup must use only the merged revision")
+
+
+def candidate(doc):
+    jobs = doc["jobs"]
+    verify = jobs["verify"]
+    guard = verify["steps"][0]
+    require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
+            and verify.get("needs") == "security" and verify.get("if") == "${{ !cancelled() }}"
+            and guard.get("if") == "${{ !cancelled() }}"
+            and guard.get("env") == {"POLICY_RESULT": "${{ needs.security.result }}",
+                                     "CHECKED_SHA": "${{ needs.security.outputs.checked_sha }}"}
+            and guard.get("run", "").splitlines() == [
+                'test "$POLICY_RESULT" = success',
+                'test -n "$CHECKED_SHA" && test "$CHECKED_SHA" = "$GITHUB_SHA"']
+            and "publish" in jobs, "required verification must enforce the checked revision")
+    events = doc["on"]
+    require(events.get("pull_request") == {"branches": ["main", "release/v*"]}
+            and events.get("push") == {"branches": ["release/v*"]}
+            and "workflow_dispatch" in events, "missing candidate coverage")
+
+
+def security(doc):
+    events = doc["on"]
+    require("workflow_call" in events and events.get("schedule")
+            and events.get("push") == {"branches": ["main"]}
+            and "workflow_dispatch" in events and "policy" in doc["jobs"],
+            "missing scheduled or callable security job")
+    job = doc["jobs"]["policy"]
+    require("if" not in job and job.get("outputs", {}).get("checked_sha") ==
+            "${{ steps.complete.outputs.checked_sha }}" and
+            events["workflow_call"]["outputs"]["checked_sha"]["value"] ==
+            "${{ jobs.policy.outputs.checked_sha }}", "missing checked revision")
+    first, workflows, deps, done = job["steps"]
+    checkout(first)
+    require(all("if" not in step for step in (first, workflows, deps))
+            and workflows.get("id") == "workflows" and deps.get("id") == "dependencies"
+            and "/usr/bin/python3 -B scripts/check_workflows.py" in workflows["run"].splitlines()
+            and "/usr/bin/python3 -B tests/security.py -v" in workflows["run"].splitlines()
+            and deps.get("run") == "sh scripts/check_dependencies.sh"
+            and done.get("id") == "complete" and done.get("if") ==
+            "success() && steps.workflows.outcome == 'success' && steps.dependencies.outcome == 'success'",
+            "security checks must complete before recording a revision")
+
+
+def secret_reference(value):
+    """Inspect expression-bearing inputs, including step env and action inputs."""
+    if isinstance(value, dict):
+        return any(secret_reference(v) for v in value.values())
+    if isinstance(value, list):
+        return any(secret_reference(v) for v in value)
+    return any(re.search(r"\bsecrets\b", expr, re.IGNORECASE)
+               for expr in re.findall(r"\$\{\{(.*?)\}\}", value, re.DOTALL))
+
+
+def workflow(name, doc):
+    require(not secret_reference(doc.get("env", {})), "no workflow-wide secret injection")
+    defaults = doc.get("permissions")
+    require(defaults in ({}, READ), f"{name} needs explicit read-only defaults")
+    for job_id, job in doc["jobs"].items():
+        check_action(job)
+        permissions = job.get("permissions", defaults)
+        label = (name, job_id)
+        if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml"}:
+            require_enforced(job, label)
+        if label == ("candidate.yml", "publish"):
+            require(permissions == {"contents": "write"} and job.get("if") == PUBLISH
+                    and job.get("needs") == "verify" and job.get("environment") == "compiler-release",
+                    "publication requires approved main dispatch, successful verification and a tag")
+        elif label == ("cleanup.yml", "cleanup"):
+            cleanup(job, doc["on"], defaults)
+        else:
+            require(permissions in ({}, READ), f"unexpected grant in {name}/{job_id}")
+            require("secrets" not in job and not secret_reference(job), f"unexpected secrets in {name}/{job_id}")
+        for step in job.get("steps", []):
+            check_action(step)
+    if name == "candidate.yml":
+        candidate(doc)
+    if name == "cleanup.yml":
+        require(set(doc["jobs"]) == {"cleanup"}, "unexpected cleanup jobs")
+    if name == "security.yml":
+        security(doc)
+    if name == "compiler.yml":
+        require("linux" in doc["jobs"] and "if" not in doc["jobs"]["linux"]
+                and set(doc["on"]) == {"push", "pull_request"}, "missing required linux job")
+
+
+def dependencies(config):
+    graph = config["graph"]
+    require(graph.get("all-features") is True and not graph.get("exclude")
+            and graph.get("targets") == ["x86_64-unknown-linux-gnu"], "incomplete dependency graph")
+    require(config["advisories"].get("yanked") == "deny"
+            and config["advisories"].get("unmaintained") == "all"
+            and not config["advisories"].get("ignore"), "unexpected advisory exception")
+    require(set(config["licenses"]["allow"]) == {"MIT", "Apache-2.0"}
+            and not config["licenses"].get("exceptions"), "unexpected license policy")
+    require(all(config["bans"].get(k) == "deny" for k in ("multiple-versions", "wildcards")),
+            "unexpected dependency bans")
+    sources = config["sources"]
+    require(sources.get("unknown-git") == sources.get("unknown-registry") == "deny"
+            and sources.get("allow-registry") == ["https://github.com/rust-lang/crates.io-index"]
+            and not sources.get("allow-git") and not sources.get("allow-org"),
+            "expected only crates.io registry sources")
+
+
+def dependabot(root):
+    config = read(root / ".github/dependabot.yml")
+    updates = config["updates"]
+    require(config["version"] == "2" and len(updates) == 2
+            and {u["package-ecosystem"] for u in updates} == {"cargo", "github-actions"},
+            "both dependency ecosystems must be covered")
+    for update in updates:
+        require(update["directory"] == "/" and update["target-branch"] == "release/v0.1.0"
+                and update["schedule"]["interval"] == "weekly"
+                and update.get("open-pull-requests-limit") != "0", "invalid update scope")
+    workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+    members = workspace["members"]
+    require(not workspace.get("exclude"), "review workspace exclusions against Dependabot coverage")
+    manifests = {d / "Cargo.toml" for pattern in members for d in root.glob(pattern) if d.is_dir()}
+    require((root / "Cargo.lock").is_file() and manifests
+            and manifests == set((root / "crates").rglob("Cargo.toml")), "workspace coverage changed")
+
+
+def audit(root=ROOT):
+    dependabot(root)
+    dependencies(tomllib.loads((root / "deny.toml").read_text(encoding="utf-8")))
+    directory = root / ".github/workflows"
+    files = {p.name: p for p in directory.iterdir() if p.suffix.lower() in (".yaml", ".yml")}
+    require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml"} <= files.keys(),
+            "missing workflow")
+    for name, path in files.items():
+        workflow(name, read(path))
+    for pattern in ("action.yml", "action.yaml"):
+        for path in root.rglob(pattern):
+            for step in read(path)["runs"].get("steps", []):
+                check_action(step)
+
+
+if __name__ == "__main__":
+    audit()
+    print("Workflow permissions, Action pins and dependency coverage passed")
