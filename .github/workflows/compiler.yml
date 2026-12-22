@@ -31,3 +31,11 @@ jobs:
       - name: Test the installed compiler and native output
         if: steps.scope.outputs.mode != 'docs'
         run: sh scripts/check.sh
+      - name: Exercise the fast path when its implementation changes
+        if: github.event_name == 'pull_request' && steps.scope.outputs.mode == 'full'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git diff --quiet "$BASE_SHA" HEAD -- scripts/native_candidate.sh tests/native_contract.py; then
+            sh scripts/native_candidate.sh
+          fi
