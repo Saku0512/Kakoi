@@ -18,7 +18,8 @@ pub struct Decl<'a> {
 }
 pub struct Entry<'a> {
     pub recovery: bool,
-    pub scope_only: Option<Diagnostic>,
+    pub control: bool,
+    pub gap: Option<Diagnostic>,
     pub type_uses: Vec<Name<'a>>,
     pub parameters: Vec<Name<'a>>,
     pub body: Vec<Stmt<'a>>,
@@ -34,11 +35,16 @@ pub struct Arm<'a> {
     pub condition: Option<Expr<'a>>,
     pub body: Vec<Stmt<'a>>,
 }
+pub enum Annotation<'a> {
+    Inferred,
+    Scalar(TypeExpr<'a>),
+    Unsupported,
+}
 pub enum Stmt<'a> {
     If(Span, Vec<Arm<'a>>),
     For(Span, Name<'a>, Option<TypeExpr<'a>>, Vec<Stmt<'a>>),
     Return(Span, Option<Expr<'a>>),
-    Bind(bool, Name<'a>, Option<TypeExpr<'a>>, Expr<'a>),
+    Bind(bool, Name<'a>, Annotation<'a>, Expr<'a>),
     Set(Name<'a>, Option<(Op, Span)>, Expr<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
 }
@@ -69,7 +75,7 @@ struct Parser<'a> {
     // Grammar failures propagate immediately. These later-phase diagnostics
     // must never prevent a syntax check of the remaining tokens.
     deferred: Option<Diagnostic>,
-    expression_gap: Option<Diagnostic>,
+    control: bool,
     disabled: Option<Diagnostic>,
 }
 fn reserved(name: &str) -> bool {
@@ -113,7 +119,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         pos: 0,
         type_uses: vec![],
         deferred: None,
-        expression_gap: None,
+        control: false,
         disabled: None,
     };
     let mut f = File {
@@ -151,23 +157,21 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             }
             let before = p.deferred.is_some();
             p.type_uses.clear();
-            p.expression_gap = None;
+            p.control = false;
             let body = p.body(0)?;
-            // Preserve lexical checks for control flow containing features
-            // outside the executable subset. Never clear a module-level gap.
-            let scope_only = if !before
-                && body
-                    .iter()
-                    .any(|s| matches!(s, Stmt::If(..) | Stmt::For(..)))
-            {
-                p.deferred.take().or_else(|| p.expression_gap.take())
+            // A feature gap inside a control-flow entry must still prevent
+            // execution, but independent checks in its other arms can run.
+            // Never consume an earlier module-level diagnostic here.
+            let gap = if !before && p.control {
+                p.deferred.take()
             } else {
                 None
             };
             if name == "main" && p.deferred.is_none() {
                 f.entries.push(Entry {
                     recovery: !primary,
-                    scope_only,
+                    control: p.control,
+                    gap,
                     type_uses: std::mem::take(&mut p.type_uses),
                     parameters,
                     body,
@@ -246,6 +250,7 @@ impl<'a> Parser<'a> {
         while !self.take("}") {
             let token = self.peek();
             if self.take("if") {
+                self.control = true;
                 // Keep an else-if chain flat. Only brace nesting consumes depth.
                 let mut arms = Vec::new();
                 loop {
@@ -269,6 +274,7 @@ impl<'a> Parser<'a> {
                 }
                 statements.push(Stmt::If(token.span, arms));
             } else if self.take("for") {
+                self.control = true;
                 self.defer(token.span.gap("for"));
                 self.expect("(")?;
                 let name = self.name()?;
@@ -303,7 +309,12 @@ impl<'a> Parser<'a> {
         let mutable = self.take("var");
         if mutable || self.take("let") {
             let name = self.name()?;
-            let ty = if self.take(":") { self.ty()? } else { None };
+            let ty = if self.take(":") {
+                self.ty()?
+                    .map_or(Annotation::Unsupported, Annotation::Scalar)
+            } else {
+                Annotation::Inferred
+            };
             self.expect("=")?;
             return Ok(Stmt::Bind(mutable, name, ty, self.expr(0, 0)?));
         }
@@ -404,10 +415,7 @@ impl<'a> Parser<'a> {
 
     // Bound the actual tree as well as parser recursion. Deferred operators
     // still retain their children for name lookup, including skipped operands.
-    fn expression(&mut self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
-        if let Node::Unsupported(span, feature, _) = &node {
-            self.expression_gap.get_or_insert_with(|| span.gap(feature));
-        }
+    fn expression(&self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
         let height = match &node {
             Node::Call(_, args)
             | Node::Apply(_, _, args)
@@ -602,6 +610,7 @@ impl<'a> Parser<'a> {
         if operators.is_empty() {
             return Ok(terms.pop().unwrap());
         }
+        self.control = true;
         self.expression(
             terms[0].span,
             Node::Logic {

@@ -168,12 +168,21 @@ fn declarations<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Types<'a> 
     types
 }
 
-#[derive(Clone, Copy)]
+// A failed guard can invalidate a payload without changing its declared
+// type. Combining operands preserves the least precise available evidence.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Knowledge {
+    Constant,
+    Flow,
+    TypeOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate<'a> {
     id: Reg,
     name: Option<&'a str>,
     pending: bool,
-    flow: bool,
+    knowledge: Knowledge,
 }
 #[derive(Clone)]
 struct Local<'a> {
@@ -185,8 +194,8 @@ struct Local<'a> {
     value: Option<Candidate<'a>>,
 }
 // A declaration owns its slot (identified in diagnostics by its source span).
-// Inner frames do not clone the outer environment: an unshadowed write
-// updates the original slot, while popping a frame drops only its bindings.
+// Within an arm, writes target the nearest slot. The arm's frame is
+// popped before its outer writes are compared with the incoming scope.
 #[derive(Clone, Default)]
 struct Scopes<'a>(Vec<HashMap<&'a str, Local<'a>>>);
 impl<'a> Scopes<'a> {
@@ -207,9 +216,10 @@ impl<'a> Scopes<'a> {
     }
 }
 struct Checker<'a> {
-    // For control flow with unsupported features, check lexical obligations
-    // without evaluating skipped expressions or committing speculative writes.
-    names_only: bool,
+    // In control flow, retain a feature gap as a fallback diagnostic while
+    // checking independent obligations. Never emit a partial program.
+    control: bool,
+    gap: Option<Diagnostic>,
     skipped: bool,
     scope_budget: usize,
     recovering_entry: bool,
@@ -226,7 +236,8 @@ struct Checker<'a> {
 impl<'a> Checker<'a> {
     fn new(types: Types<'a>, errors: Vec<Diagnostic>) -> Self {
         Self {
-            names_only: false,
+            control: false,
+            gap: None,
             skipped: false,
             scope_budget: 1_048_576,
             recovering_entry: false,
@@ -290,11 +301,12 @@ impl<'a> Checker<'a> {
                 name = Some(n)
             }
         }
-        let flow = args.iter().any(|a| a.flow);
+        let knowledge = args.iter().map(|a| a.knowledge).max().unwrap();
+        let flow = knowledge == Knowledge::Flow;
         let regs = args.iter().map(|a| a.id).collect::<Vec<_>>();
-        let id = if self.skipped && flow {
-            // Type-check an unreachable mutable read without evaluating its
-            // payload. Its placeholder cannot contribute to a reachable fact.
+        let id = if knowledge == Knowledge::TypeOnly || (self.skipped && flow) {
+            // Only the result type is needed. A placeholder in an unselected
+            // arm or after a failed guard must never justify a payload check.
             let types = regs.iter().map(|&i| self.fact(i).ty()).collect::<Vec<_>>();
             let placeholder = match op.result(&types) {
                 Some(Type::Bool) => Value::Bool(false),
@@ -317,7 +329,7 @@ impl<'a> Checker<'a> {
             id,
             name,
             pending: name.is_some(),
-            flow,
+            knowledge,
         })
     }
     fn write(
@@ -346,6 +358,13 @@ impl<'a> Checker<'a> {
                 )
                 .with_evidence(dest, expected, actual));
         }
+        if v.knowledge == Knowledge::TypeOnly {
+            return Ok(Candidate {
+                name: d.name,
+                pending: false,
+                ..v
+            });
+        }
         if let Some((lo, hi)) = d.bounds.as_deref() {
             let (measure, what, base) = match value {
                 Value::Int(n) => (n.clone(), "value", "int"),
@@ -356,7 +375,9 @@ impl<'a> Checker<'a> {
                 let a = self.constant(span, Value::Int(lo.clone()))?;
                 let b = self.constant(span, Value::Int(hi.clone()))?;
                 id = self.apply(span, Op::Wrap, vec![id, a, b])?;
-            } else if !(self.skipped && v.flow) && (&measure < lo || &measure > hi) {
+            } else if !(self.skipped && v.knowledge == Knowledge::Flow)
+                && (&measure < lo || &measure > hi)
+            {
                 let key = if d.ty == Type::String { "len: " } else { "" };
                 let expected = if lo > hi {
                     format!("{} (empty domain)", d.name.unwrap_or(base))
@@ -369,14 +390,14 @@ impl<'a> Checker<'a> {
                         format!("'{dest}' requires {expected}, got {what} {measure}"),
                     )
                     .with_evidence(dest, expected, measure.to_string())
-                    .in_flow(v.flow));
+                    .in_flow(v.knowledge == Knowledge::Flow));
             }
         }
         Ok(Candidate {
             id,
             name: d.name,
             pending: false,
-            flow: v.flow,
+            knowledge: v.knowledge,
         })
     }
 
@@ -400,7 +421,9 @@ impl<'a> Checker<'a> {
     fn read(&mut self, Name(name, span): Name<'a>) -> Option<Candidate<'a>> {
         match self.locals.get(name) {
             Some(local) => local.value.map(|mut v| {
-                v.flow |= local.mutable == Some(true);
+                if local.mutable == Some(true) {
+                    v.knowledge = v.knowledge.max(Knowledge::Flow);
+                }
                 v
             }),
             None => {
@@ -465,7 +488,7 @@ impl<'a> Checker<'a> {
                 id: v.id,
                 name: None,
                 pending: false,
-                flow: v.flow,
+                knowledge: v.knowledge,
             })
         }
     }
@@ -473,8 +496,12 @@ impl<'a> Checker<'a> {
     fn unsupported(&mut self, span: Span, feature: &str) -> Option<Candidate<'a>> {
         // A duplicate or invalid entry is already rejected. An implementation
         // gap encountered only during recovery cannot change that verdict.
-        if !self.recovering_entry && !self.names_only {
-            self.errors.push(span.gap(feature));
+        if !self.recovering_entry {
+            if self.control {
+                self.gap.get_or_insert_with(|| span.gap(feature));
+            } else {
+                self.errors.push(span.gap(feature));
+            }
         }
         None
     }
@@ -485,17 +512,16 @@ impl<'a> Checker<'a> {
         }
         let result = match &e.node {
             Node::Unsupported(span, feature, operands) => {
-                if self.names_only {
+                if self.control {
                     self.operands(operands);
                 }
                 return self.unsupported(*span, feature);
             }
-            Node::Lit(_) if self.names_only => return None,
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
                 name: None,
                 pending: false,
-                flow: false,
+                knowledge: Knowledge::Constant,
             }),
             Node::Logic {
                 and,
@@ -555,30 +581,30 @@ impl<'a> Checker<'a> {
         match stmt {
             Stmt::If(span, arms) => self.conditional(span, arms),
             Stmt::For(span, name, ty, body) => {
-                if !self.names_only {
-                    self.unsupported(span, "for");
-                    return;
-                }
+                self.unsupported(span, "for");
                 let d =
                     ty.and_then(|ty| record(&mut self.errors, domain(&self.types, &ty)).flatten());
-                self.block(Some((name, d)), body);
+                self.check_loop_body(span, name, d, body);
             }
             Stmt::Return(span, result) => {
-                if self.names_only {
-                    if let Some(expr) = result {
-                        self.expr(&expr);
-                    }
-                } else {
-                    self.unsupported(span, "return");
+                self.unsupported(span, "return");
+                if let Some(expr) = result {
+                    self.expr(&expr);
                 }
+                self.skipped = true;
             }
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
                 let before = self.errors.len();
                 let candidate = self.expr(&expr);
-                let inferred = annotation.is_none();
+                let valid_kind = !matches!(annotation, Annotation::Scalar(_))
+                    && self.control
+                    && self.errors.len() == before;
                 let domain = match annotation {
-                    Some(ty) => record(&mut self.errors, domain(&self.types, &ty)).flatten(),
-                    None => candidate.and_then(|v| self.infer(v)),
+                    Annotation::Scalar(ty) => {
+                        record(&mut self.errors, domain(&self.types, &ty)).flatten()
+                    }
+                    Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
+                    Annotation::Unsupported => None,
                 };
                 if !self.reserve(dest) {
                     return;
@@ -591,9 +617,7 @@ impl<'a> Checker<'a> {
                     name,
                     Local {
                         span,
-                        mutable: (domain.is_some()
-                            || (self.names_only && inferred && before == self.errors.len()))
-                        .then_some(mutable),
+                        mutable: (domain.is_some() || valid_kind).then_some(mutable),
                         domain,
                         value,
                     },
@@ -612,9 +636,6 @@ impl<'a> Checker<'a> {
                             .error("NotMutable", format!("'{}' is immutable", dest.0))
                             .related(local.span, "immutable binding"),
                     );
-                    return;
-                }
-                if self.names_only {
                     return;
                 }
                 let Some(d) = local.domain.clone() else {
@@ -648,7 +669,7 @@ impl<'a> Checker<'a> {
                     }
                     regs.push(v.id);
                 }
-                if !self.names_only && regs.len() == args.len() {
+                if regs.len() == args.len() {
                     let result = self.push(span, Inst::Print(regs), None);
                     record(&mut self.errors, result);
                 }
@@ -675,20 +696,20 @@ impl<'a> Checker<'a> {
 pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let types = declarations(&file, &mut errors);
-    let mut gap = None;
     let mut c = Checker::new(types, errors);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        c.names_only = entry.scope_only.is_some();
-        if c.names_only {
+        c.skipped = false;
+        c.control = entry.control;
+        if c.control {
             for name in entry.type_uses {
                 record(&mut c.errors, resolve(&c.types, name));
             }
         }
-        if !entry.recovery && gap.is_none() {
-            gap = entry.scope_only;
+        if !entry.recovery {
+            c.gap = entry.gap;
         }
         c.locals.0.clear();
         c.locals.0.push(HashMap::new());
@@ -721,7 +742,7 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         }
     }
     if c.errors.is_empty() {
-        if let Some(error) = gap {
+        if let Some(error) = c.gap {
             return Err(vec![error]);
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);

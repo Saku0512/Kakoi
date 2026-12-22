@@ -1,10 +1,25 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 fn edge(target: usize) -> Edge {
     Edge {
         target,
         args: vec![],
+    }
+}
+
+impl Local<'_> {
+    // Reading a mutable slot marks the expression as flow-dependent.
+    // Assigning the very same register back does not change the payload.
+    fn payload(&self) -> Option<(Reg, bool)> {
+        self.value
+            .map(|v| (v.id, v.knowledge != Knowledge::TypeOnly))
+    }
+
+    fn forget_payload(&mut self) {
+        if let Some(value) = &mut self.value {
+            value.knowledge = Knowledge::TypeOnly;
+        }
     }
 }
 
@@ -50,10 +65,6 @@ impl<'a> Checker<'a> {
         operators: &[Span],
         terms: &[Expr<'a>],
     ) -> Option<Candidate<'a>> {
-        if self.names_only {
-            self.operands(terms);
-            return None;
-        }
         let mut left = self.expr(&terms[0]);
         for (&at, term) in operators.iter().zip(&terms[1..]) {
             if self.exhausted.is_some() {
@@ -65,7 +76,8 @@ impl<'a> Checker<'a> {
             let branch = left.map(|v| self.mark(at, Inst::Branch(v.id, edge(0), edge(0))));
             let rhs = self.mark(at, Inst::Block);
             let skipped = self.skipped;
-            self.skipped |= take != Some(true);
+            self.skipped |=
+                take != Some(true) || left.is_some_and(|v| v.knowledge == Knowledge::TypeOnly);
             let right = self.expr(term);
             self.skipped = skipped;
             let valid = right.and_then(|v| self.boolean(v, at, false));
@@ -109,71 +121,114 @@ impl<'a> Checker<'a> {
                     id: if take { b.id } else { a.id },
                     name,
                     pending: name.is_some(),
-                    flow: a.flow || b.flow,
+                    knowledge: if take {
+                        a.knowledge.max(b.knowledge)
+                    } else {
+                        a.knowledge
+                    },
                 },
             );
         }
         left
     }
 
-    pub(super) fn conditional(&mut self, span: Span, arms: Vec<Arm<'a>>) {
-        if self.names_only {
-            for arm in arms {
-                if let Some(test) = arm.condition {
-                    self.expr(&test);
-                }
-                self.block(None, arm.body);
-            }
-            return;
+    fn fork(&mut self, span: Span, outer: &Scopes<'a>) -> bool {
+        let slots = outer.0.iter().map(HashMap::len).sum::<usize>();
+        if self.exhausted.is_some() || slots > self.scope_budget {
+            self.exhausted.get_or_insert(span);
+            return false;
         }
+        self.scope_budget -= slots;
+        self.locals = outer.clone();
+        true
+    }
+
+    // Iteration is outside this subset. Check the body without pretending
+    // that it ran once or that the pre-loop values survived every write.
+    pub(super) fn check_loop_body(
+        &mut self,
+        span: Span,
+        name: Name<'a>,
+        domain: Option<Domain<'a>>,
+        body: Vec<Stmt<'a>>,
+    ) {
+        let mut outer = std::mem::take(&mut self.locals);
+        if self.fork(span, &outer) {
+            let skipped = self.skipped;
+            self.skipped = true;
+            self.block(Some((name, domain)), body);
+            self.skipped = skipped;
+            for (depth, frame) in outer.0.iter_mut().enumerate() {
+                for (&name, local) in frame {
+                    if local.payload() != self.locals.0[depth][name].payload() {
+                        local.forget_payload();
+                    }
+                }
+            }
+        }
+        self.locals = outer;
+    }
+
+    pub(super) fn conditional(&mut self, span: Span, arms: Vec<Arm<'a>>) {
         // All inputs in the executable scalar subset have exact payloads.
         // Select one fact environment, but emit and type-check every arm.
         // A false edge leads to the next test, not to the next body.
         let outer = std::mem::take(&mut self.locals);
-        let slots = outer.0.iter().map(HashMap::len).sum::<usize>();
         let parent_skipped = self.skipped;
+        let mut stopped = parent_skipped;
+        let mut unresolved = false;
+        let mut falls_through = true;
         let mut selected = None;
         let mut exits = vec![];
-        let mut changed = BTreeSet::new();
+        let mut changed = BTreeMap::new();
         let mut needs_default = true;
         for arm in arms {
-            if self.exhausted.is_some() || slots > self.scope_budget {
-                self.exhausted.get_or_insert(span);
+            if !self.fork(span, &outer) {
                 break;
             }
-            self.scope_budget -= slots;
-            self.locals = outer.clone();
-            self.skipped = parent_skipped || selected.is_some();
+            self.skipped = parent_skipped || selected.is_some() || unresolved;
             let mut branch = None;
             let mut take = true;
+            let mut possible = falls_through;
             let at = if let Some(test) = arm.condition {
-                let v = self.expr(&test);
-                let Some((v, b)) = v.and_then(|v| self.boolean(v, test.span, true).map(|b| (v, b)))
-                else {
-                    self.skipped = true;
-                    self.block(None, arm.body);
-                    continue;
-                };
-                take = b;
-                let yes = self.program.0.len() + 1;
-                branch = Some(self.mark(test.span, Inst::Branch(v.id, edge(yes), edge(0))));
-                self.mark(test.span, Inst::Block);
+                let condition = self
+                    .expr(&test)
+                    .and_then(|v| self.boolean(v, test.span, true).map(|b| (v, b)))
+                    .filter(|(v, _)| v.knowledge != Knowledge::TypeOnly);
+                if let Some((v, b)) = condition {
+                    let id = v.id;
+                    take = b;
+                    // Behind an unresolved test only closed conditions can
+                    // rule out an arm. Skipped flow results may be placeholders.
+                    if !self.skipped || v.knowledge == Knowledge::Constant {
+                        possible &= b;
+                        falls_through &= !b;
+                    }
+                    let yes = self.program.0.len() + 1;
+                    branch = Some(self.mark(test.span, Inst::Branch(id, edge(yes), edge(0))));
+                    self.mark(test.span, Inst::Block);
+                } else {
+                    // A failed guard is not false. Continue checking its
+                    // alternatives but do not choose a speculative payload.
+                    unresolved |= selected.is_none();
+                    take = false;
+                }
                 test.span
             } else {
                 needs_default = false;
                 span
             };
-            if take && selected.is_none() {
-                selected = Some(exits.len());
-            }
             self.skipped |= !take;
             self.block(None, arm.body);
+            if take && selected.is_none() && !unresolved {
+                selected = Some(exits.len());
+                stopped = self.skipped;
+            }
             let mut writes = BTreeMap::new();
             for (depth, frame) in self.locals.0.iter().enumerate() {
                 for (&name, local) in frame {
-                    let old = outer.0[depth][name].value;
-                    if local.value.map(|v| v.id) != old.map(|v| v.id) {
-                        changed.insert((depth, name));
+                    if local.payload() != outer.0[depth][name].payload() {
+                        *changed.entry((depth, name)).or_insert(false) |= possible;
                         writes.insert((depth, name), local.value);
                     }
                 }
@@ -187,7 +242,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.locals = outer;
-        self.skipped = parent_skipped;
+        self.skipped = stopped;
         if self.exhausted.is_some() {
             return;
         }
@@ -200,7 +255,15 @@ impl<'a> Checker<'a> {
                 e.target = join;
             }
         }
-        for key @ (depth, name) in changed {
+        for (key @ (depth, name), possible) in changed {
+            // Do not propagate an artificial write from a dead nested arm.
+            if !possible && (parent_skipped || unresolved) {
+                continue;
+            }
+            if unresolved {
+                self.locals.0[depth].get_mut(name).unwrap().forget_payload();
+                continue;
+            }
             let old = self.locals.0[depth][name].value;
             let mut chosen = old;
             for (index, (id, writes)) in exits.iter().enumerate() {
@@ -213,6 +276,9 @@ impl<'a> Checker<'a> {
                 }
             }
             let value = chosen.and_then(|v| self.parameter(span, v));
+            if self.exhausted.is_some() {
+                return;
+            }
             self.locals.0[depth].get_mut(name).unwrap().value = value;
         }
     }

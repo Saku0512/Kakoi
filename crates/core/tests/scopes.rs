@@ -123,7 +123,7 @@ fn resolution_visits_every_sibling_without_evaluating_or_enabling_deferred_synta
     for body in [
         "if(false){let T=1;print(T::size,?T,T in T,[T][T],{key:T}.key);return;}",
         "for(i in int[0..5 step 2]){print(i);}",
-        "if(true){return;}if(false && (1/0==0)){}",
+        "if(true){return;}if(false && (1/2==0)){}",
     ] {
         let src = format!("type T=int[0..1];fn main(){{{body}}}");
         assert_eq!(

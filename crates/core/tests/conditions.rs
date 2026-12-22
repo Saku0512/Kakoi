@@ -204,3 +204,147 @@ fn lowering_budgets_report_incomplete_checks() {
     let src = format!("fn main(){{print({}true);}}", "true&&false,".repeat(1100));
     assert_eq!(check(src.as_bytes()).unwrap_err().code, "ResourceLimit");
 }
+
+#[test]
+fn independent_errors_survive_unsupported_control_flow_features() {
+    for (body, code, token) in [
+        ("if(1){print([2]);}", "WrongType", "1"),
+        ("if(true){}else if(42){let x=?bool;}", "WrongType", "42"),
+        (
+            "if(false){print(true||1);}else{print(?int[1]);}",
+            "InvalidOperation",
+            "||",
+        ),
+        (
+            "if(true){for(i in int[1]){print(i);}}else{print(1+false);}",
+            "InvalidOperation",
+            "+",
+        ),
+        (
+            "if(false){print(missing);}else{main();}",
+            "UnknownName",
+            "missing",
+        ),
+        ("print(true||1 in Missing);", "UnknownType", "Missing"),
+        ("print(false&&1/0==0);return;", "ZeroDivisor", "/"),
+        (
+            "if(true){return;}if(false && (1/0==0)){}",
+            "ZeroDivisor",
+            "/",
+        ),
+        ("if(false){print([1/0]);}", "ZeroDivisor", "/"),
+        (
+            "var x=0;if(true){return;}print(1/x,1/0);",
+            "ZeroDivisor",
+            "/",
+        ),
+    ] {
+        let source = format!("fn main(){{{body}}}");
+        let errors = check_all(source.as_bytes()).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(
+            (errors[0].code, errors[0].span.0),
+            (code, source.rfind(token).unwrap()),
+            "{source}: {errors:?}"
+        );
+    }
+    for body in [
+        "if(true){let x:i8=1;print(x);}",
+        "if(false){print([1,2]);}else{print(3);}",
+        "if(true){return;}else{print(1);}",
+        "print(true||?bool);",
+        "if(false){var x:i8=1;x=2;}",
+    ] {
+        let src = format!("fn main(){{{body}}}");
+        assert_eq!(
+            check(src.as_bytes()).unwrap_err().code,
+            "UnsupportedCore",
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn failed_guards_do_not_select_fallback_paths_or_reuse_stale_writes() {
+    for body in [
+        "var d=1;if(missing){d=2;}else{d=0;}print(1/d);",
+        "var d=0;if(missing){d=2;}print(1/d);",
+        "var d=0;if(false){}else if(missing){d=2;}else if(1/d==0){}else{print(1/d);}print(1/d);",
+        "var d=0;if(missing){if(true){d=2;}}else{print(1/d);}print(1/d);",
+    ] {
+        let src = format!("fn main(){{{body}}}");
+        let errors = check_all(src.as_bytes()).unwrap_err();
+        assert_eq!(
+            errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+            ["UnknownName"],
+            "{src}: {errors:?}"
+        );
+    }
+    // An earlier selection, an unrelated binding and a later replacement
+    // remain independent of a bad guard. Closed errors still rank normally.
+    for body in [
+        "var d=1;if(true){d=0;}else if(missing){d=1;}print(1/d);",
+        "var d=0;if(missing){let d=1;}print(1/d);",
+        "var d=0;if(missing){d=2;}d=0;print(1/d);",
+        "var d=0;if(missing){d=2;}else{print(1/0);}",
+    ] {
+        let src = format!("fn main(){{{body}}}");
+        let errors = check_all(src.as_bytes()).unwrap_err();
+        assert_eq!(
+            errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+            ["UnknownName", "ZeroDivisor"],
+            "{src}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn uncertain_joins_keep_declared_types_but_never_supply_payloads() {
+    for (body, code) in [
+        ("var x=0;if(?bool){x=1;}if(x){}", "WrongType"),
+        (
+            "var x=0;if(?bool){x=1;}print(false&&x);",
+            "InvalidOperation",
+        ),
+        (
+            "var x=0;if(?bool){x=1;}let y=x+1;print(y||true);",
+            "InvalidOperation",
+        ),
+        ("var x=0;if(true){if(?bool){x=1;}}if(x){}", "WrongType"),
+        ("var x=0;for(i in int[1]){x=1;}if(x){}", "WrongType"),
+        ("var x=0;if(?bool){x=1;}print(1/x);", "UnsupportedCore"),
+        (
+            "var x=0;if(?bool){if(true){x=1;}}print(1/x);",
+            "UnsupportedCore",
+        ),
+        (
+            "var x=0;if(?bool){if(false){x=1;}}print(1/x);",
+            "ZeroDivisor",
+        ),
+        (
+            "var x=0;if(?bool){}else if(true){}else{x=1;}print(1/x);",
+            "ZeroDivisor",
+        ),
+        ("var x=0;if(?bool){}else{x=x;}print(1/x);", "ZeroDivisor"),
+        (
+            "var x=0;for(i in int[1]){if(false){x=1;}}print(1/x);",
+            "ZeroDivisor",
+        ),
+        (
+            "var x=0;if(?bool){x=1;}let y=x+1;print(1/(y-1));",
+            "UnsupportedCore",
+        ),
+        (
+            "var x=0;if(?bool){x=1;}if(x==0){print(1/x);}",
+            "UnsupportedCore",
+        ),
+        (
+            "var x=0;if(false){x=1;}else if(?bool){}print(1/x);",
+            "ZeroDivisor",
+        ),
+    ] {
+        let src = format!("fn main(){{{body}}}");
+        let e = check(src.as_bytes()).unwrap_err();
+        assert_eq!(e.code, code, "{src}: {e:?}");
+    }
+}
