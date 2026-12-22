@@ -2,6 +2,8 @@
 
 English is the primary language for code, diagnostics and documentation. Keep the [Japanese quick start](README.ja.md) synchronized with the [English README](README.md). Kakoi's original code, proofs, documentation, examples and artwork, including the logo and mascot, use the [MIT license](LICENSE). Keep third-party attribution intact.
 
+For a suspected security issue, follow the [private reporting instructions](SECURITY.md) or [日本語の報告手順](SECURITY.ja.md). Keep sensitive examples, logs and regression cases out of public contributions until disclosure is coordinated.
+
 ## Start a change
 
 The active compiler line is `release/v0.1.0`. Create a work branch from its current tip. For example, from a clean checkout with the project as `origin`, run the following commands.
@@ -32,6 +34,12 @@ See [CI security and branch retention](docs/ci-security.md) for dependency check
 For a dependency change, review Cargo.lock, the Linux target graph and [third-party notices](THIRD_PARTY_NOTICES.md). The release checks compare the active Cargo package names, versions and license expressions against the notice table. Review the Rust standard library and bundled objects separately when the distribution toolchain changes.
 
 The package checks the complete bytes of both notice files. When a notice needs to change, compare the upstream license texts, copyright lines and dependency versions before updating the corresponding `NOTICE_SHA256` entry in [the packaging script](scripts/package.py) with the output of `sha256sum LICENSE THIRD_PARTY_NOTICES.md`. Include the reason and the sources reviewed in the PR. A matching digest only confirms the reviewed bytes were preserved.
+
+## Review the security policies
+
+Update both policies together. Run `python3 -B tests/security.py SecurityDocs -v` with the [security check prerequisites](docs/ci-security.md#checks). CI compares the reporting destination, links, code samples and artifact names. A bilingual reviewer should compare the support window, requested information, triage and disclosure duties, all six assurance boundaries, limitations and the status of planned controls. Check each link and run the verification instructions against the matching test archive and a mismatched checksum.
+
+For changes to the reporting route, confirm that private reporting is enabled in the repository settings. With an account without admin or security permissions, open **Security and quality → Advisories → Report a vulnerability** and follow the private link in each policy. Confirm the same repository and report form on all three paths. Stop before submitting. An administrator sees the draft advisory editor instead. Record only the date and outcome in [the release tracker](https://github.com/Saku0512/Kakoi/issues/19). Omit report contents and private screenshots.
 
 ## Open a pull request
 

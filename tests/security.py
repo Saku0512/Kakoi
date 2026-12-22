@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,55 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_workflows as policy
 import cleanup_branch as cleanup
+import package
+
+
+class SecurityDocs(unittest.TestCase):
+    def setUp(self):
+        self.pages = [(ROOT / name).read_text("utf-8")
+                      for name in ("SECURITY.md", "SECURITY.ja.md")]
+
+    def test_reporting_and_navigation(self):
+        form = "https://github.com/Saku0512/Kakoi/security/advisories/new"
+        links = []
+        for page, readme, policy_name, translation in [
+            (self.pages[0], "README.md", "SECURITY.md", "SECURITY.ja.md"),
+            (self.pages[1], "README.ja.md", "SECURITY.ja.md", "SECURITY.md"),
+        ]:
+            self.assertIn(f"]({policy_name})", (ROOT / readme).read_text("utf-8"))
+            targets = re.findall(r"\]\(([^)]+)\)", page)
+            self.assertIn(f"]({form})", page.split("## ", 1)[0])
+            self.assertIn("Security and quality → Advisories → Report a vulnerability", page)
+            self.assertIn(translation, targets)
+            targets.remove(translation)
+            for target in targets:
+                if not target.startswith("https://"):
+                    self.assertTrue((ROOT / target.split("#")[0]).is_file(), target)
+            links.append(targets)
+        self.assertCountEqual(*links)
+
+    def test_policy_coverage(self):
+        layers = [
+            ["Language", "Coq", "Rust compiler", "LLVM backend", "Runtime", "Distribution"],
+            ["言語仕様", "Coq モデル", "Rust コンパイラ", "LLVM バックエンド", "ランタイム", "配布物"],
+        ]
+        for page, expected in zip(self.pages, layers):
+            self.assertEqual(len(re.findall(r"^## ", page, re.M)), 8)
+            rows = re.findall(r"^\| ([^|]+) \| .+ \|$", page, re.M)
+            self.assertEqual(rows[2:], expected)
+            for target in ("docs/type-safety.md#proof-boundaries", "docs/KNOWN_LIMITS.md",
+                           "docs/install.md", "docs/release.md#shared-checker-evidence"):
+                self.assertIn(f"]({target})", page)
+        self.assertCountEqual(*(re.findall(r"(?<!`)`([^`\n]+)`(?!`)", page)
+                                for page in self.pages))
+
+    def test_release_commands(self):
+        blocks = [re.findall(r"^```sh\n(.+?)^```$", page, re.M | re.S) for page in self.pages]
+        self.assertEqual(blocks[0], blocks[1])
+        self.assertEqual(len(blocks[0]), 1)
+        archive = Path(package.basename("0.1.0") + ".tar.gz")
+        for path in (archive, archive.with_suffix(".sha256")):
+            self.assertIn(path.name, blocks[0][0])
 
 
 class DependencyTool(unittest.TestCase):
