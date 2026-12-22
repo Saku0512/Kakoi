@@ -68,6 +68,7 @@ struct Checker<'a> {
     ranks: usize,
     loop_work: usize,
     loop_site: Option<Span>,
+    loop_domains: HashMap<usize, Option<Domain<'a>>>,
     budget: Budget,
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
@@ -89,6 +90,7 @@ impl<'a> Checker<'a> {
             ranks: 65536,
             loop_work: 1_048_576,
             loop_site: None,
+            loop_domains: HashMap::new(),
             budget,
             recovering_entry: false,
             errors,
@@ -449,7 +451,32 @@ impl<'a> Checker<'a> {
     }
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        domain(&self.types, ty, &mut self.errors, &mut self.budget)
+        if self.loop_site.is_none() {
+            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        }
+        // A type expression starts at a unique source atom. Its domain
+        // depends only on module types, never on the current rank. Reuse
+        // normalized inline sets rather than sorting them on each visit.
+        let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
+            unreachable!()
+        };
+        if let Some(d) = self.loop_domains.get(start) {
+            return d.clone();
+        }
+        let before = self.errors.len();
+        let d = domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        // A feature gap cannot end the trace before an independent source
+        // error at a later rank. Keep other diagnostics at their normal phase.
+        if self.errors[before..]
+            .iter()
+            .all(|e| e.code == "UnsupportedCore")
+        {
+            for gap in self.errors.drain(before..) {
+                self.gap.get_or_insert(gap);
+            }
+            self.loop_domains.insert(*start, d.clone());
+        }
+        d
     }
 
     fn stmt(&mut self, stmt: &Stmt<'a>) {

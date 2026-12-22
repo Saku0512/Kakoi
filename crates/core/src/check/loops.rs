@@ -1,6 +1,35 @@
 //! Check each reachable rank with exact incoming facts, but keep just one
 //! copy of the body in KIR. The cursor walks normalized runs at runtime.
 use super::*;
+use std::collections::BTreeSet;
+
+// Walk backwards: a declaration hides only assignments that follow it.
+// Nested binders and branch-local declarations never escape their blocks.
+fn outer_writes<'a>(body: &[Stmt<'a>]) -> BTreeSet<&'a str> {
+    let mut writes = BTreeSet::new();
+    for stmt in body.iter().rev() {
+        match stmt {
+            Stmt::Set(name, ..) => {
+                writes.insert(name.0);
+            }
+            Stmt::Bind(_, name, ..) => {
+                writes.remove(name.0);
+            }
+            Stmt::If(_, arms) => {
+                for arm in arms {
+                    writes.extend(outer_writes(&arm.body));
+                }
+            }
+            Stmt::For(_, name, _, body) => {
+                let mut nested = outer_writes(body);
+                nested.remove(name.0);
+                writes.extend(nested);
+            }
+            Stmt::Call(..) | Stmt::Return(..) => {}
+        }
+    }
+    writes
+}
 
 fn edge(target: Reg, args: Vec<Reg>) -> Edge {
     Edge { target, args }
@@ -54,26 +83,50 @@ impl<'a> Checker<'a> {
         ty: Option<&TypeExpr<'a>>,
         body: &[Stmt<'a>],
     ) -> Result<()> {
-        // A one-sided restriction on plain int is already known to be
-        // infinite, even though open ranges are not executable in general.
+        // A one-sided integer range on an infinite supported base
+        // (all or cofinite) is still infinite. On a bounded base, the
+        // same syntax may be finite and remains a feature gap.
+        let mut deferred = false;
         let d = match ty.map(|t| t.0.as_slice()) {
             Some(
                 [
                     TypePart::Atom(
-                        Name("int", _),
+                        base,
                         Some(Constraint::Extended {
-                            base: Type::Int,
-                            unbounded: true,
+                            base: kind,
+                            unbounded,
+                            at: token,
                             ..
                         }),
                     ),
                 ],
-            ) => resolve(&self.types, Name("int", at))?,
+            ) => {
+                match resolve(&self.types, *base) {
+                    Ok(Some(d)) if d.ty == *kind => {
+                        if d.ty != Type::Int
+                            || !unbounded
+                            || d.bounds.as_deref().is_some_and(|s| !s.inverted())
+                        {
+                            self.unsupported(*token, "extended range");
+                            deferred = true;
+                        }
+                        Some(d)
+                    }
+                    // Ordinary resolution records unknown names and incompatible
+                    // constraints without skipping the rest of the body.
+                    _ => ty.and_then(|t| self.domain(t)),
+                }
+            }
             _ => ty.and_then(|t| self.domain(t)),
         };
         let mut empty = false;
-        if let Some(domain) = &d {
-            if domain.ty != Type::Int {
+        if let Some(domain) = d.as_ref().filter(|_| !deferred) {
+            if domain.ty == Type::String && domain.text.unrestricted() {
+                self.errors.push(at.error(
+                    "InvalidDomain",
+                    "the unrestricted string domain is infinite",
+                ));
+            } else if domain.ty != Type::Int {
                 self.unsupported(at, "non-integer iteration");
             } else if let Some(set) = domain.bounds.as_deref().filter(|s| !s.inverted()) {
                 self.budget.charge_domain(set.cost(), at)?;
@@ -99,11 +152,20 @@ impl<'a> Checker<'a> {
         let skipped = self.skipped;
         if self.fork(at, &outer) {
             self.skipped = true;
-            let id = if empty {
-                Some(self.constant(at, Value::Int(BigInt::ZERO))?)
-            } else {
-                None
-            };
+            // Domain eligibility is independent of the binder's base
+            // type and nominal identity. Keep both for structural errors.
+            let id = d
+                .as_ref()
+                .map(|domain| {
+                    let placeholder = match domain.ty {
+                        Type::Int => Value::Int(BigInt::ZERO),
+                        Type::Bool => Value::Bool(false),
+                        Type::Char => Value::Char('\0'),
+                        Type::String => Value::String("".into()),
+                    };
+                    self.constant(name.1, placeholder)
+                })
+                .transpose()?;
             self.block(Some((name, binder(name, d, id))), body);
             if !empty {
                 // When enumeration is unresolved, a possible write must
@@ -131,48 +193,44 @@ impl<'a> Checker<'a> {
         set: &IntegerSet,
         body: &[Stmt<'a>],
     ) -> Result<()> {
-        let mut slots = vec![];
-        let mut incomplete = false;
-        self.budget
-            .charge_domain(self.locals.0.iter().map(HashMap::len).sum(), at)?;
-        for (depth, frame) in self.locals.0.iter().enumerate() {
-            for (&key, local) in frame {
-                if local.mutable == Some(true) && local.value.is_none() {
-                    // An earlier failure left this slot without an input
-                    // register. A later assignment cannot be replayed safely.
-                    incomplete = true;
-                } else if local.mutable == Some(true) {
-                    slots.push((depth, key));
-                }
-            }
-        }
-        slots.sort_unstable();
+        let mut writes = outer_writes(body);
+        writes.remove(name.0);
+        // Use the nearest binding. Unchanged values are ordinary live-ins,
+        // not writes to invalidate when the loop occurs in an uncertain arm.
+        let slots: Vec<_> = writes
+            .into_iter()
+            .filter(|key| {
+                self.locals
+                    .get(key)
+                    .is_some_and(|s| s.mutable == Some(true))
+            })
+            .collect();
         let carried = |scope: &Scopes<'a>| {
             slots
                 .iter()
-                .map(|&(depth, key)| scope.0[depth][key].value)
-                .collect::<Option<Vec<_>>>()
+                .map(|key| scope.get(key).unwrap().value)
+                .collect::<Vec<_>>()
         };
         let first = set.minimum().unwrap().clone();
         let maximum = set.maximum().unwrap();
         let start = self.constant(at, Value::Int(first.clone()))?;
         let header = self.facts.len() + 1;
         let mut args = vec![start];
-        args.extend(carried(&self.locals).unwrap().iter().map(|v| v.id));
+        let inputs = carried(&self.locals);
+        args.extend(inputs.iter().flatten().map(|v| v.id));
         self.mark(at, Inst::Jump(edge(header, args)));
         self.mark(at, Inst::Block);
         let cursor = self.push(name.1, Inst::Param, Some(Value::Int(first)))?;
+        // A failed prerequisite can leave one slot without a value.
+        // Keep its absence local to that slot while checking later ranks.
+        // Such a program already has a diagnostic and cannot reach lowering.
         let mut params = vec![];
-        for &(depth, key) in &slots {
-            let v = self.locals.0[depth][key].value.unwrap();
-            let id = self.push(at, Inst::Param, Some(self.fact(v.id).clone()))?;
-            self.locals.0[depth]
-                .get_mut(key)
-                .unwrap()
-                .value
-                .as_mut()
-                .unwrap()
-                .id = id;
+        for (&key, input) in slots.iter().zip(&inputs) {
+            let fact = input.map(|v| self.fact(v.id).clone());
+            let id = self.push(at, Inst::Param, fact)?;
+            if let Some(v) = &mut self.locals.get_mut(key).unwrap().value {
+                v.id = id;
+            }
             params.push(id);
         }
         let pos = self.facts.len();
@@ -194,18 +252,11 @@ impl<'a> Checker<'a> {
                     Some((name, binder(name, Some(d.clone()), Some(cursor)))),
                     body,
                 );
-                let outputs = carried(&self.locals);
-                if self.budget.exhausted.is_some()
-                    || self.errors.len() != before
-                    || incomplete
-                    || outputs.is_none()
-                {
-                    // Do not expose an intermediate rank as the final state
-                    // during recovery. Keep declared types for later checks.
-                    for frame in &mut self.locals.0 {
-                        for slot in frame.values_mut().filter(|s| s.mutable == Some(true)) {
-                            slot.forget_payload();
-                        }
+                if self.budget.exhausted.is_some() || self.errors.len() != before {
+                    // The failed transfer has no final state. Invalidate
+                    // only destinations this loop could have written.
+                    for key in &slots {
+                        self.locals.get_mut(key).unwrap().forget_payload();
                     }
                     return Ok(());
                 }
@@ -214,21 +265,16 @@ impl<'a> Checker<'a> {
                 }
                 // Stage simultaneously, including swaps and repeated arguments.
                 // Rebuild the same instructions with the next rank's facts.
-                let facts = outputs
-                    .unwrap()
-                    .iter()
-                    .map(|v| self.fact(v.id).clone())
+                let facts = carried(&self.locals)
+                    .into_iter()
+                    .map(|value| value.map(|v| self.fact(v.id).clone()))
                     .collect::<Vec<_>>();
                 self.rewind(pos);
-                for ((&(depth, key), &id), fact) in slots.iter().zip(&params).zip(facts) {
-                    self.facts[id] = Some(fact);
-                    self.locals.0[depth]
-                        .get_mut(key)
-                        .unwrap()
-                        .value
-                        .as_mut()
-                        .unwrap()
-                        .id = id;
+                for ((key, &id), fact) in slots.iter().zip(&params).zip(facts) {
+                    self.facts[id] = fact;
+                    if let Some(v) = &mut self.locals.get_mut(key).unwrap().value {
+                        v.id = id;
+                    }
                 }
                 if n == hi {
                     break;
@@ -236,9 +282,22 @@ impl<'a> Checker<'a> {
                 n += 1u8;
             }
         }
-        let Some(values) = carried(&self.locals) else {
+        let Some(values) = carried(&self.locals)
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+        else {
             return Ok(());
         };
+        if self.skipped {
+            // In an unresolved arm even a syntactic assignment may be
+            // dead. An unchanged header parameter is the incoming value.
+            // Keep the actual back-edge registers for code generation.
+            for (((key, id), input), output) in slots.iter().zip(params).zip(inputs).zip(&values) {
+                if output.id == id {
+                    self.locals.get_mut(key).unwrap().value = input;
+                }
+            }
+        }
         self.latch(at, header, cursor, set, &values)
     }
 

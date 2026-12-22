@@ -157,3 +157,113 @@ fn explicit_reference_traces_for_gaps_and_corrections() {
         run(&src, &expected);
     }
 }
+
+#[test]
+fn known_binders_keep_structural_checks_even_without_enumeration() {
+    for (ty, expr) in [
+        ("int", "i+false"),
+        ("int[1..]", "i+false"),
+        ("int[1..3 step 2]", "i+false"),
+        ("bool", "i+1"),
+        ("char", "i+1"),
+        ("string", "i-1"),
+    ] {
+        let src = format!("fn main(){{for(i in {ty}){{print({expr});}}}}");
+        let e = check(src.as_bytes()).unwrap_err();
+        assert_eq!((e.code, e.phase), ("InvalidOperation", 5), "{src}");
+    }
+    let src = b"type A=int;type B=int;fn main(){for(i in A){let v:B=i;}}";
+    assert_eq!(check(src).unwrap_err().code, "WrongType");
+}
+
+#[test]
+fn incomplete_slots_do_not_hide_later_rank_errors() {
+    for (decl, stmt) in [
+        ("var x:int=?int[1..2];", ""),
+        ("var x:int=?int[1..2];", "x=i;"),
+        ("var x=0;", "x=?int[1..2];"),
+        ("var x=0;", "let other:int[1..3 step 2]=1;"),
+    ] {
+        let src = format!("fn main(){{{decl}for(i in int[1..3]){{{stmt}let y:int[1..2]=i;}}}}");
+        let e = check(src.as_bytes()).unwrap_err();
+        assert_eq!((e.code, e.phase), ("ConstraintViolation", 7), "{src}");
+        assert_eq!(e.evidence.unwrap().actual, "3");
+    }
+}
+
+#[test]
+fn nested_loops_do_not_invent_writes_under_uncertain_guards() {
+    for body in [
+        "print(i);",
+        "let x=3;print(x);",
+        "var x=1;x+=i;",
+        "for(x in int[2]){print(x);}",
+        "if(false){x=5;}",
+        "for(j in int[1..0]){x=5;}",
+        "x=x;",
+    ] {
+        let src =
+            format!("fn main(){{var x=0;if(?bool){{for(i in int[1..2]){{{body}}}}}print(1/x);}}");
+        assert_eq!(
+            check(src.as_bytes()).unwrap_err().code,
+            "ZeroDivisor",
+            "{src}"
+        );
+    }
+    let src = b"fn main(){var x=0;if(?bool){for(i in int[1..2]){x=i;let x=1;}}print(1/x);}";
+    assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
+}
+
+#[test]
+fn unrelated_slots_do_not_exhaust_the_loop_budget() {
+    use std::fmt::Write;
+    let mut vars = String::new();
+    for i in 0..1100 {
+        write!(vars, "var v{i}={i};").unwrap();
+    }
+    let src = format!("fn main(){{{vars}for(i in int[1..1000]){{v0+=i;}} print(v0,v1099);}}");
+    run(&src, "500500 1099\n");
+    let p = check(src.as_bytes()).unwrap();
+    assert!(p.0.iter().filter(|s| matches!(s.inst, Inst::Param)).count() < 20);
+}
+
+#[test]
+fn eligibility_follows_named_bases_and_keeps_feature_gaps_separate() {
+    for (ty, code) in [
+        ("All[1..]", "InvalidDomain"),
+        ("Sparse[..5]", "InvalidDomain"),
+        ("Bounded[1..]", "UnsupportedCore"),
+        ("Bounded[1..3 step 2]", "UnsupportedCore"),
+        ("All['a'..]", "InvalidDeclaration"),
+        ("string", "InvalidDomain"),
+        ("string[len:2]", "UnsupportedCore"),
+    ] {
+        let src = format!(
+            r"type All=int;type Sparse=int \ int[3];type Bounded=int[1..3];fn main(){{for(i in {ty}){{print(i);}}}}"
+        );
+        assert_eq!(check(src.as_bytes()).unwrap_err().code, code, "{src}");
+    }
+}
+
+#[test]
+fn failed_extended_domain_still_checks_independent_names() {
+    let src = b"fn main(){for(i in Missing[1..]){print(lost);}}";
+    let errors = check_all(src).unwrap_err();
+    assert_eq!(
+        errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+        ["UnknownType", "UnknownName"]
+    );
+}
+
+#[test]
+fn replay_keeps_aliases_and_assignments_before_shadowing() {
+    run(
+        "fn main(){var x=0;let old=x;var y=x;
+        for(i in int[1..3]){
+            if(i<3){for(j in int[1..2]){x+=i;let x=j;y+=x;}}
+            else{let x=i;print(x);}
+        }
+        let exact:int[6]=x;print(old,exact,y);}",
+        "3\n0 6 6\n",
+    );
+}

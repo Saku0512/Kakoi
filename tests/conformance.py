@@ -492,6 +492,12 @@ class Conformance(unittest.TestCase):
 
     def test_finite_loop_diagnostics(self):
         self.assert_rejected("fn main(){for(i in int){}}", 1, "InvalidDomain", "for")
+        self.assert_rejected("type All=int;fn main(){for(i in All[..1]){}}",
+                             1, "InvalidDomain", "for")
+        self.assert_rejected("fn main(){for(i in bool){print(i+1);}}",
+                             1, "InvalidOperation", "+")
+        self.assert_rejected("fn main(){var x:int=?int[0..1];for(i in int[1..3]){let y:int[1..2]=i;}}",
+                             1, "ConstraintViolation", "y")
         self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "[")
         self.assert_rejected("fn main(){for(i in int[0..65536]){let x=i;}}",
                              4, "ResourceLimit", "for")
