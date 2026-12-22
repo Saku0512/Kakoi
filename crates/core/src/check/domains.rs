@@ -5,7 +5,7 @@ pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
     pub(super) bounds: Option<Rc<IntegerSet>>,
-    pub(super) wrap: bool,
+    pub(super) correction: Option<Correction>,
 }
 // None reserves a declared name whose prerequisites failed. It must not
 // produce another UnknownType or expose an incomplete domain to a user.
@@ -30,7 +30,7 @@ pub(super) fn resolve<'a>(
         ty,
         name: None,
         bounds: None,
-        wrap: false,
+        correction: None,
     }))
 }
 
@@ -102,7 +102,7 @@ fn atom<'a>(
     } else {
         set
     }));
-    d.wrap = false;
+    d.correction = None;
     Ok(Some(d))
 }
 
@@ -131,7 +131,7 @@ fn combine<'a>(
     Ok(Domain {
         ty: Type::Int,
         name: None,
-        wrap: false,
+        correction: None,
         bounds: Some(Rc::new(set)),
     })
 }
@@ -171,12 +171,17 @@ fn declared<'a>(
 ) -> Option<Domain<'a>> {
     let mut ty = domain(types, &d.ty, errors, budget)?;
     ty.name = Some(d.name.0);
-    ty.wrap = d.wrap.is_some();
-    if let Some(span) = d.wrap {
+    ty.correction = d.correction.map(|(kind, _)| kind);
+    if let Some((kind, span)) = d.correction {
         if ty.ty != Type::Int || !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous) {
+            let policy = match kind {
+                Correction::Wrap => "wrap",
+                Correction::Clamp => "clamp",
+                Correction::Bounce => "bounce",
+            };
             errors.push(span.error(
                 "InvalidPolicy",
-                "wrap requires a nonempty closed integer interval",
+                format!("{policy} requires a nonempty closed integer interval"),
             ));
             return None;
         }

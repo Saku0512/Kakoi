@@ -32,10 +32,25 @@ impl<'a> TypeExpr<'a> {
         Self(vec![TypePart::Atom(name, None)])
     }
 }
+#[derive(Clone, Copy)]
+pub enum Correction {
+    Wrap,
+    Clamp,
+    Bounce,
+}
+impl Correction {
+    pub fn op(self) -> Op {
+        match self {
+            Self::Wrap => Op::Wrap,
+            Self::Clamp => Op::Clamp,
+            Self::Bounce => Op::Bounce,
+        }
+    }
+}
 pub struct Decl<'a> {
     pub name: Name<'a>,
     pub ty: TypeExpr<'a>,
-    pub wrap: Option<Span>,
+    pub correction: Option<(Correction, Span)>,
 }
 pub struct Entry<'a> {
     pub recovery: bool,

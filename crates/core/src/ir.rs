@@ -1,6 +1,6 @@
 //! A value register is the step index of its definition. In block form
 //! every live-in must be a parameter, including on loop back edges.
-//! Nominal checks happen before lowering. Wrap stays explicit in the IR.
+//! Nominal checks happen before lowering. Integer correction stays explicit in the IR.
 use crate::{BigInt, Span};
 use std::{
     fmt,
@@ -55,19 +55,28 @@ pub enum Op {
     Gt,
     Ge,
     Wrap,
+    Clamp,
+    Bounce,
     ScalarCount,
     Between,
     // Union of two pure interval comparisons on one saved candidate.
     Either,
 }
+// Rust's signed remainder follows the dividend. Periodic corrections
+// need a nonnegative offset from the lower endpoint, even below it.
+fn offset(n: &BigInt, lo: &BigInt, period: &BigInt) -> BigInt {
+    let r = (n - lo) % period;
+    if r < BigInt::ZERO { r + period } else { r }
+}
+
 impl Op {
     pub fn result(self, args: &[Type]) -> Option<Type> {
         use Op::*;
         use Type::*;
         match (self, args) {
-            (Neg, [Int]) | (Add | Sub | Mul | Div | Rem, [Int, Int]) | (Wrap, [Int, Int, Int]) => {
-                Some(Int)
-            }
+            (Neg, [Int])
+            | (Add | Sub | Mul | Div | Rem, [Int, Int])
+            | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
             (ScalarCount, [String]) => Some(Int),
             (Not, [Bool]) | (Between, [Int, Int, Int]) | (Either, [Bool, Bool]) => Some(Bool),
             (Eq | Ne | Lt | Le | Gt | Ge, [a, b]) if a == b => Some(Bool),
@@ -91,8 +100,18 @@ impl Op {
             (Rem, [Int(a), Int(b)]) => Ok(Int(a % b)),
             (Wrap, [Int(n), Int(lo), Int(hi)]) if lo <= hi => {
                 let width = hi - lo + 1u8;
-                let r = (n - lo) % &width;
-                Ok(Int(lo + if r < BigInt::ZERO { r + width } else { r }))
+                Ok(Int(lo + offset(n, lo, &width)))
+            }
+            (Clamp, [Int(n), Int(lo), Int(hi)]) if lo <= hi => Ok(Int(n.clamp(lo, hi).clone())),
+            (Bounce, [Int(n), Int(lo), Int(hi)]) if lo <= hi => {
+                if lo == hi {
+                    return Ok(Int(lo.clone()));
+                }
+                // A round trip visits each endpoint once.
+                let period = (hi - lo) * 2u8;
+                let r = offset(n, lo, &period);
+                let back = period - &r;
+                Ok(Int(lo + r.min(back)))
             }
             (op, [a, b]) if a.ty() == b.ty() => Ok(Bool(match op {
                 Eq => a == b,
@@ -283,7 +302,7 @@ impl Program {
                         *slot = input(reg)?;
                     }
                     let result = op.result(signature).ok_or_else(fail)?;
-                    if *op == Op::Wrap {
+                    if matches!(op, Op::Wrap | Op::Clamp | Op::Bounce) {
                         match (&self.0[args[1]].inst, &self.0[args[2]].inst) {
                             (Inst::Const(Value::Int(a)), Inst::Const(Value::Int(b))) if a <= b => {}
                             _ => return Err(fail()),

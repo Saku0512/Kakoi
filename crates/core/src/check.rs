@@ -212,10 +212,10 @@ impl<'a> Checker<'a> {
                 Value::String(s) => (BigInt::from(s.chars().count()), "string length", "string"),
                 _ => unreachable!(),
             };
-            if d.wrap {
+            if let Some(kind) = d.correction {
                 let a = self.constant(span, Value::Int(set.minimum().unwrap().clone()))?;
                 let b = self.constant(span, Value::Int(set.maximum().unwrap()))?;
-                id = self.apply(span, Op::Wrap, vec![id, a, b])?;
+                id = self.apply(span, kind.op(), vec![id, a, b])?;
             } else if !(self.skipped && v.knowledge == Knowledge::Flow || set.contains(&measure)) {
                 let key = if d.ty == Type::String { "len: " } else { "" };
                 self.budget.charge_domain(set.cost(), span)?;
@@ -535,7 +535,7 @@ impl<'a> Checker<'a> {
                 ty: self.fact(v.id).ty(),
                 name: None,
                 bounds: None,
-                wrap: false,
+                correction: None,
             }),
         }
     }

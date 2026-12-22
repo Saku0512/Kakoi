@@ -90,11 +90,12 @@ class Native(unittest.TestCase):
         self.assertEqual(report.count(b"(LLVM 19.1.7)"), 2)
         self.assertEqual(self.cli(driver, "run", self.src, env=config), b"Saku 0\n")
 
-    def test_doctor_requires_block_and_membership_runtime_symbols(self):
+    def test_doctor_requires_block_membership_and_correction_symbols(self):
         # A scalar-only runtime used to pass the link check. Remove one
         # definition at a time, leaving the installed archive untouched.
         archive = self.root / "incomplete.a"
-        for name in ("condition", "stage", "enter", "between", "either", "scalar_count"):
+        for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
+                     "wrap", "clamp", "bounce"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -349,6 +350,40 @@ esac""")
             rows.append(f"print({n} in Gap,{n} in B|int[7],{n} in A&B,{n} in B);")
             expected.append(f"{n in (a-b)} {n in (b|{7})} {n in (a&b)} {n in b}".lower())
         self.src.write_text("".join(rows)+"}", encoding="utf-8")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 ("\n".join(expected)+"\n").encode())
+
+    def test_integer_corrections_at_every_level(self):
+        def reflect(x, lo, hi):
+            # Independent oracle for small excursions. Reflect once per crossing.
+            if lo == hi:
+                return lo
+            while not lo <= x <= hi:
+                edge = lo if x < lo else hi
+                x = edge + (edge - x)
+            return x
+
+        huge = 1 << 200
+        types, rows, expected = [], [], []
+        for i, (lo, hi) in enumerate([(0, 10), (-9, -4), (-1, 0), (7, 7),
+                                      (-huge, huge)]):
+            types.append(f"type C{i}=int[{lo}..{hi}]=>clamp;"
+                         f"type B{i}=int[{lo}..{hi}]=>bounce;")
+            # Adding whole round trips changes only the clamp result.
+            period = 2 * (hi - lo)
+            cases = [(x, 0) for x in range(-23, 24, 3)]
+            cases.extend([(lo, 0), (hi, 0), (lo - 1, 0), (hi + 1, 0),
+                          (lo, -huge), (hi, huge), (13, huge), (-3, -huge)])
+            for x, trips in cases:
+                n = x + trips * period
+                rows.append(f"print(C{i}({n}),B{i}({n}));")
+                expected.append(f"{min(hi, max(lo, n))} {reflect(x, lo, hi)}")
+        rows.append("var c:C0=9;var b:B0=9;if(b==9){c+=4;b+=4;}print(c,b);"
+                    "c-=4;b-=9;print(c,b,b+10 in B0,base(b+10),b+10);")
+        expected.extend(["10 7", "6 2 false 12 8"])
+        self.src.write_text("".join(types)+"fn main(){"+"".join(rows)+"}", encoding="utf-8")
         for mode in ["--interpret", *LEVELS]:
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),

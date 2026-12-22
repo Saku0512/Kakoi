@@ -109,9 +109,6 @@ fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
         apply(Op::ScalarCount, &[0]),
         apply(Op::Between, &[0, 1]),
         apply(Op::Either, &[0, 1]),
-        apply(Op::Wrap, &[0, 0]),
-        apply(Op::Wrap, &[1, 0, 0, 1]),
-        apply(Op::Wrap, &[0, 0, 1]),
         print(&[2]),
         print(&[3]),
         print(&[4]),
@@ -125,19 +122,28 @@ fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
             Program(v)
         })
         .collect();
-    for args in [[0, 3, 0], [0, 1, 3]] {
-        let mut v = prefix();
-        v.extend([apply(Op::Add, &[1, 1]), apply(Op::Wrap, &args)]);
-        cases.push(Program(v));
+    for op in [Op::Wrap, Op::Clamp, Op::Bounce] {
+        // Invalid arity, reversed endpoints, or computed bounds.
+        for args in [
+            &[0, 0][..],
+            &[1, 0, 0, 1],
+            &[0, 0, 1],
+            &[0, 3, 0],
+            &[0, 1, 3],
+        ] {
+            let mut v = prefix();
+            v.extend([apply(Op::Add, &[1, 1]), apply(op, args)]);
+            cases.push(Program(v));
+        }
     }
-    for op in [Op::Add, Op::Eq, Op::Lt, Op::Wrap] {
+    for op in [Op::Add, Op::Eq, Op::Lt, Op::Wrap, Op::Clamp, Op::Bounce] {
         let mut v = prefix();
         v.push(Step {
             span: Span(0, 1),
             ty: Some(Type::Bool),
             inst: Inst::Const(Value::Bool(true)),
         });
-        let args = if op == Op::Wrap {
+        let args = if matches!(op, Op::Wrap | Op::Clamp | Op::Bounce) {
             vec![3, 1, 0]
         } else {
             vec![3, 0]
