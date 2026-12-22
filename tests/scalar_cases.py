@@ -1,7 +1,7 @@
 """Kakoi v0.3.0 scalar coverage map. Expectations come from the named clauses.
 
-Source and stdout are exact bytes. No implicit newline, external inputs, draws,
-clock observations or effects other than the recorded stdout are permitted.
+Source and stdout are exact bytes. CASES is the original shared checker set.
+The installed suite also uses expanded_cases with explicit draw inputs.
 """
 from dataclasses import dataclass
 from typing import Optional, Tuple
@@ -19,6 +19,10 @@ class Case:
     exit_status: Optional[int] = None
     mode: str = "executable"
     extensions: Tuple[str, ...] = ()
+    seed: Optional[int] = None
+    ranks: Optional[str] = None
+    # First failing loop occurrence on the primary diagnostic.
+    loop_rank: Optional[Tuple[int, ...]] = None
 
 
 CASES = [

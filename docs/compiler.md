@@ -391,6 +391,14 @@ The script checks formatting, runs Rust tests, installs a release build into a t
 
 The test generators use seed 317 by default. Their `KAKOI_SEED` setting is independent of `kakoi run --seed`. The [front-end suite](../crates/core/tests/properties.rs) runs 256 bounded iterations, each with a generated scalar program, one mutation, a byte string and an independently generated valid program. It checks contiguous token spans, a unique end token, invalid UTF-8 ranges, deterministic diagnostics, KIR verification and execution for accepted programs. The valid program must succeed and match a separate Rust `i128` calculation for arithmetic, wrap and comparison. Separate boundary tests exercise the token, digit, expression-depth and integer budgets. [Backend tests](../crates/llvm/tests/boundaries.rs) check rejection before observable output. After installation, the script explicitly runs the LLVM-dependent test that links hand-built KIR for division and remainder by zero at all four levels.
 
+Five more generators use the same iteration bound. They compare small integer sets and ranks with enumerated values, test guarded writes with all nine input ranks, and check clamp and bounce against independent calculations. Nested loops use sorted distinct points. Lowering a counter's upper bound by mutation checks the first failing pair of ranks. The Unicode generator compares raw UTF-8 with escaped affixes and changes the byte constraint to force rejection. A depth mutation crosses the parser limit. Fixed tests select ranks across a gap of 2⁴⁰⁹⁷ integers without enumerating it and check clamp and bounce at endpoints of ±2⁴⁰⁹⁶.
+
+On failure these five tests report both the original seed and the generator state for a single iteration. Run the failing test with that state as `KAKOI_SEED` and `KAKOI_CASES=1`. For set disagreements the runner also removes redundant intervals while keeping the operation and failure category. For source cases, reduce the printed input by hand and preserve the failing rank or diagnostic before adding the regression. A larger front-end run uses the following command.
+
+```sh
+KAKOI_SEED=20261221 KAKOI_CASES=2000 cargo test --locked -p kakoi-core --test properties
+```
+
 The [installed native suite](../tests/native.py) runs 24 generated arithmetic rows against the interpreter and all four optimization levels. Expected sums, differences and products use Python integers. The quotient uses nonnegative floor division followed by sign restoration, the remainder uses `a - q*b`, and wrap uses the positive interval width. The suite also exercises embedded NULs, print order, failure behavior and temporary-directory cleanup.
 
 For a longer run from the repository root, use the same toolchain as CI.
@@ -413,10 +421,27 @@ Use a nonzero unsigned 64-bit seed. Front-end iterations range from 1 to 100,000
 | Invalid link | Hand-written | Link with `-shared`, use an unmapped entry address, truncate to 64 bytes or remove owner execute permission. Both `doctor` and `build` must exit with 5. |
 | Incomplete diagnostics | Hand-written | Use a file as `TMPDIR` with missing `CC` and runtime paths. Report all three failures. A newline in a driver name must stay within one row. |
 
+### Differential execution
+
+With the installed commands on `PATH`, run the same two suites used by `sh scripts/check.sh`.
+
+```sh
+python3 -B tests/scalar.py
+python3 -B tests/differential.py -v
+```
+
+The [differential suite](../tests/differential.py) checks 216 paths through a three-iteration loop. On each iteration two negative steps skip a Boolean draw and two positive steps each have two possible Boolean outcomes. An independent model computes the UTF-8 output and walks each boundary one unit at a time. Five more streams check output order and failures. Seed 35 forces a zero divisor during the second iteration of the effect test.
+
+The interpreter and each native level from `-O0` through `-O3` must match the same stdout bytes, stderr bytes and exit status. Fixed ranks allow reuse of one binary per program and level. The seed case exercises the driver's temporary executable. The suite requests verified KIR, checks the source byte offset and population of each static draw and requires an exit instruction. It checks the LLVM target, main definition and presence of a draw call before verifying each emitted module with `opt`. A disagreement includes the program, level, tool versions and replay commands.
+
 ### Scalar coverage map
 
 [Scalar cases](../tests/scalar_cases.py) pair individual v0.3.0 clauses with literal source bytes. Each case inherits executable mode and an empty extension set. Expected verdicts, ordered diagnostic phases, codes and spans, stdout bytes and termination come from the rules. The first diagnostic is the required primary. Additional records in this map pin the compiler’s recovery behavior for these inputs. For example, the `phase-order` case retains the small program where a later unresolved name outranks an earlier division by zero. The `invalid-range` case records a compiler span error corrected to point at the bracketed clause.
 
-[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports passes, unsupported probes, selected untested obligations and disagreements separately. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
+The [expanded cases](../tests/expanded_cases.py) add a positive, negative and boundary case for each of 20 feature groups. Inputs include exact ranks or a seed where execution needs draws. Other cases receive an empty test stream so an unexpected draw fails. Nested diagnostic cases also pin the primary loop rank. The installed inventory has its own digest over the sources, configuration, outcomes and untested entries. Review any change to this inventory before updating `INVENTORY_SHA256`. The [Rust and Coq comparison](release.md#shared-checker-evidence) has a separate inventory and digest.
+
+The original `if` probe now executes. The pattern probe remains outside the implemented core, and `odds` still needs a disabled extension. Counted draws, strided loops and open character ranges are additional unsupported probes. The depth probe reaches a work limit. Declaration fragments are untested in executable mode.
+
+[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 109 passing judgments, five unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
 
 On disagreement, keep the minimal source and original expectation in the map. The report identifies the failing boundary and prints the input bytes. Check the cited clause before classifying the cause as a compiler, runtime, test or specification defect. A change to a versioned expectation requires a reviewed rule change or a documented test correction.

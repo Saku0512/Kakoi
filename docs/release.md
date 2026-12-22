@@ -41,7 +41,9 @@ PREFIX="$work" sh scripts/install.sh
 PATH="$work/bin:$PATH" sh proofs/check.sh --compare "$work/compare.json"
 ```
 
-The command runs the normal [proof audit](type-safety.md), including the assumption count and coqchk. It then runs [the comparison](../tests/compare.py) against those compiled modules. The [scalar inventory](../tests/scalar_cases.py), the [diagnostic regressions](../tests/diagnostic_cases.py), the exact specification clock and a depth-limit probe use executable mode with no extensions. The Rust process reads the original bytes. Coq receives the same bytes as decimal ASCII values via `source_input.emit_input` and evaluates `Checking.check03 Executable core None`. The malformed UTF-8 fixture is intentional. No source text becomes Coq syntax.
+The command runs the normal [proof audit](type-safety.md), including the assumption count and coqchk. It then runs [the comparison](../tests/compare.py) against those compiled modules. The [shared scalar cases](../tests/scalar_cases.py), the [diagnostic regressions](../tests/diagnostic_cases.py), the exact specification clock and a depth-limit probe use executable mode with no extensions. The Rust process reads the original bytes. Coq receives the same bytes as decimal ASCII values via `source_input.emit_input` and evaluates `Checking.check03 Executable core None`. The malformed UTF-8 fixture is intentional. No source text becomes Coq syntax.
+
+The [expanded execution cases](../tests/expanded_cases.py) and [differential runs](../tests/differential.py) are recorded in `compiler.log`. They check the installed tools and do not add cases to the shared Coq report.
 
 Choose a new report path. The comparison refuses to overwrite a file. Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
 
