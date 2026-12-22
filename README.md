@@ -62,7 +62,7 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Scalar programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and scalar membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. User-defined functions beyond `main`, loops, aggregates and probability features remain unsupported.
+Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Scalar programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and scalar membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including UTF-8 byte limits and exact prefix and suffix checks. User-defined functions beyond `main`, loops, aggregates and probability features remain unsupported.
 
 ## Check the example in Coq
 

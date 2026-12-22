@@ -95,7 +95,8 @@ class Native(unittest.TestCase):
         # definition at a time, leaving the installed archive untouched.
         archive = self.root / "incomplete.a"
         for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
-                     "wrap", "clamp", "bounce"):
+                     "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
+                     "starts_with", "ends_with", "both"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -349,6 +350,42 @@ esac""")
         for n in range(-9, 10):
             rows.append(f"print({n} in Gap,{n} in B|int[7],{n} in A&B,{n} in B);")
             expected.append(f"{n in (a-b)} {n in (b|{7})} {n in (a&b)} {n in b}".lower())
+        self.src.write_text("".join(rows)+"}", encoding="utf-8")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 ("\n".join(expected)+"\n").encode())
+
+    def test_characters_and_utf8_at_every_level(self):
+        rows = [r"""
+            type Edge=char['\u{d7ff}'..'\u{e000}'|'🌙'];
+            type Letter=char['A'..'Z'|'あ'..'ん'];
+            type File=string[suffix:".koi",len:5..9];
+            type Label=File[prefix:"海",bytes:7..10];
+            fn main(){
+                var c:Letter='A';
+                var s:Label="海.koi";
+                if(c=='A' && s in Label){c='あ';s="海a.koi";}
+                print(c,base(c)=='あ',s,s in Label[len:6],char('🌙')>'猫');
+                print('\u{0}','\u{10ffff}','\'','\\','\t');
+                print("a\u{0}b" in string[prefix:"a\u{0}",suffix:"\u{0}b",len:3,bytes:3]);
+                print("" in string[prefix:"",suffix:"",bytes:0]);"""]
+        expected = ["あ true 海a.koi true true", "\0 \U0010ffff ' \\ \t", "true", "true"]
+        for n in [0, 64, 65, 90, 91, 0xd7fe, 0xd7ff, 0xe000, 0xe001,
+                  ord("あ"), ord("ん"), ord("🌙"), 0x10ffff]:
+            literal = f"'\\u{{{n:x}}}'"
+            rows.append(f"print({literal},{literal} in Edge,{literal} in Letter);")
+            edge = n in [0xd7ff, 0xe000, ord("🌙")]
+            letter = "A" <= chr(n) <= "Z" or "あ" <= chr(n) <= "ん"
+            expected.append(f"{chr(n)} {str(edge).lower()} {str(letter).lower()}")
+        for s in ["海.koi", "海.KOI", "a.koi", "海🌙.koi", "海海.koi", "海é.koi",
+                  "é", "é", "ハ", "🌙", "", "海.koi.koi"]:
+            rows.append(f'print("{s}" in Label,"{s}" in string[len:1,bytes:3],'
+                        f'"{s}" in string[prefix:"é"]);')
+            size = len(s.encode())
+            valid = (s.startswith("海") and s.endswith(".koi") and
+                     5 <= len(s) <= 9 and 7 <= size <= 10)
+            expected.append(f'{valid} {len(s)==1 and size==3} {s.startswith("é")}'.lower())
         self.src.write_text("".join(rows)+"}", encoding="utf-8")
         for mode in ["--interpret", *LEVELS]:
             with self.subTest(mode=mode):

@@ -107,7 +107,8 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
             var x=0;
             if (1 in int[0|2]) { x=1; }
             print(N(3),C(3),B(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
-                  1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2],x);
+                  1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k"],
+                  'a' in char['a'..'z'],x);
         }"#;
     kakoi_core::check(source).map_err(|d| d.message)
 }

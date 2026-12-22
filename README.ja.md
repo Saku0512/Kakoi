@@ -64,7 +64,7 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。`main` 以外のユーザー定義関数、ループ、集約型、確率機能などは未対応です。
+どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。`main` 以外のユーザー定義関数、ループ、集約型、確率機能などは未対応です。
 
 ## Coq での検証
 

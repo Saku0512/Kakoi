@@ -6,7 +6,7 @@ pub enum Kind {
     Word,
     Integer,
     Float,
-    Char,
+    Char(char),
     Pattern,
     Text(String),
     Symbol,
@@ -44,13 +44,23 @@ fn quoted(s: &str, start: usize) -> Result<(usize, String)> {
                     if chars.next().map(|(_, c)| c) != Some('{') {
                         return Err(bad(s.len() - chars.as_str().len()));
                     }
-                    let hex = chars.as_str();
-                    let count = hex.bytes().take_while(u8::is_ascii_hexdigit).count();
-                    if !(1..=6).contains(&count) || hex.as_bytes().get(count) != Some(&b'}') {
-                        return Err(bad(s.len() - hex.len() + count));
+                    // Include the first offending scalar in the byte span, even
+                    // for a non-ASCII digit. Stop at the seventh hex digit.
+                    let mut n = 0;
+                    let mut digits = 0;
+                    loop {
+                        let Some((_, ch)) = chars.next() else {
+                            return Err(bad(s.len()));
+                        };
+                        if ch == '}' && digits > 0 {
+                            break;
+                        }
+                        let Some(digit) = ch.to_digit(16).filter(|_| digits < 6) else {
+                            return Err(bad(s.len() - chars.as_str().len()));
+                        };
+                        n = n * 16 + digit;
+                        digits += 1;
                     }
-                    chars.nth(count);
-                    let n = u32::from_str_radix(&hex[..count], 16).unwrap();
                     char::from_u32(n).ok_or_else(|| bad(s.len() - chars.as_str().len()))?
                 }
                 _ => return Err(bad(s.len() - chars.as_str().len())),
@@ -121,7 +131,7 @@ pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
                 let (end, value) = quoted(s, i)?;
                 i = end;
                 if bytes[start] == b'\'' {
-                    Kind::Char
+                    Kind::Char(value.chars().next().expect("one validated scalar"))
                 } else {
                     Kind::Text(value)
                 }

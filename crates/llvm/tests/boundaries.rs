@@ -107,6 +107,8 @@ fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
         apply(Op::Add, &[0, 2]),
         apply(Op::Div, &[3, 0]),
         apply(Op::ScalarCount, &[0]),
+        apply(Op::ByteCount, &[0]),
+        apply(Op::ScalarRank, &[1]),
         apply(Op::Between, &[0, 1]),
         apply(Op::Either, &[0, 1]),
         print(&[2]),
@@ -156,6 +158,14 @@ fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
         v.push(Step {
             ty: Some(ty),
             ..apply(op, &args)
+        });
+        cases.push(Program(v));
+    }
+    for op in [Op::StartsWith, Op::EndsWith, Op::Both] {
+        let mut v = prefix();
+        v.push(Step {
+            ty: Some(Type::Bool),
+            ..apply(op, &[0, 1])
         });
         cases.push(Program(v));
     }

@@ -64,6 +64,13 @@ pub unsafe extern "C" fn koi_v1_literal(ptr: *const u8, len: usize, kind: u8) ->
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_char(scalar: u32) -> u64 {
+    store(Value::Char(
+        char::from_u32(scalar).expect("verified character literal"),
+    ))
+}
+
 macro_rules! export {
     ($symbol:ident,$op:ident,$($arg:ident),+) => {
         #[unsafe(no_mangle)]
@@ -98,6 +105,11 @@ export!(koi_v1_ge, Ge, x, y);
 export!(koi_v1_wrap, Wrap, x, lo, hi);
 export!(koi_v1_clamp, Clamp, x, lo, hi);
 export!(koi_v1_bounce, Bounce, x, lo, hi);
+export!(koi_v1_scalar_rank, ScalarRank, x);
+export!(koi_v1_byte_count, ByteCount, x);
+export!(koi_v1_starts_with, StartsWith, x, p);
+export!(koi_v1_ends_with, EndsWith, x, p);
+export!(koi_v1_both, Both, x, y);
 export!(koi_v1_scalar_count, ScalarCount, x);
 export!(koi_v1_between, Between, x, lo, hi);
 export!(koi_v1_either, Either, x, y);

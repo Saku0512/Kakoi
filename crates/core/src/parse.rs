@@ -2,7 +2,7 @@ mod declarations;
 mod types;
 use crate::{
     BigInt, Diagnostic, Kind, Result, Span, Token,
-    ir::{Op, Value},
+    ir::{Op, Type, Value},
 };
 
 #[derive(Clone, Copy)]
@@ -13,13 +13,26 @@ pub enum TypePart<'a> {
     Atom(Name<'a>, Option<Constraint>),
     Combine(SetOp, Span),
 }
+pub enum TextRule {
+    Bytes(BigInt, BigInt),
+    Len(BigInt, BigInt),
+    Prefix(std::sync::Arc<str>),
+    Suffix(std::sync::Arc<str>),
+}
 pub enum Constraint {
+    Text(Span, Vec<std::rc::Rc<TextRule>>),
     Bounds {
         span: Span,
-        length: bool,
+        base: Type,
         ranges: Vec<(BigInt, BigInt)>,
     },
-    NonInteger(Span),
+    Other(Span),
+    Invalid(Span, &'static str),
+    Extended {
+        span: Span,
+        base: Type,
+        at: Span,
+    },
 }
 #[derive(Clone, Copy)]
 pub enum SetOp {
@@ -140,6 +153,7 @@ fn reserved(name: &str) -> bool {
             | "typeof"
             | "int"
             | "bool"
+            | "char"
             | "string"
             | "void"
     ) || other_scalar(name)
@@ -147,7 +161,7 @@ fn reserved(name: &str) -> bool {
 pub(super) fn other_scalar(name: &str) -> bool {
     matches!(
         name,
-        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "float" | "rational" | "char"
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "float" | "rational"
     )
 }
 
@@ -386,7 +400,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(Name(t.raw, t.span));
         }
-        if matches!(t.raw, "int" | "bool" | "string" | "base") {
+        if matches!(t.raw, "int" | "bool" | "char" | "string" | "base") {
             self.pos += 1;
             Ok(Name(t.raw, t.span))
         } else {
@@ -482,17 +496,13 @@ impl<'a> Parser<'a> {
         }
         let mut draw = false;
         let node = match &t.kind {
-            Kind::Float | Kind::Char => {
+            Kind::Float => {
                 self.pos += 1;
-                Node::Unsupported(
-                    t.span,
-                    if t.kind == Kind::Float {
-                        "float"
-                    } else {
-                        "char"
-                    },
-                    vec![],
-                )
+                Node::Unsupported(t.span, "float", vec![])
+            }
+            Kind::Char(c) => {
+                self.pos += 1;
+                Node::Lit(Value::Char(*c))
             }
             Kind::Integer => {
                 let n = self.number()?;

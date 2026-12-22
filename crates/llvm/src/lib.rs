@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 mod elf;
 mod toolchain;
-use kakoi_core::ir::{Edge, Inst, Op, Program, Type};
+use kakoi_core::ir::{Edge, Inst, Op, Program, Type, Value};
 use std::{
     collections::BTreeSet,
     fmt::Write,
@@ -36,6 +36,11 @@ fn symbol(op: Op) -> &'static str {
         Wrap => "wrap",
         Clamp => "clamp",
         Bounce => "bounce",
+        ScalarRank => "scalar_rank",
+        ByteCount => "byte_count",
+        StartsWith => "starts_with",
+        EndsWith => "ends_with",
+        Both => "both",
         ScalarCount => "scalar_count",
         Between => "between",
         Either => "either",
@@ -99,12 +104,24 @@ pub fn lower(ir: &Program) -> Result<String, String> {
                 transfer(&mut body, no);
             }
             Inst::Exit => body.push_str(FINISH),
+            Inst::Const(Value::Char(c)) => {
+                if declared.insert("char") {
+                    header.push_str("declare i64 @koi_v1_char(i32)\n");
+                }
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_char(i32 {})",
+                    u32::from(*c)
+                )
+                .unwrap();
+            }
             Inst::Const(v) => {
                 let text = v.to_string();
                 let kind = match v.ty() {
                     Type::Int => 0,
                     Type::Bool => 1,
                     Type::String => 2,
+                    Type::Char => unreachable!("handled above"),
                 };
                 write!(
                     header,

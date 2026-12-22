@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
+    pub(super) text: text::TextRules,
     pub(super) bounds: Option<Rc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
@@ -19,6 +20,7 @@ pub(super) fn resolve<'a>(
         "int" => Type::Int,
         "bool" => Type::Bool,
         "string" => Type::String,
+        "char" => Type::Char,
         _ => {
             return types
                 .get(name)
@@ -31,6 +33,7 @@ pub(super) fn resolve<'a>(
         name: None,
         bounds: None,
         correction: None,
+        text: Default::default(),
     }))
 }
 
@@ -67,34 +70,37 @@ fn atom<'a>(
     let Some(mut d) = resolve(types, name)? else {
         return Ok(None);
     };
-    let (span, length, ranges) = match constraint {
+    let (span, ranges) = match constraint {
         None => return Ok(Some(d)),
-        Some(Constraint::NonInteger(at)) if d.ty == Type::Int => {
+        Some(Constraint::Invalid(at, reason)) => {
+            return Err(at.error("InvalidDeclaration", *reason));
+        }
+        Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
+            return Err(at.gap("extended range"));
+        }
+        Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char) => {
             return Err(at.error(
                 "InvalidDeclaration",
-                "integer alternatives require integer constants",
+                "alternatives must match the base type",
             ));
         }
-        Some(Constraint::NonInteger(at)) => return Err(at.gap("non-integer alternatives")),
-        Some(Constraint::Bounds {
-            span,
-            length,
-            ranges,
-        }) => (*span, *length, ranges),
+        Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
+        Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
+            d.text.refine(rules, *span, budget)?;
+            return Ok(Some(d));
+        }
+        Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
+        Some(
+            Constraint::Bounds { span, .. }
+            | Constraint::Text(span, _)
+            | Constraint::Extended { span, .. },
+        ) => {
+            return Err(span.error(
+                "InvalidDeclaration",
+                "constraint does not apply to this type",
+            ));
+        }
     };
-    if !matches!((length, d.ty), (true, Type::String) | (false, Type::Int)) {
-        return Err(span.error(
-            "InvalidDeclaration",
-            "constraint does not apply to this type",
-        ));
-    }
-    if length
-        && ranges
-            .iter()
-            .any(|(lo, hi)| lo < &BigInt::ZERO || hi < &BigInt::ZERO)
-    {
-        return Err(span.error("InvalidDeclaration", "lengths cannot be negative"));
-    }
     let set = IntegerSet::from_intervals(ranges.clone());
     d.bounds = Some(Rc::new(if let Some(parent) = d.bounds {
         budget.charge_domain(parent.cost() + set.cost(), span)?;
@@ -132,6 +138,7 @@ fn combine<'a>(
         ty: Type::Int,
         name: None,
         correction: None,
+        text: Default::default(),
         bounds: Some(Rc::new(set)),
     })
 }
@@ -393,11 +400,13 @@ impl<'a> Checker<'a> {
         }
         // Each interval comparison reads the same register. No constructor,
         // pending write, or corrective policy runs during this observation.
-        let id = if let Some(set) = d.bounds {
+        let id = if d.ty == Type::String {
+            d.text.membership(self, at, v.id)?
+        } else if let Some(set) = d.bounds {
             // Each pair emits two constants, a comparison and at most one union.
             self.budget.charge_domain(2 * set.cost(), at)?;
-            let input = if d.ty == Type::String {
-                self.apply(at, Op::ScalarCount, vec![v.id])?
+            let input = if d.ty == Type::Char {
+                self.apply(at, Op::ScalarRank, vec![v.id])?
             } else {
                 v.id
             };

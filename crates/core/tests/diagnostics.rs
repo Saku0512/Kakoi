@@ -116,7 +116,7 @@ fn syntax_depends_on_position() {
     }
     reject("fn main(){let x=2 in T;}", "UnknownType", "T");
     for (src, at) in [
-        ("type C=char['a'..];fn main(){}", "char"),
+        ("type C=char['a'..];fn main(){}", "["),
         ("type T=string[lex:\"abc\"..];fn main(){}", "lex"),
         ("fn main(){let a:array<int>= [1];}", "array"),
     ] {
