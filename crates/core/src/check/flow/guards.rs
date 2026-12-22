@@ -56,37 +56,45 @@ impl<'a> Test<'a> {
 }
 
 impl<'a> Flow<'_, 'a> {
-    // When logic is used as a value, collect the possible truth values
-    // for each input without writing temporary refinements to the caller.
-    pub(super) fn boolean_values(&mut self, e: &Expr<'a>, paths: &[Path<'a>]) -> Result<Values> {
-        self.cost(e.span, paths.iter().map(Path::cost).sum())?;
-        let mut inputs = paths.to_vec();
-        for (index, p) in inputs.iter_mut().enumerate() {
-            p.origin = index;
+    // Keep surviving frames, including the refinements made by
+    // short-circuiting. A Boolean value stays paired with its witnesses.
+    pub(super) fn boolean_values(&mut self, e: &Expr<'a>, paths: &mut Paths<'a>) -> Result<Values> {
+        let (mut yes, no, unknown) = self.split(e, std::mem::take(paths))?;
+        if yes.len() + no.len() + unknown.len() > MAX_PATHS {
+            return Err(e.span.error(
+                "ResourceLimit",
+                "Boolean evaluation exceeded 4096 alternatives",
+            ));
         }
-        let (yes, no) = self.split(e, inputs)?;
-        let mut result = vec![(false, false); paths.len()];
-        for p in yes {
-            result[p.origin].0 = true;
-        }
-        for p in no {
-            result[p.origin].1 = true;
-        }
-        if result.iter().any(|&(y, n)| y || n) {
-            for (path, &(yes, no)) in paths.iter().zip(&result) {
-                if !yes && !no {
-                    path.stopped.set(true);
-                }
-            }
-        }
-        Ok(result.into_iter().map(|(y, n)| Fact::truth(y, n)).collect())
+        let mut result = vec![Some(Fact::Exact(Value::Bool(true))); yes.len()];
+        result.resize(yes.len() + no.len(), Some(Fact::Exact(Value::Bool(false))));
+        result.resize(result.len() + unknown.len(), None);
+        yes.extend(no);
+        yes.extend(unknown);
+        *paths = yes;
+        Ok(result)
     }
 
+    // A failed prerequisite is neither true nor false. Preserve that
+    // alternative for independent diagnostics without selecting an arm.
     pub(super) fn split(
         &mut self,
         e: &Expr<'a>,
+        paths: Paths<'a>,
+    ) -> Result<(Paths<'a>, Paths<'a>, Paths<'a>)> {
+        if self.c.invalid_exprs.contains(&e.span) || self.invalid.contains(&e.span) {
+            self.cost(e.span, paths.iter().map(Path::cost).sum())?;
+            self.outcomes(e, paths.clone())?;
+            return Ok((vec![], vec![], paths));
+        }
+        self.outcomes(e, paths)
+    }
+
+    fn outcomes(
+        &mut self,
+        e: &Expr<'a>,
         mut paths: Paths<'a>,
-    ) -> Result<(Paths<'a>, Paths<'a>)> {
+    ) -> Result<(Paths<'a>, Paths<'a>, Paths<'a>)> {
         self.cost(e.span, paths.len())?;
         let tests: Vec<Test> = match &e.node {
             Node::Logic {
@@ -95,11 +103,13 @@ impl<'a> Flow<'_, 'a> {
                 operators,
             } => {
                 let mut done = vec![];
+                let mut unknown = vec![];
                 for term in terms {
                     if paths.is_empty() {
                         break;
                     }
-                    let (yes, no) = self.split(term, paths)?;
+                    let (yes, no, failed) = self.split(term, paths)?;
+                    unknown.extend(failed);
                     if *and {
                         done.extend(no);
                         paths = yes;
@@ -107,23 +117,32 @@ impl<'a> Flow<'_, 'a> {
                         done.extend(yes);
                         paths = no;
                     }
-                    if done.len() + paths.len() > MAX_PATHS {
-                        return Err(e.span.limit());
+                    if done.len() + paths.len() + unknown.len() > MAX_PATHS {
+                        return Err(e.span.error(
+                            "ResourceLimit",
+                            "short-circuit evaluation exceeded 4096 alternatives",
+                        ));
                     }
                 }
                 if operators.iter().any(|op| self.invalid.contains(op)) {
-                    return Ok((vec![], vec![]));
+                    unknown.extend(paths);
+                    unknown.extend(done);
+                    return Ok((vec![], vec![], unknown));
                 }
-                return Ok(if *and { (paths, done) } else { (done, paths) });
+                return Ok(if *and {
+                    (paths, done, unknown)
+                } else {
+                    (done, paths, unknown)
+                });
             }
             Node::Apply(Op::Not, _, args) => {
-                let (yes, no) = self.split(&args[0], paths)?;
-                return Ok((no, yes));
+                let (yes, no, unknown) = self.split(&args[0], paths)?;
+                return Ok((no, yes, unknown));
             }
             Node::Membership(at, lhs, ty) => {
-                let values = self.expr(lhs, &paths)?;
+                let values = self.expr(lhs, &mut paths)?;
                 let Some(domain) = self.c.domain(ty) else {
-                    return Ok((vec![], vec![]));
+                    return Ok((vec![], vec![], paths));
                 };
                 values
                     .into_iter()
@@ -170,12 +189,11 @@ impl<'a> Flow<'_, 'a> {
             Node::Apply(op, at, args)
                 if matches!(op, Op::Eq | Op::Ne | Op::Gt | Op::Ge | Op::Lt | Op::Le) =>
             {
-                let left = self.expr(&args[0], &paths)?;
-                let right = self.expr(&args[1], &paths)?;
+                let (left, right) = self.operands(args, &mut paths)?;
                 // Even equal base types cannot justify a branch when the
                 // nominal comparison itself failed structural checking.
                 if self.invalid.contains(at) {
-                    return Ok((vec![], vec![]));
+                    return Ok((vec![], vec![], paths));
                 }
                 left.into_iter()
                     .zip(right)
@@ -192,7 +210,9 @@ impl<'a> Flow<'_, 'a> {
                                     for (i, x, y) in [(0, &a, &b), (1, &b, &a)] {
                                         if let Some(key) = binding(&args[i]) {
                                             let k = y.minimum().unwrap();
-                                            if y.maximum().as_ref() == Some(k) {
+                                            if self.c.constants.contains(&args[1 - i].span)
+                                                && y.maximum().as_ref() == Some(k)
+                                            {
                                                 let range = numbers::restriction(x, *op, k, i == 1);
                                                 return Ok(Test::restrict(Some(key), x, &range));
                                             }
@@ -213,14 +233,16 @@ impl<'a> Flow<'_, 'a> {
                             }
                             (Some(Fact::Either), Some(Fact::Exact(b @ Value::Bool(_)))) => {
                                 Test::boolean(
-                                    binding(&args[0]),
+                                    binding(&args[0])
+                                        .filter(|_| self.c.constants.contains(&args[1].span)),
                                     compare(&Value::Bool(true), &b),
                                     compare(&Value::Bool(false), &b),
                                 )
                             }
                             (Some(Fact::Exact(a @ Value::Bool(_))), Some(Fact::Either)) => {
                                 Test::boolean(
-                                    binding(&args[1]),
+                                    binding(&args[1])
+                                        .filter(|_| self.c.constants.contains(&args[0].span)),
                                     compare(&a, &Value::Bool(true)),
                                     compare(&a, &Value::Bool(false)),
                                 )
@@ -231,7 +253,7 @@ impl<'a> Flow<'_, 'a> {
                     .collect::<Result<_>>()?
             }
             _ => self
-                .expr(e, &paths)?
+                .expr(e, &mut paths)?
                 .into_iter()
                 .map(|fact| match fact {
                     Some(Fact::Exact(Value::Bool(b))) => Test::known(b),
@@ -240,8 +262,11 @@ impl<'a> Flow<'_, 'a> {
                 })
                 .collect(),
         };
-        let (mut yes, mut no) = (vec![], vec![]);
+        let (mut yes, mut no, mut unknown) = (vec![], vec![], vec![]);
         for (mut path, test) in paths.into_iter().zip(tests) {
+            if path.stopped {
+                continue;
+            }
             if test.yes && test.no {
                 self.cost(e.span, path.cost())?;
                 let mut other = path.clone();
@@ -255,8 +280,10 @@ impl<'a> Flow<'_, 'a> {
                 yes.push(path);
             } else if test.no {
                 no.push(path);
+            } else {
+                unknown.push(path);
             }
         }
-        Ok((yes, no))
+        Ok((yes, no, unknown))
     }
 }

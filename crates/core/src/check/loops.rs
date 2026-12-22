@@ -6,9 +6,44 @@ use std::collections::BTreeSet;
 // Walk backwards: a declaration hides only assignments that follow it.
 // Nested binders and branch-local declarations never escape their blocks.
 pub(super) fn outer_writes<'a>(body: &[Stmt<'a>]) -> BTreeSet<&'a str> {
+    assigned(body, None)
+}
+
+// For recovery an identity assignment leaves a known payload intact.
+// Actual loop parameters must still include that slot for KIR and budgets.
+pub(super) fn changes<'a>(body: &[Stmt<'a>], checker: &Checker<'a>) -> BTreeSet<&'a str> {
+    assigned(body, Some(checker))
+}
+
+pub(super) fn arm_changes<'a>(arms: &[Arm<'a>], checker: &Checker<'a>) -> BTreeSet<&'a str> {
+    let mut changes = BTreeSet::new();
+    for arm in arms {
+        let take = arm
+            .condition
+            .as_ref()
+            .map_or(Some(true), |e| checker.known_guards.get(&e.span).copied());
+        if take != Some(false) {
+            changes.extend(assigned(&arm.body, Some(checker)));
+        }
+        if take == Some(true) {
+            break;
+        }
+    }
+    changes
+}
+
+fn assigned<'a>(body: &[Stmt<'a>], recovery: Option<&Checker<'a>>) -> BTreeSet<&'a str> {
     let mut writes = BTreeSet::new();
     for stmt in body.iter().rev() {
         match stmt {
+            Stmt::Set(
+                name,
+                None,
+                Expr {
+                    node: Node::Read(src),
+                    ..
+                },
+            ) if recovery.is_some() && name.0 == src.0 => {}
             Stmt::Set(name, ..) => {
                 writes.insert(name.0);
             }
@@ -16,12 +51,19 @@ pub(super) fn outer_writes<'a>(body: &[Stmt<'a>]) -> BTreeSet<&'a str> {
                 writes.remove(name.0);
             }
             Stmt::If(_, arms) => {
-                for arm in arms {
-                    writes.extend(outer_writes(&arm.body));
+                if let Some(checker) = recovery {
+                    writes.extend(arm_changes(arms, checker));
+                } else {
+                    for arm in arms {
+                        writes.extend(outer_writes(&arm.body));
+                    }
                 }
             }
-            Stmt::For(_, name, _, body) => {
-                let mut nested = outer_writes(body);
+            Stmt::For(at, name, _, body) => {
+                if recovery.is_some_and(|c| c.empty_loops.contains(at)) {
+                    continue;
+                }
+                let mut nested = assigned(body, recovery);
                 nested.remove(name.0);
                 writes.extend(nested);
             }
@@ -170,6 +212,9 @@ impl<'a> Checker<'a> {
                     let result = self.finite_loop(at, name, domain, set, body);
                     self.loop_site = site;
                     return result;
+                }
+                if self.symbolic {
+                    self.empty_loops.insert(at);
                 }
                 empty = true;
             } else {

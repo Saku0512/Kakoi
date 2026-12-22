@@ -7,7 +7,10 @@ mod text;
 use crate::integer_set::IntegerSet;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 fn record<T>(errors: &mut Vec<Diagnostic>, result: Result<T>) -> Option<T> {
     result.map_err(|e| errors.push(e)).ok()
@@ -69,6 +72,10 @@ struct Checker<'a> {
     ranks: usize,
     rank_path: Vec<u32>,
     symbolic: bool,
+    constants: HashSet<Span>,
+    known_guards: HashMap<Span, bool>,
+    empty_loops: HashSet<Span>,
+    invalid_exprs: HashSet<Span>,
     destinations: HashMap<Span, (Name<'a>, Domain<'a>)>,
     loop_work: usize,
     loop_site: Option<Span>,
@@ -94,6 +101,10 @@ impl<'a> Checker<'a> {
             ranks: 65536,
             rank_path: vec![],
             symbolic: false,
+            constants: HashSet::new(),
+            known_guards: HashMap::new(),
+            empty_loops: HashSet::new(),
+            invalid_exprs: HashSet::new(),
             destinations: HashMap::new(),
             loop_work: 1_048_576,
             loop_site: None,
@@ -114,11 +125,22 @@ impl<'a> Checker<'a> {
     }
     fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
         if let Some(Value::Int(n)) = fact {
-            self.bits += n.bits();
-            if n.bits() > 1_048_576 || self.bits > 67_108_864 {
-                self.budget.exhausted = Some(span);
-                return Err(span.limit());
-            }
+            self.charge_integer(span, n)?;
+        }
+        Ok(())
+    }
+    fn charge_integer(&mut self, span: Span, n: &BigInt) -> Result<()> {
+        self.bits += n.bits();
+        if n.bits() > 1_048_576 || self.bits > 67_108_864 {
+            self.budget.exhausted = Some(span);
+            return Err(span.error(
+                "ResourceLimit",
+                if n.bits() > 1_048_576 {
+                    "integer computation exceeded 1048576 magnitude bits"
+                } else {
+                    "integer analysis exceeded 67108864 cumulative bits"
+                },
+            ));
         }
         Ok(())
     }
@@ -390,6 +412,25 @@ impl<'a> Checker<'a> {
     }
 
     fn expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
+        let result = self.check_expr(e);
+        if self.symbolic {
+            // A singleton flow domain alone cannot certify a constant.
+            match result {
+                Some(v) if v.knowledge == Knowledge::Constant => {
+                    self.constants.insert(e.span);
+                    if let Value::Bool(value) = self.fact(v.id) {
+                        self.known_guards.insert(e.span, *value);
+                    }
+                }
+                None => {
+                    self.invalid_exprs.insert(e.span);
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+    fn check_expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
         if self.budget.exhausted.is_some() {
             return None;
         }
@@ -412,7 +453,8 @@ impl<'a> Checker<'a> {
                                 "InvalidDomain",
                                 "a draw requires a finite nonempty integer domain",
                             ));
-                            return None;
+                            // The base and nominal types are still known.
+                            // Flow will supply no payload for this draw.
                         }
                         Value::Int(BigInt::ZERO)
                     }
@@ -700,7 +742,7 @@ pub fn lower(
         }
         if c.symbolic {
             if let Err(limit) = flow::analyze(&mut c, &entry.body) {
-                stop_at_limit(&mut c.errors, limit.span, limit.span.0);
+                c.errors.push(limit);
                 break 'entries;
             }
         }
@@ -725,7 +767,47 @@ pub fn lower(
         c.errors.retain(|e| e.code != "UnsupportedCore");
     }
     c.errors.sort_by(|a, b| a.order().cmp(&b.order()));
-    let mut seen = std::collections::HashSet::new();
-    c.errors.retain(|d| seen.insert((d.code, d.span)));
-    Err(c.errors)
+    let mut seen = HashMap::<_, usize>::new();
+    let mut errors: Vec<Diagnostic> = vec![];
+    let mut details = HashSet::new();
+    for d in c.errors {
+        if let Some(&i) = seen.get(&(d.code, d.span)) {
+            let first = &mut errors[i];
+            // A shared diagnostic message need not imply identical
+            // candidate evidence. Keep each detail tied to its own rank.
+            let detail =
+                if let Some(ev) = d.evidence.as_ref().filter(|_| d.evidence != first.evidence) {
+                    Some(format!(
+                        "'{}' requires {}, got {}",
+                        ev.destination, ev.expected, ev.actual
+                    ))
+                } else if d.message != first.message {
+                    Some(d.message)
+                } else {
+                    None
+                };
+            let mut related = d.related;
+            if let Some(message) = detail {
+                if let Some(note) = related.first_mut().filter(|_| !d.ranks.is_empty()) {
+                    note.message.push_str(&format!(", {message}"));
+                } else {
+                    related.push(crate::Related {
+                        span: d.span,
+                        message,
+                    });
+                }
+            }
+            for note in related {
+                if details.insert((i, note.span, note.message.clone())) {
+                    first.related.push(note);
+                }
+            }
+        } else {
+            let i = errors.len();
+            seen.insert((d.code, d.span), i);
+            details.extend(d.related.iter().map(|n| (i, n.span, n.message.clone())));
+            errors.push(d);
+        }
+    }
+    Err(errors)
 }

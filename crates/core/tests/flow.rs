@@ -238,3 +238,212 @@ fn executable_kir_keeps_operator_bytes_across_nested_joins() {
         );
     }
 }
+
+fn diagnostics(body: &str) -> Vec<kakoi_core::Diagnostic> {
+    let src = format!("fn main(){{{body}}}");
+    let errs = validate(src.as_bytes()).unwrap_err();
+    assert_eq!(errs, check_all(src.as_bytes()).unwrap_err());
+    errs
+}
+
+#[test]
+fn successful_boolean_alternatives_keep_guard_associations() {
+    accepted("let x=?int[0..9];let ok=x in Port;if(ok){let p:Port=x;}else{let n:int[0]=x;}");
+    accepted("let x=?int[0..9];let ok=x>0&&x<=9;if(ok){let p:Port=x;}");
+    accepted("let x=?int[0..9];if(true==(x in Port)){let p:Port=x;}");
+    rejects(
+        "var x=?int[0..9];let ok=x in Port;x=?int[0..9];if(ok){let p:Port=x;}",
+        "MissingEvidence",
+    );
+    let prefix = "let x=?int[0..1];var d=0;if(?bool){d=1;}print(x==0||1/d==1);";
+    accepted(&format!("{prefix}if(d==0){{let y:int[0]=x;}}"));
+    rejects(&format!("{prefix}if(d==0){{print(1/x);}}"), "ZeroDivisor");
+}
+
+#[test]
+fn a_singleton_is_not_necessarily_a_constant() {
+    for operand in ["?int[1]", "n", "n+0", "fresh"] {
+        for condition in [format!("x=={operand}"), format!("{operand}==x")] {
+            rejects(
+                &format!(
+                    "let x=?int[0..2];var n=1;let fresh=?int[1];if({condition}){{let z:int[1]=x;}}"
+                ),
+                "MissingEvidence",
+            );
+        }
+    }
+    accepted("let x=?int[0..2];let n=2-1;if(x==n){let z:int[1]=x;}");
+}
+
+#[test]
+fn surviving_ranks_compete_by_location_before_rank() {
+    let errors = diagnostics("for(i in int[0..1]){let a:int[0]=i;if(?bool){print(1/i);}}");
+    assert_eq!(
+        errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+        ["ConstraintViolation", "ZeroDivisor"]
+    );
+    assert_eq!(errors[0].related[0].message, "zero-based loop ranks [1]");
+    assert_eq!(errors[1].related[0].message, "zero-based loop ranks [0]");
+    let errors = diagnostics(
+        "let b=?bool;for(i in int[0..1]){if(!b&&i==1){let early:int[0]=i;}if(b&&i==0){let late:int[1]=i;}}",
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .map(|e| e.evidence.as_ref().unwrap().destination.as_str())
+            .collect::<Vec<_>>(),
+        ["early", "late"]
+    );
+    let errors = diagnostics("let x=?int[0..5];if(x==0){print(1/x);}let y:int[1..5]=x;");
+    assert_eq!(errors.len(), 1);
+}
+
+#[test]
+fn invalid_prerequisites_preserve_independent_checks() {
+    for arm in [
+        "if(missing){}",
+        "if(missing){let d=1;}",
+        "if(missing){d=1;}d=0;",
+    ] {
+        let errors = diagnostics(&format!("var d=0;{arm}print(1/d,?bool);"));
+        assert_eq!(
+            errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+            ["UnknownName", "ZeroDivisor"]
+        );
+    }
+    for arm in ["if(missing){d=1;}", "if(true||missing){print(1/d);}"] {
+        let errors = diagnostics(&format!("var d=0;{arm}print(?bool);"));
+        assert_eq!(
+            errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+            ["UnknownName"]
+        );
+    }
+    let errors = diagnostics("var d=0;for(i in int[0]){print(1/i);}print(1/d,?bool);");
+    assert_eq!(
+        errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+        ["ZeroDivisor", "ZeroDivisor"]
+    );
+    let errors = diagnostics("let x:bool=?int[1..0];");
+    assert_eq!(
+        errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+        ["WrongType", "InvalidDomain"]
+    );
+    let errors = diagnostics("let x=?int;x=1;");
+    assert_eq!(
+        errors.iter().map(|e| e.code).collect::<Vec<_>>(),
+        ["NotMutable", "InvalidDomain"]
+    );
+    rejects(
+        "let b=?bool;var x=0;for(i in bool){x=x;print(i);}print(1/x);",
+        "ZeroDivisor",
+    );
+}
+
+#[test]
+fn resource_errors_preserve_the_operation_and_known_primary() {
+    let src = "var x=0;for(i in int[1..13]){x=x*2;if(?bool){x+=1;}}";
+    let e = diagnostics(&format!("let n:int[0]=?int[0..1];{src}"));
+    assert_eq!(e[0].code, "MissingEvidence");
+    let e = diagnostics(src);
+    assert!(e[0].message.contains("4096"), "{e:?}");
+    for extra in ["print(missing);", "print(1/0);", "print(1+false);"] {
+        let e = diagnostics(&format!("{src}{extra}"));
+        assert!(matches!(e[0].phase, 4..=6), "{e:?}");
+    }
+    let x = kakoi_core::BigInt::from(1u8) << 16384usize;
+    rejects(
+        &format!("let b=?bool;var n={x};for(i in int[1..4100]){{n=n;}}"),
+        "ResourceLimit",
+    );
+}
+
+#[test]
+fn repeated_failures_keep_distinct_rank_details() {
+    let errors = diagnostics("for(i in int[0..2]){if(?bool){print(1/(i-i));}}");
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0]
+            .related
+            .iter()
+            .map(|note| note.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "zero-based loop ranks [0]",
+            "zero-based loop ranks [1]",
+            "zero-based loop ranks [2]"
+        ]
+    );
+}
+
+#[test]
+fn unused_draw_does_not_hide_independent_errors() {
+    for body in [
+        "var d=0;for(i in bool){if(false){d=1;}}print(1/d);",
+        "var d=0;if(missing){for(i in int[1..0]){d=1;}}print(1/d);",
+        "var d=0;if(missing){}else if(false){d=1;}print(1/d);",
+        "var d=0;if(missing){if(true){}else{d=1;}}print(1/d);",
+        "var d=0;for(i in int[0]){print(1/i);let y:int[1]=d;}print(1/d);",
+    ] {
+        let codes = |src: &str| {
+            diagnostics(src)
+                .into_iter()
+                .map(|e| (e.code, e.phase, e.span))
+                .collect::<Vec<_>>()
+        };
+        let reference = codes(body);
+        assert!(
+            reference.iter().any(|e| e.0 == "ZeroDivisor"),
+            "{body}: {reference:?}"
+        );
+        assert_eq!(codes(&format!("{body}print(?bool);")), reference, "{body}");
+    }
+}
+
+#[test]
+fn repeated_missing_evidence_keeps_differing_candidates() {
+    let errors = diagnostics("for(i in int[0..2]){let z:int[2]=?int[0..2]+i;}");
+    assert_eq!(errors.len(), 1);
+    let e = &errors[0];
+    assert_eq!(e.code, "MissingEvidence");
+    assert_eq!(e.evidence.as_ref().unwrap().actual, "int[0..2]");
+    for i in 1..=2 {
+        assert!(
+            e.related
+                .iter()
+                .any(|n| n.message.contains(&format!("ranks [{i}]"))
+                    && n.message.contains(&format!("int[{i}..{}]", i + 2))),
+            "{e:?}"
+        );
+    }
+}
+
+#[test]
+fn completed_arm_error_survives_later_incomplete_loop() {
+    let limit = "var x=0;for(i in int[1..13]){x=x*2;if(?bool){x+=1;}}";
+    let earlier = "let z:int[0]=?int[0..1];";
+    for body in [
+        format!("if(true){{{earlier}{limit}}}"),
+        format!("if(?bool){{{earlier}}}else{{{limit}}}"),
+    ] {
+        assert_eq!(diagnostics(&body)[0].code, "MissingEvidence", "{body}");
+    }
+}
+
+#[test]
+fn rejected_writes_never_publish_the_successful_subset() {
+    for src in [
+        "var x=0;if(?bool){x=1;}let k:int[0]=x;print(1/k);",
+        "var k:int[0..1]=1;var x=0;if(?bool){x=2;}for(i in int[0..1]){if(i==1){print(1/k);}k=x;}",
+    ] {
+        let e = diagnostics(src);
+        assert_eq!(
+            e.iter().map(|d| d.code).collect::<Vec<_>>(),
+            ["MissingEvidence"]
+        );
+    }
+    let e = diagnostics("var x=0;if(?bool){x=1;}var d=0;let k:int[0]=x;print(1/k,1/d);");
+    assert_eq!(
+        e.iter().map(|d| d.code).collect::<Vec<_>>(),
+        ["MissingEvidence", "ZeroDivisor"]
+    );
+}

@@ -3,10 +3,7 @@
 //! obligations. This pass keeps alternatives aligned across operands and
 //! combines them only at an obligation, never at a control-flow join.
 use super::*;
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, HashSet},
-};
+use std::collections::{BTreeMap, HashSet};
 const MAX_PATHS: usize = 4096;
 mod guards;
 mod numbers;
@@ -37,9 +34,12 @@ impl Fact {
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Path<'a> {
-    // Map Boolean expression results back to their incoming alternative.
-    origin: usize,
-    stopped: Cell<bool>,
+    // Pending left operands travel with their path through a split in
+    // the right operand. A runtime failure has no normal continuation.
+    saved: Vec<Option<Fact>>,
+    stopped: bool,
+    // Keep failed paths only for diagnostics when no normal path remains.
+    failed: bool,
     frames: Vec<BTreeMap<&'a str, Option<Fact>>>,
 }
 type Paths<'a> = Vec<Path<'a>>;
@@ -66,20 +66,23 @@ impl<'a> Path<'a> {
         self.frames.last_mut().unwrap().insert(key, value);
     }
     fn cost(&self) -> usize {
-        1 + self.frames.iter().map(|f| 1 + f.len()).sum::<usize>()
+        1 + self.saved.len() + self.frames.iter().map(|f| 1 + f.len()).sum::<usize>()
     }
 }
 
 struct Flow<'c, 'a> {
     c: &'c mut Checker<'a>,
     work: usize,
+    completed: usize,
     ranks: Vec<u32>,
     invalid: HashSet<Span>,
+    metadata: HashMap<Span, Option<Fact>>,
     closed: HashSet<(Span, &'static str)>,
 }
 
 pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> {
     let mut flow = Flow {
+        metadata: HashMap::new(),
         invalid: c
             .errors
             .iter()
@@ -92,11 +95,20 @@ pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> 
             .filter(|e| e.phase == 6)
             .map(|e| (e.span, e.code))
             .collect(),
+        completed: c.errors.len(),
         c,
         work: 1_048_576,
         ranks: vec![],
     };
-    flow.block(body, vec![Path::default()], None)?;
+    if let Err(limit) = flow.block(body, vec![Path::default()], None) {
+        // Structural obligations are complete. So are earlier statements
+        // outside any loop still in progress. An unfinished loop can still reach earlier byte offsets
+        // in its own body, but cannot change the primary in a prior statement.
+        flow.c.errors.truncate(flow.completed);
+        if !flow.c.errors.iter().any(|e| e.phase != 0) {
+            return Err(limit);
+        }
+    }
     Ok(())
 }
 
@@ -116,6 +128,25 @@ impl<'a> Flow<'_, 'a> {
         self.c.errors.push(error);
     }
 
+    fn join(&mut self, at: Span, paths: &mut Paths<'a>) -> Result<()> {
+        paths.retain(|p| !p.stopped);
+        if paths.iter().any(|p| !p.failed) {
+            paths.retain(|p| !p.failed);
+        }
+        if paths.len() > 1 {
+            self.cost(at, paths.iter().map(Path::cost).sum())?;
+            paths.sort_unstable();
+            paths.dedup();
+            if paths.len() > MAX_PATHS {
+                return Err(at.error(
+                    "ResourceLimit",
+                    "flow join exceeded 4096 distinct alternatives",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn block(
         &mut self,
         body: &[Stmt<'a>],
@@ -132,15 +163,19 @@ impl<'a> Flow<'_, 'a> {
             if paths.is_empty() {
                 break;
             }
+            if self.ranks.is_empty() {
+                self.completed = self.c.errors.len();
+            }
+            let incoming = paths.len();
             match stmt {
                 Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
-                    let mut values = self.expr(rhs, &paths)?;
+                    let mut values = self.expr(rhs, &mut paths)?;
                     if let Stmt::Set(_, Some((op, at)), _) = stmt {
                         let left = paths.iter().map(|p| p.get(name.0)).collect();
-                        values = self.calculate(*at, *op, left, values, &paths)?;
+                        values = self.calculate(*at, *op, left, values, &mut paths)?;
                     }
                     if self.c.destinations.contains_key(&name.1) {
-                        self.write(name.1, &mut values)?;
+                        self.write(name.1, &mut values, &mut paths)?;
                     } else {
                         values.fill(None);
                     }
@@ -151,29 +186,49 @@ impl<'a> Flow<'_, 'a> {
                             path.assign(name.0, value);
                         }
                     }
+                    if paths.len() > incoming {
+                        self.join(name.1, &mut paths)?;
+                    }
                 }
                 Stmt::Call(name, args) => {
                     self.cost(name.1, paths.len())?;
                     for arg in args {
-                        let mut values = self.expr(arg, &paths)?;
-                        self.write(arg.span, &mut values)?;
+                        let count = paths.len();
+                        let mut values = self.expr(arg, &mut paths)?;
+                        self.write(arg.span, &mut values, &mut paths)?;
+                        if paths.len() > count {
+                            self.join(arg.span, &mut paths)?;
+                        }
                     }
                 }
                 Stmt::Return(_, expr) => {
                     if let Some(expr) = expr {
-                        self.expr(expr, &paths)?;
+                        self.expr(expr, &mut paths)?;
                     }
                     paths.clear();
                 }
                 Stmt::If(at, arms) => {
                     self.cost(*at, paths.len())?;
                     let mut exits = vec![];
-                    for arm in arms {
+                    for (i, arm) in arms.iter().enumerate() {
                         if paths.is_empty() {
                             break;
                         }
                         let (yes, no) = if let Some(test) = &arm.condition {
-                            self.split(test, paths)?
+                            let (yes, no, mut unknown) = self.split(test, paths)?;
+                            if !unknown.is_empty() {
+                                // A failed guard selects neither arm. Retain
+                                // facts unrelated to any possible assignment.
+                                let keys = loops::arm_changes(&arms[i..], self.c);
+                                self.cost(*at, arms.len() - i + unknown.len() * (1 + keys.len()))?;
+                                for path in &mut unknown {
+                                    for &key in &keys {
+                                        path.assign(key, None);
+                                    }
+                                }
+                                exits.extend(unknown);
+                            }
+                            (yes, no)
                         } else {
                             (paths, vec![])
                         };
@@ -183,18 +238,10 @@ impl<'a> Flow<'_, 'a> {
                         paths = no;
                     }
                     paths.extend(exits);
-                    // Equal states are interchangeable. Never merge partially
-                    // equal frames or independent bindings at a join.
-                    if paths.len() > 1 {
-                        self.cost(*at, paths.iter().map(Path::cost).sum())?;
-                        paths.sort_unstable();
-                        paths.dedup();
-                        if paths.len() > MAX_PATHS {
-                            return Err(at.limit());
-                        }
-                    }
+                    self.join(*at, &mut paths)?;
                 }
                 Stmt::For(at, name, ty, body) => {
+                    self.cost(*at, 1 + body.len())?;
                     if loops::output_only(body) {
                         continue;
                     }
@@ -206,7 +253,7 @@ impl<'a> Flow<'_, 'a> {
                         .filter(|s| !s.inverted())
                     else {
                         // No normal transfer can be inferred for an unsupported domain.
-                        let writes = loops::outer_writes(body);
+                        let writes = loops::changes(body, self.c);
                         self.cost(*at, paths.len() * writes.len())?;
                         for path in &mut paths {
                             for &key in &writes {
@@ -217,26 +264,48 @@ impl<'a> Flow<'_, 'a> {
                         }
                         continue;
                     };
+                    let mut writes = loops::outer_writes(body);
+                    writes.remove(name.0);
                     let mut rank = 0;
                     'runs: for (lo, hi) in set.runs() {
                         let mut n = lo.clone();
                         while n <= hi && !paths.is_empty() {
                             if self.c.ranks == 0 {
-                                return Err(at.limit());
+                                return Err(at.error(
+                                    "ResourceLimit",
+                                    "loop analysis exceeded 65536 explicit ranks",
+                                ));
                             }
                             self.c.ranks -= 1;
-                            self.cost(*at, paths.len())?;
-                            self.c.charge_fact(name.1, Some(&Value::Int(n.clone())))?;
+                            self.cost(*at, paths.len() * (1 + writes.len()))?;
+                            self.c.charge_integer(name.1, &n)?;
+                            for path in &paths {
+                                for &key in &writes {
+                                    if let Some(Fact::Int(input)) = path.get(key) {
+                                        let lo = input.minimum().unwrap();
+                                        self.c.charge_integer(*at, lo)?;
+                                        let hi = input.maximum().unwrap();
+                                        if lo != &hi {
+                                            self.c.charge_integer(*at, &hi)?;
+                                        }
+                                    }
+                                }
+                            }
                             self.ranks.push(rank);
-                            let before = self.c.errors.len();
                             paths = self.block(
                                 body,
                                 paths,
                                 Some((name.0, Fact::exact(Value::Int(n.clone())))),
                             )?;
                             self.ranks.pop();
-                            if self.c.errors.len() != before {
-                                paths.clear();
+                            // One failing path cannot stop another from
+                            // reaching an earlier source site at a later rank.
+                            if paths.iter().all(|p| p.failed) {
+                                for path in &mut paths {
+                                    for &key in &writes {
+                                        path.assign(key, None);
+                                    }
+                                }
                                 break 'runs;
                             }
                             rank += 1;
@@ -248,7 +317,10 @@ impl<'a> Flow<'_, 'a> {
                     }
                 }
             }
-            paths.retain(|p| !p.stopped.get());
+            paths.retain(|p| !p.stopped);
+            if paths.iter().any(|p| !p.failed) {
+                paths.retain(|p| !p.failed);
+            }
         }
         for p in &mut paths {
             p.frames.pop();
@@ -256,21 +328,34 @@ impl<'a> Flow<'_, 'a> {
         Ok(paths)
     }
 
-    fn expr(&mut self, e: &Expr<'a>, paths: &[Path<'a>]) -> Result<Values> {
+    fn operands(&mut self, args: &[Expr<'a>], paths: &mut Paths<'a>) -> Result<(Values, Values)> {
+        let left = self.expr(&args[0], paths)?;
+        if args.len() == 1 {
+            return Ok((left.clone(), left));
+        }
+        for (p, value) in paths.iter_mut().zip(left) {
+            p.saved.push(value);
+        }
+        let right = self.expr(&args[1], paths)?;
+        let left = paths.iter_mut().map(|p| p.saved.pop().unwrap()).collect();
+        Ok((left, right))
+    }
+
+    fn expr(&mut self, e: &Expr<'a>, paths: &mut Paths<'a>) -> Result<Values> {
         self.cost(e.span, paths.len())?;
         // Keep vector positions aligned while excluding alternatives on
         // which an earlier operand would have stopped execution.
         let same = |v: Option<Fact>| {
             paths
                 .iter()
-                .map(|p| if p.stopped.get() { None } else { v.clone() })
+                .map(|p| if p.stopped { None } else { v.clone() })
                 .collect::<Values>()
         };
         Ok(match &e.node {
             Node::Lit(v) => same(Some(Fact::exact(v.clone()))),
             Node::Read(name) => paths
                 .iter()
-                .map(|p| if p.stopped.get() { None } else { p.get(name.0) })
+                .map(|p| if p.stopped { None } else { p.get(name.0) })
                 .collect(),
             Node::Draw(_, ty) => same(self.c.domain(ty).and_then(|d| match d.ty {
                 Type::Int => d.bounds.filter(|s| s.minimum().is_some()).map(Fact::Int),
@@ -278,6 +363,9 @@ impl<'a> Flow<'_, 'a> {
                 _ => None,
             })),
             Node::Metadata(name, member) => {
+                if let Some(cached) = self.metadata.get(&e.span) {
+                    return Ok(same(cached.clone()));
+                }
                 let value = resolve(&self.c.types, *name)
                     .ok()
                     .flatten()
@@ -288,26 +376,28 @@ impl<'a> Flow<'_, 'a> {
                         "max" => s.maximum(),
                         _ => s.cardinality(),
                     });
-                same(value.map(|n| Fact::exact(Value::Int(n))))
+                let value = value.map(|n| Fact::exact(Value::Int(n)));
+                self.metadata.insert(e.span, value.clone());
+                same(value)
             }
             Node::Call(name, args) => {
-                let mut out = same(None);
+                let mut out = None;
                 for arg in args {
                     let mut v = self.expr(arg, paths)?;
                     if (name.0 == "base" && args.len() == 1 && !self.invalid.contains(&name.1))
                         || self.c.destinations.contains_key(&arg.span)
                     {
-                        self.write(arg.span, &mut v)?;
-                        out = v;
+                        self.write(arg.span, &mut v, paths)?;
+                        out = Some(v);
                     }
                 }
-                out
+                out.unwrap_or_else(|| vec![None; paths.len()])
             }
             Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg, paths)?;
                 }
-                same(None)
+                vec![None; paths.len()]
             }
             Node::Apply(op, at, args)
                 if matches!(
@@ -315,12 +405,7 @@ impl<'a> Flow<'_, 'a> {
                     Op::Add | Op::Sub | Op::Neg | Op::Mul | Op::Div | Op::Rem
                 ) =>
             {
-                let left = self.expr(&args[0], paths)?;
-                let right = if args.len() == 1 {
-                    left.clone()
-                } else {
-                    self.expr(&args[1], paths)?
-                };
+                let (left, right) = self.operands(args, paths)?;
                 self.calculate(*at, *op, left, right, paths)?
             }
             Node::Logic { .. } | Node::Membership(..) | Node::Apply(..) => {
@@ -335,7 +420,7 @@ impl<'a> Flow<'_, 'a> {
         op: Op,
         left: Values,
         right: Values,
-        paths: &[Path],
+        paths: &mut [Path],
     ) -> Result<Values> {
         if self.invalid.contains(&at) {
             return Ok(vec![None; paths.len()]);
@@ -357,13 +442,14 @@ impl<'a> Flow<'_, 'a> {
                 continue;
             }
             let set = self.arithmetic(at, op, &a, &b)?;
-            self.c
-                .charge_fact(at, Some(&Value::Int(set.minimum().unwrap().clone())))?;
-            self.c
-                .charge_fact(at, Some(&Value::Int(set.maximum().unwrap())))?;
+            self.c.charge_integer(at, set.minimum().unwrap())?;
+            self.c.charge_integer(at, &set.maximum().unwrap())?;
             out.push(Some(Fact::Int(Rc::new(set))));
         }
         if !zero.is_empty() && out.iter().all(Option::is_none) {
+            for index in zero {
+                paths[index].failed = true;
+            }
             self.report(
                 at.error("ZeroDivisor", "division or remainder by zero")
                     .in_flow(true),
@@ -372,7 +458,7 @@ impl<'a> Flow<'_, 'a> {
             // A possible runtime failure has no normal continuation. The
             // first pass still checks independent structural and closed errors.
             for index in zero {
-                paths[index].stopped.set(true);
+                paths[index].stopped = true;
             }
         }
         Ok(out)
@@ -380,13 +466,14 @@ impl<'a> Flow<'_, 'a> {
 
     // Union the evidence at this occurrence across *all* incoming paths.
     // A strict write with partial overlap cannot publish even its good half.
-    fn write(&mut self, at: Span, values: &mut Values) -> Result<()> {
+    fn write(&mut self, at: Span, values: &mut Values, paths: &mut [Path]) -> Result<()> {
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
         let mut good = false;
         let mut failure = None;
-        for fact in values.iter_mut().flatten() {
+        for (slot, path) in values.iter_mut().zip(paths) {
+            let Some(fact) = slot else { continue };
             let (inside, outside) = match fact {
                 Fact::Int(input) if d.ty == Type::Int => {
                     let Some(target) = &d.bounds else {
@@ -454,6 +541,12 @@ impl<'a> Flow<'_, 'a> {
                 }
                 _ => continue,
             };
+            if outside {
+                // A wholly disjoint alternative cannot reach another rank.
+                // A partial candidate never supplies a proven payload.
+                path.failed |= !inside;
+                *slot = None;
+            }
             good |= inside;
             debug_assert!(inside || outside);
         }
@@ -463,6 +556,8 @@ impl<'a> Flow<'_, 'a> {
                 error.message = format!("cannot prove that every candidate satisfies '{}'", name.0);
             }
             self.report(error.in_flow(true));
+            // The write failed as a whole. Preserve unrelated facts on
+            // surviving paths, never the accepted subset of this binding.
             values.fill(None);
         }
         Ok(())
