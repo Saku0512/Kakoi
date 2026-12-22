@@ -31,8 +31,12 @@ fn rejected(mut errors: Vec<Diagnostic>, start: usize) -> Submission {
         e.related.retain_mut(|note| {
             if note.span.0 < start {
                 // Never attribute a declaration from history to line 1.
-                e.message
-                    .push_str(&format!(" ({} in an earlier entry)", note.message));
+                if note.span == EXPORT {
+                    e.message.push_str(" (the session has an implicit main)");
+                } else {
+                    e.message
+                        .push_str(&format!(" ({} in an earlier entry)", note.message));
+                }
                 e.note_details.remove(index);
                 return false;
             }

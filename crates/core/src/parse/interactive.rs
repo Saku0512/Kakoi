@@ -44,19 +44,12 @@ pub(crate) fn interactive<'a>(
         }
         end = p.tokens[p.pos - 1].span.1;
     }
-    body.extend(p.body(0, true)?);
+    let mut entry = p.entry_body(vec![], false, true)?;
     if let Some(error) = p.disabled.or(p.deferred) {
         return Err(error);
     }
-    let entry = Entry {
-        draw: p.draw,
-        recovery: false,
-        recover_gaps: p.recover_gaps,
-        gap: None,
-        type_uses: p.type_uses,
-        parameters: vec![],
-        body,
-    };
+    body.append(&mut entry.body);
+    entry.body = body;
     Ok((
         File {
             errors: vec![],

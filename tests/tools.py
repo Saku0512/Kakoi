@@ -208,6 +208,28 @@ x
         self.assertIn(b"ConstraintViolation", err)
         self.assertIn(b"first binding in an earlier entry", err)
 
+    def test_repl_checks_independent_errors_before_feature_gaps(self):
+        entry = b"if (true) { let x = missing; return; }"
+        self.file.write_bytes(b"fn main() { " + entry + b" }")
+        self.assertIn(b"UnknownName", self.cli("check", self.file, status=1)[1])
+        out, err = self.cli("repl", data=entry + b"\n42\n", status=1)
+        self.assertEqual(out, b"42\n")
+        self.assertIn(b"<repl>:1:21: UnknownName", err)
+        self.assertNotIn(b"UnsupportedCore", err)
+
+        # A deferred feature gap must still prevent all effects.
+        script = b"var n=7;\nn=8; print(n); if (true) { return; }\nn\n"
+        out, err = self.cli("repl", data=script, status=1)
+        self.assertEqual(out, b"7\n")
+        self.assertIn(b"UnsupportedCore", err)
+
+    def test_repl_distinguishes_implicit_main_from_history(self):
+        out, err = self.cli("repl", data=b"type main=int;\n42\n", status=1)
+        self.assertEqual(out, b"42\n")
+        self.assertIn(b"<repl>:1:6: DuplicateBinding", err)
+        self.assertNotIn(b"earlier entry", err)
+        self.assertIn(b"implicit", err)
+
     def test_repl_reset(self):
         out, err = self.cli("repl", status=1, data=(
             b"type F=int[0..2];\nlet x=F(1);\n:reset\nx\nlet t:F=1;\nlet x=7;\nx\n:quit\n8\n"))
