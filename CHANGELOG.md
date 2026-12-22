@@ -19,6 +19,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Compile nested `if`, `else if` and `else` arms and short-circuit `&&` and `||`. Check skipped operands and bodies for structural and closed constant errors.
 - Support integer unions, intersections, differences, `::size`, `::min` and `::max`. Check scalar membership with `in` on the original value before any destination correction.
 - Add [`=> clamp` and `=> bounce`](docs/compiler.md#integer-boundary-policies) for contiguous integer destinations. Check eligibility at declaration and apply the policy when finalizing a write. The native link probe checks both new runtime symbols.
+- Support Unicode scalar `char` values, ordered character ranges and strict character writes. Combine string `bytes`, `len`, `prefix` and `suffix` conditions in declarations, refinements and membership tests. See [characters and strings](docs/compiler.md#characters-and-strings).
 
 ### Installation and verification
 

@@ -1,6 +1,7 @@
 mod blocks;
 mod control;
 mod domains;
+mod text;
 use crate::integer_set::IntegerSet;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
@@ -180,13 +181,14 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
     ) -> Result<Candidate<'a>> {
         let mut id = v.id;
-        let value = self.fact(id);
+        let value = self.facts[id].as_ref().unwrap();
         if d.ty != value.ty() || v.name.is_some() && v.name != d.name {
             let describe = |name: Option<&str>, ty: Type| {
                 let base = match ty {
                     Type::Int => "int",
                     Type::Bool => "bool",
                     Type::String => "string",
+                    Type::Char => "char",
                 };
                 name.map_or_else(|| base.into(), |n| format!("{n} ({base})"))
             };
@@ -206,10 +208,17 @@ impl<'a> Checker<'a> {
                 ..v
             });
         }
-        if let Some(set) = d.bounds.as_deref() {
-            let (measure, what, base) = match value {
-                Value::Int(n) => (n.clone(), "value", "int"),
-                Value::String(s) => (BigInt::from(s.chars().count()), "string length", "string"),
+        let flow = v.knowledge == Knowledge::Flow;
+        if let Value::String(s) = value {
+            if !(self.skipped && flow) {
+                d.text
+                    .check(s, d.name, dest, span, &mut self.budget)
+                    .map_err(|e| e.in_flow(flow))?;
+            }
+        } else if let Some(set) = d.bounds.as_deref() {
+            let (measure, base) = match value {
+                Value::Int(n) => (n.clone(), "int"),
+                Value::Char(c) => (scalar_rank(*c), "char"),
                 _ => unreachable!(),
             };
             if let Some(kind) = d.correction {
@@ -217,20 +226,30 @@ impl<'a> Checker<'a> {
                 let b = self.constant(span, Value::Int(set.maximum().unwrap()))?;
                 id = self.apply(span, kind.op(), vec![id, a, b])?;
             } else if !(self.skipped && v.knowledge == Knowledge::Flow || set.contains(&measure)) {
-                let key = if d.ty == Type::String { "len: " } else { "" };
                 self.budget.charge_domain(set.cost(), span)?;
+                let name = d.name.unwrap_or(base);
                 let expected = if !set.inverted() && set.minimum().is_none() {
-                    format!("{} (empty domain)", d.name.unwrap_or(base))
+                    format!("{name} (empty domain)")
+                } else if d.ty == Type::Char {
+                    let runs = set
+                        .runs()
+                        .map(|(a, b)| format!("{:?}..{:?}", rank_char(a), rank_char(&b)))
+                        .collect::<Vec<_>>();
+                    format!("{name}[{}]", runs.join(" | "))
                 } else {
-                    format!("{}[{key}{set}]", d.name.unwrap_or(base))
+                    format!("{name}[{set}]")
+                };
+                let actual = match value {
+                    Value::Char(c) => format!("{c:?}"),
+                    _ => measure.to_string(),
                 };
                 return Err(span
                     .error(
                         "ConstraintViolation",
-                        format!("'{dest}' requires {expected}, got {what} {measure}"),
+                        format!("'{dest}' requires {expected}, got value {actual}"),
                     )
-                    .with_evidence(dest, expected, measure.to_string())
-                    .in_flow(v.knowledge == Knowledge::Flow));
+                    .with_evidence(dest, expected, actual)
+                    .in_flow(flow));
             }
         }
         Ok(Candidate {
@@ -535,6 +554,7 @@ impl<'a> Checker<'a> {
                 ty: self.fact(v.id).ty(),
                 name: None,
                 bounds: None,
+                text: Default::default(),
                 correction: None,
             }),
         }

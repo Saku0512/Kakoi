@@ -1,0 +1,167 @@
+use kakoi_core::{Span, check, scan};
+
+fn run(src: &str, expected: &str) {
+    let program = check(src.as_bytes()).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let mut output = vec![];
+    program.interpret(&mut output).unwrap();
+    assert_eq!(output, expected.as_bytes(), "{src}");
+}
+fn reject(src: &str, code: &str, token: &str) {
+    let e = check(src.as_bytes()).unwrap_err();
+    assert_eq!((e.code, &src[e.span.0..e.span.1]), (code, token), "{src}");
+}
+#[test]
+fn character_tokens_keep_original_byte_spans() {
+    for (bad, span) in [
+        ("''", "''"),
+        ("'猫a'", "'猫a'"),
+        ("'é'", "'é'"),
+        (r"'\q'", r"'\q"),
+        (r"'\u{D800}'", r"'\u{D800}"),
+        (r"'\u{110000}'", r"'\u{110000}"),
+    ] {
+        let prefix = "/*日本*/";
+        let e = scan(format!("{prefix}{bad}").as_bytes()).unwrap_err();
+        assert_eq!(
+            (e.code, e.span),
+            (
+                "InvalidToken",
+                Span(prefix.len(), prefix.len() + span.len())
+            )
+        );
+    }
+    run(
+        r#"fn main(){print('\u{0}','\'','\"','\\','\n','\t','\r','🌙','\u{10ffff}');}"#,
+        "\0 ' \" \\ \n \t \r 🌙 \u{10ffff}\n",
+    );
+}
+
+#[test]
+fn scalar_ranges_are_typed_and_refined() {
+    run(
+        r"type Edge=char['\u{d7ff}'..'\u{e000}'];type E=char['z'..'a'];
+ type Letters=C['A'..'Z'|'猫'];type C=char['B'..'z'|'猫'];
+ fn main(){var x:Letters='猫';print(x,'A' in Letters,'B' in Letters,'Z' in Letters,'a' in E);
+ x='Z';print(base(x),x<'猫','\u{d7ff}' in Edge,'\u{e000}' in Edge,'\u{e001}' in Edge);}",
+        "猫 false true true false\nZ true true true false\n",
+    );
+    for (s, code, at) in [
+        ("type C=char[65];fn main(){}", "InvalidDeclaration", "[65]"),
+        (
+            "type C=char['A'..2];fn main(){}",
+            "InvalidDeclaration",
+            "['A'..2]",
+        ),
+        (
+            "type C=char['猫']=>clamp;fn main(){}",
+            "InvalidPolicy",
+            "clamp",
+        ),
+        ("fn main(){let c:char=65;}", "WrongType", "c"),
+        (r#"fn main(){print('a'=="a");}"#, "InvalidOperation", "=="),
+        ("fn main(){print('a' in string);}", "WrongType", "in"),
+        (
+            "type C=char;type D=C;fn main(){let x:D=C('a');}",
+            "WrongType",
+            "x",
+        ),
+        (
+            "fn main(){var c:char['猫']='猫';c='犬';}",
+            "ConstraintViolation",
+            "c",
+        ),
+        ("fn main(){print('a'+1);}", "InvalidOperation", "+"),
+    ] {
+        reject(s, code, at);
+    }
+}
+#[test]
+fn utf8_conditions_compose_and_keep_refinements() {
+    run(
+        r#"type File=string[suffix:".koi",len:5..9];type Label=File[prefix:"海",bytes:7..10];
+ fn main(){var f:Label="海.koi";if(f in File){f="海a.koi";}
+ print(f,"a.koi" in Label,"海.koi" in Label,"海.koi" in Label[len:6]);
+ print("é" in string[len:2,bytes:3],"é" in string[prefix:"e"],"a\u{0}b" in string[suffix:"\u{0}b",bytes:3]);
+ print("" in string[prefix:"",suffix:"",bytes:0],"A" in string[prefix:"a"]);}"#,
+        "海a.koi false true false\ntrue false true\ntrue false\n",
+    );
+    for (rule, key) in [
+        (r#"prefix:"a""#, "prefix"),
+        (r#"suffix:".koi""#, "suffix"),
+        ("len:2", "len"),
+        ("bytes:2", "bytes"),
+        ("len:2,bytes:2", "bytes"),
+    ] {
+        let src = format!(r#"fn main(){{let s:string[{rule}]="海";}}"#);
+        let e = check(src.as_bytes()).unwrap_err();
+        assert_eq!(e.code, "ConstraintViolation");
+        assert!(e.evidence.unwrap().expected.contains(key), "{src}");
+    }
+    reject(
+        r#"type T=string[len:1,len:2];fn main(){}"#,
+        "InvalidDeclaration",
+        "len",
+    );
+    reject(
+        "type T=string[bytes:-1..2];fn main(){}",
+        "InvalidDeclaration",
+        "[bytes:-1..2]",
+    );
+}
+
+#[test]
+fn text_checks_use_declaration_order_between_layers_and_ascii_order_within() {
+    for (src, key) in [
+        (
+            r#"type S=string[len:2];fn main(){let v:S[bytes:1]="猫";}"#,
+            "len",
+        ),
+        (
+            r#"type S=string[suffix:"a",prefix:"b"];fn main(){let v:S="x";}"#,
+            "prefix",
+        ),
+        (
+            r#"type S=string[prefix:"a"];type T=S[prefix:"ab"];fn main(){let v:T="ax";}"#,
+            "prefix",
+        ),
+    ] {
+        let e = check(src.as_bytes()).unwrap_err();
+        assert_eq!(e.code, "ConstraintViolation");
+        assert!(e.evidence.unwrap().expected.contains(key));
+    }
+    for key in ["bytes", "len"] {
+        let src = format!("type S=string[{key}:'a'..'z'];fn main(){{}}");
+        assert_eq!(
+            check(src.as_bytes()).unwrap_err().code,
+            "InvalidDeclaration"
+        );
+    }
+    run(
+        r#"type S=string[bytes:2..1];fn main(){print("" in S,"猫" in S);}"#,
+        "false false\n",
+    );
+}
+
+#[test]
+fn char_membership_uses_dense_ranks_and_preserves_the_candidate() {
+    use kakoi_core::ir::{Op, Value};
+    for (c, rank) in [
+        ('\0', 0),
+        ('\u{d7ff}', 0xd7ff),
+        ('\u{e000}', 0xd800),
+        ('\u{10ffff}', 0x10f7ff),
+    ] {
+        assert_eq!(
+            Op::ScalarRank.eval(&[&Value::Char(c)]),
+            Ok(Value::Int(rank.into()))
+        );
+    }
+    run(
+        "type A=char;type B=char['猫'];fn main(){let x=A('猫');let y:B=base(x);print(x in B,x,y,base(x)==base(y));}",
+        "true 猫 猫 true\n",
+    );
+    for policy in ["clamp", "wrap", "bounce"] {
+        let src = format!("type C=char['a'..'z']=>{policy};fn main(){{}}");
+        reject(&src, "InvalidPolicy", policy);
+    }
+}

@@ -6,7 +6,7 @@ pub enum Kind {
     Word,
     Integer,
     Float,
-    Char,
+    Char(char),
     Pattern,
     Text(String),
     Symbol,
@@ -121,7 +121,7 @@ pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
                 let (end, value) = quoted(s, i)?;
                 i = end;
                 if bytes[start] == b'\'' {
-                    Kind::Char
+                    Kind::Char(value.chars().next().expect("one validated scalar"))
                 } else {
                     Kind::Text(value)
                 }

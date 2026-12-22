@@ -48,7 +48,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), Unicode scalar counting, interval comparisons, membership in a union, Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
@@ -75,11 +75,16 @@ Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a registe
 
 | Instruction | Inputs and declared result |
 | --- | --- |
-| `Const` | An integer, Boolean or UTF-8 string. The declared type must match the payload. Strings retain embedded zero bytes. |
+| `Const` | An integer, Boolean, Unicode scalar character or UTF-8 string. The declared type must match the payload. Strings retain embedded zero bytes. |
 | `Apply Neg`, `Apply Not` | Exactly one integer or one Boolean, respectively. Return the same scalar type. |
 | `Apply Add/Sub/Mul/Div/Rem` | Exactly two integers. Return an arbitrary-precision integer. Division truncates toward zero. |
 | `Apply Eq/Ne/Lt/Le/Gt/Ge` | Exactly two values of the same scalar type. Return a Boolean. |
 | `Apply Wrap`, `Apply Clamp`, `Apply Bounce` | Three integers in candidate, lower, upper order. Both endpoints must be integer constants with lower ≤ upper. A singleton is valid. Return an integer. |
+| `Apply ScalarRank` | One character. Return its zero-based index in Unicode scalar order as an integer. |
+| `Apply ScalarCount`, `Apply ByteCount` | One string. Return the number of Unicode scalars or UTF-8 bytes, respectively. |
+| `Apply StartsWith`, `Apply EndsWith` | Two strings, candidate first. Return a Boolean. |
+| `Apply Between` | Three integers in candidate, lower, upper order. Return whether the candidate is in the closed interval. |
+| `Apply Both`, `Apply Either` | Two Booleans. Combine pure constraint checks by conjunction or disjunction. |
 | `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
 
 Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and zero divisors on reachable paths before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
@@ -117,7 +122,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 
 - One `fn main()` with an optional `-> void` and top-level `type` declarations, including forward references.
 - Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, `base` and `print`.
-- `int`, `bool` and `string`, integer points and closed intervals, `string[len: n]` and `string[len: lo..hi]` measured in Unicode scalar values.
+- `int`, `bool`, `char` and `string`. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, prefixes and suffixes.
 - Distinct nominal types, strict writes, direct refinements and [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies) on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
@@ -169,6 +174,27 @@ Integer points and closed endpoints must be integer constants, even in an altern
 Metadata uses the type namespace even when a local has the same spelling. `T::size` yields an unnamed integer. `T::min` and `T::max` carry the name of `T`. An empty integer set has size zero. Querying either extremum of an empty set or requesting unavailable metadata on an unbounded integer set reports `InvalidDomain`. Metadata for other base types and open or strided intervals remain outside this subset.
 
 Membership observes its operand once, compares compatible base values across nominal names and returns an unnamed Boolean. The target never corrects the input. A pending arithmetic value is tested directly. For a string, `len` counts Unicode scalar values. The KIR operations `ScalarCount`, `Between` and `Either` share the saved operand or the pure comparisons derived from it. Source `||` continues to short-circuit.
+
+### Characters and strings
+
+```kakoi
+type Kana = char['あ'..'ん' | 'ー'];
+type Source = string[len: 5..20, suffix: ".koi"];
+type Label = Source[prefix: "海", bytes: 7..10];
+
+fn main() {
+    let first: Kana = 'あ';
+    print(first, base(first) < 'ん', 'ー' in Kana);
+    print("海.koi" in Label, "海🌙.koi" in Label);
+    print("ハ" in string[len: 1, bytes: 3]);
+}
+```
+
+The output is `あ true true`, `true false` and `true` on separate lines. The moon adds four UTF-8 bytes, so the second filename occupies eleven bytes.
+
+A single-quoted literal must decode to one Unicode scalar. For example, `'\u{0}'` and `'🌙'` are characters. The type checker keeps characters distinct from integers and strings. Use `base` to remove a nominal name before converting between named character types. Character writes are strict. A reversed range is empty. The scalar after U+D7FF is U+E000. Character set operators between types and character metadata remain outside this subset.
+
+Both `len` and `bytes` accept a nonnegative count or closed integer interval. The compiler checks inherited constraints before local ones. Within each list, each name may appear once. Checks follow ASCII order (`bytes`, `len`, `prefix`, `suffix`). Every condition must hold. Prefixes and suffixes match exact stored sequences, including embedded NULs, without normalization or case folding. The empty prefix and suffix match every string. Membership uses the saved operand and pure comparisons, and writes report the first failing condition.
 
 ### Integer boundary policies
 
@@ -234,7 +260,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 | `file` | Path as supplied, with non-UTF-8 bytes replaced, or `null` without a file. |
 | `span` | Object with integer `start` (inclusive) and `end` (exclusive) in original source bytes. Driver errors have `null`. |
 | `phase` | Specification phase from 1 to 7, or `null` for implementation gaps, resource limits and driver failures. |
-| `evidence` | Object with string fields `destination`, `expected` and `actual` for failed writes when available, otherwise `null`. Length checks report the Unicode scalar count. |
+| `evidence` | Object with string fields `destination`, `expected` and `actual` for failed writes when available, otherwise `null`. Length checks report Unicode scalar counts for `len` and UTF-8 byte counts for `bytes`. |
 | `related` | Array of same-file notes, each with a `span` and `message`. Empty when no notes apply. |
 
 ## Results and limits
@@ -252,7 +278,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 
 Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
 
-The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. Conditional lowering allows 1,048,576 copied binding slots across arms and 1,048,576 edge arguments per program. Domain operations share a budget of 1,048,576 units. A set scan costs one unit plus one per boundary and one per complete 64 magnitude bits in each boundary. Combining sets charges both inputs. Membership lowering charges twice the target cost. The number of represented integers does not enter the budget. When the domain budget runs out, checking stops. An earlier name or declaration failure remains primary only if no unvisited declaration or body can precede it. Otherwise the compiler reports a single incomplete check. These implementation limits never authorize truncation or alter the language's integer type.
+The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. Conditional lowering allows 1,048,576 copied binding slots across arms and 1,048,576 edge arguments per program. Domain operations share a budget of 1,048,576 units. A set scan costs one unit plus one per boundary and one per complete 64 magnitude bits in each boundary. Combining sets charges both inputs. Membership lowering charges twice the target cost. Character ranges use the same boundary costs. String refinements charge for inherited and new rules. Each rule check costs three units plus one per complete 64 combined endpoint bits for counts, or one unit plus one per eight affix bytes. The number of represented integers does not enter the budget. When the domain budget runs out, checking stops. An earlier name or declaration failure remains primary only if no unvisited declaration or body can precede it. Otherwise the compiler reports a single incomplete check. These implementation limits never authorize truncation or alter the language's integer type.
 
 ## Test
 

@@ -12,12 +12,14 @@ use std::{
 pub enum Type {
     Int,
     Bool,
+    Char,
     String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
     Int(BigInt),
     Bool(bool),
+    Char(char),
     String(Arc<str>),
 }
 impl Value {
@@ -25,6 +27,7 @@ impl Value {
         match self {
             Self::Int(_) => Type::Int,
             Self::Bool(_) => Type::Bool,
+            Self::Char(_) => Type::Char,
             Self::String(_) => Type::String,
         }
     }
@@ -34,6 +37,7 @@ impl fmt::Display for Value {
         match self {
             Self::Int(n) => n.fmt(f),
             Self::Bool(b) => b.fmt(f),
+            Self::Char(c) => c.fmt(f),
             Self::String(s) => s.fmt(f),
         }
     }
@@ -57,6 +61,11 @@ pub enum Op {
     Wrap,
     Clamp,
     Bounce,
+    ScalarRank,
+    ByteCount,
+    StartsWith,
+    EndsWith,
+    Both,
     ScalarCount,
     Between,
     // Union of two pure interval comparisons on one saved candidate.
@@ -69,6 +78,17 @@ fn offset(n: &BigInt, lo: &BigInt, period: &BigInt) -> BigInt {
     if r < BigInt::ZERO { r + period } else { r }
 }
 
+// Remove the surrogate gap so U+D7FF and U+E000 have adjacent ranks.
+pub(crate) fn scalar_rank(c: char) -> BigInt {
+    let n = u32::from(c);
+    BigInt::from(if n >= 0xe000 { n - 0x800 } else { n })
+}
+
+pub(crate) fn rank_char(rank: &BigInt) -> char {
+    let n = u32::try_from(rank).expect("scalar rank");
+    char::from_u32(if n >= 0xd800 { n + 0x800 } else { n }).expect("scalar endpoint")
+}
+
 impl Op {
     pub fn result(self, args: &[Type]) -> Option<Type> {
         use Op::*;
@@ -77,8 +97,11 @@ impl Op {
             (Neg, [Int])
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
             | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
-            (ScalarCount, [String]) => Some(Int),
-            (Not, [Bool]) | (Between, [Int, Int, Int]) | (Either, [Bool, Bool]) => Some(Bool),
+            (ScalarCount | ByteCount, [String]) | (ScalarRank, [Char]) => Some(Int),
+            (StartsWith | EndsWith, [String, String]) => Some(Bool),
+            (Not, [Bool]) | (Between, [Int, Int, Int]) | (Both | Either, [Bool, Bool]) => {
+                Some(Bool)
+            }
             (Eq | Ne | Lt | Le | Gt | Ge, [a, b]) if a == b => Some(Bool),
             _ => None,
         }
@@ -89,6 +112,11 @@ impl Op {
         match (self, args) {
             (Neg, [Int(a)]) => Ok(Int(-a)),
             (Not, [Bool(a)]) => Ok(Bool(!a)),
+            (ScalarRank, [Char(c)]) => Ok(Int(scalar_rank(*c))),
+            (ByteCount, [String(s)]) => Ok(Int(s.len().into())),
+            (StartsWith, [String(s), String(p)]) => Ok(Bool(s.starts_with(p.as_ref()))),
+            (EndsWith, [String(s), String(p)]) => Ok(Bool(s.ends_with(p.as_ref()))),
+            (Both, [Bool(a), Bool(b)]) => Ok(Bool(*a && *b)),
             (ScalarCount, [String(s)]) => Ok(Int(s.chars().count().into())),
             (Between, [Int(x), Int(lo), Int(hi)]) => Ok(Bool(lo <= x && x <= hi)),
             (Either, [Bool(a), Bool(b)]) => Ok(Bool(*a || *b)),

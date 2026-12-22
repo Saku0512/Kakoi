@@ -477,6 +477,26 @@ class Conformance(unittest.TestCase):
                      print("a" < "あ", true>false);print();}""",
                      b"true true false true true false false\ntrue true\n\n")
 
+    def test_unicode_diagnostic_bytes(self):
+        for source, code, phase, token in [
+            ("fn main(){print('海','猫犬');}", "InvalidToken", 1, "'猫犬'"),
+            (r"fn main(){print('海','\u{dfff}');}", "InvalidToken", 1, r"'\u{dfff}"),
+            ("fn main(){var c:char['猫']='猫';c='犬';}", "ConstraintViolation", 6, "c"),
+            ('fn main(){let x:string[bytes:1]="猫";}', "ConstraintViolation", 6, "x"),
+            ('fn main(){let file:string[suffix:".koi"]="猫.KOI";}', "ConstraintViolation", 6, "file"),
+            ('fn main(){print("海" in char);}', "WrongType", 5, "in"),
+            ('type Name=string[prefix:"猫",prefix:"海"];fn main(){}',
+             "InvalidDeclaration", 4, "prefix"),
+        ]:
+            data = source.encode()
+            pos = data.rindex(token.encode())
+            self.src.write_bytes(data)
+            for tool in [("kakoi", "check"), ("kakoic",)]:
+                result = json.loads(self.cli(*tool, self.src, "--diagnostic-format=json", status=1))
+                self.assertEqual((result["code"], result["phase"], result["span"]),
+                                 (code, phase, {"start": pos, "end": pos+len(token.encode())}))
+                self.assertEqual(result["file"], str(self.src))
+
     def test_unicode(self):
         self.compare(r'''fn main() {let s:string[len:2]="海\u{1F41A}";
                       print(s, "a\u{0}b", "\"\\", "");}''',
