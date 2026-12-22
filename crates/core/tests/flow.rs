@@ -447,3 +447,31 @@ fn rejected_writes_never_publish_the_successful_subset() {
         ["MissingEvidence", "ZeroDivisor"]
     );
 }
+
+#[test]
+fn resource_limits_respect_the_earliest_pending_obligation() {
+    let prefix =
+        "var x=0;for(i in int[1..12]){x=x*2;if(?bool){x+=1;}}if(?bool){let y:int[0]=?int[0..1];}";
+    for tail in ["else if(?bool&&?bool){}", "else{if(?bool&&?bool){}}"] {
+        assert_eq!(
+            diagnostics(&format!("{prefix}{tail}"))[0].code,
+            "MissingEvidence"
+        );
+    }
+    let limit = "for(i in int[0..65536]){print(i+1);}";
+    for domain in ["0", "0..1"] {
+        let body = format!("for(j in int[{domain}]){{let y:int[0]=?int[0..1];{limit}}}");
+        assert_eq!(diagnostics(&body)[0].code, "MissingEvidence");
+    }
+    let dead = "if(false){let e:int[0]=j;}for(k in int[1..0]){print(1/k);}print(true||1/j==0);";
+    let body = format!("for(j in int[0..1]){{{dead}let y:int[0]=?int[0..1];{limit}}}");
+    assert_eq!(diagnostics(&body)[0].code, "MissingEvidence");
+    // Rank 1 could still fail at 'early', ahead of rank 0's 'late'.
+    let earlier = "if(j==1){let early:int[0]=j;}";
+    let later = "if(j==0){let late:int[0]=?int[0..1];}";
+    let body = format!("for(j in int[0..1]){{{earlier}{later}{limit}}}");
+    assert_eq!(diagnostics(&body)[0].code, "ResourceLimit");
+    // On the final rank 'early' has already been checked.
+    let body = format!("for(j in int[0..1]){{{earlier}{later}if(j==1){{{limit}}}}}");
+    assert_eq!(diagnostics(&body)[0].code, "ConstraintViolation");
+}

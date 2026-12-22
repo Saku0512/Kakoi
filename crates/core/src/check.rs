@@ -72,6 +72,9 @@ struct Checker<'a> {
     ranks: usize,
     rank_path: Vec<u32>,
     symbolic: bool,
+    // Source offsets where the scalar flow pass can raise a phase 7
+    // diagnostic. An incomplete rank may revisit any of these sites.
+    flow_sites: HashSet<usize>,
     constants: HashSet<Span>,
     known_guards: HashMap<Span, bool>,
     empty_loops: HashSet<Span>,
@@ -101,6 +104,7 @@ impl<'a> Checker<'a> {
             ranks: 65536,
             rank_path: vec![],
             symbolic: false,
+            flow_sites: HashSet::new(),
             constants: HashSet::new(),
             known_guards: HashMap::new(),
             empty_loops: HashSet::new(),
@@ -186,6 +190,9 @@ impl<'a> Checker<'a> {
             }
         }
         let knowledge = args.iter().map(|a| a.knowledge).max().unwrap();
+        if self.symbolic && knowledge != Knowledge::Constant && matches!(op, Op::Div | Op::Rem) {
+            self.flow_sites.insert(span.0);
+        }
         let flow = knowledge == Knowledge::Flow;
         let regs = args.iter().map(|a| a.id).collect::<Vec<_>>();
         let id = if knowledge == Knowledge::TypeOnly || (self.skipped && flow) {
@@ -244,6 +251,12 @@ impl<'a> Checker<'a> {
                 .with_evidence(dest, expected, actual));
         }
         if self.symbolic {
+            if v.knowledge != Knowledge::Constant
+                && d.correction.is_none()
+                && (d.bounds.is_some() || !d.text.unrestricted())
+            {
+                self.flow_sites.insert(span.0);
+            }
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
         }

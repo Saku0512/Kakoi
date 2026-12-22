@@ -73,7 +73,9 @@ impl<'a> Path<'a> {
 struct Flow<'c, 'a> {
     c: &'c mut Checker<'a>,
     work: usize,
-    completed: usize,
+    // Lower bounds for an unfinished operation and any future back edge.
+    pending: usize,
+    replay: usize,
     ranks: Vec<u32>,
     invalid: HashSet<Span>,
     metadata: HashMap<Span, Option<Fact>>,
@@ -95,21 +97,129 @@ pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> 
             .filter(|e| e.phase == 6)
             .map(|e| (e.span, e.code))
             .collect(),
-        completed: c.errors.len(),
+        pending: 0,
+        replay: usize::MAX,
         c,
         work: 1_048_576,
         ranks: vec![],
     };
     if let Err(limit) = flow.block(body, vec![Path::default()], None) {
-        // Structural obligations are complete. So are earlier statements
-        // outside any loop still in progress. An unfinished loop can still reach earlier byte offsets
-        // in its own body, but cannot change the primary in a prior statement.
-        flow.c.errors.truncate(flow.completed);
+        // A future error can only outrank an existing flow diagnostic
+        // at a strictly earlier source site. A tie belongs to the earlier
+        // rank. Structural and closed checks are already complete.
+        let from = flow.pending.min(flow.replay);
+        let first = Pending {
+            checker: flow.c,
+            from,
+        }
+        .body(body);
+        flow.c.errors.retain(|e| e.phase != 7 || e.span.0 <= first);
         if !flow.c.errors.iter().any(|e| e.phase != 0) {
             return Err(limit);
         }
     }
     Ok(())
+}
+
+// Only needed on exhaustion. Find the earliest still possible phase 7
+// obligation in source order. A closed guard, skipped Boolean operand or
+// empty loop can rule out an otherwise earlier site on every future rank.
+struct Pending<'c, 'a> {
+    checker: &'c Checker<'a>,
+    from: usize,
+}
+
+impl Pending<'_, '_> {
+    fn site(&self, span: Span) -> usize {
+        if span.0 >= self.from && self.checker.flow_sites.contains(&span.0) {
+            span.0
+        } else {
+            usize::MAX
+        }
+    }
+
+    fn expr(&self, e: &Expr) -> usize {
+        if e.span.1 <= self.from {
+            return usize::MAX;
+        }
+        let here = self.site(e.span);
+        let children = match &e.node {
+            Node::Logic { and, terms, .. } => {
+                let mut first = usize::MAX;
+                for term in terms {
+                    first = first.min(self.expr(term));
+                    if self
+                        .checker
+                        .known_guards
+                        .get(&term.span)
+                        .is_some_and(|value| value != and)
+                    {
+                        break;
+                    }
+                }
+                first
+            }
+            Node::Apply(_, op, args) => self.site(*op).min(self.args(args)),
+            Node::Membership(_, lhs, _) => self.expr(lhs),
+            Node::Call(_, args) | Node::Unsupported(_, _, args) => self.args(args),
+            _ => usize::MAX,
+        };
+        here.min(children)
+    }
+
+    fn args(&self, args: &[Expr]) -> usize {
+        args.iter()
+            .map(|arg| self.expr(arg))
+            .min()
+            .unwrap_or(usize::MAX)
+    }
+
+    fn body(&self, body: &[Stmt]) -> usize {
+        for stmt in body {
+            let first = match stmt {
+                Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
+                    self.site(name.1).min(self.expr(rhs))
+                }
+                Stmt::Call(_, args) => self.args(args),
+                Stmt::Return(_, result) => {
+                    return result.as_ref().map_or(usize::MAX, |e| self.expr(e));
+                }
+                Stmt::For(at, _, _, inner) => {
+                    if self.checker.empty_loops.contains(at) {
+                        continue;
+                    }
+                    self.body(inner)
+                }
+                Stmt::If(_, arms) => {
+                    for arm in arms {
+                        let take = if let Some(test) = &arm.condition {
+                            let site = self.expr(test);
+                            if site != usize::MAX {
+                                return site;
+                            }
+                            self.checker.known_guards.get(&test.span).copied()
+                        } else {
+                            Some(true)
+                        };
+                        if take != Some(false) {
+                            let site = self.body(&arm.body);
+                            if site != usize::MAX {
+                                return site;
+                            }
+                        }
+                        if take == Some(true) {
+                            break;
+                        }
+                    }
+                    usize::MAX
+                }
+            };
+            if first != usize::MAX {
+                return first;
+            }
+        }
+        usize::MAX
+    }
 }
 
 impl<'a> Flow<'_, 'a> {
@@ -163,12 +273,10 @@ impl<'a> Flow<'_, 'a> {
             if paths.is_empty() {
                 break;
             }
-            if self.ranks.is_empty() {
-                self.completed = self.c.errors.len();
-            }
             let incoming = paths.len();
             match stmt {
                 Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
+                    self.pending = name.1.0;
                     let mut values = self.expr(rhs, &mut paths)?;
                     if let Stmt::Set(_, Some((op, at)), _) = stmt {
                         let left = paths.iter().map(|p| p.get(name.0)).collect();
@@ -186,28 +294,34 @@ impl<'a> Flow<'_, 'a> {
                             path.assign(name.0, value);
                         }
                     }
+                    self.pending = rhs.span.1;
                     if paths.len() > incoming {
                         self.join(name.1, &mut paths)?;
                     }
                 }
                 Stmt::Call(name, args) => {
+                    self.pending = name.1.0;
                     self.cost(name.1, paths.len())?;
                     for arg in args {
+                        self.pending = arg.span.0;
                         let count = paths.len();
                         let mut values = self.expr(arg, &mut paths)?;
                         self.write(arg.span, &mut values, &mut paths)?;
+                        self.pending = arg.span.1;
                         if paths.len() > count {
                             self.join(arg.span, &mut paths)?;
                         }
                     }
                 }
-                Stmt::Return(_, expr) => {
+                Stmt::Return(at, expr) => {
+                    self.pending = at.0;
                     if let Some(expr) = expr {
                         self.expr(expr, &mut paths)?;
                     }
                     paths.clear();
                 }
                 Stmt::If(at, arms) => {
+                    self.pending = at.0;
                     self.cost(*at, paths.len())?;
                     let mut exits = vec![];
                     for (i, arm) in arms.iter().enumerate() {
@@ -215,7 +329,9 @@ impl<'a> Flow<'_, 'a> {
                             break;
                         }
                         let (yes, no) = if let Some(test) = &arm.condition {
+                            self.pending = test.span.0;
                             let (yes, no, mut unknown) = self.split(test, paths)?;
+                            self.pending = test.span.1;
                             if !unknown.is_empty() {
                                 // A failed guard selects neither arm. Retain
                                 // facts unrelated to any possible assignment.
@@ -241,6 +357,7 @@ impl<'a> Flow<'_, 'a> {
                     self.join(*at, &mut paths)?;
                 }
                 Stmt::For(at, name, ty, body) => {
+                    self.pending = at.0;
                     self.cost(*at, 1 + body.len())?;
                     if loops::output_only(body) {
                         continue;
@@ -266,10 +383,12 @@ impl<'a> Flow<'_, 'a> {
                     };
                     let mut writes = loops::outer_writes(body);
                     writes.remove(name.0);
+                    let last = set.maximum();
                     let mut rank = 0;
                     'runs: for (lo, hi) in set.runs() {
                         let mut n = lo.clone();
                         while n <= hi && !paths.is_empty() {
+                            self.pending = at.0;
                             if self.c.ranks == 0 {
                                 return Err(at.error(
                                     "ResourceLimit",
@@ -291,6 +410,12 @@ impl<'a> Flow<'_, 'a> {
                                     }
                                 }
                             }
+                            // On the last rank this loop has no back edge.
+                            // An enclosing loop can still revisit its body.
+                            let outer = self.replay;
+                            if last.as_ref() != Some(&n) {
+                                self.replay = outer.min(at.0);
+                            }
                             self.ranks.push(rank);
                             paths = self.block(
                                 body,
@@ -298,6 +423,7 @@ impl<'a> Flow<'_, 'a> {
                                 Some((name.0, Fact::exact(Value::Int(n.clone())))),
                             )?;
                             self.ranks.pop();
+                            self.replay = outer;
                             // One failing path cannot stop another from
                             // reaching an earlier source site at a later rank.
                             if paths.iter().all(|p| p.failed) {
