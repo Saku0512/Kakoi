@@ -76,7 +76,7 @@ The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `
 
 ### Expanded v0.1.0 scope
 
-All 34 additional issues are part of this release. Follow [the release tracker](https://github.com/Saku0512/Kakoi/issues/19) for status and dependencies. Target `release/v0.1.0` in implementation PRs.
+Compiler v0.1.0 requires 62 issues in total. The 18 baseline issues are complete. The next eight workstreams cover 34 issues, followed by 10 required [security and supply chain issues](#security-and-supply-chain). Follow [the release tracker](https://github.com/Saku0512/Kakoi/issues/19) for status and dependencies. Target `release/v0.1.0` in implementation PRs.
 
 | Workstream | Required capability | Issues |
 | --- | --- | --- |
@@ -89,13 +89,32 @@ All 34 additional issues are part of this release. Follow [the release tracker](
 | Verification and release checks | Extend conformance, optimization parity, generated tests and Coq comparisons. Recheck the installed Linux archive. | [#52](https://github.com/Saku0512/Kakoi/issues/52) [#53](https://github.com/Saku0512/Kakoi/issues/53) [#54](https://github.com/Saku0512/Kakoi/issues/54) [#55](https://github.com/Saku0512/Kakoi/issues/55) [#56](https://github.com/Saku0512/Kakoi/issues/56) |
 | Documentation and examples | Publish runnable English and Japanese guidance, updated compatibility notes and the five-turn demo. | [#57](https://github.com/Saku0512/Kakoi/issues/57) [#58](https://github.com/Saku0512/Kakoi/issues/58) [#59](https://github.com/Saku0512/Kakoi/issues/59) |
 
-**Release checks for the expanded compiler**
+### Security and supply chain
+
+All ten issues are required. S and A indicate priority. The [proof record](docs/type-safety.md#proof-boundaries) describes the language properties established in Coq and the assumptions of the model. Report evidence separately for the Rust compiler, LLVM code generation, runtime safety and the integrity and provenance of distributed binaries. The language proof does not establish those implementation or distribution guarantees.
+
+| Priority | Issue | Acceptance target |
+| --- | --- | --- |
+| S | [#60](https://github.com/Saku0512/Kakoi/issues/60) | Publish `SECURITY.md` with supported versions, private reporting, coordinated disclosure, trust boundaries, verification steps and known limits. |
+| S | [#61](https://github.com/Saku0512/Kakoi/issues/61) | Enable GitHub Private Vulnerability Reporting and verify the reporter’s route and maintainer notifications. |
+| S | [#62](https://github.com/Saku0512/Kakoi/issues/62) | Configure Dependabot for Cargo and GitHub Actions. Document how updates reach the release branch. |
+| S | [#63](https://github.com/Saku0512/Kakoi/issues/63) | Check advisories, licenses, bans and sources with `cargo-deny` in dedicated security CI. |
+| S | [#64](https://github.com/Saku0512/Kakoi/issues/64) | Pin external Actions to reviewed full commit SHAs and check pins on updates. |
+| S | [#65](https://github.com/Saku0512/Kakoi/issues/65) | Minimize permissions per event and job. Reserve elevated grants for approved publication. |
+| A | [#66](https://github.com/Saku0512/Kakoi/issues/66) | Limit Rust `unsafe` to reviewed interfaces. Document invariants, ownership and cleanup, and test error paths. |
+| A | [#67](https://github.com/Saku0512/Kakoi/issues/67) | Generate a software bill of materials (SBOM) for the Linux archive and verify its coverage and checksums. |
+| A | [#68](https://github.com/Saku0512/Kakoi/issues/68) | Attest the exact archive and SBOM. Verify their digests, repository, workflow and source revision before publication. |
+| A | [#69](https://github.com/Saku0512/Kakoi/issues/69) | Publish `SECURITY.ja.md` and check that its reporting route, guarantees and limitations match the English policy. |
+
+### Release checks for the expanded compiler
 
 - [ ] Keep the original clock checks green. Sum `int[1..129]` to 8,385, exercise empty and nested loops and verify that skipped branches consume no draws.
 - [ ] Test overlapping and gapped sets, empty extrema, guard invalidation after a write, repeated reflection and multibyte string constraints. Preserve nominal type checks.
 - [ ] Replay the same five-turn HP transcript from a documented seed in the interpreter and native builds at `-O0` through `-O3`. Verify clamping at zero. Keep the full specification example with a user-defined `attack` function in [v0.5.0](#v050).
 - [ ] Test the five new CLI features from the extracted archive. Verify English defaults, Japanese diagnostics and stable machine-readable results.
-- [ ] Complete all workstreams and rerun the [release checks](#verification-for-every-release) on the expanded candidate. Record the revision, proof audit, updated fixture counts, package checksums and remaining limits in [#19](https://github.com/Saku0512/Kakoi/issues/19) before opening a PR to `main`.
+- [ ] Verify private reporting, both security policies, dependency checks, Action pins, job permissions and Rust safety contracts. Validate the candidate SBOM and test provenance verification without publishing.
+- [ ] Complete all pre-merge checks and rerun the [release checks](#verification-for-every-release) on the expanded candidate. Record the revision, proof audit, updated fixture counts, package checksums and remaining limits in [#19](https://github.com/Saku0512/Kakoi/issues/19) before opening a PR to `main`.
+- [ ] Confirm Dependabot runs on the default branch once the configuration lands. At approved publication, verify the actual archive and SBOM attestations and record the evidence in the release tracker.
 
 ## v0.2.0
 
