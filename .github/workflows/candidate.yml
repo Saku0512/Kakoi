@@ -12,6 +12,9 @@ on:
         type: string
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -20,22 +23,41 @@ jobs:
     outputs:
       verified_sums: ${{ steps.candidate.outputs.verified_sums }}
     steps:
-      - name: Install build and proof tools
+      - name: Install checkout tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git cargo rustc rustfmt gcc libc6-dev llvm-19 python3 coq
+          apt-get install -y --no-install-recommends ca-certificates git python3
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Verify the checked-out revision
-        id: candidate
+      - name: Select checks for the complete change
+        id: scope
+        env:
+          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -B scripts/ci_scope.py
+      - name: Test CI selection and Rust comparison
+        run: python3 -B tests/ci_selection.py -v
+      - name: Install native build tools
+        if: steps.scope.outputs.mode != 'docs'
+        run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19
+      - name: Test shared Rust diagnostics and the distribution
+        if: steps.scope.outputs.mode == 'native'
+        run: sh scripts/native_candidate.sh
+      - name: Install proof tools
+        if: steps.scope.outputs.mode == 'full'
+        run: apt-get install -y --no-install-recommends coq
+      - name: Verify the checked-out revision
+        if: steps.scope.outputs.mode == 'full'
+        id: candidate
+        run: |
           sh scripts/candidate.sh "$RUNNER_TEMP/candidate"
           digest=$(sha256sum "$RUNNER_TEMP/candidate/SHA256SUMS")
           echo "verified_sums=${digest%% *}" >> "$GITHUB_OUTPUT"
       - name: Retain evidence even on failure
-        if: always()
+        if: always() && steps.scope.outputs.mode == 'full'
         uses: actions/upload-artifact@v4
         with:
           name: evidence-${{ github.sha }}-${{ github.run_attempt }}

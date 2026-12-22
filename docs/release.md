@@ -12,7 +12,22 @@ sh scripts/candidate.sh "$out"
 
 The output directory must be new. This local dry run has no publication step. It records HEAD, compiler and language versions, platform, extension profile, Rust, LLVM, C and Coq versions. It installs the locked release build once. The installed suite, the full Coq audit with the shared Rust comparison, and packaging all use this installation. The SHA-256 values of the tested driver, compiler and static runtime are recorded in `installation.sha256` and checked against the extracted archive before sealing and again before publication. A sealed directory cannot be reused. A failed step exits unsuccessfully and leaves its log for inspection. Only use results from a successful run. Each change requires a fresh run.
 
-The [candidate workflow](../.github/workflows/candidate.yml) runs on PRs targeting a release branch or main, pushes to release branches and manual dispatches. A PR verifies the test merge SHA. A release verifies the actual main SHA. Evidence includes the manifest, version and test logs, fixture results, notes, limits and checksums. GitHub Actions retains evidence for 30 days, subject to repository retention limits. Routine verification does not upload compiler binaries. Timing measurements are independent of release checks.
+The [candidate workflow](../.github/workflows/candidate.yml) runs on PRs targeting a release branch or main, pushes to release branches and manual dispatches. A PR verifies the test merge SHA. A release verifies the actual main SHA. Full verification evidence includes the manifest, version and test logs, fixture results, notes, limits and checksums. GitHub Actions retains evidence for 30 days, subject to repository retention limits. Routine verification does not upload compiler binaries. Timing measurements are independent of release checks.
+
+## Automatic CI checks
+
+Both required jobs (`linux` and `verify`) report a result on pull requests to release branches and main. [CI selection](../scripts/ci_scope.py) compares the PR base with the test merge, or the previous push tip with the new tip. A final documentation commit cannot mask earlier code changes. A new push to the same PR cancels its superseded checks. Manual runs are independent.
+
+| Change | Checks |
+| --- | --- |
+| Recognized prose only, such as the roadmap | Check nonempty UTF-8 text and test the CI selection rules. Skip Rust, LLVM and Coq installation. |
+| README, tutorial, installation guide or third-party notices | Run the installed suite, pinned Rust cases and archive smoke test. |
+| Ordinary Rust, Cargo or native test changes in a PR to a release branch | Run the same native checks. Compare the actual checker response and ordered diagnostics for every shared input against the pinned expectations. |
+| Proofs, language specification, shared case inputs, clock, CI or unknown paths | Verify a full candidate, including the fresh Coq audit and live comparison. |
+
+An unavailable or empty comparison, deletion, rename or special file selects full checks. Code targeting main and code pushed to a release branch also get full verification. Manual dispatch always verifies a fresh candidate, including when a tag is provided. Only a full run produces sealed evidence. The native check never substitutes recorded expectations for a live Coq run in release evidence.
+
+Run `python3 -B tests/ci_selection.py -v` to test selection. Run `sh scripts/check.sh` and `sh scripts/native_candidate.sh` for the two native checks. For release evidence use the full procedure above.
 
 ## Shared checker evidence
 

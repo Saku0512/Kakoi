@@ -2,16 +2,32 @@ name: Native compiler
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   linux:
     runs-on: ubuntu-24.04
     container: debian:13
     steps:
-      - name: Install the Debian toolchain
+      - name: Install checkout tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git cargo rustc rustfmt gcc libc6-dev llvm-19 python3
+          apt-get install -y --no-install-recommends ca-certificates git python3
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select checks for the complete change
+        id: scope
+        env:
+          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -B scripts/ci_scope.py
+      - name: Install the Debian toolchain
+        if: steps.scope.outputs.mode != 'docs'
+        run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19
       - name: Test the installed compiler and native output
+        if: steps.scope.outputs.mode != 'docs'
         run: sh scripts/check.sh
