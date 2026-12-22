@@ -18,6 +18,12 @@ pub fn read_error(error: &io::Error) -> String {
 }
 
 fn syntax(message: &str) -> String {
+    if let Some(key) = message
+        .strip_prefix("invalid ")
+        .and_then(|m| m.strip_suffix(" constraint value"))
+    {
+        return format!("制約「{key}」に指定した値の構文が正しくありません。");
+    }
     let item = match message {
         "expected type or fn" => "type または fn",
         "expected identifier" => "識別子",
@@ -33,9 +39,6 @@ fn syntax(message: &str) -> String {
         "expected a constant" => "定数",
         "comparisons cannot be chained" => return "比較演算子は連続して書けません。".into(),
         m if m.starts_with("expected '") => &m["expected ".len()..],
-        m if m.starts_with("invalid ") => {
-            return "制約に指定した値の構文が正しくありません。".into();
-        }
         _ => return "この位置の構文が正しくありません。".into(),
     };
     format!("{item} が必要です。")

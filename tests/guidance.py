@@ -212,6 +212,19 @@ class Guidance(unittest.TestCase):
         self.assertIn('"apple, got q"', lines[4])
         self.assertNotIn("requires", lines[4])
 
+    def test_constraint_name_survives_a_line_break(self):
+        for key in ("prefix", "suffix", "contains", "pattern", "unique", "sorted"):
+            with self.subTest(key=key):
+                source = "fn main(){let x:string[" + key + ':\n3\n]="hi";}'
+                self.src.write_text(source, encoding="utf-8")
+                lines = self.cli("check", self.src, "--lang", "ja", status=1).splitlines()
+                self.assertIn("SyntaxError", lines[0])
+                self.assertIn(f"制約「{key}」", lines[0])
+                self.assertEqual(lines[1], "  | 3")
+                raw = self.cli("check", self.src, JSON, status=1)
+                self.assertEqual(json.loads(raw)["message"], f"invalid {key} constraint value")
+                self.assertEqual(self.cli("check", self.src, "--lang", "ja", JSON, status=1), raw)
+
     def test_japanese_constraint_and_type_descriptions(self):
         for source, required, misleading in [
             ('fn main(){let y:int[0..3]=?int[0..5];}', "検査した候補", "違反し得る候補は int[0..5]"),
