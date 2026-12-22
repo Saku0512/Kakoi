@@ -77,6 +77,8 @@ struct Flow<'c, 'a> {
     pending: usize,
     enclosing: usize,
     replay: usize,
+    // Back edges reachable through a sibling arm or short-circuit exit.
+    suspended: usize,
     ranks: Vec<u32>,
     invalid: HashSet<Span>,
     metadata: HashMap<Span, Option<Fact>>,
@@ -101,6 +103,7 @@ pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> 
         pending: 0,
         enclosing: usize::MAX,
         replay: usize::MAX,
+        suspended: usize::MAX,
         c,
         work: 1_048_576,
         ranks: vec![],
@@ -237,6 +240,20 @@ impl<'a> Flow<'_, 'a> {
         outer
     }
 
+    fn suspend(&mut self, paths: &[Path]) {
+        if self.replay < self.suspended && paths.iter().any(|p| !p.failed && !p.stopped) {
+            self.suspended = self.replay;
+        }
+    }
+
+    // Diagnostic recovery continues past a failed prerequisite, but that
+    // path cannot start another rank. Independent alternatives still can.
+    fn retire_failed(&mut self, paths: &[Path]) {
+        if self.replay < self.suspended && paths.iter().all(|p| p.failed || p.stopped) {
+            self.replay = self.suspended;
+        }
+    }
+
     fn cost(&mut self, at: Span, n: usize) -> Result<()> {
         self.work = self.work.checked_sub(n).ok_or_else(|| {
             at.error("ResourceLimit", "flow analysis exceeded 1048576 work units")
@@ -337,6 +354,7 @@ impl<'a> Flow<'_, 'a> {
                 Stmt::If(at, arms) => {
                     self.pending = at.0;
                     self.cost(*at, paths.len())?;
+                    let outer = self.suspended;
                     let mut exits = vec![];
                     for (i, arm) in arms.iter().enumerate() {
                         if paths.is_empty() {
@@ -356,6 +374,7 @@ impl<'a> Flow<'_, 'a> {
                                         path.assign(key, None);
                                     }
                                 }
+                                self.suspend(&unknown);
                                 exits.extend(unknown);
                             }
                             (yes, no)
@@ -363,11 +382,18 @@ impl<'a> Flow<'_, 'a> {
                             (paths, vec![])
                         };
                         if !yes.is_empty() {
-                            exits.extend(self.block(&arm.body, yes, None)?);
+                            let previous = self.suspended;
+                            self.suspend(&no);
+                            let completed = self.block(&arm.body, yes, None)?;
+                            self.suspended = previous;
+                            self.suspend(&completed);
+                            exits.extend(completed);
                         }
                         paths = no;
                     }
+                    self.suspended = outer;
                     paths.extend(exits);
+                    self.retire_failed(&paths);
                     self.join(*at, &mut paths)?;
                 }
                 Stmt::For(at, name, ty, body) => {
@@ -427,7 +453,7 @@ impl<'a> Flow<'_, 'a> {
                             // On the last rank this loop has no back edge.
                             // An enclosing loop can still revisit its body.
                             let outer = self.replay;
-                            if last.as_ref() != Some(&n) {
+                            if last.as_ref() != Some(&n) && paths.iter().any(|p| !p.failed) {
                                 self.replay = outer.min(at.0);
                             }
                             self.ranks.push(rank);
@@ -441,6 +467,7 @@ impl<'a> Flow<'_, 'a> {
                             // One failing path cannot stop another from
                             // reaching an earlier source site at a later rank.
                             if paths.iter().all(|p| p.failed) {
+                                self.replay = self.suspended;
                                 for path in &mut paths {
                                     for &key in &writes {
                                         path.assign(key, None);
@@ -473,10 +500,18 @@ impl<'a> Flow<'_, 'a> {
         if args.len() == 1 {
             return Ok((left.clone(), left));
         }
+        // With no successful left operand, the right side still needs
+        // independent diagnostics but cannot complete any enclosing write
+        // or arithmetic operation.
+        let outer = self.enclosing;
+        if left.iter().all(Option::is_none) {
+            self.enclosing = usize::MAX;
+        }
         for (p, value) in paths.iter_mut().zip(left) {
             p.saved.push(value);
         }
         let right = self.expr(&args[1], paths)?;
+        self.enclosing = outer;
         let left = paths.iter_mut().map(|p| p.saved.pop().unwrap()).collect();
         Ok((left, right))
     }
@@ -613,6 +648,7 @@ impl<'a> Flow<'_, 'a> {
                 paths[index].stopped = true;
             }
         }
+        self.retire_failed(paths);
         Ok(out)
     }
 
@@ -624,7 +660,7 @@ impl<'a> Flow<'_, 'a> {
         };
         let mut good = false;
         let mut failure = None;
-        for (slot, path) in values.iter_mut().zip(paths) {
+        for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
             let Some(fact) = slot else { continue };
             let (inside, outside) = match fact {
                 Fact::Int(input) if d.ty == Type::Int => {
@@ -708,6 +744,7 @@ impl<'a> Flow<'_, 'a> {
                 error.message = format!("cannot prove that every candidate satisfies '{}'", name.0);
             }
             self.report(error.in_flow(true));
+            self.retire_failed(paths);
             // The write failed as a whole. Preserve unrelated facts on
             // surviving paths, never the accepted subset of this binding.
             values.fill(None);

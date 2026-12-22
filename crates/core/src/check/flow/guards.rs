@@ -106,6 +106,7 @@ impl<'a> Flow<'_, 'a> {
                 terms,
                 operators,
             } => {
+                let outer = self.suspended;
                 let mut done = vec![];
                 let mut unknown = vec![];
                 for term in terms {
@@ -113,6 +114,8 @@ impl<'a> Flow<'_, 'a> {
                         break;
                     }
                     let (yes, no, failed) = self.split(term, paths)?;
+                    self.suspend(&failed);
+                    self.suspend(if *and { &no } else { &yes });
                     unknown.extend(failed);
                     if *and {
                         done.extend(no);
@@ -128,6 +131,7 @@ impl<'a> Flow<'_, 'a> {
                         ));
                     }
                 }
+                self.suspended = outer;
                 if operators.iter().any(|op| self.invalid.contains(op)) {
                     unknown.extend(paths);
                     unknown.extend(done);

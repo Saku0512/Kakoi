@@ -498,3 +498,31 @@ fn exhausted_operand_does_not_reopen_completed_operations() {
         assert_eq!(diagnostics(&body)[0].code, "ZeroDivisor", "{body}");
     }
 }
+
+#[test]
+fn failed_inputs_disqualify_pending_consumers_but_not_surviving_ranks() {
+    let setup = "var m=?int[2];for(i in int[1..15]){m=m*m;}";
+    let costly = "m%?int[1..5000]";
+    let early = "if(i==1){let c:int[2]=i;}";
+    let bad = format!("let b:int[1]=1/i+{costly};");
+    for body in [
+        format!("let b:int[1]=1/?int[0]+{costly};"),
+        format!("print(1/(1/?int[0]+{costly}));"),
+        format!("for(i in int[0..1]){{{early}{bad}}}"),
+        format!("for(i in int[0..1]){{{early}let b:int[1]=1/i;print({costly});}}"),
+    ] {
+        assert_eq!(
+            diagnostics(&format!("{setup}{body}"))[0].code,
+            "ZeroDivisor",
+            "{body}"
+        );
+    }
+    for arms in [
+        format!("if(?bool){{{bad}}}"),
+        format!("if(?bool){{}}else{{{bad}}}"),
+        format!("print(?bool&&(1/i+{costly}==0));"),
+    ] {
+        let src = format!("{setup}for(i in int[0..1]){{{early}{arms}}}");
+        assert_eq!(diagnostics(&src)[0].code, "ResourceLimit", "{src}");
+    }
+}
