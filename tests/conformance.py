@@ -97,6 +97,50 @@ class Conformance(unittest.TestCase):
                       for d in map(json.loads, raw.splitlines())]
             self.assertEqual(actual, sorted(expected), source)
 
+    def test_static_draw_and_executable_boundary(self):
+        self.src.write_text("fn main(){let x=?int[0..2];if(x>0){let y:int[1..2]=x;}}")
+        flag = "--diagnostic-format=json"
+        self.assertEqual(self.cli("kakoi", "check", self.src, flag), b"")
+        tools = [("kakoi", "run"), ("kakoi", "run", "--interpret"),
+                 ("kakoi", "build"), ("kakoic", "--emit", "kir")]
+        for tool in tools:
+            d = json.loads(self.cli(*tool, self.src, flag, status=3))
+            self.assertEqual((d["code"], d["phase"]), ("UnsupportedCore", None))
+        self.src.write_text("fn main(){let x=?int[0..2];let y:int[1..2]=x;}")
+        for tool in [("kakoi", "check"), *tools]:
+            d = json.loads(self.cli(*tool, self.src, flag, status=1))
+            self.assertEqual((d["code"], d["phase"]), ("MissingEvidence", 7))
+            self.assertEqual(d["evidence"], {"destination": "y", "expected": "int[1..2]",
+                                             "actual": "int[0..2]"})
+        self.assertEqual(list(self.dir.iterdir()), [self.src])
+
+    def test_ranked_diagnostics(self):
+        self.src.write_text('fn main(){\nprint("貝",missing);\nif(false){print(1/0);}\n'
+                            'for(i in int[5..6]){for(j in int[1..2]){\nlet x:int[0..6]=i+j;\n}}\n}\n')
+        expected = f"""{self.src}:2:13: UnknownName [bytes 23..30]: unknown value 'missing'
+  | print("貝",missing);
+  |            ^^^^^^^
+{self.src}:3:18: ZeroDivisor [bytes 50..51]: division or remainder by zero
+  | if(false){{print(1/0);}}
+  |                  ^
+{self.src}:5:5: ConstraintViolation [bytes 101..102]: 'x' requires int[0..6], got value 7
+  | let x:int[0..6]=i+j;
+  |     ^
+  = 5:5: zero-based loop ranks [0, 1]
+"""
+        for tool in [("kakoi", "check"), ("kakoic", "--emit", "kir")]:
+            self.assertEqual(self.cli(*tool, self.src, status=1), expected.encode())
+            raw = self.cli(*tool, self.src, "--diagnostic-format=json", status=1)
+            rows = list(map(json.loads, raw.splitlines()))
+            self.assertEqual([(d["version"], d["phase"], d["code"], d["span"]) for d in rows], [
+                (1, 4, "UnknownName", {"start": 23, "end": 30}),
+                (1, 6, "ZeroDivisor", {"start": 50, "end": 51}),
+                (1, 7, "ConstraintViolation", {"start": 101, "end": 102}),
+            ])
+            self.assertEqual([d["related"] for d in rows], [[], [], [
+                {"span": rows[2]["span"], "message": "zero-based loop ranks [0, 1]"}]])
+        self.assertEqual(list(self.dir.iterdir()), [self.src])
+
     def test_ordered_json_diagnostics(self):
         flag = "--diagnostic-format=json"
         self.src.write_bytes(b"fn main(){let x:int[1]=2; let y=x; print(1/0, absent);}")

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 // Walk backwards: a declaration hides only assignments that follow it.
 // Nested binders and branch-local declarations never escape their blocks.
-fn outer_writes<'a>(body: &[Stmt<'a>]) -> BTreeSet<&'a str> {
+pub(super) fn outer_writes<'a>(body: &[Stmt<'a>]) -> BTreeSet<&'a str> {
     let mut writes = BTreeSet::new();
     for stmt in body.iter().rev() {
         match stmt {
@@ -52,7 +52,7 @@ fn binder<'a>(name: Name<'a>, domain: Option<Domain<'a>>, id: Option<Reg>) -> Lo
 // No assignments, calls producing values, pending corrections or arithmetic.
 // Each reachable rank has the same typing obligations and no outgoing writes.
 // Print effects still execute once per rank in both engines.
-fn output_only(body: &[Stmt]) -> bool {
+pub(super) fn output_only(body: &[Stmt]) -> bool {
     body.iter().all(|s| {
         matches!(s, Stmt::Call(Name("print", _), args)
         if args.iter().all(|a| matches!(a.node, Node::Read(_) | Node::Lit(_))))
@@ -260,6 +260,7 @@ impl<'a> Checker<'a> {
         let skipped_on_entry = self.skipped;
         let summarize = skipped_on_entry || output_only(body);
         let before = self.errors.len();
+        let mut rank = 0;
         'runs: for (lo, hi) in set.runs() {
             let mut n = lo.clone();
             loop {
@@ -277,10 +278,16 @@ impl<'a> Checker<'a> {
                     self.charge_fact(name.1, Some(&next))?;
                     self.facts[cursor] = Some(next);
                 }
+                self.rank_path.push(rank);
                 self.block(
                     Some((name, binder(name, Some(d.clone()), Some(cursor)))),
                     body,
                 );
+                for error in &mut self.errors[before..] {
+                    error.set_ranks(&self.rank_path);
+                }
+                self.rank_path.pop();
+                rank += 1;
                 if self.budget.exhausted.is_some() || self.errors.len() != before {
                     // The failed transfer has no final state. Invalidate
                     // only destinations this loop could have written.

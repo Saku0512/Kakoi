@@ -1,6 +1,7 @@
 mod blocks;
 mod control;
 mod domains;
+mod flow;
 mod loops;
 mod text;
 use crate::integer_set::IntegerSet;
@@ -66,6 +67,9 @@ struct Checker<'a> {
     skipped: bool,
     scope_budget: usize,
     ranks: usize,
+    rank_path: Vec<u32>,
+    symbolic: bool,
+    destinations: HashMap<Span, (Name<'a>, Domain<'a>)>,
     loop_work: usize,
     loop_site: Option<Span>,
     loop_domains: HashMap<usize, Option<Domain<'a>>>,
@@ -88,6 +92,9 @@ impl<'a> Checker<'a> {
             skipped: false,
             scope_budget: 1_048_576,
             ranks: 65536,
+            rank_path: vec![],
+            symbolic: false,
+            destinations: HashMap::new(),
             loop_work: 1_048_576,
             loop_site: None,
             loop_domains: HashMap::new(),
@@ -189,7 +196,7 @@ impl<'a> Checker<'a> {
     }
     fn write(
         &mut self,
-        Name(dest, span): Name<'_>,
+        Name(dest, span): Name<'a>,
         d: &Domain<'a>,
         v: Candidate<'a>,
     ) -> Result<Candidate<'a>> {
@@ -213,6 +220,10 @@ impl<'a> Checker<'a> {
                     format!("'{dest}' expects {expected}, got {actual}"),
                 )
                 .with_evidence(dest, expected, actual));
+        }
+        if self.symbolic {
+            self.destinations
+                .insert(span, (Name(dest, span), d.clone()));
         }
         if v.knowledge == Knowledge::TypeOnly {
             return Ok(Candidate {
@@ -392,6 +403,30 @@ impl<'a> Checker<'a> {
                 }
                 return self.unsupported(*span, feature);
             }
+            Node::Draw(at, ty) => {
+                let d = self.domain(ty)?;
+                let placeholder = match d.ty {
+                    Type::Int => {
+                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_none() {
+                            self.errors.push(at.error(
+                                "InvalidDomain",
+                                "a draw requires a finite nonempty integer domain",
+                            ));
+                            return None;
+                        }
+                        Value::Int(BigInt::ZERO)
+                    }
+                    Type::Bool => Value::Bool(false),
+                    _ => return self.unsupported(*at, "non-integer or non-Boolean draw"),
+                };
+                // Never choose a sample. This pass needs only the type.
+                self.constant(*at, placeholder).map(|id| Candidate {
+                    id,
+                    name: d.name,
+                    knowledge: Knowledge::TypeOnly,
+                    pending: false,
+                })
+            }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
                 name: None,
@@ -455,7 +490,7 @@ impl<'a> Checker<'a> {
     }
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        if self.loop_site.is_none() {
+        if self.loop_site.is_none() && !self.symbolic {
             return domain(&self.types, ty, &mut self.errors, &mut self.budget);
         }
         // A type expression starts at a unique source atom. Its domain
@@ -606,20 +641,30 @@ fn stop_at_limit(errors: &mut Vec<Diagnostic>, span: Span, frontier: usize) {
     }
 }
 
-pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
+pub fn lower(
+    mut file: File,
+    static_only: bool,
+) -> std::result::Result<Option<Program>, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let mut budget = Budget::default();
     let types = declarations(&file, &mut errors, &mut budget);
     if budget.exhausted.is_some() {
-        errors.sort_by_key(Diagnostic::order);
+        errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
     let mut c = Checker::new(types, errors, budget);
+    let mut draw = None;
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        c.skipped = false;
+        if !entry.recovery {
+            draw = entry.draw;
+        }
+        // The structural pass visits even unreachable source. For a symbolic
+        // entry the alternative pass owns all reachable payload obligations.
+        c.symbolic = entry.draw.is_some() && !entry.recovery;
+        c.skipped = c.symbolic;
         c.recover_gaps = entry.recover_gaps;
         if c.recover_gaps {
             for name in entry.type_uses {
@@ -653,19 +698,34 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
                 break 'entries;
             }
         }
+        if c.symbolic {
+            if let Err(limit) = flow::analyze(&mut c, &entry.body) {
+                stop_at_limit(&mut c.errors, limit.span, limit.span.0);
+                break 'entries;
+            }
+        }
     }
     if c.errors.is_empty() {
         if let Some(error) = c.gap {
             return Err(vec![error]);
         }
-        return blocks::finish(c.program).map_err(|e| vec![e]);
+        if let Some(at) = draw {
+            // No placeholder or partially lowered program may escape.
+            return if static_only {
+                Ok(None)
+            } else {
+                Err(vec![at.gap("draw execution")])
+            };
+        }
+        return blocks::finish(c.program).map(Some).map_err(|e| vec![e]);
     }
     // A domain can be recognized as unsupported only after resolving its
     // operands. A phase-zero feature gap must not outrank a source error.
     if c.errors.iter().any(|e| e.phase != 0) {
         c.errors.retain(|e| e.code != "UnsupportedCore");
     }
-    c.errors.sort_by_key(Diagnostic::order);
-    c.errors.dedup_by_key(|d| (d.code, d.span));
+    c.errors.sort_by(|a, b| a.order().cmp(&b.order()));
+    let mut seen = std::collections::HashSet::new();
+    c.errors.retain(|d| seen.insert((d.code, d.span)));
     Err(c.errors)
 }

@@ -277,7 +277,7 @@ fn well_formed_features_still_stop_before_lowering() {
     for src in [
         "fn main(){let a=[1,2];print(a[1]);}",
         "fn main(){let p={left:1,right:2};}",
-        "fn main(){print((?T)[1],2?int[1..3]);}",
+        "type T=int[1];fn main(){print((?T)[1],2?int[1..3]);}",
         "fn main(){for(i in bool){print(i);}}",
         "fn helper(x:int)->int{return x;}fn main(){}",
         "type T=int where { value > 0 } {underflow => 1; overflow => wrap;};",
@@ -337,7 +337,7 @@ fn type_and_expression_syntax_have_distinct_boundaries() {
         "type T=int {underflow => respawn(-1);overflow => wrap;};",
         "type T=int {underflow => (respawn(x));};",
         "type T=int {overflow => evolve(x)+1;};",
-        "fn main(){print((?T)[0],(?T).x,?T[1],(?Row)[1/2]);}",
+        "type T=int[1];type Row=int[1];fn main(){print((?T)[0],(?T).x,?T[1],(?Row)[1/2]);}",
         "fn main(){let x:array<array<int>>=[[1]];}",
     ] {
         assert_eq!(

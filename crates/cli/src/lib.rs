@@ -129,8 +129,14 @@ fn failed(e: impl std::fmt::Display) -> Error {
 fn execute(opts: Options, json: bool) -> Result<u8, Error> {
     let file = &opts.file;
     let input = fs::read(file).map_err(|e| failed(format!("{}: {e}", file.display())))?;
-    let ir = match kakoi_core::check_all(&input) {
-        Ok(program) => program,
+    let result = if opts.command == "check" {
+        kakoi_core::validate(&input).map(|()| None)
+    } else {
+        kakoi_core::check_all(&input).map(Some)
+    };
+    let ir = match result {
+        Ok(None) => return Ok(0),
+        Ok(Some(program)) => program,
         Err(errors) => {
             let code = diagnostics::status(errors[0].code);
             // A secondary stderr failure must preserve the primary status.
@@ -138,9 +144,6 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
             return Ok(code);
         }
     };
-    if opts.command == "check" {
-        return Ok(0);
-    }
     if opts.interpret {
         ir.interpret(io::stdout().lock())
             .map_err(kakoi_core::output_failure)?;

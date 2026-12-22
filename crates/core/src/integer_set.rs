@@ -3,7 +3,7 @@
 //! and b + 1. The initial state also represents int and cofinite sets.
 use crate::BigInt;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct IntegerSet {
     outside: bool,
     cuts: Vec<BigInt>,

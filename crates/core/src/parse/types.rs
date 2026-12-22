@@ -97,6 +97,19 @@ impl<'a> Parser<'a> {
         Ok(None)
     }
 
+    // A draw consumes a single atom, not a following set operator.
+    pub(super) fn single_draw_type(&mut self) -> Result<Option<TypeExpr<'a>>> {
+        let start = self.type_uses.len();
+        match self.type_atom(0)? {
+            Form::Scalar(ty) => {
+                self.type_uses.truncate(start);
+                Ok(Some(ty))
+            }
+            Form::Void(at) => Ok(Some(TypeExpr::atom(Name("void", at)))),
+            Form::Unsupported(_) => Ok(None),
+        }
+    }
+
     pub(super) fn draw_type(&mut self) -> Result<()> {
         self.type_atom(0)?;
         Ok(())
