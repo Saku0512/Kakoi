@@ -1,4 +1,4 @@
-//! In-memory compiler for the straight-line Kakoi subset.
+//! In-memory compiler for the scalar Kakoi subset.
 #![forbid(unsafe_code)]
 mod check;
 pub mod ir;
@@ -94,7 +94,7 @@ impl Diagnostic {
         self
     }
 
-    // Only codes reachable in the straight-line subset can tie here.
+    // Only codes reachable in the scalar subset can tie here.
     fn order(&self) -> (u8, usize, usize, u8) {
         let tie = match self.code {
             "DuplicateBinding" | "WrongArity" | "ZeroDivisor" => 0,

@@ -1,7 +1,7 @@
 use kakoi_core::{Span, check, check_all};
 
 #[test]
-fn names_are_resolved_before_the_control_flow_feature_gate() {
+fn names_are_resolved_in_conditions_and_loop_bodies() {
     for (body, code, symbol) in [
         ("if(true){let x=x;}", "UnknownName", "x;"),
         ("if(true){let a=1;}else{print(a);}", "UnknownName", "a)"),
@@ -33,17 +33,14 @@ fn nested_binders_are_distinct_and_types_have_their_own_namespace() {
     for body in [
         "let x=1;if(true){let x=x;if(true){let x=x;}}else{let x=x;}print(x);",
         "var x=1;if(true){x+=1;let x=x;}x=2;",
-        "let T=1;for(T in T){let x:T=T;if(true){let T=T;}}",
         "if(true){let print=1;}print(0);",
-        "if(false){print(1/0);}else if(true){}else{}",
+        "if(false){print(1);}else if(true){}else{}",
     ] {
         let src = format!("type T=int[1];fn main(){{{body}}}");
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
-            "{src}"
-        );
+        check(src.as_bytes()).unwrap();
     }
+    let loop_src = b"type T=int[1];fn main(){let T=1;for(T in T){let x:T=T;if(true){let T=T;}}}";
+    assert_eq!(check(loop_src).unwrap_err().code, "UnsupportedCore");
     let src = "fn main(){let x=1;if(true){let x=x; x=2;} x=3;}";
     let errors = check_all(src.as_bytes()).unwrap_err();
     assert_eq!(errors.len(), 2);

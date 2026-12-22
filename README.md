@@ -62,7 +62,7 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. The compiler currently runs straight-line scalar programs. User-defined functions beyond `main`, branches, loops, aggregates and probability features remain unsupported.
+Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Scalar programs can use nested `if` chains and short-circuit `&&` and `||`. User-defined functions beyond `main`, loops, aggregates and probability features remain unsupported.
 
 ## Check the example in Coq
 

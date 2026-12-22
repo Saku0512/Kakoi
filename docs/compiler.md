@@ -1,6 +1,6 @@
 # Kakoi native compiler
 
-The **0.1.0** compiler implements the straight-line subset of [Kakoi v0.3.0](language-specification.md). It targets x86-64 Linux with glibc. The [roadmap](../ROADMAP.md#v010) tracks the release checks.
+The **0.1.0** compiler implements a scalar subset of [Kakoi v0.3.0](language-specification.md). It targets x86-64 Linux with glibc. The [roadmap](../ROADMAP.md#v010) tracks the release checks.
 
 See the [scalar tutorial](tutorial.md), [binary installation](install.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
@@ -82,7 +82,7 @@ Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a registe
 | `Apply Wrap` | Three integers in candidate, lower, upper order. Both endpoints must be integer constants with lower ≤ upper. A singleton is valid. Return an integer. |
 | `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
 
-Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects a known zero divisor before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
+Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and zero divisors on reachable paths before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
 
 ### Control-flow blocks
 
@@ -109,7 +109,7 @@ kakoic examples/clock.koi --emit exe -o clock
 2. [The checker](../crates/core/src/check.rs) resolves declarations, tracks nominal identity and computes exact payloads for this deterministic subset. In `hour += 1` the addition yields 24. Writing that value to `Hour` applies `wrap` on the inclusive interval from 0 to 23. Remove `=> wrap` to see `ConstraintViolation` on the destination `hour`.
 3. [Typed Kakoi IR](../crates/core/src/ir.rs) uses immutable register definitions. Look for `Add` followed by `Wrap` and finally `print`. The verifier checks register order, operand and result types, arity and wrap bounds. `--interpret` executes this IR directly.
 4. [The LLVM backend](../crates/llvm/src/lib.rs) emits calls to `koi_v1_add` and `koi_v1_wrap`. The `i64` arguments for these calls are handles into a runtime arena. The integers themselves use arbitrary precision. `opt` verifies the module before `llc` emits position-independent assembly or an object.
-5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs), `-ldl -lpthread -lm` and the system startup files. Each generated program owns one arena on its main thread. Values live through the straight-line program and are cleared on completion. Literal data is length-delimited UTF-8, including embedded zero bytes.
+5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs), `-ldl -lpthread -lm` and the system startup files. Each generated program owns one arena on its main thread. A block transfer keeps its arguments and releases other values. Completion clears the arena. Literal data is length-delimited UTF-8, including embedded zero bytes.
 
 Without `-o`, output goes next to the input with the extension replaced by `.kir`, `.ll`, `.s`, `.o` or no extension for executables. `build` and `kakoic` replace the destination by rename only after success. A failed build can leave an earlier output intact. `run` always builds in a fresh private directory and executes only that build.
 
@@ -123,7 +123,26 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 
 The [scope checker](../crates/core/src/check.rs) resolves names inside parsed `if` arms and `for` bodies. Each arm gets its own frame. The immutable loop variable shares its body frame. An initializer sees the previous binding, and a second declaration in the same frame is an error. The nearest value binding wins on reads and writes. Type annotations, membership domains, draws and metadata such as `T::size` use the module type namespace. On scope exit, inner bindings disappear and writes through unshadowed outer bindings remain in their original slots.
 
-Source control flow still stops before execution. When an entry contains a branch or loop, the checker resolves names even in skipped operands, selectors, aggregate literals, return values and statements after a return. This pass neither evaluates branch expressions nor emits a speculative program. A well-scoped entry using these constructs still reports `UnsupportedCore` pending source lowering in #28 and #30. User-defined functions beyond `main`, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are also outside the current executable subset. The parser checks syntax inside these constructs. For example, `if (1 & 2) {}` reports a syntax error at `&`, while `if (true) {}` reports an unsupported feature. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+### Conditions and short-circuit evaluation
+
+```text
+fn main() {
+    var divisor = 0;
+    var answer = 0;
+    if (divisor != 0 && 12 / divisor > 1) {
+        answer = 1;
+    } else if (divisor == 0) {
+        answer = 2;
+    }
+    print(answer, divisor == 0 || 12 / divisor == 1);
+}
+```
+
+This prints `2 true`. Tests run once in source order until an arm is selected. A missing final `else` leaves the incoming values unchanged when all tests fail. Comparisons bind more tightly than `&&`, which binds more tightly than `||`. Both operands must be Boolean and their nominal identities must be compatible. A skipped operand still contributes its type. Structural errors and closed constant errors such as `false && (1 / 0 == 0)` are diagnosed even on skipped paths.
+
+[Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. The current scalar subset has no external inputs, so it can determine which facts hold after a join. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments. More general analysis of correlated inputs remains tracked in #37.
+
+Source `for` loops, explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, sampling, additional policies and extensions remain outside the executable subset. In a control-flow body containing unsupported syntax the compiler still resolves lexical uses, including names after a return. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
 ## Diagnostics
 
@@ -137,7 +156,7 @@ example.koi:1:15: ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23]
 
 The underline uses display cells. The excerpt expands tabs to four-cell stops, omits CRLF terminators, replaces invalid UTF-8 and control characters, and clips long lines around the start of the span. An empty span has one caret. These display choices never change byte coordinates. The renderer emits no terminal styling. Text diagnostics replace control characters, Unicode line separators and bidirectional formatting controls in paths and excerpts. JSON retains the supplied Unicode path.
 
-For parsed straight-line programs, `kakoi_core::check_all` returns either a verified program or a nonempty list of diagnostics. The existing `check` API returns the same first error. Independent declarations, statements and operands are checked in one invocation. A failed binding reserves its name without supplying a value. A failed assignment cannot supply stale facts to later expressions. A conflicting declaration cannot supply a type or a payload, but its independent checks still run. Duplicate entry bodies have separate scopes. During recovery from an invalid entry signature, parameter names are reserved without assuming any argument values. No rejected program proceeds to interpretation, artifact emission or native execution.
+For parsed scalar programs, `kakoi_core::check_all` returns either a verified program or a nonempty list of diagnostics. The existing `check` API returns the same first error. Independent declarations, statements and operands are checked in one invocation. A failed binding reserves its name without supplying a value. A failed assignment cannot supply stale facts to later expressions. A conflicting declaration cannot supply a type or a payload, but its independent checks still run. Duplicate entry bodies have separate scopes. During recovery from an invalid entry signature, parameter names are reserved without assuming any argument values. No rejected program proceeds to interpretation, artifact emission or native execution.
 
 The [primary diagnostic rules](language-specification.md#primary-diagnostic) order failures by phase, byte start, byte end and code order. An error involving a mutable read can belong to reachable flow even when the stored number is known. An independent closed error takes precedence. Decoding, scanning, parsing and unsupported syntax may stop checking before semantic diagnostics can be collected.
 
@@ -178,7 +197,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 
 Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
 
-The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. These implementation limits never authorize truncation or alter the language's integer type.
+The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. Conditional lowering allows 1,048,576 copied binding slots across arms and 1,048,576 edge arguments per program. These implementation limits never authorize truncation or alter the language's integer type.
 
 ## Test
 

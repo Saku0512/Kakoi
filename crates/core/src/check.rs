@@ -1,3 +1,5 @@
+mod blocks;
+mod control;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
 use std::{collections::HashMap, rc::Rc};
 
@@ -173,6 +175,7 @@ struct Candidate<'a> {
     pending: bool,
     flow: bool,
 }
+#[derive(Clone)]
 struct Local<'a> {
     // None reserves a conflicting or unresolved binding during recovery.
     // Such a slot shadows outer names but cannot justify a call/write error.
@@ -184,7 +187,7 @@ struct Local<'a> {
 // A declaration owns its slot (identified in diagnostics by its source span).
 // Inner frames do not clone the outer environment: an unshadowed write
 // updates the original slot, while popping a frame drops only its bindings.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scopes<'a>(Vec<HashMap<&'a str, Local<'a>>>);
 impl<'a> Scopes<'a> {
     fn get(&self, name: &str) -> Option<&Local<'a>> {
@@ -204,15 +207,17 @@ impl<'a> Scopes<'a> {
     }
 }
 struct Checker<'a> {
-    // Until source control flow is compiled, resolve all lexical obligations
+    // For control flow with unsupported features, check lexical obligations
     // without evaluating skipped expressions or committing speculative writes.
     names_only: bool,
+    skipped: bool,
+    scope_budget: usize,
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     locals: Scopes<'a>,
     program: Program,
-    // The straight-line subset has no external inputs. Retain exact payloads
+    // The executable scalar subset has no external inputs. Retain exact payloads
     // for checking, but always emit the actual operations for both backends.
     facts: Vec<Option<Value>>,
     bits: u64,
@@ -222,6 +227,8 @@ impl<'a> Checker<'a> {
     fn new(types: Types<'a>, errors: Vec<Diagnostic>) -> Self {
         Self {
             names_only: false,
+            skipped: false,
+            scope_budget: 1_048_576,
             recovering_entry: false,
             errors,
             types,
@@ -284,9 +291,25 @@ impl<'a> Checker<'a> {
             }
         }
         let flow = args.iter().any(|a| a.flow);
-        let id = self
-            .apply(span, op, args.iter().map(|a| a.id).collect())
-            .map_err(|e| e.in_flow(flow))?;
+        let regs = args.iter().map(|a| a.id).collect::<Vec<_>>();
+        let id = if self.skipped && flow {
+            // Type-check an unreachable mutable read without evaluating its
+            // payload. Its placeholder cannot contribute to a reachable fact.
+            let types = regs.iter().map(|&i| self.fact(i).ty()).collect::<Vec<_>>();
+            let placeholder = match op.result(&types) {
+                Some(Type::Bool) => Value::Bool(false),
+                Some(Type::Int) => Value::Int(BigInt::ZERO),
+                _ => {
+                    return Err(span.error(
+                        "InvalidOperation",
+                        format!("cannot apply {op:?} to {types:?}"),
+                    ));
+                }
+            };
+            self.push(span, Inst::Apply(op, regs), Some(placeholder))?
+        } else {
+            self.apply(span, op, regs).map_err(|e| e.in_flow(flow))?
+        };
         if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge) {
             name = None
         }
@@ -333,7 +356,7 @@ impl<'a> Checker<'a> {
                 let a = self.constant(span, Value::Int(lo.clone()))?;
                 let b = self.constant(span, Value::Int(hi.clone()))?;
                 id = self.apply(span, Op::Wrap, vec![id, a, b])?;
-            } else if &measure < lo || &measure > hi {
+            } else if !(self.skipped && v.flow) && (&measure < lo || &measure > hi) {
                 let key = if d.ty == Type::String { "len: " } else { "" };
                 let expected = if lo > hi {
                     format!("{} (empty domain)", d.name.unwrap_or(base))
@@ -474,6 +497,11 @@ impl<'a> Checker<'a> {
                 pending: false,
                 flow: false,
             }),
+            Node::Logic {
+                and,
+                operators,
+                terms,
+            } => return self.logic(*and, operators, terms),
             Node::Read(name) => return self.read(*name),
             Node::Call(name, args) => return self.call(*name, args),
             Node::Apply(op, span, args) => {
@@ -525,18 +553,7 @@ impl<'a> Checker<'a> {
 
     fn stmt(&mut self, stmt: Stmt<'a>) {
         match stmt {
-            Stmt::If(span, arms) => {
-                if !self.names_only {
-                    self.unsupported(span, "if");
-                    return;
-                }
-                for arm in arms {
-                    if let Some(condition) = arm.condition {
-                        self.expr(&condition);
-                    }
-                    self.block(None, arm.body);
-                }
-            }
+            Stmt::If(span, arms) => self.conditional(span, arms),
             Stmt::For(span, name, ty, body) => {
                 if !self.names_only {
                     self.unsupported(span, "for");
@@ -664,14 +681,14 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        c.names_only = entry.control.is_some();
+        c.names_only = entry.scope_only.is_some();
         if c.names_only {
             for name in entry.type_uses {
                 record(&mut c.errors, resolve(&c.types, name));
             }
         }
         if !entry.recovery && gap.is_none() {
-            gap = entry.control;
+            gap = entry.scope_only;
         }
         c.locals.0.clear();
         c.locals.0.push(HashMap::new());
@@ -683,7 +700,7 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
                         span: param.1,
                         // Even without argument values, scope checking
                         // knows that a parameter cannot be reassigned.
-                        mutable: c.names_only.then_some(false),
+                        mutable: Some(false),
                         domain: None,
                         value: None,
                     },
@@ -707,77 +724,9 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         if let Some(error) = gap {
             return Err(vec![error]);
         }
-        return Ok(c.program);
+        return blocks::finish(c.program).map_err(|e| vec![e]);
     }
     c.errors.sort_by_key(Diagnostic::order);
     c.errors.dedup_by_key(|d| (d.code, d.span));
     Err(c.errors)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Select exactly one parsed arm independently of the branch selector
-    // in #28. Exercise the real statement lowering path in each test.
-    fn with_selected_arm(source: &str, inspect: impl FnOnce(&Checker<'_>)) {
-        let tokens = crate::scan(source.as_bytes()).unwrap();
-        let mut file = crate::parse::file(&tokens).unwrap();
-        let mut errors = vec![];
-        let types = declarations(&file, &mut errors);
-        let mut c = Checker::new(types, errors);
-        c.locals.0.push(HashMap::new());
-        for stmt in file.entries.pop().unwrap().body {
-            match stmt {
-                Stmt::If(_, arms) => c.block(None, arms.into_iter().next().unwrap().body),
-                other => c.stmt(other),
-            }
-        }
-        inspect(&c);
-    }
-
-    #[test]
-    fn straight_line_lowering_never_executes_nested_control_speculatively() {
-        let source = "fn main(){if(true){
-            if(false){print(1);}else{print(2);}
-            for(i in int[1]){print(i);}
-            return;
-        }}";
-        with_selected_arm(source, |c| {
-            assert!(c.program.0.is_empty());
-            assert_eq!(c.errors.len(), 3);
-            assert!(c.errors.iter().all(|e| e.code == "UnsupportedCore"));
-        });
-    }
-
-    #[test]
-    fn lowering_reports_the_inner_immutable_slot_and_expired_names() {
-        let source = "fn main(){var x=3;if(true){let x=x;let inner=x;x=4;}x+=1;print(inner);}";
-        with_selected_arm(source, |c| {
-            assert_eq!(c.errors.len(), 2);
-            assert_eq!(c.errors[0].code, "NotMutable");
-            assert_eq!(c.errors[0].related[0].span.0, source.find("x=x").unwrap());
-            assert_eq!(c.errors[1].code, "UnknownName");
-            assert_eq!(c.errors[1].span.0, source.rfind("inner").unwrap());
-            let outer = c.locals.get("x").unwrap().value.unwrap();
-            assert_eq!(c.fact(outer.id), &Value::Int(4.into()));
-        });
-    }
-
-    #[test]
-    fn lowering_a_selected_arm_keeps_outer_writes_and_drops_shadows() {
-        let source = "type X=int; fn main(){
-            var x=3; var y=1;
-            if(true){ let x=x+1; let X:X=7; y+=x; print(x,X); }
-            print(x,y);
-        }";
-        with_selected_arm(source, |c| {
-            assert!(c.errors.is_empty(), "{:?}", c.errors);
-            assert!(c.locals.get("X").is_none());
-            c.program.verify_source(source).unwrap();
-            let mut out = Vec::new();
-            c.program.interpret(&mut out).unwrap();
-            assert_eq!(out, b"4 7\n3 5\n");
-        });
-    }
 }

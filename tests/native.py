@@ -291,6 +291,35 @@ esac""")
         for level in LEVELS:
             self.assertEqual(self.cli("kakoi", "run", self.src, level, status=1), rejection)
 
+    def test_source_branches_and_boolean_chains_at_every_level(self):
+        rows, expected = [], []
+        for n in range(8):
+            a, b, c = (bool(n & mask) for mask in (4, 2, 1))
+            rows.append(f"""
+                if (true) {{
+                    let a={str(a).lower()}; let b={str(b).lower()}; let c={str(c).lower()};
+                    var result=0;
+                    if(a){{if(b){{result=1;}}else{{result=2;}}}}
+                    else if(b){{result=3;}}else if(c){{result=4;}}
+                    let mixed=a||b&&c;
+                    print(result,a&&b,a||b,mixed,(a||b)&&c);
+                }}
+            """)
+            result = (1 if b else 2) if a else (3 if b else 4 if c else 0)
+            expected.append(f"{result} {a and b} {a or b} {a or b and c} {(a or b) and c}".lower())
+        rows.append("""
+            var d=0; var x=9;
+            if(false && 1/d==0){print(99);}
+            if(true || 1/d==0){let x=x+1;d=x;}else if(1/d==0){print(98);}
+            print(x,d,20/d);
+        """)
+        expected.append("9 10 2")
+        self.src.write_text("fn main(){" + "".join(rows) + "}", encoding="utf-8")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 ("\n".join(expected) + "\n").encode())
+
     def test_generated_arithmetic(self):
         seed = int(os.getenv("KAKOI_SEED", "317"))
         count = int(os.getenv("KAKOI_ARITH_CASES", "24"))

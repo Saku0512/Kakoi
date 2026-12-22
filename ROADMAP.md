@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline. The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline, nested conditionals and short-circuit Boolean expressions. The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
 Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
 

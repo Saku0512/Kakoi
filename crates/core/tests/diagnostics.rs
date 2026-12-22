@@ -110,7 +110,6 @@ fn syntax_depends_on_position() {
         ("type T=int[1..5] & int[3..7];fn main(){}", "&"),
         ("type T=int[1] | int[2];fn main(){}", "|"),
         (r"type T=int[1..2] \ int[1];fn main(){}", r"\"),
-        ("fn main(){let x=true && false;}", "&&"),
         ("fn main(){let x=2 in T;}", "in"),
         ("type C=char['a'..];fn main(){}", "char"),
         ("type T=string[lex:\"abc\"..];fn main(){}", "lex"),
@@ -274,7 +273,6 @@ fn well_formed_features_still_stop_before_lowering() {
         "fn main(){let a=[1,2];print(a[1]);}",
         "fn main(){let p={left:1,right:2};}",
         "fn main(){print((?T)[1],2?int[1..3]);}",
-        "fn main(){if(true){}else if(false){}else{}}",
         "fn main(){for(x in int[0..3]){print(x);}}",
         "fn helper(x:int)->int{return x;}fn main(){}",
         "type T=int where { value > 0 } {underflow => 1; overflow => wrap;};",
@@ -362,5 +360,8 @@ fn block_nesting_and_long_else_if_chains() {
         "fn main(){{if(true){{}}{}}}",
         "else if(false){}".repeat(1024)
     );
-    assert_eq!(check(chain.as_bytes()).unwrap_err().code, "UnsupportedCore");
+    check(chain.as_bytes())
+        .unwrap()
+        .verify_source(&chain)
+        .unwrap();
 }

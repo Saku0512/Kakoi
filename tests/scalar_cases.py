@@ -168,7 +168,7 @@ CASES = [
          "reject", ((4, "UnknownName", 27, 34), (6, "ZeroDivisor", 17, 18),)),
     Case("if", "Control flow and calls",
          b'fn main(){if(true){}}',
-         "unsupported", ((None, "UnsupportedCore", 10, 12),)),
+         "accept", stdout=b"", exit_status=0),
     Case("pattern", "Pattern syntax",
          b'type A=string[pattern:/a/];fn main(){}',
          "unsupported", ((None, "UnsupportedCore", 14, 21),)),
