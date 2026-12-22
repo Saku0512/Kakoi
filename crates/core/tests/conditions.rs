@@ -191,9 +191,11 @@ fn malformed_chains_and_unreachable_errors_never_produce_a_program() {
 
 #[test]
 fn lowering_budgets_report_incomplete_checks() {
-    let locals = (0..1025)
-        .map(|i| format!("let v{i}={i};"))
-        .collect::<String>();
+    use std::fmt::Write;
+    let mut locals = String::new();
+    for i in 0..1025 {
+        write!(locals, "let v{i}={i};").unwrap();
+    }
     let src = format!(
         "fn main(){{{locals}if(false){{}}{}}}",
         "else if(false){}".repeat(1024)
