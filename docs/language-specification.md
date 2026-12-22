@@ -1795,7 +1795,7 @@ Here `s = 0;` and `s = 1;` use the current tag to route an untagged candidate. N
 
 ## Diagnostics and test cases
 
-English is the default diagnostic language. Japanese messages are planned. The primary diagnostic of a rejected check has a stable code, a source location and a reason. Identify the relevant name, expected type or constraint when available. Include the actual value, inferred range or violating subset when available and safe to disclose. Wording, display columns, explanatory notes and suggested repairs may vary.
+English is the default diagnostic language. The [v0.1.0 compiler](compiler.md#explain-a-code-or-check-in-japanese) also provides Japanese text diagnostics for `kakoi check`. The primary diagnostic of a rejected check has a stable code, a source location and a reason. Identify the relevant name, expected type or constraint when available. Include the actual value, inferred range or violating subset when available and safe to disclose. Wording, display columns, explanatory notes and suggested repairs may vary.
 
 ### Primary diagnostic
 

@@ -16,16 +16,23 @@ pub(super) fn resolve<'a>(
     Name(name, span): Name<'a>,
 ) -> Result<Option<Domain<'a>>> {
     let ty = match name {
-        "void" => return Err(span.error("InvalidDeclaration", "void is not a value type")),
+        "void" => {
+            return Err(span.error(
+                DiagnosticCode::InvalidDeclaration,
+                "void is not a value type",
+            ));
+        }
         "int" => Type::Int,
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
         _ => {
-            return types
-                .get(name)
-                .cloned()
-                .ok_or_else(|| span.error("UnknownType", format!("unknown type '{name}'")));
+            return types.get(name).cloned().ok_or_else(|| {
+                span.error(
+                    DiagnosticCode::UnknownType,
+                    format!("unknown type '{name}'"),
+                )
+            });
         }
     };
     Ok(Some(Domain {
@@ -73,14 +80,14 @@ fn atom<'a>(
     let (span, ranges) = match constraint {
         None => return Ok(Some(d)),
         Some(Constraint::Invalid(at, reason)) => {
-            return Err(at.error("InvalidDeclaration", *reason));
+            return Err(at.error(DiagnosticCode::InvalidDeclaration, *reason));
         }
         Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
             return Err(at.gap("extended range"));
         }
         Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char) => {
             return Err(at.error(
-                "InvalidDeclaration",
+                DiagnosticCode::InvalidDeclaration,
                 "alternatives must match the base type",
             ));
         }
@@ -96,7 +103,7 @@ fn atom<'a>(
             | Constraint::Extended { span, .. },
         ) => {
             return Err(span.error(
-                "InvalidDeclaration",
+                DiagnosticCode::InvalidDeclaration,
                 "constraint does not apply to this type",
             ));
         }
@@ -120,7 +127,7 @@ fn combine<'a>(
     budget: &mut Budget,
 ) -> Result<Domain<'a>> {
     if a.ty != b.ty {
-        return Err(at.error("WrongType", "incompatible set operands"));
+        return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
     }
     if a.ty != Type::Int {
         return Err(at.gap("non-integer set operation"));
@@ -187,7 +194,7 @@ fn declared<'a>(
                 Correction::Bounce => "bounce",
             };
             errors.push(span.error(
-                "InvalidPolicy",
+                DiagnosticCode::InvalidPolicy,
                 format!("{policy} requires a nonempty closed integer interval"),
             ));
             return None;
@@ -207,15 +214,18 @@ pub(super) fn declarations<'a>(
         let Name(name, span) = decl.name;
         if let Some(first) = index.get(name) {
             errors.push(
-                span.error("DuplicateBinding", format!("duplicate '{name}'"))
-                    .related(first.name.1, "first declaration"),
+                span.error(
+                    DiagnosticCode::DuplicateBinding,
+                    format!("duplicate '{name}'"),
+                )
+                .related(first.name.1, "first declaration"),
             );
             types.insert(name, None);
             continue;
         }
         index.insert(name, decl);
         if name == "print" {
-            errors.push(span.error("DuplicateBinding", "cannot declare 'print'"));
+            errors.push(span.error(DiagnosticCode::DuplicateBinding, "cannot declare 'print'"));
             types.insert(name, None);
         }
         if name == "main" {
@@ -227,16 +237,19 @@ pub(super) fn declarations<'a>(
                         (main, span)
                     };
                     second
-                        .error("DuplicateBinding", "duplicate main")
+                        .error(DiagnosticCode::DuplicateBinding, "duplicate main")
                         .related(first, "first declaration")
                 }
-                None => span.error("InvalidEntry", "main must be a function"),
+                None => span.error(DiagnosticCode::InvalidEntry, "main must be a function"),
             });
             types.insert(name, None);
         }
     }
     if file.main.is_none() && !index.contains_key("main") {
-        errors.push(file.end.error("InvalidEntry", "missing fn main()"));
+        errors.push(
+            file.end
+                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
+        );
     }
 
     // Multiple operands turn alias chains into a directed graph. Iterative
@@ -311,9 +324,10 @@ pub(super) fn declarations<'a>(
             .map(|&i| file.decls[i].name.0)
             .collect::<Vec<_>>()
             .join(", ");
-        let mut error = first
-            .1
-            .error("DependencyCycle", format!("type cycle involving {names}"));
+        let mut error = first.1.error(
+            DiagnosticCode::DependencyCycle,
+            format!("type cycle involving {names}"),
+        );
         for i in members {
             let name = file.decls[i].name;
             types.insert(name.0, None);
@@ -375,7 +389,7 @@ impl<'a> Checker<'a> {
         });
         let Some(n) = value else {
             self.errors.push(member.1.error(
-                "InvalidDomain",
+                DiagnosticCode::InvalidDomain,
                 format!("{} has no {} for this domain", name.0, member.0),
             ));
             return None;
@@ -396,7 +410,10 @@ impl<'a> Checker<'a> {
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
         if self.fact(v.id).ty() != d.ty {
-            return Err(at.error("WrongType", "membership requires compatible base types"));
+            return Err(at.error(
+                DiagnosticCode::WrongType,
+                "membership requires compatible base types",
+            ));
         }
         // Each interval comparison reads the same register. No constructor,
         // pending write, or corrective policy runs during this observation.

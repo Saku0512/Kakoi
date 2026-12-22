@@ -1,7 +1,7 @@
 mod declarations;
 mod types;
 use crate::{
-    BigInt, Diagnostic, Kind, Result, Span, Token,
+    BigInt, Diagnostic, DiagnosticCode, Kind, Result, Span, Token,
     ir::{Op, Type, Value},
 };
 
@@ -202,14 +202,16 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 p.defer(span.gap("user-defined function"));
             } else if let Some(first) = f.main {
                 f.errors.push(
-                    span.error("DuplicateBinding", "duplicate main")
+                    span.error(DiagnosticCode::DuplicateBinding, "duplicate main")
                         .related(first, "first declaration"),
                 );
             } else {
                 f.main = Some(span);
                 if !valid_entry {
-                    f.errors
-                        .push(span.error("InvalidEntry", "expected fn main() with a void result"));
+                    f.errors.push(span.error(
+                        DiagnosticCode::InvalidEntry,
+                        "expected fn main() with a void result",
+                    ));
                 }
             }
             let before = p.deferred.is_some();
@@ -263,7 +265,7 @@ impl<'a> Parser<'a> {
         true
     }
     fn syntax(&self, why: &str) -> Diagnostic {
-        self.peek().span.error("SyntaxError", why)
+        self.peek().span.error(DiagnosticCode::SyntaxError, why)
     }
     fn defer(&mut self, diagnostic: Diagnostic) {
         self.deferred.get_or_insert(diagnostic);
@@ -272,8 +274,9 @@ impl<'a> Parser<'a> {
         self.disable_at(self.peek().span);
     }
     fn disable_at(&mut self, span: Span) {
-        self.disabled
-            .get_or_insert_with(|| span.error("UnsupportedExtension", "feature is disabled"));
+        self.disabled.get_or_insert_with(|| {
+            span.error(DiagnosticCode::UnsupportedExtension, "feature is disabled")
+        });
     }
     fn expect(&mut self, s: &str) -> Result<()> {
         if self.take(s) {

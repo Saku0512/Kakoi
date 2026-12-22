@@ -29,6 +29,13 @@ pub struct Related {
     pub message: String,
 }
 
+// Preserve data behind the stable English related messages for other renderers.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NoteDetail {
+    ranks: Box<[u32]>,
+    evidence: Option<Box<Evidence>>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
@@ -36,41 +43,70 @@ pub struct Diagnostic {
     pub phase: u8,
     pub evidence: Option<Box<Evidence>>,
     pub related: Vec<Related>,
-    ranks: Box<[u32]>,
+    note_details: Vec<NoteDetail>,
     pub code: &'static str,
     pub message: String,
 }
+// Register each source code once. A new variant also needs an exhaustive
+// match in the CLI's offline reference and Japanese renderer.
+macro_rules! source_codes {
+    ($($code:ident => $phase:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum DiagnosticCode { $($code),+ }
+
+        impl DiagnosticCode {
+            pub const ALL: &'static [Self] = &[$(Self::$code),+];
+
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$code => stringify!($code)),+ }
+            }
+
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name { $(stringify!($code) => Some(Self::$code),)+ _ => None }
+            }
+
+            fn phase(self) -> u8 {
+                match self { $(Self::$code => $phase),+ }
+            }
+        }
+    };
+}
+
+source_codes! {
+    InvalidEncoding => 1, InvalidToken => 1,
+    SyntaxError => 2,
+    UnsupportedExtension => 3,
+    DuplicateBinding => 4, InvalidEntry => 4, UnknownType => 4, UnknownName => 4,
+    DependencyCycle => 4, InvalidDeclaration => 4,
+    WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5,
+    ZeroDivisor => 6, InvalidDomain => 6, ConstraintViolation => 6, MissingEvidence => 6,
+    UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,
+}
+
 type Result<T> = std::result::Result<T, Diagnostic>;
 impl Span {
-    fn error(self, code: &'static str, message: impl Into<String>) -> Diagnostic {
+    fn error(self, code: DiagnosticCode, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
             span: self,
-            phase: match code {
-                "InvalidEncoding" | "InvalidToken" => 1,
-                "SyntaxError" => 2,
-                "UnsupportedExtension" => 3,
-                "DuplicateBinding" | "InvalidEntry" | "UnknownType" | "UnknownName"
-                | "DependencyCycle" | "InvalidDeclaration" => 4,
-                "WrongArity" | "NotMutable" | "WrongType" | "InvalidOperation"
-                | "InvalidPolicy" => 5,
-                "ZeroDivisor" | "ConstraintViolation" | "InvalidDomain" | "MissingEvidence" => 6,
-                _ => 0,
-            },
+            phase: code.phase(),
             evidence: None,
             related: vec![],
-            ranks: Box::default(),
-            code,
+            note_details: vec![],
+            code: code.name(),
             message: message.into(),
         }
     }
     fn gap(self, feature: &str) -> Diagnostic {
         self.error(
-            "UnsupportedCore",
+            DiagnosticCode::UnsupportedCore,
             format!("{feature} is outside the v0.1 compiler subset"),
         )
     }
     fn limit(self) -> Diagnostic {
-        self.error("ResourceLimit", "compiler work budget exceeded")
+        self.error(
+            DiagnosticCode::ResourceLimit,
+            "compiler work budget exceeded",
+        )
     }
 }
 impl Diagnostic {
@@ -90,21 +126,48 @@ impl Diagnostic {
         self
     }
 
+    fn push_related(&mut self, note: Related, detail: NoteDetail) {
+        self.related.push(note);
+        self.note_details.push(detail);
+    }
+
+    /// Loop positions and any distinct evidence for a related message.
+    pub fn related_details(&self, index: usize) -> (&[u32], Option<&Evidence>) {
+        self.note_details
+            .get(index)
+            .map_or((&[], None), |n| (&n.ranks, n.evidence.as_deref()))
+    }
+
     fn related(mut self, span: Span, message: &str) -> Self {
-        self.related.push(Related {
-            span,
-            message: message.into(),
-        });
+        self.push_related(
+            Related {
+                span,
+                message: message.into(),
+            },
+            NoteDetail::default(),
+        );
         self
     }
 
+    fn ranks(&self) -> &[u32] {
+        self.note_details
+            .iter()
+            .find(|n| !n.ranks.is_empty())
+            .map_or(&[], |n| &n.ranks)
+    }
+
     fn set_ranks(&mut self, ranks: &[u32]) {
-        if self.phase == 7 && !ranks.is_empty() && self.ranks.is_empty() {
-            self.ranks = ranks.into();
-            self.related.push(Related {
-                span: self.span,
-                message: format!("zero-based loop ranks {ranks:?}"),
-            });
+        if self.phase == 7 && !ranks.is_empty() && self.ranks().is_empty() {
+            self.push_related(
+                Related {
+                    span: self.span,
+                    message: format!("zero-based loop ranks {ranks:?}"),
+                },
+                NoteDetail {
+                    ranks: ranks.into(),
+                    evidence: None,
+                },
+            );
         }
     }
 
@@ -117,7 +180,7 @@ impl Diagnostic {
             "DependencyCycle" | "InvalidPolicy" => 4,
             _ => 5,
         };
-        (self.phase, self.span.0, self.span.1, &self.ranks, tie)
+        (self.phase, self.span.0, self.span.1, self.ranks(), tie)
     }
 }
 
@@ -134,7 +197,7 @@ pub fn check_all(bytes: &[u8]) -> std::result::Result<ir::Program, Vec<Diagnosti
     let program = check::lower(file)?;
     program
         .verify_source(source)
-        .map_err(|message| vec![Span(0, 0).error("InternalError", message)])?;
+        .map_err(|message| vec![Span(0, 0).error(DiagnosticCode::InternalError, message)])?;
     Ok(program)
 }
 
@@ -155,11 +218,16 @@ mod tests {
             d.set_ranks(ranks);
             d
         };
-        let early = error("MissingEvidence", &[0, 9]);
-        let late = error("ZeroDivisor", &[1, 0]);
+        let early = error(DiagnosticCode::MissingEvidence, &[0, 9]);
+        let late = error(DiagnosticCode::ZeroDivisor, &[1, 0]);
         assert!(early.order() < late.order());
-        assert!(error("ConstraintViolation", &[0, 8]).order() < early.order());
-        assert!(error("ConstraintViolation", &[0, 9]).order() < early.order());
-        assert!(Span(100, 101).error("InvalidDomain", "").order() < early.order());
+        assert!(error(DiagnosticCode::ConstraintViolation, &[0, 8]).order() < early.order());
+        assert!(error(DiagnosticCode::ConstraintViolation, &[0, 9]).order() < early.order());
+        assert!(
+            Span(100, 101)
+                .error(DiagnosticCode::InvalidDomain, "")
+                .order()
+                < early.order()
+        );
     }
 }

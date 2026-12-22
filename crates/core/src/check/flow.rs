@@ -256,7 +256,10 @@ impl<'a> Flow<'_, 'a> {
 
     fn cost(&mut self, at: Span, n: usize) -> Result<()> {
         self.work = self.work.checked_sub(n).ok_or_else(|| {
-            at.error("ResourceLimit", "flow analysis exceeded 1048576 work units")
+            at.error(
+                DiagnosticCode::ResourceLimit,
+                "flow analysis exceeded 1048576 work units",
+            )
         })?;
         Ok(())
     }
@@ -280,7 +283,7 @@ impl<'a> Flow<'_, 'a> {
             paths.dedup();
             if paths.len() > MAX_PATHS {
                 return Err(at.error(
-                    "ResourceLimit",
+                    DiagnosticCode::ResourceLimit,
                     "flow join exceeded 4096 distinct alternatives",
                 ));
             }
@@ -435,7 +438,7 @@ impl<'a> Flow<'_, 'a> {
                             self.pending = at.0;
                             if self.c.ranks == 0 {
                                 return Err(at.error(
-                                    "ResourceLimit",
+                                    DiagnosticCode::ResourceLimit,
                                     "loop analysis exceeded 65536 explicit ranks",
                                 ));
                             }
@@ -647,7 +650,7 @@ impl<'a> Flow<'_, 'a> {
                 paths[index].failed = true;
             }
             self.report(
-                at.error("ZeroDivisor", "division or remainder by zero")
+                at.error(DiagnosticCode::ZeroDivisor, "division or remainder by zero")
                     .in_flow(true),
             );
         } else {
@@ -693,7 +696,7 @@ impl<'a> Flow<'_, 'a> {
                         let expected = format!("{}[{target}]", d.name.unwrap_or("int"));
                         failure = Some(
                             at.error(
-                                "ConstraintViolation",
+                                DiagnosticCode::ConstraintViolation,
                                 format!("'{}' requires {expected}, got {actual}", name.0),
                             )
                             .with_evidence(name.0, expected, actual),
@@ -710,7 +713,7 @@ impl<'a> Flow<'_, 'a> {
                         {
                             Some(
                                 at.error(
-                                    "ConstraintViolation",
+                                    DiagnosticCode::ConstraintViolation,
                                     format!("'{}' does not admit {c:?}", name.0),
                                 )
                                 .with_evidence(
@@ -749,7 +752,7 @@ impl<'a> Flow<'_, 'a> {
         }
         if let Some(mut error) = failure {
             if good {
-                error.code = "MissingEvidence";
+                error.code = DiagnosticCode::MissingEvidence.name();
                 error.message = format!("cannot prove that every candidate satisfies '{}'", name.0);
             }
             self.report(error.in_flow(true));

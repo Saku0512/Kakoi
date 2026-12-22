@@ -1,6 +1,7 @@
 //! All source coordinates refer to original bytes. Expand tabs and replace
 //! control characters only in the human-readable excerpt.
-use kakoi_core::{Diagnostic, Span};
+use crate::{explain, ja};
+use kakoi_core::{Diagnostic, DiagnosticCode, Span};
 use serde_json::{Value, json};
 use std::{
     io::{self, Write},
@@ -53,7 +54,19 @@ pub fn driver(json: bool, file: Option<&Path>, status: u8, message: &str) {
     }
 }
 
-pub fn report(file: &Path, input: &[u8], errors: &[Diagnostic], json: bool) -> io::Result<()> {
+#[derive(PartialEq, Eq)]
+pub enum Language {
+    English,
+    Japanese,
+}
+
+pub fn report(
+    file: &Path,
+    input: &[u8],
+    errors: &[Diagnostic],
+    json: bool,
+    language: Language,
+) -> io::Result<()> {
     let mut out = io::stderr().lock();
     if json {
         for d in errors {
@@ -65,15 +78,38 @@ pub fn report(file: &Path, input: &[u8], errors: &[Diagnostic], json: bool) -> i
         for d in errors {
             let Span(start, end) = d.span;
             let (line, col) = lines.position(start);
-            writeln!(
-                out,
-                "{path}:{line}:{col}: {} [bytes {start}..{end}]: {}",
-                d.code, d.message
-            )?;
+            let japanese = language == Language::Japanese;
+            let code = DiagnosticCode::from_name(d.code).unwrap_or(DiagnosticCode::InternalError);
+            if japanese {
+                let cause = ja::cause(d, code, input);
+                writeln!(
+                    out,
+                    "{path}:{line}:{col}: エラー {} [バイト {start}..{end}]: {}",
+                    d.code,
+                    clean(&cause)
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "{path}:{line}:{col}: {} [bytes {start}..{end}]: {}",
+                    d.code, d.message
+                )?;
+            }
             lines.excerpt(&mut out, line, d.span)?;
-            for note in &d.related {
+            for (index, note) in d.related.iter().enumerate() {
                 let (line, col) = lines.position(note.span.0);
-                writeln!(out, "  = {line}:{col}: {}", note.message)?;
+                if japanese {
+                    writeln!(
+                        out,
+                        "  = {line}:{col}: {}",
+                        clean(&ja::note(d, code, index))
+                    )?;
+                } else {
+                    writeln!(out, "  = {line}:{col}: {}", note.message)?;
+                }
+            }
+            if japanese {
+                writeln!(out, "  = ヒント: {}", explain::source(code).hint)?;
             }
         }
     }

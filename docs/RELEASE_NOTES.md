@@ -6,4 +6,6 @@ This Linux x86-64 build includes the Kakoi driver, compiler and matching static 
 
 `kakoi check` tracks possible values across guards and joins for single integer and Boolean draws. By default, both engines use /dev/urandom to sample uniformly from the distinct values of finite nonempty integer sets and Boolean types. Seeded replay is deterministic. Across all seeds, at most 2⁶⁴ different first draws are possible, even for a larger population. Use `kakoi run examples/battle.koi --seed 2026` to replay the five-turn demo with 7 HP left. A seed is an unsigned decimal 64-bit integer and takes precedence over the test-only `KAKOI_TEST_RANKS`. Replay requires the same program, compiler version and matching runtime. Counted draws and recorded choice traces remain unsupported.
 
+Use `kakoi check FILE --lang ja` for Japanese text diagnostics and `kakoi explain CODE` for an offline explanation and example. English remains the default and JSON diagnostics stay in English.
+
 Verify the archive against its SHA-256 file before extracting it. Read INSTALL.md in the archive for the tested system and upgrade instructions. See KNOWN_LIMITS.md for compatibility and proof boundaries. The attached candidate manifest, logs and shared fixture report identify the tested revision and results.

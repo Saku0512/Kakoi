@@ -223,7 +223,7 @@ impl<'a> Checker<'a> {
         if let Some(domain) = d.as_ref().filter(|_| !deferred) {
             if domain.ty == Type::String && domain.text.unrestricted() {
                 self.errors.push(at.error(
-                    "InvalidDomain",
+                    DiagnosticCode::InvalidDomain,
                     "the unrestricted string domain is infinite",
                 ));
             } else if domain.ty != Type::Int {
@@ -242,7 +242,7 @@ impl<'a> Checker<'a> {
                 empty = true;
             } else {
                 self.errors.push(at.error(
-                    "InvalidDomain",
+                    DiagnosticCode::InvalidDomain,
                     "iteration requires a finite integer domain",
                 ));
             }

@@ -1,6 +1,6 @@
 //! Recognize the REGEX terminal without executing or compiling a pattern.
 //! Scan the delimiter first so even a malformed body has a complete byte span.
-use crate::{Result, Span};
+use crate::{DiagnosticCode, Result, Span};
 use std::str::Chars;
 
 pub(super) fn end(source: &str, start: usize) -> Result<usize> {
@@ -9,19 +9,22 @@ pub(super) fn end(source: &str, start: usize) -> Result<usize> {
         let pos = start + 1 + i;
         match ch {
             '\r' | '\n' => {
-                return Err(Span(start, pos).error("InvalidToken", "unterminated pattern"));
+                return Err(
+                    Span(start, pos).error(DiagnosticCode::InvalidToken, "unterminated pattern")
+                );
             }
             '/' if !escaped => {
                 let body = &source[start + 1..pos];
                 if !valid(body) {
-                    return Err(Span(start, pos + 1).error("InvalidToken", "malformed pattern"));
+                    return Err(Span(start, pos + 1)
+                        .error(DiagnosticCode::InvalidToken, "malformed pattern"));
                 }
                 return Ok(pos + 1);
             }
             _ => escaped = ch == '\\' && !escaped,
         }
     }
-    Err(Span(start, source.len()).error("InvalidToken", "unterminated pattern"))
+    Err(Span(start, source.len()).error(DiagnosticCode::InvalidToken, "unterminated pattern"))
 }
 
 fn take(input: &mut Chars<'_>, ch: char) -> bool {
