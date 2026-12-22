@@ -179,11 +179,36 @@ struct Local<'a> {
     domain: Option<Domain<'a>>,
     value: Option<Candidate<'a>>,
 }
+// A declaration owns its slot (identified in diagnostics by its source span).
+// Inner frames do not clone the outer environment: an unshadowed write
+// updates the original slot, while popping a frame drops only its bindings.
+#[derive(Default)]
+struct Scopes<'a>(Vec<HashMap<&'a str, Local<'a>>>);
+impl<'a> Scopes<'a> {
+    fn get(&self, name: &str) -> Option<&Local<'a>> {
+        self.0.iter().rev().find_map(|frame| frame.get(name))
+    }
+    fn get_mut(&mut self, name: &str) -> Option<&mut Local<'a>> {
+        self.0
+            .iter_mut()
+            .rev()
+            .find_map(|frame| frame.get_mut(name))
+    }
+    fn current(&mut self) -> &mut HashMap<&'a str, Local<'a>> {
+        self.0.last_mut().expect("entry scope")
+    }
+    fn insert(&mut self, name: &'a str, local: Local<'a>) {
+        self.current().insert(name, local);
+    }
+}
 struct Checker<'a> {
+    // Until source control flow is compiled, resolve all lexical obligations
+    // without evaluating skipped expressions or committing speculative writes.
+    names_only: bool,
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
-    locals: HashMap<&'a str, Local<'a>>,
+    locals: Scopes<'a>,
     program: Program,
     // The straight-line subset has no external inputs. Retain exact payloads
     // for checking, but always emit the actual operations for both backends.
@@ -192,6 +217,20 @@ struct Checker<'a> {
     exhausted: Option<Span>,
 }
 impl<'a> Checker<'a> {
+    fn new(types: Types<'a>, errors: Vec<Diagnostic>) -> Self {
+        Self {
+            names_only: false,
+            recovering_entry: false,
+            errors,
+            types,
+            locals: Scopes::default(),
+            program: Program::default(),
+            facts: vec![],
+            bits: 0,
+            exhausted: None,
+        }
+    }
+
     fn fact(&self, id: Reg) -> &Value {
         self.facts[id].as_ref().unwrap()
     }
@@ -355,7 +394,7 @@ impl<'a> Checker<'a> {
     fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Option<Candidate<'a>> {
         let values = self.operands(args);
         if let Some(local) = self.locals.get(name) {
-            if local.domain.is_some() {
+            if self.names_only || local.domain.is_some() {
                 self.errors
                     .push(span.error("InvalidOperation", format!("'{name}' is not callable")));
             }
@@ -406,7 +445,7 @@ impl<'a> Checker<'a> {
     fn unsupported(&mut self, span: Span, feature: &str) -> Option<Candidate<'a>> {
         // A duplicate or invalid entry is already rejected. An implementation
         // gap encountered only during recovery cannot change that verdict.
-        if !self.recovering_entry {
+        if !self.recovering_entry && !self.names_only {
             self.errors.push(span.gap(feature));
         }
         None
@@ -418,6 +457,7 @@ impl<'a> Checker<'a> {
         }
         let result = match &e.node {
             Node::Unsupported(span, feature) => return self.unsupported(*span, feature),
+            Node::Lit(_) if self.names_only => return None,
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
                 name: None,
@@ -438,7 +478,7 @@ impl<'a> Checker<'a> {
     }
 
     fn reserve(&mut self, Name(name, span): Name<'a>) -> bool {
-        if let Some(first) = self.locals.get_mut(name) {
+        if let Some(first) = self.locals.current().get_mut(name) {
             self.errors.push(
                 span.error("DuplicateBinding", format!("duplicate '{name}'"))
                     .related(first.span, "first binding"),
@@ -450,8 +490,42 @@ impl<'a> Checker<'a> {
         true
     }
 
+    fn block(&mut self, binder: Option<(Name<'a>, Option<Domain<'a>>)>, body: Vec<Stmt<'a>>) {
+        self.locals.0.push(HashMap::new());
+        if let Some((Name(name, span), domain)) = binder {
+            self.locals.insert(
+                name,
+                Local {
+                    mutable: false,
+                    span,
+                    domain,
+                    value: None,
+                },
+            );
+        }
+        for stmt in body {
+            self.stmt(stmt);
+            if self.exhausted.is_some() {
+                break;
+            }
+        }
+        self.locals.0.pop();
+    }
+
     fn stmt(&mut self, stmt: Stmt<'a>) {
         match stmt {
+            Stmt::If(_, arms) => {
+                for arm in arms {
+                    if let Some(condition) = arm.condition {
+                        self.expr(&condition);
+                    }
+                    self.block(None, arm.body);
+                }
+            }
+            Stmt::For(_, name, ty, body) => {
+                let d = record(&mut self.errors, domain(&self.types, &ty)).flatten();
+                self.block(Some((name, d)), body);
+            }
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
                 let candidate = self.expr(&expr);
                 let domain = match annotation {
@@ -481,10 +555,7 @@ impl<'a> Checker<'a> {
                     self.missing_local(dest);
                     return;
                 };
-                let Some(d) = local.domain.clone() else {
-                    return;
-                };
-                if !local.mutable {
+                if !local.mutable && (self.names_only || local.domain.is_some()) {
                     local.value = None;
                     self.errors.push(
                         dest.1
@@ -493,6 +564,12 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 }
+                if self.names_only {
+                    return;
+                }
+                let Some(d) = local.domain.clone() else {
+                    return;
+                };
                 let candidate = match op {
                     Some((op, span)) => self.read(dest).zip(rhs).and_then(|(old, v)| {
                         let result = self.operation(op, span, &[old, v]);
@@ -506,7 +583,7 @@ impl<'a> Checker<'a> {
                 });
                 self.locals.get_mut(dest.0).unwrap().value = value;
             }
-            Stmt::Call(Name("print", span), args) if !self.locals.contains_key("print") => {
+            Stmt::Call(Name("print", span), args) if self.locals.get("print").is_none() => {
                 let mut regs = vec![];
                 for e in &args {
                     let Some(mut v) = self.expr(e) else { continue };
@@ -521,7 +598,7 @@ impl<'a> Checker<'a> {
                     }
                     regs.push(v.id);
                 }
-                if regs.len() == args.len() {
+                if !self.names_only && regs.len() == args.len() {
                     let result = self.push(span, Inst::Print(regs), None);
                     record(&mut self.errors, result);
                 }
@@ -548,21 +625,23 @@ impl<'a> Checker<'a> {
 pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let types = declarations(&file, &mut errors);
-    let mut c = Checker {
-        recovering_entry: false,
-        errors,
-        types,
-        locals: HashMap::new(),
-        program: Program::default(),
-        facts: vec![],
-        bits: 0,
-        exhausted: None,
-    };
+    let mut gap = None;
+    let mut c = Checker::new(types, errors);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        c.locals.clear();
+        let control = entry.body.iter().find_map(|stmt| match stmt {
+            Stmt::If(span, _) => Some(span.gap("if")),
+            Stmt::For(span, ..) => Some(span.gap("for")),
+            _ => None,
+        });
+        c.names_only = control.is_some();
+        if !entry.recovery && gap.is_none() {
+            gap = control;
+        }
+        c.locals.0.clear();
+        c.locals.0.push(HashMap::new());
         for param in entry.parameters {
             if c.reserve(param) {
                 c.locals.insert(
@@ -590,9 +669,46 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
         }
     }
     if c.errors.is_empty() {
+        if let Some(error) = gap {
+            return Err(vec![error]);
+        }
         return Ok(c.program);
     }
     c.errors.sort_by_key(Diagnostic::order);
     c.errors.dedup_by_key(|d| (d.code, d.span));
     Err(c.errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lowering_a_selected_arm_keeps_outer_writes_and_drops_shadows() {
+        // Select exactly one parsed arm here, independently of the source
+        // branch selector in #28. Exercise the real statement lowering path.
+        let source = "type X=int; fn main(){
+            var x=3; var y=1;
+            if(true){ let x=x+1; let X:X=7; y+=x; print(x,X); }
+            print(x,y);
+        }";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let mut file = crate::parse::file(&tokens).unwrap();
+        let mut errors = vec![];
+        let types = declarations(&file, &mut errors);
+        let mut c = Checker::new(types, errors);
+        c.locals.0.push(HashMap::new());
+        for stmt in file.entries.pop().unwrap().body {
+            match stmt {
+                Stmt::If(_, mut arms) => c.block(None, arms.pop().unwrap().body),
+                other => c.stmt(other),
+            }
+        }
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        assert!(c.locals.get("X").is_none());
+        c.program.verify_source(source).unwrap();
+        let mut out = Vec::new();
+        c.program.interpret(&mut out).unwrap();
+        assert_eq!(out, b"4 7\n3 5\n");
+    }
 }

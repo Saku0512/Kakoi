@@ -28,7 +28,13 @@ pub struct File<'a> {
     pub entries: Vec<Entry<'a>>,
     pub end: Span,
 }
+pub struct Arm<'a> {
+    pub condition: Option<Expr<'a>>,
+    pub body: Vec<Stmt<'a>>,
+}
 pub enum Stmt<'a> {
+    If(Span, Vec<Arm<'a>>),
+    For(Span, Name<'a>, TypeExpr<'a>, Vec<Stmt<'a>>),
     Bind(bool, Name<'a>, Option<TypeExpr<'a>>, Expr<'a>),
     Set(Name<'a>, Option<(Op, Span)>, Expr<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
@@ -211,28 +217,38 @@ impl<'a> Parser<'a> {
         while !self.take("}") {
             let token = self.peek();
             if self.take("if") {
-                self.defer(token.span.gap("if"));
+                // Keep an else-if chain flat. Only brace nesting consumes depth.
+                let mut arms = Vec::new();
                 loop {
                     self.expect("(")?;
-                    self.expr(0, 0)?;
+                    let condition = Some(self.expr(0, 0)?);
                     self.expect(")")?;
-                    self.block(depth + 1)?;
+                    arms.push(Arm {
+                        condition,
+                        body: self.block(depth + 1)?,
+                    });
                     if !self.take("else") {
                         break;
                     }
                     if !self.take("if") {
-                        self.block(depth + 1)?;
+                        arms.push(Arm {
+                            condition: None,
+                            body: self.block(depth + 1)?,
+                        });
                         break;
                     }
                 }
+                statements.push(Stmt::If(token.span, arms));
             } else if self.take("for") {
-                self.defer(token.span.gap("for"));
                 self.expect("(")?;
-                self.name()?;
+                let name = self.name()?;
                 self.expect("in")?;
-                self.ty()?;
+                let domain = self.ty()?;
                 self.expect(")")?;
-                self.block(depth + 1)?;
+                let body = self.block(depth + 1)?;
+                if let Some(domain) = domain {
+                    statements.push(Stmt::For(token.span, name, domain, body));
+                }
             } else {
                 if self.take("return") {
                     self.defer(token.span.gap("return"));
@@ -247,10 +263,9 @@ impl<'a> Parser<'a> {
         }
         Ok(statements)
     }
-    fn block(&mut self, depth: usize) -> Result<()> {
+    fn block(&mut self, depth: usize) -> Result<Vec<Stmt<'a>>> {
         self.expect("{")?;
-        self.body(depth)?;
-        Ok(())
+        self.body(depth)
     }
 
     fn stmt(&mut self) -> Result<Stmt<'a>> {
