@@ -7,7 +7,6 @@ use crate::{
 };
 use num_bigint::Sign;
 use std::{
-    collections::VecDeque,
     fs::File,
     io::{self, Read},
     sync::Arc,
@@ -103,15 +102,15 @@ impl Read for OsEntropy {
     }
 }
 
-enum Source {
-    Entropy(Box<dyn Read>),
+enum Source<'a> {
+    Entropy(Box<dyn Read + 'a>),
     // Retain invalid entries in position so unused suffixes have no effect.
-    Ranks(VecDeque<Option<BigInt>>),
+    Ranks(Box<dyn Iterator<Item = Option<BigInt>> + 'a>),
 }
 
-pub struct Choices(Source);
+pub struct Choices<'a>(Source<'a>);
 
-impl Choices {
+impl<'a> Choices<'a> {
     /// An explicitly empty test stream is already exhausted. Only an absent
     /// variable selects the OS, which is opened on the first request for bits.
     pub fn from_env() -> Self {
@@ -121,27 +120,40 @@ impl Choices {
         }
     }
 
-    pub fn from_reader(reader: impl Read + 'static) -> Self {
+    pub fn from_reader(reader: impl Read + 'a) -> Self {
         Self(Source::Entropy(Box::new(reader)))
     }
 
-    /// Supply a finite sequence of zero-based ranks instead of random bytes.
-    pub fn from_ranks(ranks: impl IntoIterator<Item = BigInt>) -> Self {
-        Self(Source::Ranks(ranks.into_iter().map(Some).collect()))
+    /// Pull one zero-based rank per executed draw. Skipped paths and
+    /// failures leave the remaining iterator untouched.
+    pub fn from_ranks<I: IntoIterator<Item = BigInt>>(ranks: I) -> Self
+    where
+        I::IntoIter: 'a,
+    {
+        Self(Source::Ranks(Box::new(ranks.into_iter().fuse().map(Some))))
     }
 
     fn parse_ranks(input: &[u8]) -> Self {
-        if input.is_empty() {
-            return Self::from_ranks([]);
-        }
-        let ranks = input.split(|&b| b == b',').map(|field| {
-            if !field.is_empty() && field.iter().all(u8::is_ascii_digit) {
-                BigInt::parse_bytes(field, 10)
+        let input = input.to_owned();
+        let mut next = (!input.is_empty()).then_some(0);
+        let ranks = std::iter::from_fn(move || {
+            let start = next.take()?;
+            let field = &input[start..];
+            let field = if let Some(i) = field.iter().position(|&b| b == b',') {
+                next = Some(start + i + 1);
+                &field[..i]
             } else {
-                None
-            }
+                field
+            };
+            Some(
+                if !field.is_empty() && field.iter().all(u8::is_ascii_digit) {
+                    BigInt::parse_bytes(field, 10)
+                } else {
+                    None
+                },
+            )
         });
-        Self(Source::Ranks(ranks.collect()))
+        Self(Source::Ranks(Box::new(ranks)))
     }
 
     pub fn draw(&mut self, population: &Population) -> Result<Value, &'static str> {
@@ -155,7 +167,7 @@ impl Choices {
         let rank = match &mut self.0 {
             Source::Entropy(reader) => random_rank(reader, &size)?,
             Source::Ranks(ranks) => ranks
-                .pop_front()
+                .next()
                 .ok_or("ChoiceExhausted")?
                 .ok_or("InvalidRank")?,
         };

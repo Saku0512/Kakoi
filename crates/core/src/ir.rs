@@ -6,6 +6,7 @@ use crate::{
     sampling::{Choices, Population},
 };
 use std::{
+    collections::BTreeMap,
     fmt,
     io::{self, Write},
     sync::Arc,
@@ -212,6 +213,28 @@ impl std::error::Error for RuntimeError {}
 #[derive(Debug, Default)]
 pub struct Program(pub Vec<Step>);
 impl Program {
+    /// Each draw refers to immutable data named after its first use.
+    /// Resolve shared named domains by address before comparing full sets.
+    /// Addresses never enter the dump and all sets live for this traversal.
+    pub fn draw_globals(&self) -> BTreeMap<Reg, Reg> {
+        let mut shared = BTreeMap::new();
+        let mut canonical = BTreeMap::new();
+        let mut globals = BTreeMap::new();
+        for (id, step) in self.0.iter().enumerate() {
+            if let Inst::Draw(population) = &step.inst {
+                let key = match population {
+                    Population::Int(set) => Some(Arc::as_ptr(set)),
+                    Population::Bool => None,
+                };
+                let global = *shared
+                    .entry(key)
+                    .or_insert_with(|| *canonical.entry(population).or_insert(id));
+                globals.insert(id, global);
+            }
+        }
+        globals
+    }
+
     pub fn has_blocks(&self) -> bool {
         matches!(self.0.first().map(|step| &step.inst), Some(Inst::Block))
     }
@@ -459,6 +482,18 @@ impl Program {
 }
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let globals = self.draw_globals();
+        for (&site, &first) in &globals {
+            if site == first {
+                match &self.0[first].inst {
+                    Inst::Draw(Population::Int(set)) => {
+                        writeln!(f, "@population{first} = int[{set}]")?
+                    }
+                    Inst::Draw(Population::Bool) => writeln!(f, "@population{first} = bool")?,
+                    _ => unreachable!(),
+                }
+            }
+        }
         for (i, step) in self.0.iter().enumerate() {
             if let Some(ty) = step.ty {
                 write!(f, "%{i}: {ty:?} = ")?
@@ -484,11 +519,8 @@ impl fmt::Display for Program {
                     write!(f, "branch %{cond}, {a}, {b}")?;
                     &[][..]
                 }
-                Inst::Draw(population) => {
-                    match population {
-                        Population::Int(set) => write!(f, "draw int[{set}]")?,
-                        Population::Bool => write!(f, "draw bool")?,
-                    }
+                Inst::Draw(_) => {
+                    write!(f, "draw @population{}", globals[&i])?;
                     &[][..]
                 }
                 Inst::Const(v) => {

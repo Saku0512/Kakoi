@@ -89,7 +89,7 @@ Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a registe
 | `Apply Both`, `Apply Either` | Two Booleans. Combine pure constraint checks by conjunction or disjunction. |
 | `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
 
-Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and those proven zero on a reachable path. A divisor that can be zero for some draws can still reach execution. Division or remainder by zero stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
+Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and reachable operations whose divisor is known to be zero across all incoming alternatives. A divisor that can be zero for some draws can still reach execution. Division or remainder by zero stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
 
 ### Control-flow blocks
 
@@ -177,7 +177,7 @@ The [flow checker](../crates/core/src/check/flow.rs) keeps combinations of value
 
 ### Single draws
 
-Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. Both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors. Counted draws, weighted sampling and `run --seed` remain outside this subset.
+Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. Both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. Counted draws, weighted sampling and `run --seed` remain outside this subset.
 
 ```sh
 kakoi run examples/die.koi
@@ -187,7 +187,7 @@ KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi -O3
 
 The first command prints a value from 1 through 6. The next two print `2`, the value at zero-based rank 3 in `-4, -3, -2, 2, 3, 4`. Boolean ranks 0 and 1 select `false` and `true`.
 
-Each executed KIR `draw` requests a fresh choice in source order, even if its result goes unused. Reading a binding reuses its value. Skipped branches, skipped operands and empty loops consume nothing. The interpreter and linked runtime start a new stream for each execution. Checking, building and emitting KIR never sample.
+KIR lists each distinct population once. Each executed `draw @populationN` requests a fresh choice in source order, even if its result goes unused. Reading a binding reuses its value. Skipped branches, skipped operands and empty loops consume nothing. The interpreter and linked runtime start a new stream for each execution. Checking, building and emitting KIR never sample.
 
 The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and normalized integer intervals. For a population of size N greater than one, it reads random bytes from `/dev/urandom`, keeps the number of bits needed for N − 1 and retries with fresh bytes if the candidate is at least N. A singleton needs no random bits. A read failure stops execution with `ChoiceUnavailable`.
 

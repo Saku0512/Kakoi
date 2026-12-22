@@ -548,7 +548,7 @@ impl<'a> Flow<'_, 'a> {
                 .iter()
                 .map(|p| if p.stopped { None } else { p.get(name.0) })
                 .collect(),
-            Node::Draw(_, ty) => same(self.c.domain(ty).and_then(|d| match d.ty {
+            Node::Draw(_, ty) => same(self.c.draw_domain(ty).and_then(|d| match d.ty {
                 Type::Int => d.bounds.filter(|s| s.minimum().is_some()).map(Fact::Int),
                 Type::Bool => Some(Fact::Either),
                 _ => None,

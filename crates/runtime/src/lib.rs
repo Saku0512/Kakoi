@@ -14,7 +14,7 @@ use std::{
 // This state survives block transfers. Cache decoded populations by immutable
 // global address and length, never the results of individual draws.
 struct Draws {
-    choices: Choices,
+    choices: Choices<'static>,
     populations: BTreeMap<(usize, usize), Population>,
 }
 

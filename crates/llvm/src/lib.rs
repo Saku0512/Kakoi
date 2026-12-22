@@ -89,6 +89,7 @@ pub fn lower(ir: &Program) -> Result<String, String> {
     }
     let mut param = 0;
     let mut declared = BTreeSet::new();
+    let globals = ir.draw_globals();
     let mut populations = BTreeMap::new();
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
@@ -153,10 +154,11 @@ pub fn lower(ir: &Program) -> Result<String, String> {
                 if populations.is_empty() {
                     header.push_str("declare i64 @koi_v1_draw(ptr, i64)\n");
                 }
-                let (global, len) = *populations.entry(population).or_insert_with(|| {
+                let global = globals[&id];
+                let len = *populations.entry(global).or_insert_with(|| {
                     let bytes = population.encode();
-                    global_bytes(&mut header, "population", id, &bytes);
-                    (id, bytes.len())
+                    global_bytes(&mut header, "population", global, &bytes);
+                    bytes.len()
                 });
                 writeln!(
                     body,

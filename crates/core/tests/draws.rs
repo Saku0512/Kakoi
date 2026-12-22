@@ -136,3 +136,102 @@ fn valid_draw_initializes_a_loop_carried_register() {
     let body = "var x:int=?int[0..1];for(i in int[1..3]){print(x);x=i;}print(x);";
     assert_eq!(execute(body, &[0]), (b"0\n1\n2\n3\n".to_vec(), None));
 }
+
+#[test]
+fn rank_source_advances_only_when_a_draw_executes() {
+    let calls = std::cell::Cell::new(0);
+    let ranks = [0, 0, 1]
+        .into_iter()
+        .map(BigInt::from)
+        .inspect(|_| calls.set(calls.get() + 1));
+    let mut choices = Choices::from_ranks(ranks);
+    let run = |src: &[u8], stream: &mut Choices| {
+        check(src).unwrap().interpret_with(std::io::sink(), stream)
+    };
+    run(b"fn main(){print(true||?bool);}", &mut choices).unwrap();
+    assert_eq!(calls.get(), 0);
+    let error = run(
+        b"fn main(){if(?bool){print(?bool);}print(1/?int[0..1],?bool);}",
+        &mut choices,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "ZeroDivisor");
+    assert_eq!(calls.get(), 2);
+    assert_eq!(
+        choices.draw(&Population::Bool),
+        Ok(kakoi_core::ir::Value::Bool(true))
+    );
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
+fn unbounded_draws_preserve_domain_and_type_diagnostics() {
+    for (ty, code) in [
+        ("int[1..]", "InvalidDomain"),
+        ("int[..0]", "InvalidDomain"),
+        ("All[1.. step 2]", "InvalidDomain"),
+        ("Sparse[..5]", "InvalidDomain"),
+        ("Finite[1..]", "UnsupportedCore"),
+        ("int[1..4 step 2]", "UnsupportedCore"),
+        ("All['a'..]", "InvalidDeclaration"),
+        ("Missing[1..]", "UnknownType"),
+    ] {
+        let src = format!(
+            r"type All=int;type Sparse=int \ int[3];type Finite=int[1..3];fn main(){{if(false){{print(?{ty});}}}}"
+        );
+        for err in [
+            check(src.as_bytes()).unwrap_err(),
+            kakoi_core::validate(src.as_bytes()).unwrap_err().remove(0),
+        ] {
+            assert_eq!(err.code, code, "{ty}");
+            if code == "InvalidDomain" {
+                assert_eq!(&src[err.span.0..err.span.1], "?");
+            }
+        }
+    }
+}
+
+#[test]
+fn check_and_build_enforce_the_same_block_budget_with_draws() {
+    let src = format!(
+        "fn main(){{let unused=?bool;print({}true);}}",
+        "true&&false,".repeat(1100)
+    );
+    let build = check(src.as_bytes()).unwrap_err();
+    assert_eq!(build.code, "ResourceLimit");
+    assert_eq!(kakoi_core::validate(src.as_bytes()).unwrap_err(), [build]);
+}
+
+#[test]
+fn kir_shares_populations_without_sharing_draws() {
+    let values = (0..256)
+        .map(|n| (n * 2).to_string())
+        .collect::<Vec<_>>()
+        .join("|");
+    let src = format!(
+        "type A=int[{values}];fn main(){{{}print(?int[{values}]);}}",
+        "print(?A);".repeat(128)
+    );
+    let ir = check(src.as_bytes()).unwrap();
+    let dump = ir.to_string();
+    assert_eq!(dump.matches("draw ").count(), 129);
+    assert_eq!(dump.matches("510..510").count(), 1);
+    assert_eq!(ir.to_string(), dump);
+}
+
+#[test]
+fn draw_refinements_are_strict_until_a_constructor_corrects() {
+    let src = "type A=int[1..4]=>bounce;fn main(){let x:A[1..2]=A(?A[1..2]+?int[6]);print(x);}";
+    let ir = check(src.as_bytes()).unwrap();
+    for rank in [0, 1] {
+        let mut out = vec![];
+        ir.interpret_with(&mut out, &mut Choices::from_ranks([rank.into(), 0.into()]))
+            .unwrap();
+        assert_eq!(out, format!("{}\n", rank + 1).as_bytes());
+    }
+    let raw = src.replace("=A(", "=(");
+    assert_eq!(
+        check(raw.as_bytes()).unwrap_err().code,
+        "ConstraintViolation"
+    );
+}
