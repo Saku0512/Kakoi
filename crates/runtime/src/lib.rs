@@ -96,6 +96,9 @@ export!(koi_v1_le, Le, x, y);
 export!(koi_v1_gt, Gt, x, y);
 export!(koi_v1_ge, Ge, x, y);
 export!(koi_v1_wrap, Wrap, x, lo, hi);
+export!(koi_v1_scalar_count, ScalarCount, x);
+export!(koi_v1_between, Between, x, lo, hi);
+export!(koi_v1_either, Either, x, y);
 
 fn output(result: io::Result<()>) {
     if let Err(e) = result {

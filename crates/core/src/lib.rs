@@ -1,6 +1,7 @@
 //! In-memory compiler for the scalar Kakoi subset.
 #![forbid(unsafe_code)]
 mod check;
+pub mod integer_set;
 pub mod ir;
 mod lex;
 mod parse;
@@ -50,7 +51,7 @@ impl Span {
                 | "DependencyCycle" | "InvalidDeclaration" => 4,
                 "WrongArity" | "NotMutable" | "WrongType" | "InvalidOperation"
                 | "InvalidPolicy" => 5,
-                "ZeroDivisor" | "ConstraintViolation" => 6,
+                "ZeroDivisor" | "ConstraintViolation" | "InvalidDomain" => 6,
                 _ => 0,
             },
             evidence: None,

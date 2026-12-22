@@ -55,6 +55,10 @@ pub enum Op {
     Gt,
     Ge,
     Wrap,
+    ScalarCount,
+    Between,
+    // Union of two pure interval comparisons on one saved candidate.
+    Either,
 }
 impl Op {
     pub fn result(self, args: &[Type]) -> Option<Type> {
@@ -64,7 +68,8 @@ impl Op {
             (Neg, [Int]) | (Add | Sub | Mul | Div | Rem, [Int, Int]) | (Wrap, [Int, Int, Int]) => {
                 Some(Int)
             }
-            (Not, [Bool]) => Some(Bool),
+            (ScalarCount, [String]) => Some(Int),
+            (Not, [Bool]) | (Between, [Int, Int, Int]) | (Either, [Bool, Bool]) => Some(Bool),
             (Eq | Ne | Lt | Le | Gt | Ge, [a, b]) if a == b => Some(Bool),
             _ => None,
         }
@@ -75,6 +80,9 @@ impl Op {
         match (self, args) {
             (Neg, [Int(a)]) => Ok(Int(-a)),
             (Not, [Bool(a)]) => Ok(Bool(!a)),
+            (ScalarCount, [String(s)]) => Ok(Int(s.chars().count().into())),
+            (Between, [Int(x), Int(lo), Int(hi)]) => Ok(Bool(lo <= x && x <= hi)),
+            (Either, [Bool(a), Bool(b)]) => Ok(Bool(*a || *b)),
             (Add, [Int(a), Int(b)]) => Ok(Int(a + b)),
             (Sub, [Int(a), Int(b)]) => Ok(Int(a - b)),
             (Mul, [Int(a), Int(b)]) => Ok(Int(a * b)),

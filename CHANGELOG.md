@@ -17,6 +17,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Resolve nested local names in branch and loop bodies. Check shadowing, initializer visibility, immutable writes and scope exit.
 - Verify and run [typed KIR blocks](docs/compiler.md#control-flow-blocks) with branches, joins and back edges in the interpreter and LLVM backend. Source-level `for` execution is still pending.
 - Compile nested `if`, `else if` and `else` arms and short-circuit `&&` and `||`. Check skipped operands and bodies for structural and closed constant errors.
+- Support integer unions, intersections, differences, `::size`, `::min` and `::max`. Check scalar membership with `in` on the original value before any destination correction.
 
 ### Installation and verification
 

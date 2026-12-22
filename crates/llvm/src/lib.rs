@@ -34,6 +34,9 @@ fn symbol(op: Op) -> &'static str {
         Gt => "gt",
         Ge => "ge",
         Wrap => "wrap",
+        ScalarCount => "scalar_count",
+        Between => "between",
+        Either => "either",
     }
 }
 

@@ -232,8 +232,20 @@ class Conformance(unittest.TestCase):
                              1, "SyntaxError", "bad")
         self.assert_rejected("fn main(){ let x = 1 & 2; }",
                              1, "SyntaxError", "&")
-        self.assert_rejected("type T = int[1..5] & int[3..8]; fn main(){}",
-                             3, "UnsupportedCore", "&")
+        self.compare("type T = int[1..5] & int[3..8]; fn main(){print(T::size);}", b"3\n")
+
+    def test_domain_diagnostics(self):
+        for src, code, token in [
+            ("type T=int[1..0];fn main(){print(T::max);}", "InvalidDomain", "max"),
+            ("type T=int[1|3];fn main(){let hole:T=2;}", "ConstraintViolation", "hole"),
+            ("fn main(){print(int::size);}", "InvalidDomain", "size"),
+            ("fn main(){print(0 in Absent);}", "UnknownType", "Absent"),
+            ("type T=int[1];fn main(){print(T::count);}", "SyntaxError", "count"),
+            ("type T=int[1];fn main(){let bad:int=T::min;}", "WrongType", "bad"),
+            ("type T=int[1]|string;fn main(){}", "WrongType", "|"),
+        ]:
+            with self.subTest(src=src):
+                self.assert_rejected(src, 1, code, token)
 
     def test_other_complete_spec_programs(self):
         status, ownership = programs()

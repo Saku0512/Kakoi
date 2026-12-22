@@ -1,173 +1,14 @@
 mod blocks;
 mod control;
+mod domains;
+use crate::integer_set::IntegerSet;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
+use domains::{Budget, Domain, Types, declarations, domain, resolve};
 use std::{collections::HashMap, rc::Rc};
 
-#[derive(Clone)]
-struct Domain<'a> {
-    ty: Type,
-    name: Option<&'a str>,
-    bounds: Option<Rc<(BigInt, BigInt)>>,
-    wrap: bool,
-}
-// None reserves a declared name whose prerequisites failed. It must not
-// produce another UnknownType or expose an incomplete domain to a user.
-type Types<'a> = HashMap<&'a str, Option<Domain<'a>>>;
 fn record<T>(errors: &mut Vec<Diagnostic>, result: Result<T>) -> Option<T> {
     result.map_err(|e| errors.push(e)).ok()
 }
-fn resolve<'a>(types: &Types<'a>, Name(name, span): Name<'a>) -> Result<Option<Domain<'a>>> {
-    let ty = match name {
-        "void" => return Err(span.error("InvalidDeclaration", "void is not a value type")),
-        "int" => Type::Int,
-        "bool" => Type::Bool,
-        "string" => Type::String,
-        _ => {
-            return types
-                .get(name)
-                .cloned()
-                .ok_or_else(|| span.error("UnknownType", format!("unknown type '{name}'")));
-        }
-    };
-    Ok(Some(Domain {
-        ty,
-        name: None,
-        bounds: None,
-        wrap: false,
-    }))
-}
-
-fn domain<'a>(types: &Types<'a>, expr: &TypeExpr<'a>) -> Result<Option<Domain<'a>>> {
-    let Some(mut d) = resolve(types, expr.base)? else {
-        return Ok(None);
-    };
-    if let Some((span, len, lo, hi)) = &expr.bounds {
-        if !matches!((len, d.ty), (true, Type::String) | (false, Type::Int)) {
-            return Err(span.error(
-                "InvalidDeclaration",
-                "constraint does not apply to this type",
-            ));
-        }
-        if *len && (lo < &BigInt::ZERO || hi < &BigInt::ZERO) {
-            return Err(span.error("InvalidDeclaration", "lengths cannot be negative"));
-        }
-        d.bounds = Some(Rc::new(match d.bounds.as_deref() {
-            None => (lo.clone(), hi.clone()),
-            Some((a, b)) => (a.max(lo).clone(), b.min(hi).clone()),
-        }));
-        d.wrap = false;
-    }
-    Ok(Some(d))
-}
-
-fn declared_domain<'a>(types: &Types<'a>, d: &Decl<'a>) -> Result<Option<Domain<'a>>> {
-    let Some(mut ty) = domain(types, &d.ty)? else {
-        return Ok(None);
-    };
-    ty.name = Some(d.name.0);
-    ty.wrap = d.wrap.is_some();
-    if let Some(span) = d.wrap {
-        if ty.ty != Type::Int || !matches!(ty.bounds.as_deref(), Some((lo, hi)) if lo <= hi) {
-            return Err(span.error(
-                "InvalidPolicy",
-                "wrap requires a nonempty closed integer interval",
-            ));
-        }
-    }
-    Ok(Some(ty))
-}
-
-fn declarations<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Types<'a> {
-    let mut index: HashMap<&str, &Decl> = HashMap::new();
-    let mut types = Types::new();
-    for decl in &file.decls {
-        let Name(name, span) = decl.name;
-        if let Some(first) = index.get(name) {
-            errors.push(
-                span.error("DuplicateBinding", format!("duplicate '{name}'"))
-                    .related(first.name.1, "first declaration"),
-            );
-            types.insert(name, None);
-            continue;
-        }
-        index.insert(name, decl);
-        if name == "print" {
-            errors.push(span.error("DuplicateBinding", "cannot declare 'print'"));
-            types.insert(name, None);
-        }
-        if name == "main" {
-            errors.push(match file.main {
-                Some(main) => {
-                    let (first, second) = if main.0 > span.0 {
-                        (span, main)
-                    } else {
-                        (main, span)
-                    };
-                    second
-                        .error("DuplicateBinding", "duplicate main")
-                        .related(first, "first declaration")
-                }
-                None => span.error("InvalidEntry", "main must be a function"),
-            });
-            types.insert(name, None);
-        }
-    }
-    if file.main.is_none() && !index.contains_key("main") {
-        errors.push(file.end.error("InvalidEntry", "missing fn main()"));
-    }
-    // A conflicting declaration cannot export a domain. Still validate each
-    // right-hand side once the unambiguous names have been resolved.
-    let conflicts: Vec<_> = file
-        .decls
-        .iter()
-        .filter(|d| types.contains_key(d.name.0))
-        .collect();
-    // Resolve each chain iteratively. Mark the entire cycle before visiting
-    // its dependents, so each component is reported exactly once.
-    for decl in &file.decls {
-        let mut path: Vec<&Decl> = vec![];
-        let mut visiting = HashMap::new();
-        let mut next = index.get(decl.name.0).copied();
-        while let Some(d) = next {
-            if types.contains_key(d.name.0) {
-                break;
-            }
-            if let Some(start) = visiting.insert(d.name.0, path.len()) {
-                let cycle = &path[start..];
-                let first = cycle.iter().min_by_key(|d| d.name.1.0).unwrap();
-                let names = cycle
-                    .iter()
-                    .map(|d| d.name.0)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let mut error = first
-                    .name
-                    .1
-                    .error("DependencyCycle", format!("type cycle involving {names}"));
-                for member in cycle {
-                    types.insert(member.name.0, None);
-                    if member.name.0 != first.name.0 {
-                        error = error.related(member.name.1, "cycle member");
-                    }
-                }
-                errors.push(error);
-                path.truncate(start);
-                break;
-            }
-            path.push(d);
-            next = index.get(d.ty.base.0).copied();
-        }
-        for d in path.into_iter().rev() {
-            let ty = record(errors, declared_domain(&types, d)).flatten();
-            types.insert(d.name.0, ty);
-        }
-    }
-    for decl in conflicts {
-        record(errors, declared_domain(&types, decl));
-    }
-    types
-}
-
 // A failed guard can invalidate a payload without changing its declared
 // type. Combining operands preserves the least precise available evidence.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -222,6 +63,7 @@ struct Checker<'a> {
     gap: Option<Diagnostic>,
     skipped: bool,
     scope_budget: usize,
+    domain_budget: Budget,
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
@@ -234,12 +76,13 @@ struct Checker<'a> {
     exhausted: Option<Span>,
 }
 impl<'a> Checker<'a> {
-    fn new(types: Types<'a>, errors: Vec<Diagnostic>) -> Self {
+    fn new(types: Types<'a>, errors: Vec<Diagnostic>, domain_budget: Budget) -> Self {
         Self {
             control: false,
             gap: None,
             skipped: false,
             scope_budget: 1_048_576,
+            domain_budget,
             recovering_entry: false,
             errors,
             types,
@@ -365,24 +208,23 @@ impl<'a> Checker<'a> {
                 ..v
             });
         }
-        if let Some((lo, hi)) = d.bounds.as_deref() {
+        if let Some(set) = d.bounds.as_deref() {
             let (measure, what, base) = match value {
                 Value::Int(n) => (n.clone(), "value", "int"),
                 Value::String(s) => (BigInt::from(s.chars().count()), "string length", "string"),
                 _ => unreachable!(),
             };
             if d.wrap {
-                let a = self.constant(span, Value::Int(lo.clone()))?;
-                let b = self.constant(span, Value::Int(hi.clone()))?;
+                let a = self.constant(span, Value::Int(set.minimum().unwrap().clone()))?;
+                let b = self.constant(span, Value::Int(set.maximum().unwrap()))?;
                 id = self.apply(span, Op::Wrap, vec![id, a, b])?;
-            } else if !(self.skipped && v.knowledge == Knowledge::Flow)
-                && (&measure < lo || &measure > hi)
-            {
+            } else if !(self.skipped && v.knowledge == Knowledge::Flow || set.contains(&measure)) {
                 let key = if d.ty == Type::String { "len: " } else { "" };
-                let expected = if lo > hi {
+                self.domain_budget.charge(set.cost(), span)?;
+                let expected = if !set.inverted() && set.minimum().is_none() {
                     format!("{} (empty domain)", d.name.unwrap_or(base))
                 } else {
-                    format!("{}[{key}{lo}..{hi}]", d.name.unwrap_or(base))
+                    format!("{}[{key}{set}]", d.name.unwrap_or(base))
                 };
                 return Err(span
                     .error(
@@ -528,6 +370,13 @@ impl<'a> Checker<'a> {
                 operators,
                 terms,
             } => return self.logic(*and, operators, terms),
+            Node::Metadata(name, member) => return self.metadata(*name, *member, e.span),
+            Node::Membership(at, expr, ty) => {
+                // The target must be resolved even if the observation failed.
+                let candidate = self.expr(expr);
+                let d = self.domain(ty);
+                self.membership(*at, candidate?, d?)
+            }
             Node::Read(name) => return self.read(*name),
             Node::Call(name, args) => return self.call(*name, args),
             Node::Apply(op, span, args) => {
@@ -577,13 +426,16 @@ impl<'a> Checker<'a> {
         self.locals.0.pop();
     }
 
+    fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
+        domain(&self.types, ty, &mut self.errors, &mut self.domain_budget)
+    }
+
     fn stmt(&mut self, stmt: Stmt<'a>) {
         match stmt {
             Stmt::If(span, arms) => self.conditional(span, arms),
             Stmt::For(span, name, ty, body) => {
                 self.unsupported(span, "for");
-                let d =
-                    ty.and_then(|ty| record(&mut self.errors, domain(&self.types, &ty)).flatten());
+                let d = ty.and_then(|ty| self.domain(&ty));
                 self.check_loop_body(span, name, d, body);
             }
             Stmt::Return(span, result) => {
@@ -600,9 +452,7 @@ impl<'a> Checker<'a> {
                     && self.control
                     && self.errors.len() == before;
                 let domain = match annotation {
-                    Annotation::Scalar(ty) => {
-                        record(&mut self.errors, domain(&self.types, &ty)).flatten()
-                    }
+                    Annotation::Scalar(ty) => self.domain(&ty),
                     Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
                     Annotation::Unsupported => None,
                 };
@@ -695,8 +545,9 @@ impl<'a> Checker<'a> {
 
 pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
-    let types = declarations(&file, &mut errors);
-    let mut c = Checker::new(types, errors);
+    let mut budget = Budget::default();
+    let types = declarations(&file, &mut errors, &mut budget);
+    let mut c = Checker::new(types, errors, budget);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.

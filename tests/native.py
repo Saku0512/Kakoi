@@ -90,11 +90,11 @@ class Native(unittest.TestCase):
         self.assertEqual(report.count(b"(LLVM 19.1.7)"), 2)
         self.assertEqual(self.cli(driver, "run", self.src, env=config), b"Saku 0\n")
 
-    def test_doctor_requires_block_runtime_symbols(self):
+    def test_doctor_requires_block_and_membership_runtime_symbols(self):
         # A scalar-only runtime used to pass the link check. Remove one
         # definition at a time, leaving the installed archive untouched.
         archive = self.root / "incomplete.a"
-        for name in ("condition", "stage", "enter"):
+        for name in ("condition", "stage", "enter", "between", "either", "scalar_count"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -319,6 +319,40 @@ esac""")
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),
                                  ("\n".join(expected) + "\n").encode())
+
+    def test_domains_and_membership_at_every_level(self):
+        bound = 1 << 160
+        rows = [rf"""
+            type A=int[-7..6];
+            type B=int[-2..2];
+            type Gap=A \ B;
+            type Empty=(A | B) \ A;
+            type Huge=int[-{bound}..{bound} | {bound+2}];
+            type Single=int[{bound}];
+            type W=int[0..3]=>wrap;
+            type Pair=string[len:2];
+            fn main(){{
+                let Gap=123;
+                print(Gap,Gap::min,Gap::max,Gap::size,Empty::size);
+                print(Huge::size,Huge::min,Huge::max,Single::min,Single::size);
+                var x=4;
+                print(x in W, W(x), x, W(3)+1 in W, W(3)+1);
+                print("海🌙" in Pair, "é" in Pair, "é" in Pair, "a\u{{0}}" in Pair);
+                if(x in Gap && x in int[4|7]){{x=0;}}
+                print(x in Gap,x in Empty,x in int \ Gap,true in bool);
+            """]
+        expected = ["123 -7 6 9 0", f"{2*bound+2} {-bound} {bound+2} {bound} 1",
+                    "false 0 4 false 0", "true true false true", "false false true true"]
+        a = set(range(-7, 7))
+        b = set(range(-2, 3))
+        for n in range(-9, 10):
+            rows.append(f"print({n} in Gap,{n} in B|int[7],{n} in A&B,{n} in B);")
+            expected.append(f"{n in (a-b)} {n in (b|{7})} {n in (a&b)} {n in b}".lower())
+        self.src.write_text("".join(rows)+"}", encoding="utf-8")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 ("\n".join(expected)+"\n").encode())
 
     def test_generated_arithmetic(self):
         seed = int(os.getenv("KAKOI_SEED", "317"))
