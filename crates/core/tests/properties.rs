@@ -313,6 +313,20 @@ fn ranks_across_a_huge_removed_interval() {
     assert_eq!(set.select(&(&n * 2 + 1)), Err(RankError::OutOfRange));
 }
 
+#[test]
+fn corrections_with_huge_signed_endpoints() {
+    // The bounce period is 4n. After two full periods the value one
+    // beyond either endpoint reflects to one inside the interval.
+    let n = BigInt::from(1) << 4096usize;
+    let inside = &n - 1;
+    let src = format!(
+        "type B=int[-{n}..{n}]=>bounce;type C=int[-{n}..{n}]=>clamp;
+         fn main(){{let n={n};print(B(n+1),B(-n-1),B(9*n+1),B(-9*n-1),C(n+1),C(-n-1));}}"
+    );
+    let want = format!("{inside} -{inside} {inside} -{inside} {n} -{n}\n");
+    properties(src.as_bytes(), Some(want.as_bytes()));
+}
+
 // Step through successive reflections instead of computing a modular period.
 fn bounce(mut x: i32, lo: i32, hi: i32) -> i32 {
     if lo == hi {
@@ -361,7 +375,7 @@ fn generated_guarded_writes() {
             let mut out = vec![];
             program
                 .interpret_with(&mut out, &mut Choices::from_ranks([(x + 4).into()]))
-                .unwrap();
+                .unwrap_or_else(|e| panic!("{src} x={x} rank={}: {e:?}", x + 4));
             let want = format!("{} {}\n", bounce(y, lo, hi), z.clamp(lo, hi));
             assert_eq!(out, want.as_bytes(), "{src} x={x}");
         }

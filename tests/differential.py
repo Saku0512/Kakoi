@@ -2,6 +2,7 @@
 from itertools import product
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -106,7 +107,41 @@ def versions():
         yield f"{tool}: {info}"
 
 
-def checked(src, level, args, expected=(0, b"", b""), *, ranks=None, before=(), kir_draws=None):
+def verify_kir(src, populations):
+    # Compare byte offsets and domains, independent of register numbering.
+    sites = [m.start() for m in re.finditer(rb"\?", src.read_bytes())]
+    if len(sites) != len(populations):
+        raise ValueError("expected a population or an explicit skip for every source draw")
+    expected = {at: domain for at, domain in zip(sites, populations) if domain is not None}
+    kir = src.with_suffix(".kir").read_bytes()
+    domains = dict(re.findall(rb"^(@population\d+) = (.+)$", kir, re.M))
+    draws = {}
+    for line in kir.splitlines():
+        if b" = draw " not in line:
+            continue
+        match = re.fullmatch(rb"%\d+: (Int|Bool) = draw (@population\d+) +; bytes (\d+)\.\.(\d+)", line)
+        if not match:
+            raise ValueError(f"malformed draw: {line!r}")
+        kind, ref, start, end = match.groups()
+        offset = int(start)
+        if (offset in draws or int(end) != offset + 1 or ref not in domains
+                or not domains[ref].startswith(kind.lower())):
+            raise ValueError(f"invalid draw: {line!r}")
+        draws[offset] = domains[ref]
+    if draws != expected or not re.search(rb"^exit +; bytes \d+\.\.\d+$", kir, re.M):
+        raise ValueError(f"expected KIR exit and draws {expected!r}, got {kir!r}")
+
+
+def verify_module(path):
+    # LLVM's verifier also accepts empty and declaration-only modules.
+    data = path.read_bytes()
+    if (b'target triple = "x86_64-unknown-linux-gnu"' not in data.splitlines()
+            or not re.search(rb"^define .*i32 @main\(\).*\{$", data, re.M)
+            or not re.search(rb"^ +%\S+ = .*call i64 @koi_v1_draw\(", data, re.M)):
+        raise ValueError(f"missing target, main definition or draw call in {path.name}")
+
+
+def checked(src, level, args, expected=(0, b"", b""), *, ranks=None, before=(), verify=None):
     env = os.environ.copy()
     env.pop("KAKOI_TEST_RANKS", None)
     command = shlex.join(args)
@@ -117,13 +152,10 @@ def checked(src, level, args, expected=(0, b"", b""), *, ranks=None, before=(), 
         p = subprocess.run(args, cwd=src.parent, capture_output=True, timeout=45, env=env)
         actual = p.returncode, p.stdout, p.stderr
         if actual == expected:
-            if kir_draws is None:
-                return
-            kir = src.with_suffix(".kir").read_bytes()
-            if kir.count(b" = draw @population") == kir_draws and b"\nexit " in kir:
-                return
-            actual = f"expected {kir_draws} static draws and an exit in KIR, got {kir!r}"
-    except (OSError, subprocess.TimeoutExpired) as exc:
+            if verify is not None:
+                verify()
+            return
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         actual = exc
     # Include source and commands in the log even after the scratch directory goes away.
     replay = [f"cat > {src.name} <<'KOI'", src.read_text(encoding="utf-8").rstrip(), "KOI",
@@ -144,7 +176,7 @@ class Differential(unittest.TestCase):
             src.write_text(source, encoding="utf-8")
             # Emitting KIR invokes the compiler's verifier before optimization.
             checked(src, "KIR", ["kakoic", src.name, "--emit", "kir", "-o", "case.kir"],
-                    kir_draws=kir_draws)
+                    verify=lambda: verify_kir(src, kir_draws))
             for level in LEVELS:
                 with self.subTest(level=level):
                     run = ["kakoi", "run", src.name, level]
@@ -153,7 +185,7 @@ class Differential(unittest.TestCase):
                         executable = "case" + level
                         module = executable + ".ll"
                         emit = ["kakoic", src.name, level, "--emit", "llvm-ir", "-o", module]
-                        checked(src, level, emit)
+                        checked(src, level, emit, verify=lambda: verify_module(src.parent / module))
                         checked(src, level, [llvm("opt"), "-passes=verify", "-disable-output",
                                              module], before=[emit])
                         build = ["kakoi", "build", src.name, level, "-o", executable]
@@ -168,10 +200,14 @@ class Differential(unittest.TestCase):
                         checked(src, level, [*run, "--seed", "35"], expected, ranks="bad")
 
     def test_nested_joins_and_policy_writes(self):
-        self.exercise(POLICIES, policy_cases, count=216, kir_draws=3)
+        self.exercise(POLICIES, policy_cases, count=216,
+                      kir_draws=(b"int[-5..-5 | -1..-1 | 1..1 | 5..5]", b"bool", b"int[0..255]"))
 
     def test_effect_order_and_failure(self):
-        self.exercise(EFFECTS, effect_cases, count=5, kir_draws=7, seeded=True)
+        # The leading empty loop emits no draw.
+        self.exercise(EFFECTS, effect_cases, count=5, seeded=True,
+                      kir_draws=(None, b"bool", b"bool", b"int[0..255]", b"int[0..1]",
+                                 b"bool", b"int[0..255]", b"int[0..255]"))
 
 
 class FailureReporting(unittest.TestCase):
@@ -180,6 +216,25 @@ class FailureReporting(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.src = Path(directory.name) / "case.koi"
         self.src.write_text(EFFECTS, encoding="utf-8")
+
+    def test_emitted_artifacts_must_contain_the_program(self):
+        module = self.src.with_suffix(".ll")
+        for data in (b"", b'target triple = "x86_64-unknown-linux-gnu"\ndeclare i32 @main()\n'):
+            module.write_bytes(data)
+            with self.assertRaises(ValueError):
+                verify_module(module)
+
+        self.src.write_bytes(b"fn main(){print(?bool);}")
+        kir = self.src.with_suffix(".kir")
+        valid = b"@population1 = bool\n%1: Bool = draw @population1  ; bytes 16..17\nexit  ; bytes 0..1\n"
+        kir.write_bytes(valid)
+        verify_kir(self.src, (b"bool",))
+        for data in (valid.replace(b"16..17", b"17..18"), valid.replace(b"exit ", b"exit bogus "),
+                     valid.replace(b"draw @population1", b"draw @population2"),
+                     valid.replace(b"bool", b"int[0..1]")):
+            kir.write_bytes(data)
+            with self.assertRaises(ValueError):
+                verify_kir(self.src, (b"bool",))
 
     def test_mismatch_reproducer(self):
         for actual in [(1, b"", b""), (0, b"\0", b""), (0, b"", b"unexpected")]:

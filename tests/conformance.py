@@ -371,6 +371,16 @@ class Conformance(unittest.TestCase):
         self.assertIsNone(scalar.verify(bad, self.src))
         self.assertEqual(scalar.verify(replace(bad, loop_rank=(1, 0)), self.src)[0], "driver")
 
+        # A correct first note does not excuse a contradictory second rank.
+        report = self.cli("kakoi", "check", self.src, "--diagnostic-format=json", status=1)
+        self.assertEqual(scalar.diagnostics(report, str(self.src), len(bad.source), bad.loop_rank),
+                         bad.diagnostics)
+        row = json.loads(report)
+        row["related"].append(dict(row["related"][0], message="zero-based loop ranks [1, 0]"))
+        with self.assertRaises(ValueError):
+            scalar.diagnostics(json.dumps(row).encode() + b"\n", str(self.src),
+                               len(bad.source), bad.loop_rank)
+
     def test_pattern_constraint(self):
         self.assert_rejected(
             'type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'

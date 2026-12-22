@@ -14,7 +14,7 @@ from scalar_cases import CASES, UNTESTED
 
 # Pin the whole executable inventory separately from the shared checker corpus.
 # A deleted case must fail before it can disappear from the success count.
-INVENTORY_SHA256 = "5e3c4ab028a40f966fad4a90d70a1c86e3ee18c5578da2e670f69e348d0fb64f"
+INVENTORY_SHA256 = "c61c4eefa7ee30cb47a67564c30cb62b29849c8802696cb98c2d11bed178cbc6"
 
 
 def inventory():
@@ -54,7 +54,7 @@ def diagnostics(raw, filename, size, loop_rank=None):
                 raise ValueError("invalid related message")
         if not records and loop_rank is not None:
             expected = {"span": d["span"], "message": f"zero-based loop ranks {list(loop_rank)}"}
-            if not d["related"] or d["related"][0] != expected:
+            if d["related"] != [expected]:
                 raise ValueError(f"expected primary loop note {expected!r}")
         if d["evidence"] is not None:
             for key in ("destination", "expected", "actual"):
