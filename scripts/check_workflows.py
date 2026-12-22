@@ -13,7 +13,7 @@ CLEANUP = ("github.event.pull_request.merged == true && "
            "github.event.pull_request.head.repo.full_name == github.repository && "
            "github.event.pull_request.head.ref != github.event.repository.default_branch && "
            "github.event.pull_request.head.ref != 'main' && "
-           "!startsWith(github.event.pull_request.head.ref, 'release/')")
+           "!startsWith(github.event.pull_request.head.ref, 'release/v')")
 
 
 def require(condition, message):

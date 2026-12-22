@@ -70,7 +70,7 @@ candidate run, or the scheduled Security workflow, before retrying.
 Keep repository-wide auto-delete disabled. The [cleanup workflow](../.github/workflows/cleanup.yml)
 only processes future merged PRs into a matching release branch. It checks out
 the merged revision. It never uses the source branch as a checkout input.
-Fork branches, main, the default branch, release branches, protected branches and
+Fork branches, main, the default branch, `release/v*` branches, protected branches and
 branches involved in other open PRs are retained. Missing or advanced branches
 are skipped. The deletion uses an explicit Git lease for the original PR head.
 If the branch moves during the checks, the push is rejected and the job reports

@@ -1,5 +1,6 @@
 """Run offline using real workflow files and a disposable bare Git remote."""
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import shutil
@@ -122,6 +123,12 @@ EVENT = {
 
 
 class Eligibility(unittest.TestCase):
+    def test_release_work_names_remain_eligible(self):
+        for name in ["release/prep", "release-prep/v0.1.0-verification", "ci/release-security"]:
+            event = deepcopy(EVENT)
+            event["pull_request"]["head"]["ref"] = name
+            self.assertEqual(cleanup.candidate(event, REPO, REF), (name, "a" * 40))
+
     def test_merged_release_only(self):
         self.assertEqual(cleanup.candidate(EVENT, REPO, REF), (SOURCE, "a" * 40))
         self.assertIsNone(cleanup.candidate(EVENT, REPO, "refs/pull/1/merge"))
@@ -169,6 +176,35 @@ class BranchDeletion(unittest.TestCase):
 
     def remote(self):
         return self.git("ls-remote", "--refs", "origin", self.ref).split("\t")[0]
+
+    def test_workflow_entry_point_with_local_remote(self):
+        # Only the metadata service is simulated. Use a temporary remote and
+        # verify the API arguments without contacting GitHub.
+        event = deepcopy(EVENT)
+        event["pull_request"]["head"]["sha"] = self.head
+        payload = Path("event.json").resolve()
+        payload.write_text(json.dumps(event))
+        gh = Path("gh").resolve()
+        gh.write_text("""#!/bin/sh
+set -eu
+case "$*" in
+    "api --method GET repos/example/Kakoi/branches/feature%2Fa-test")
+        echo "$BRANCH_JSON" ;;
+    "api --method GET repos/example/Kakoi/pulls -f state=open -f head=example:feature/a-test -f per_page=1" | \
+    "api --method GET repos/example/Kakoi/pulls -f state=open -f base=feature/a-test -f per_page=1")
+        echo '[]' ;;
+    *) exit 2 ;;
+esac
+""")
+        gh.chmod(0o755)
+        env = dict(os.environ, PATH=f"{gh.parent}:{os.environ['PATH']}", GITHUB_EVENT_NAME="pull_request",
+                   GITHUB_EVENT_PATH=str(payload), GITHUB_REPOSITORY=REPO, GITHUB_REF=REF,
+                   BRANCH_JSON=json.dumps(self.branch))
+        command = [sys.executable, "-I", str(ROOT / "scripts/cleanup_branch.py")]
+        subprocess.run(command, env=dict(env, GITHUB_EVENT_NAME="push"), check=True, capture_output=True)
+        self.assertEqual(self.remote(), self.head)
+        subprocess.run(command, env=env, check=True, capture_output=True)
+        self.assertEqual(self.remote(), "")
 
     def test_exact_source_and_idempotent_retry(self):
         with patch.object(cleanup, "api", side_effect=[self.branch, [], []]):

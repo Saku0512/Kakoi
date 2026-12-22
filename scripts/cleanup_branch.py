@@ -18,7 +18,7 @@ def candidate(event, repository, ref):
             or (head.get("repo") or {}).get("full_name") != repository
             or (base.get("repo") or {}).get("full_name") != repository
             or not re.fullmatch(r"release/v[^/]*", target) or ref != "refs/heads/" + target
-            or not name or name in ("main", repo["default_branch"]) or name.startswith("release/")
+            or not name or name in ("main", repo["default_branch"]) or name.startswith("release/v")
             or not re.fullmatch("[0-9a-f]{40}", sha) or sha == "0" * 40):
         return None
     subprocess.run(["git", "check-ref-format", "--branch", name], check=True,
