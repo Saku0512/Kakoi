@@ -155,6 +155,7 @@ class Packaging(unittest.TestCase):
 
     def test_documented_install_stops_on_failure(self):
         guide = (package.ROOT / "docs/install.md").read_text("utf-8")
+        self.assertIn("```text\n" + package.BATTLE_OUTPUT.decode("ascii") + "```", guide)
         commands, = [s for s in re.findall(r"^```sh\n(.*?)^```$", guide, re.M | re.S)
                      if "sha256sum" in s]
         version = package.compiler_version()
@@ -166,7 +167,7 @@ class Packaging(unittest.TestCase):
             archive = root / (name + ".tar.gz")
             sidecar = archive.with_suffix(".sha256")
             log = root / "runs"
-            driver = b'#!/bin/sh\necho "$1" >> "$HOME/runs"\nexit "$STATUS"\n'
+            driver = b'#!/bin/sh\nprintf "%s\\n" "$#" "$@" >> "$HOME/runs"\nexit "$STATUS"\n'
             with tarfile.open(archive, "w:gz") as tar:
                 entry = tarfile.TarInfo(name + "/bin/kakoi")
                 entry.size, entry.mode = len(driver), 0o755
@@ -187,26 +188,30 @@ class Packaging(unittest.TestCase):
                 self.assertFalse(log.exists())
             sidecar.write_text(package.checksum(archive))
             self.assertEqual(install(), 0)
-            self.assertEqual(log.read_text().splitlines(), ["doctor", "run"])
+            self.assertEqual(log.read_text().splitlines(), [
+                "1", "doctor",
+                "2", "run", str(prefix / "examples/clock.koi"),
+                "5", "run", str(prefix / "examples/battle.koi"), "--seed", "2026", "-O2",
+            ])
             log.unlink()
             self.assertNotEqual(install(), 0)
             self.assertFalse(log.exists())
             prefix.rename(root / "previous")
             self.assertNotEqual(install(1), 0)
-            self.assertEqual(log.read_text().splitlines(), ["doctor"])
+            self.assertEqual(log.read_text().splitlines(), ["1", "doctor"])
 
-    def test_archive_requires_both_notice_files(self):
+    def test_archive_requires_notices_and_examples(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for missing in ("THIRD_PARTY_NOTICES.md", "LICENSE"):
-                path = root / (missing + ".tar.gz")
+            for missing in ("THIRD_PARTY_NOTICES.md", "LICENSE", "examples/clock.koi", "examples/battle.koi"):
+                path = root / (Path(missing).name + ".tar.gz")
                 with tarfile.open(path, "w:gz") as tar:
                     for name in sorted(package.REQUIRED - {missing}):
                         entry = tarfile.TarInfo(package.basename("0.1.0") + "/" + name)
                         entry.mode = 0o755 if name in package.BIN else 0o644
                         entry.size = 1
                         tar.addfile(entry, BytesIO(b"x"))
-                with self.assertRaisesRegex(ValueError, "missing archive"):
+                with self.assertRaisesRegex(ValueError, "missing archive.*" + re.escape(missing)):
                     package.unpack(path, "0.1.0", root / ("out-" + missing))
 
     def test_stale_host_output_is_never_installed(self):
@@ -533,8 +538,8 @@ class Release(unittest.TestCase):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "guide version"):
                 self.prepare()
 
-    def test_seal_rejects_stale_instructions_and_example(self):
-        for name in ("INSTALL.md", "examples/clock.koi"):
+    def test_seal_rejects_stale_instructions_and_examples(self):
+        for name in ("INSTALL.md", "examples/clock.koi", "examples/battle.koi"):
             with self.subTest(name=name):
                 for file in ("candidate.json", "SHA256SUMS", *release.DOCUMENTS):
                     (self.out / file).unlink(missing_ok=True)

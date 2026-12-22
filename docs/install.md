@@ -23,19 +23,31 @@ prefix="$HOME/.local/opt/$name"
     mkdir -p "$HOME/.local/opt"
     mkdir "$prefix"
     tar -xzf "$name.tar.gz" --strip-components=1 -C "$prefix"
-    unset KAKOI_RUNTIME
+    unset KAKOI_RUNTIME KAKOI_TEST_RANKS
     "$prefix/bin/kakoi" doctor
     "$prefix/bin/kakoi" run "$prefix/examples/clock.koi"
+    "$prefix/bin/kakoi" run "$prefix/examples/battle.koi" --seed 2026 -O2
 )
 ```
 
-Only after the checks succeed and print `Saku 0`, activate this installation in the same shell.
+The clock prints `Saku 0`. The battle starts with 25 HP. With seed `2026` it prints the following transcript. Replacing `-O2` with `--interpret`, `-O0`, `-O1` or `-O3` should give the same result.
+
+```text
+Turn 1 damage 4 HP 21
+Turn 2 damage 6 HP 15
+Turn 3 damage 5 HP 10
+Turn 4 damage 2 HP 8
+Turn 5 damage 1 HP 7
+Survived
+```
+
+After the checks succeed and both outputs match, activate this installation in the same shell.
 
 ```sh
-unset KAKOI_RUNTIME
+unset KAKOI_RUNTIME KAKOI_TEST_RANKS
 export PATH="$prefix/bin:$PATH"
 ```
 
 Keep `bin` and `lib/kakoi` together. The archive includes LICENSE for original Kakoi work and THIRD_PARTY_NOTICES.md for its dependencies. If needed, point `KAKOI_LLVM_BIN` at a directory containing `opt` and `llc`, and set `CC` to a C compiler executable.
 
-To upgrade, verify and unpack a fresh version into its own directory. Switch the PATH entry after the new doctor and clock checks succeed. Restore the previous PATH to roll back. To uninstall, remove the PATH entry from your shell profile and delete only that version's directory under `$HOME/.local/opt`. Existing linked programs do not need that directory.
+To upgrade, verify and unpack a fresh version into its own directory. Switch the PATH entry after doctor and both examples succeed. Restore the previous PATH to roll back. To uninstall, remove the PATH entry from your shell profile and delete only that version's directory under `$HOME/.local/opt`. Existing linked programs do not need that directory.

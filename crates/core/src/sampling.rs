@@ -89,6 +89,48 @@ impl Population {
     }
 }
 
+// SplitMix64 for reproducible runs. A seed selects the initial state.
+// Expose a continuous byte stream so request sizes cannot discard bits
+// from the next draw. Unseeded runs still use the operating system.
+struct Replay {
+    state: u64,
+    word: u64,
+    remaining: u8,
+}
+
+impl Replay {
+    fn new(seed: u64) -> Self {
+        Self {
+            state: seed,
+            word: 0,
+            remaining: 0,
+        }
+    }
+
+    fn next_word(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+impl Read for Replay {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        for byte in &mut *buf {
+            if self.remaining == 0 {
+                self.word = self.next_word();
+                self.remaining = 8;
+            }
+            *byte = self.word as u8;
+            self.word >>= 8;
+            self.remaining -= 1;
+        }
+        Ok(buf.len())
+    }
+}
+
 #[derive(Default)]
 struct OsEntropy(Option<File>);
 
@@ -118,6 +160,11 @@ impl<'a> Choices<'a> {
             Some(s) => Self::parse_ranks(s.as_encoded_bytes()),
             None => Self::from_reader(OsEntropy::default()),
         }
+    }
+
+    /// A fresh deterministic stream, independent of the process environment.
+    pub fn from_seed(seed: u64) -> Self {
+        Self::from_reader(Replay::new(seed))
     }
 
     pub fn from_reader(reader: impl Read + 'a) -> Self {
@@ -208,6 +255,39 @@ fn random_rank(reader: &mut dyn Read, size: &BigInt) -> Result<BigInt, &'static 
 mod tests {
     use super::*;
     use std::{collections::BTreeSet, io::Cursor};
+
+    #[test]
+    fn replay_bytes_cross_word_boundaries_without_padding() {
+        let mut stream = Replay::new(0);
+        let mut bytes = [0; 24];
+        for part in bytes.chunks_mut(5) {
+            stream.read_exact(part).unwrap();
+        }
+        assert_eq!(
+            bytes,
+            [
+                0xaf, 0xcd, 0x1d, 0x7b, 0x39, 0xa8, 0x20, 0xe2, 0xf4, 0x65, 0xb9, 0xa1, 0x6a, 0x9e,
+                0x78, 0x6e, 0x4f, 0x45, 0x09, 0x80, 0x18, 0x5d, 0xc4, 0x06,
+            ]
+        );
+        let mut whole = [0; 24];
+        Replay::new(0).read_exact(&mut whole).unwrap();
+        assert_eq!(bytes, whole);
+    }
+
+    #[test]
+    fn seeded_streams_are_local_and_use_the_normal_rejection_sampler() {
+        let mut first = Choices::from_seed(0);
+        let mut second = Choices::from_seed(0);
+        for stream in [&mut first, &mut second] {
+            assert_eq!(stream.draw(&ints(&[(9, 9)])), Ok(Value::Int(9.into())));
+            // 0xaf masks to 7 and retries. 0xcd masks to 5.
+            assert_eq!(stream.draw(&ints(&[(1, 6)])), Ok(Value::Int(6.into())));
+            assert_eq!(stream.draw(&ints(&[(0, 255)])), Ok(Value::Int(0x1d.into())));
+        }
+        let mut max = Choices::from_seed(u64::MAX);
+        assert_eq!(max.draw(&ints(&[(0, 255)])), Ok(Value::Int(0x20.into())));
+    }
 
     fn ints(runs: &[(i32, i32)]) -> Population {
         Population::Int(Arc::new(IntegerSet::from_intervals(

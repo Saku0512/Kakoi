@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline, nested conditionals, short-circuit Boolean expressions, integer sets, integer metadata, scalar membership, [integer boundary policies](docs/compiler.md#integer-boundary-policies), [characters and strings](docs/compiler.md#characters-and-strings) and [finite integer loops](docs/compiler.md#finite-integer-loops). Static checking also covers [guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) with single integer or Boolean draws. Both engines execute [single draws](docs/compiler.md#single-draws) in source order. Seeded replay remains pending. The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline, nested conditionals, short-circuit Boolean expressions, integer sets, integer metadata, scalar membership, [integer boundary policies](docs/compiler.md#integer-boundary-policies), [characters and strings](docs/compiler.md#characters-and-strings) and [finite integer loops](docs/compiler.md#finite-integer-loops). Static checking also covers [guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) with single integer or Boolean draws. Both engines execute [single draws](docs/compiler.md#single-draws) in source order. Use [`kakoi run --seed`](docs/compiler.md#replay-a-five-turn-battle) to replay the [five-turn demo](examples/battle.koi). The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
 Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
 
@@ -53,7 +53,7 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 
 ### First native release and playable demo
 
-[Install from source](docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Conformance runner](tests/conformance.py)
+[Install from source](docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Battle source](examples/battle.koi) · [Conformance runner](tests/conformance.py)
 
 **Deliverable** · Install the Linux x86-64 toolchain, run the clock, then play back a five-turn battle using a fixed seed. Write the demo in one `fn main()` using core language v0.3.0 with no extensions.
 

@@ -73,6 +73,10 @@ fn global_bytes(header: &mut String, name: &str, id: usize, bytes: &[u8]) {
 }
 
 pub fn lower(ir: &Program) -> Result<String, String> {
+    lower_with_seed(ir, None)
+}
+
+fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     ir.verify()?;
     let mut header = format!(
         "target triple = \"{TARGET}\"\n\
@@ -83,6 +87,10 @@ pub fn lower(ir: &Program) -> Result<String, String> {
         declare void @koi_v1_finish()\n"
     );
     let mut body = String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
+    if let Some(seed) = seed {
+        header.push_str("declare void @koi_v1_seed(i64)\n");
+        writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
+    }
     if ir.has_blocks() {
         header.push_str("declare zeroext i8 @koi_v1_condition(i64)\ndeclare void @koi_v1_stage(i64)\ndeclare void @koi_v1_enter()\n");
         body.push_str("  br label %bb0\n");
@@ -256,6 +264,27 @@ pub fn emit_with(
     dir: &Path,
     optimization: Optimization,
 ) -> Result<PathBuf, String> {
+    emit_artifact(ir, kind, dir, optimization, None)
+}
+
+/// Only the temporary executable used by `run` can carry a replay seed.
+/// The call is in the entry block, before any loop or draw.
+pub fn emit_for_run(
+    ir: &Program,
+    dir: &Path,
+    optimization: Optimization,
+    seed: Option<u64>,
+) -> Result<PathBuf, String> {
+    emit_artifact(ir, Emit::Exe, dir, optimization, seed)
+}
+
+fn emit_artifact(
+    ir: &Program,
+    kind: Emit,
+    dir: &Path,
+    optimization: Optimization,
+    seed: Option<u64>,
+) -> Result<PathBuf, String> {
     let result = dir.join("output");
     if kind == Emit::Kir {
         ir.verify()?;
@@ -264,7 +293,7 @@ pub fn emit_with(
     }
     // lower verifies the entire KIR before creating even the first file.
     let raw = dir.join("input.ll");
-    fs::write(&raw, lower(ir)?).map_err(|e| e.to_string())?;
+    fs::write(&raw, lower_with_seed(ir, seed)?).map_err(|e| e.to_string())?;
     let module = dir.join("module.ll");
     let opt = llvm("opt")?;
     let level = optimization.level();

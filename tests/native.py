@@ -96,7 +96,7 @@ class Native(unittest.TestCase):
         archive = self.root / "incomplete.a"
         for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
                      "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
-                     "starts_with", "ends_with", "both", "draw"):
+                     "starts_with", "ends_with", "both", "draw", "seed"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -309,13 +309,77 @@ esac""")
             self.assertEqual(self.cli("kakoi", "run", self.src, mode,
                                       env={"KAKOI_TEST_RANKS": "bad"}), b"Saku 0\n")
 
-    def check_draw_runs(self, cases):
+    def test_seeded_draws_at_every_level(self):
+        self.src.write_text("""type Gap=int[-4..-2 | 2..4];
+            fn main(){
+                let single=?int[9];
+                let x=?Gap;
+                let unused=?bool;
+                let gate=?bool;
+                if(false && ?bool){print(?int[1..6]);}
+                if(true || ?bool){print(single,x,x,gate);}
+                print(?int[0..340282366920938463463374607431768211456],?int[0..255]);
+            }""")
+        # Independent SplitMix64 vectors. Seed 0 starts af cd 1d 7b:
+        # reject rank 7, take rank 5, then two true Booleans. The 129-bit
+        # draw rejects three 17-byte candidates. The last byte checks alignment.
+        zero = b"9 4 4 true\n80642024665750080763273630552902133054 166\n"
+        maximum = b"9 -4 -4 true\n329893733400300526253580426433632687918 71\n"
+        ranks = {"KAKOI_TEST_RANKS": "invalid"}
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode, "--seed", "0",
+                                          env=ranks), zero)
+                self.assertEqual(self.cli("kakoi", "run", "--seed", "18446744073709551615",
+                                          self.src, mode, env=ranks), maximum)
+                self.assertEqual(self.cli("kakoi", "run", "--seed", "000", mode, self.src), zero)
+
+    def test_seeded_failure_and_next_run(self):
+        self.src.write_text('fn main(){print(?int[0..255]);print("partial",6/?int[0..1],?bool);}')
+        ranks = {"KAKOI_TEST_RANKS": "7,1,0"}
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                args = ["kakoi", "run", self.src, mode]
+                # Seed 1 starts c1 5c. Only the first print completes.
+                p = subprocess.run([*args, "--seed", "1"], cwd=self.root, capture_output=True,
+                                   env={**self.env, **ranks}, timeout=45)
+                self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                 (1, b"193\n", b"Kakoi runtime error: ZeroDivisor\n"))
+                self.assertEqual(self.cli(*args, env=ranks), b"7\npartial 6 false\n")
+
+    def test_seed_without_draws(self):
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, "--seed", "1", mode),
+                                 b"Saku 0\n")
+
+    def test_battle_at_every_level(self):
+        battle = Path(__file__).resolve().parents[1] / "examples/battle.koi"
+        self.cli("kakoi", "check", battle)
+        replay = (b"Turn 1 damage 4 HP 21\nTurn 2 damage 6 HP 15\nTurn 3 damage 5 HP 10\n"
+                  b"Turn 4 damage 2 HP 8\nTurn 5 damage 1 HP 7\nSurvived\n")
+        self.assertEqual(self.cli("kakoi", "run", battle, "--seed", "2026"), replay)
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", battle, "--seed", "2026", mode), replay)
+        # Four maximum hits exhaust the stream. Turn 5 must skip its draw.
+        self.check_draw_runs([
+            ("7,7,7,7", b"Turn 1 damage 8 HP 17\nTurn 2 damage 8 HP 9\nTurn 3 damage 8 HP 1\n"
+                        b"Turn 4 damage 8 HP 0\nTurn 5 KO\nDefeated\n", None),
+            ("0,0,0,0,0", b"Turn 1 damage 1 HP 24\nTurn 2 damage 1 HP 23\nTurn 3 damage 1 HP 22\n"
+                          b"Turn 4 damage 1 HP 21\nTurn 5 damage 1 HP 20\nSurvived\n", None),
+            ("4,4,4,4,4", b"Turn 1 damage 5 HP 20\nTurn 2 damage 5 HP 15\nTurn 3 damage 5 HP 10\n"
+                          b"Turn 4 damage 5 HP 5\nTurn 5 damage 5 HP 0\nDefeated\n", None),
+        ], source=battle)
+
+    def check_draw_runs(self, cases, source=None):
         # Compile once per level, then reuse each binary with different streams.
+        source = source or self.src
         for mode in ["--interpret", *LEVELS]:
             if mode == "--interpret":
-                args = ("kakoi", "run", self.src, mode)
+                args = ("kakoi", "run", source, mode)
             else:
-                self.cli("kakoi", "build", mode, self.src, "-o", self.out,
+                self.cli("kakoi", "build", mode, source, "-o", self.out,
                          env={"KAKOI_TEST_RANKS": "invalid"})
                 args = (self.out,)
             for stream, output, error in cases:

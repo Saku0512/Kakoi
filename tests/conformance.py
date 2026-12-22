@@ -138,12 +138,15 @@ class Conformance(unittest.TestCase):
 
     def test_draw_runtime_json(self):
         self.src.write_text('fn main(){print(42);print("partial",6/?int[0..2],?bool);}')
-        for stream, code in [("1", "ChoiceExhausted"), ("1,2", "InvalidRank"),
-                             ("0,invalid", "ZeroDivisor")]:
+        for stream, code, flags in [
+            ("1", "ChoiceExhausted", ()), ("1,2", "InvalidRank", ()),
+            ("0,invalid", "ZeroDivisor", ()),
+            ("invalid", "ZeroDivisor", ("--seed", "18446744073709551615")),
+        ]:
             for mode in [("--interpret",), ()]:
-                with self.subTest(stream=stream, mode=mode):
-                    p = subprocess.run(["kakoi", "run", self.src, "--diagnostic-format=json", *mode],
-                                       cwd=self.dir, capture_output=True, timeout=30,
+                with self.subTest(stream=stream, mode=mode, flags=flags):
+                    args = ["kakoi", "run", self.src, *flags, "--diagnostic-format=json", *mode]
+                    p = subprocess.run(args, cwd=self.dir, capture_output=True, timeout=30,
                                        env={**os.environ, "KAKOI_TEST_RANKS": stream})
                     self.assertEqual((p.returncode, p.stdout), (1, b"42\n"), p.stderr)
                     self.assertEqual(json.loads(p.stderr), {
@@ -248,6 +251,30 @@ class Conformance(unittest.TestCase):
         self.src.write_bytes(example())
         self.cli("kakoic", self.src, "--emit", "kir", "-o", flag)
         self.assertTrue((self.dir / flag).is_file())
+
+    def test_seed_usage_before_file_access(self):
+        # No source exists. Bad arguments must fail before opening it.
+        flag = "--diagnostic-format=json"
+        run = ("kakoi", "run", self.src)
+        invalid = ["", "+1", "-1", "-0", " 1", "1 ", "1.0", "1_0", "0x10", "１",
+                   "18446744073709551616", b"\xff"]
+        cases = [(*run, "--seed", value, flag) for value in invalid]
+        cases.extend([
+            (*run, flag, "--seed"), (*run, "--seed", flag), (*run, "--seed=1", flag),
+            (*run, "--seed", "0", "--seed", "0", flag),
+            (*run, "--interpret", "--seed", "1", "-O0", flag),
+            ("kakoi", "--seed", "1", "run", self.src, flag),
+            ("kakoi", "check", self.src, "--seed", "1", flag),
+            ("kakoi", "build", "--seed", "1", self.src, flag),
+            ("kakoi", "doctor", "--seed", "1", flag),
+            ("kakoic", self.src, "--seed", "1", flag),
+        ])
+        for args in cases:
+            with self.subTest(args=args):
+                self.assertEqual(json.loads(self.cli(*args, status=2))["code"], "UsageError")
+        self.assertIn(b"--seed", self.cli(*run, "--seed", status=2))
+        self.assertIn(b"--seed", self.cli("kakoi", "--help"))
+        self.assertEqual(list(self.dir.iterdir()), [])
 
     def test_plain_text_diagnostics_are_single_line_safe(self):
         for tool in [("kakoi", "check"), ("kakoic",)]:

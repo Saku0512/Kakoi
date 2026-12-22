@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod diagnostics;
+use kakoi_core::sampling::Choices;
 use kakoi_llvm::{Emit, LLVM, Optimization, TARGET};
 use std::{
     env,
@@ -34,7 +35,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-O0..-O3] [-o PATH] | run FILE [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi check FILE | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -42,6 +43,7 @@ struct Options {
     emit: Emit,
     command: String,
     interpret: bool,
+    seed: Option<u64>,
     optimization: Optimization,
 }
 const JSON_FLAG: &str = "--diagnostic-format=json";
@@ -75,12 +77,21 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
     let mut output = None;
     let mut emit = None;
     let mut interpret = false;
+    let mut seed = None;
     let mut optimization = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some(JSON_FLAG) if !seen_json => seen_json = true,
             Some("-o") if output.is_none() && command == "build" => {
                 output = Some(args.next()?.into())
+            }
+            Some("--seed") if command == "run" && seed.is_none() => {
+                let value = args.next()?;
+                let digits = value.to_str()?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                seed = Some(digits.parse::<u64>().ok()?);
             }
             Some("--interpret") if !interpret && command == "run" => interpret = true,
             Some("--emit") if tool == "kakoic" && emit.is_none() => {
@@ -119,6 +130,7 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
         output,
         emit: emit.unwrap_or(Emit::Exe),
         interpret,
+        seed,
     })
 }
 type Error = (u8, String);
@@ -145,22 +157,24 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         }
     };
     if opts.interpret {
-        ir.interpret(io::stdout().lock()).map_err(|e| {
-            if e.get_ref()
-                .is_some_and(|cause| cause.is::<kakoi_core::ir::RuntimeError>())
-            {
-                (1, format!("Kakoi runtime error: {e}"))
-            } else {
-                kakoi_core::output_failure(e)
-            }
-        })?;
+        let mut choices = opts.seed.map_or_else(Choices::from_env, Choices::from_seed);
+        ir.interpret_with(io::stdout().lock(), &mut choices)
+            .map_err(|e| {
+                if e.get_ref()
+                    .is_some_and(|cause| cause.is::<kakoi_core::ir::RuntimeError>())
+                {
+                    (1, format!("Kakoi runtime error: {e}"))
+                } else {
+                    kakoi_core::output_failure(e)
+                }
+            })?;
         return Ok(0);
     }
     if opts.command == "run" {
         // Never select an existing executable by its source basename.
         let temp = Temp::make(&env::temp_dir()).map_err(failed)?;
         let exe =
-            kakoi_llvm::emit_with(&ir, Emit::Exe, &temp.0, opts.optimization).map_err(failed)?;
+            kakoi_llvm::emit_for_run(&ir, &temp.0, opts.optimization, opts.seed).map_err(failed)?;
         if json {
             let output = Command::new(exe)
                 .stdout(process::Stdio::inherit())
