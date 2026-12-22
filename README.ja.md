@@ -46,6 +46,10 @@ kakoi run examples/clock.koi
 
 `./clock` と `kakoi run` はどちらも `Saku 0` と改行を出力します。`kakoi run examples/clock.koi --interpret` では、中間表現をインタプリタで実行できます。[コンパイラのガイド（英語）](docs/compiler.md#follow-a-write-through-the-compiler)では、型付き中間表現、LLVM IR、アセンブリ、オブジェクトファイルの出力方法も紹介しています。
 
+## サイコロの出目をボーナスに使う
+
+[日本語の入門ガイド](docs/guide.ja.md)と[英語版](docs/guide.md)では、出目の再現、識別子の UTF-8 バイト数超過の診断、所属判定で安全に代入できる条件の絞り込みを試せます。[対応表（英語）](docs/compatibility.md)は言語仕様 v0.3.0 を対象とするコンパイラ v0.1.0 のものです。拡張機能は無効で、対応環境は glibc を使う Linux x86-64 のみです。
+
 ## 値の制約を試す
 
 [チュートリアル（英語）](docs/tutorial.md)では、各エラーを1か所の修正で解消します。右端の例は意図的に失敗し、終了コード 1 を返します。
@@ -99,7 +103,7 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 
 [Kakoi 言語仕様 v0.3.0](docs/language-specification.md) を正式版として公開しました。コンパイラは言語仕様と別にバージョンを管理しています。[リリース一覧](https://github.com/Saku0512/Kakoi/releases)と[Linux への導入手順（英語）](docs/install.md)を参照してください。
 
-[コンパイラ 0.1.0](docs/compiler.md#supported-source) で上の時計の例をネイティブ実行できます。[Rust + LLVM による開発計画](ROADMAP.md)では、v0.5.0 で仕様書の5ターンの攻撃ダメージ計算例に対応する予定です。安定版の目標は v1.0.0 です。
+[コンパイラ 0.1.0](docs/compiler.md#supported-source) で上の時計と `main` だけを使う戦闘デモをネイティブ実行できます。[Rust + LLVM による開発計画](ROADMAP.md)では、v0.5.0 で仕様書の5ターンの攻撃ダメージ計算例に対応する予定です。安定版の目標は v1.0.0 です。
 
 [Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。文法の全生成規則をテストしています。
 

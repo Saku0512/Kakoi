@@ -13,6 +13,7 @@ PROSE = {
     "docs/KNOWN_LIMITS.md", "docs/RELEASE_NOTES.md",
 }
 CHECKED_DOCS = {"README.md", "README.ja.md", "docs/tutorial.md", "docs/install.md",
+                "docs/guide.md", "docs/guide.ja.md", "docs/compatibility.md",
                 "THIRD_PARTY_NOTICES.md"}
 NATIVE = {"Cargo.toml", "Cargo.lock", "tests/conformance.py", "tests/native.py",
           "tests/release_checks.py"}

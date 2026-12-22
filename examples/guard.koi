@@ -1,0 +1,15 @@
+type Bonus = int[2 | 4..5];
+type Health = int[0..10] => clamp;
+type Position = int[0..10] => bounce;
+
+fn main() {
+    print(Bonus::min, Bonus::max, Bonus::size);
+    let roll = ?int[1..6];
+    if (roll in Bonus) {
+        let bonus: Bonus = roll;
+        let total = 9 + base(bonus);
+        print("bonus", roll, Health(total), Position(total));
+    } else {
+        print("ordinary", roll);
+    }
+}

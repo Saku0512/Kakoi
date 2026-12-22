@@ -19,6 +19,7 @@ import benchmark
 import package
 import release
 import release_policy as policy
+import walkthrough
 
 
 class Comparison(unittest.TestCase):
@@ -124,6 +125,45 @@ class Comparison(unittest.TestCase):
 
 
 class Packaging(unittest.TestCase):
+    def test_bilingual_walkthrough(self):
+        for name in ("README.md", "README.ja.md"):
+            page = (package.ROOT / name).read_text("utf-8")
+            for link in (*walkthrough.GUIDES, walkthrough.MATRIX):
+                self.assertIn(f"]({link})", page)
+        env = os.environ.copy()
+        env.pop("KAKOI_TEST_RANKS", None)
+        env.pop("KAKOI_RUNTIME", None)
+        walkthrough.verify(package.ROOT, env)
+
+    def test_guides_detect_drift_before_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in walkthrough.FILES:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((package.ROOT / name).read_bytes())
+            page = root / "docs/guide.ja.md"
+            original = page.read_text("utf-8")
+            for old, new, reason in [
+                    ("bonus 4 10 7", "bonus 4 10 8", "translations disagree"),
+                    ("../examples/die.koi", "../examples/none.koi", "missing links"),
+                    ("```console", "```text", "incomplete walkthrough")]:
+                page.write_text(original.replace(old, new), encoding="utf-8")
+                with self.subTest(old=old), self.assertRaisesRegex(ValueError, reason):
+                    list(walkthrough.transcripts(root))
+            english = root / "docs/guide.md"
+            en = english.read_text("utf-8")
+            for path, content in ((page, original), (english, en)):
+                path.write_text(content.replace("Saku 0", "Saku 1"), encoding="utf-8")
+            # The same wrong output in both languages must still fail.
+            with self.assertRaisesRegex(ValueError, "walkthrough mismatch"):
+                walkthrough.verify(root, os.environ)
+            english.write_text(en, encoding="utf-8")
+            page.write_text(original, encoding="utf-8")
+            (root / "examples/guard.koi").unlink()
+            with self.assertRaisesRegex(ValueError, "broken local link"):
+                list(walkthrough.transcripts(root))
+
     def test_workspace_licenses_and_linux_notices(self):
         package.verify_notices(package.ROOT, package.ROOT)
         text = (package.ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
@@ -203,7 +243,7 @@ class Packaging(unittest.TestCase):
     def test_archive_requires_notices_and_examples(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for missing in ("THIRD_PARTY_NOTICES.md", "LICENSE", "examples/clock.koi", "examples/battle.koi"):
+            for missing in sorted(package.NOTICES | set(package.GUIDE_FILES)):
                 path = root / (Path(missing).name + ".tar.gz")
                 with tarfile.open(path, "w:gz") as tar:
                     for name in sorted(package.REQUIRED - {missing}):
@@ -423,7 +463,7 @@ class Release(unittest.TestCase):
             else:
                 path.write_text("fixture " + name)
         (self.root / "INSTALL.md").write_text(f"version={self.version}\n")
-        (self.root / "docs").mkdir()
+        (self.root / "docs").mkdir(exist_ok=True)
         (self.root / "docs/install.md").write_bytes((self.root / "INSTALL.md").read_bytes())
         for name in release.DOCUMENTS:
             (self.root / "docs" / name).write_text("@SHA@ @VERSION@")
@@ -539,7 +579,7 @@ class Release(unittest.TestCase):
                 self.prepare()
 
     def test_seal_rejects_stale_instructions_and_examples(self):
-        for name in ("INSTALL.md", "examples/clock.koi", "examples/battle.koi"):
+        for name in package.GUIDE_FILES:
             with self.subTest(name=name):
                 for file in ("candidate.json", "SHA256SUMS", *release.DOCUMENTS):
                     (self.out / file).unlink(missing_ok=True)

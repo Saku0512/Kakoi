@@ -10,4 +10,6 @@ Use `kakoi check FILE --lang ja` for Japanese text diagnostics and `kakoi explai
 
 Use `kakoi fmt --check examples/clock.koi` to check formatting. Exit 6 means the layout would change. Without `--check`, a path is formatted in place and standard input is formatted to standard output. Use `kakoi repl` for interactive scalar entries. Earlier prints and draws run once. A failed entry leaves the previous bindings intact. Use `:reset` to clear the session and `:quit` to exit.
 
+The archive includes English and Japanese walkthroughs in `docs/guide.md` and `docs/guide.ja.md`. Run them from the extracted root. The compatibility matrix in `docs/compatibility.md` lists platform limits, CLI exit statuses and the version 1 JSON Lines contract. Additional functions, aggregates, counted draws and extensions remain outside this compiler release.
+
 Verify the archive against its SHA-256 file before extracting it. Read INSTALL.md in the archive for the tested system and upgrade instructions. See KNOWN_LIMITS.md for compatibility and proof boundaries. The attached candidate manifest, logs and shared fixture report identify the tested revision and results.

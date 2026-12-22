@@ -44,6 +44,10 @@ kakoi run examples/clock.koi
 
 Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi --interpret` to run the same program through the IR interpreter. The [compiler guide](docs/compiler.md#follow-a-write-through-the-compiler) explains how to inspect the typed IR, LLVM IR, assembly and object file.
 
+## From a die to a guarded bonus
+
+Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit and use a membership test to make a write safe. The [compatibility matrix](docs/compatibility.md) covers compiler v0.1.0 targeting language v0.3.0. Extensions are disabled. The only supported target is Linux x86-64 with glibc.
+
 ## Try the constraints
 
 The [tutorial](docs/tutorial.md) explains how one edit fixes each rejected example. The files in the last column deliberately fail with exit status 1.
@@ -95,11 +99,11 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 [Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases) and the [Linux installation guide](docs/install.md).
 
-The [0.1.0 compiler](docs/compiler.md#supported-source) runs the clock above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
+The [0.1.0 compiler](docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 
-English is the default language for the project. A [Japanese README](README.ja.md) is available. Use [`kakoi check FILE --lang ja`](docs/compiler.md#explain-a-code-or-check-in-japanese) for Japanese diagnostics and `kakoi explain CODE` for an offline English explanation with an example.
+English is the default language for the project. A [Japanese README](README.ja.md) is available. Use [`kakoi check FILE --lang ja`](docs/compiler.md#explain-a-code-or-check-in-japanese) for Japanese diagnostics and `kakoi explain CODE` for an offline English explanation with an example. JSON diagnostics stay in English.
 
 ## Contributing and licensing
 
