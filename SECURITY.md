@@ -6,9 +6,9 @@
 
 ## Supported Versions
 
-Compiler v0.1.0 for x86-64 Linux with glibc is in development. There is no supported compiler release yet. We welcome reports against `main`, `release/v0.1.0` and candidate archives. Include the commit because development builds can share a version number.
+Before the first compiler release (v0.1.0 for x86-64 Linux with glibc), all builds are unsupported development builds. We welcome reports against `main`, `release/v0.1.0` and candidate archives. Include the commit because development builds can share a version number.
 
-Once v0.1.0 ships, the latest published patch in the 0.1 series is the security fix target. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
+Starting with v0.1.0, the security fix target is the latest published patch in the 0.1 series, excluding prereleases. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
 
 ## Reporting a Vulnerability
 
@@ -32,7 +32,7 @@ Type safety is a statement about the [formal model](docs/type-safety.md). Each s
 
 | Layer | Evidence and limits |
 | --- | --- |
-| Language | In the model, well-typed execution preserves typing and can progress or stop with a permitted outcome, including a diagnostic. Safety does not guarantee termination. |
+| Language | For [accepted modules](docs/type-safety.md#checking-function-modules), the model preserves the machine invariant and avoids `Stuck` on every finite schedule. A diagnostic is a defined outcome. Termination is not guaranteed. |
 | Coq | The checker soundness and finite-schedule results depend on the stated premises and the Coq kernel. The assumption audit and `coqchk` check the formal development. They do not discharge a theorem’s explicit premises. Some source judgments share scanning and elaboration with the checker. Full independent correspondence to the specification remains open. See the [proof boundaries](docs/type-safety.md#proof-boundaries). |
 | Rust compiler | Tests and the [shared Rust/Coq comparison](docs/release.md#shared-checker-evidence) check selected inputs. Agreement on this corpus cannot establish equivalence on all inputs. |
 | LLVM backend | IR verification and native output tests exercise lowering and optimization. Correct code generation through LLVM and the system linker remains unproved. |
@@ -45,23 +45,25 @@ Treat source files, build scripts and executables as separate inputs. Check the 
 
 ## Supply Chain Security
 
-The [CI policy](docs/ci-security.md) covers locked dependencies, `cargo-deny`, pinned Action commits and job permissions. [Release controls](docs/release.md#github-release-controls) require checks and manual publication approval. Dependabot version updates and scheduled advisory checks depend on configuration on `main`. The [roadmap](ROADMAP.md#security-and-supply-chain) tracks SBOMs and build provenance attestations as planned work.
+The [CI policy](docs/ci-security.md) covers locked dependencies, `cargo-deny`, pinned Action commits and job permissions. [Release controls](docs/release.md#github-release-controls) require checks and manual publication approval. Dependabot version updates and scheduled advisory checks start only after their respective configurations reach `main`. A passing PR check does not establish that either schedule has run. The [roadmap](ROADMAP.md#security-and-supply-chain) tracks SBOMs and build provenance attestations as planned work.
 
 ## Release Verification
 
-After publication, obtain both files from the same compiler tag on [GitHub Releases](https://github.com/Saku0512/Kakoi/releases). Check the repository, tag, target and expected revision first. For v0.1.0 run this block in the download directory before extraction.
+Use the [GitHub release](https://github.com/Saku0512/Kakoi/releases) for the intended compiler tag in **Saku0512/Kakoi**. Compare the tag’s commit with `revision` in the attached `candidate.json`. For `v0.1.0`, check that `compiler` is `0.1.0` and `target` is `x86_64-unknown-linux-gnu`. Stop if anything differs or is missing.
+
+Download the v0.1.0 archive and checksum below from that same release. Before extraction, run this block in the download directory with `sha256sum` and `cmp`.
 
 ```sh
 (
-    set -eu
-    expected=$(cat kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.sha256)
-    actual=$(sha256sum kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz)
-    test "$expected" = "$actual" || { echo "Checksum mismatch" >&2; exit 1; }
+    actual=$(sha256sum kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz) || exit 1
+    printf '%s\n' "$actual" | cmp - kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.sha256 || exit 1
     echo "Checksum OK"
 )
 ```
 
-Stop on any error. This compares the SHA-256 and filename. Someone who replaces both files can make them agree. Only proceed if you trust the source. Follow the [installation guide](docs/install.md) in a fresh directory. Check `kakoi doctor` and confirm the bundled clock prints `Saku 0`. These checks exercise the installation without establishing provenance.
+Proceed only if the block succeeds and prints `Checksum OK`. It compares the full checksum record, including the filename. Release metadata and matching files from one source cannot independently establish provenance. Only install from a trusted source.
+
+Follow the [installation guide](docs/install.md) using a fresh prefix. The guide sets `prefix` and unsets `KAKOI_RUNTIME` for the checks. Before changing `PATH`, confirm that `"$prefix/bin/kakoi" doctor` succeeds and `"$prefix/bin/kakoi" run "$prefix/examples/clock.koi"` prints `Saku 0`. This tests the new installation even if an older compiler is already on the system.
 
 ## Security Limitations
 

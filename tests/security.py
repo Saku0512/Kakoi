@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -22,48 +23,109 @@ class SecurityDocs(unittest.TestCase):
     def setUp(self):
         self.pages = [(ROOT / name).read_text("utf-8")
                       for name in ("SECURITY.md", "SECURITY.ja.md")]
+        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))
+        self.version = manifest["workspace"]["package"]["version"]
 
     def test_reporting_and_navigation(self):
-        form = "https://github.com/Saku0512/Kakoi/security/advisories/new"
-        links = []
+        repo = "https://github.com/Saku0512/Kakoi"
+        form = repo + "/security/advisories/new"
         for page, readme, policy_name, translation in [
             (self.pages[0], "README.md", "SECURITY.md", "SECURITY.ja.md"),
             (self.pages[1], "README.ja.md", "SECURITY.ja.md", "SECURITY.md"),
         ]:
-            self.assertIn(f"]({policy_name})", (ROOT / readme).read_text("utf-8"))
-            targets = re.findall(r"\]\(([^)]+)\)", page)
-            self.assertIn(f"]({form})", page.split("## ", 1)[0])
+            for source in (readme, "CONTRIBUTING.md", "CHANGELOG.md"):
+                self.assertIn(f"]({policy_name})", (ROOT / source).read_text("utf-8"), source)
+            intro = page.split("## ", 1)[0]
+            self.assertIn(f"]({form})", intro)
+            self.assertIn(f"]({translation})", intro)
             self.assertIn("Security and quality → Advisories → Report a vulnerability", page)
-            self.assertIn(translation, targets)
-            targets.remove(translation)
+            targets = re.findall(r"\]\(([^)]+)\)", page)
+            self.assertCountEqual([t for t in targets if t.startswith("https://")],
+                                  [form, repo + "/releases"])
             for target in targets:
-                if not target.startswith("https://"):
-                    self.assertTrue((ROOT / target.split("#")[0]).is_file(), target)
-            links.append(targets)
-        self.assertCountEqual(*links)
+                if target.startswith("https://"):
+                    continue
+                path, _, anchor = target.partition("#")
+                file = (ROOT / path).resolve()
+                self.assertTrue(file.is_relative_to(ROOT) and file.is_file(), target)
+                if anchor:
+                    # Policy links use simple English heading slugs.
+                    doc = file.read_text("utf-8")
+                    headings = re.findall(r"^#+ (.+)$", doc, re.M)
+                    self.assertIn(anchor, [h.lower().replace(" ", "-") for h in headings], target)
 
     def test_policy_coverage(self):
+        headings = [
+            ["Supported Versions", "Reporting a Vulnerability", "Coordinated Vulnerability Disclosure",
+             "Compiler Security Model", "Trust Boundaries", "Supply Chain Security",
+             "Release Verification", "Security Limitations"],
+            ["サポート対象のバージョン", "脆弱性の報告方法", "脆弱性情報の調整と公開",
+             "コンパイラのセキュリティモデル", "信頼境界", "サプライチェーンの管理",
+             "リリースの検証", "セキュリティ上の制約"],
+        ]
         layers = [
             ["Language", "Coq", "Rust compiler", "LLVM backend", "Runtime", "Distribution"],
             ["言語仕様", "Coq モデル", "Rust コンパイラ", "LLVM バックエンド", "ランタイム", "配布物"],
         ]
-        for page, expected in zip(self.pages, layers):
-            self.assertEqual(len(re.findall(r"^## ", page, re.M)), 8)
-            rows = re.findall(r"^\| ([^|]+) \| .+ \|$", page, re.M)
+        sections = []
+        for page, titles, expected in zip(self.pages, headings, layers):
+            self.assertEqual(re.findall(r"^## (.+)$", page, re.M), titles)
+            parts = re.split(r"^## .+$", page, flags=re.M)[1:]
+            self.assertTrue(all(part.strip() for part in parts))
+            sections.append(parts)
+            self.assertIn("v" + self.version, parts[0])
+            self.assertIn("Saku0512", parts[2])
+            for value in ("candidate.json", "revision", "compiler", "target", self.version, package.TARGET):
+                self.assertIn(f"`{value}`", parts[6])
+            rows = re.findall(r"^\| ([^|]+) \| .+ \|$", parts[3], re.M)
             self.assertEqual(rows[2:], expected)
             for target in ("docs/type-safety.md#proof-boundaries", "docs/KNOWN_LIMITS.md",
                            "docs/install.md", "docs/release.md#shared-checker-evidence"):
                 self.assertIn(f"]({target})", page)
-        self.assertCountEqual(*(re.findall(r"(?<!`)`([^`\n]+)`(?!`)", page)
-                                for page in self.pages))
+        for title, en, ja in zip(headings[0], *sections):
+            with self.subTest(section=title):
+                for pattern in (r"\]\(([^)]+)\)", r"`([^`\n]+)`", r"\bv\d+\.\d+\.\d+"):
+                    self.assertCountEqual(re.findall(pattern, en), re.findall(pattern, ja))
 
     def test_release_commands(self):
         blocks = [re.findall(r"^```sh\n(.+?)^```$", page, re.M | re.S) for page in self.pages]
         self.assertEqual(blocks[0], blocks[1])
         self.assertEqual(len(blocks[0]), 1)
-        archive = Path(package.basename("0.1.0") + ".tar.gz")
-        for path in (archive, archive.with_suffix(".sha256")):
-            self.assertIn(path.name, blocks[0][0])
+        with tempfile.TemporaryDirectory(prefix="Kakoi verification ") as tmp:
+            name = package.basename(self.version) + ".tar.gz"
+            self.assertRegex(name, r"^kakoi-[a-zA-Z0-9_.+-]+\Z")
+            archive = Path(tmp) / name
+            sidecar = archive.with_suffix(".sha256")
+            # Run only the reviewed recipe, never arbitrary shell text from Markdown.
+            command = rf"""(
+    actual=$(sha256sum {archive.name}) || exit 1
+    printf '%s\n' "$actual" | cmp - {sidecar.name} || exit 1
+    echo "Checksum OK"
+)"""
+            self.assertEqual(blocks[0][0], command + "\n")
+
+            def check(success):
+                # In an AND list the shell can ignore set -e in a subshell.
+                for script in (command, command + " && :"):
+                    run = subprocess.run(["sh", "-c", script], cwd=tmp, capture_output=True,
+                                         env={"HOME": tmp, "PATH": "/usr/bin:/bin"}, timeout=5)
+                    self.assertEqual(run.returncode == 0, success, run.stderr)
+                    self.assertEqual(b"Checksum OK" in run.stdout, success)
+
+            check(False)
+            archive.write_bytes(b"test archive")
+            check(False)
+            record = package.checksum(archive)
+            for invalid in (record.replace(archive.name, "other.tar.gz"), record + "\n",
+                            "0" * 64 + record[64:]):
+                sidecar.write_text(invalid, encoding="ascii")
+                check(False)
+            sidecar.write_text(record, encoding="ascii")
+            check(True)
+            archive.write_bytes(b"changed")
+            check(False)
+            archive.unlink()
+            check(False)
 
 
 class DependencyTool(unittest.TestCase):
