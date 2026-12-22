@@ -48,10 +48,12 @@ jobs:
         run: sh scripts/native_candidate.sh
       - name: Install proof tools
         if: steps.scope.outputs.mode == 'full'
-        run: apt-get install -y --no-install-recommends coq
+        run: apt-get install -y --no-install-recommends coq make
       - name: Verify the checked-out revision
         if: steps.scope.outputs.mode == 'full'
         id: candidate
+        env:
+          KAKOI_PROOF_JOBS: "3"
         run: |
           sh scripts/candidate.sh "$RUNNER_TEMP/candidate"
           digest=$(sha256sum "$RUNNER_TEMP/candidate/SHA256SUMS")

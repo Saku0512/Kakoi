@@ -27,6 +27,8 @@ Both required jobs (`linux` and `verify`) report a result on pull requests to re
 
 An unavailable or empty comparison, deletion, rename or special file selects full checks. Code targeting main and code pushed to a release branch also get full verification. Manual dispatch always verifies a fresh candidate, including when a tag is provided. Only a full run produces sealed evidence. The native check never substitutes recorded expectations for a live Coq run in release evidence.
 
+Full CI builds independent Coq modules with up to three workers in a fresh directory. The draft specifications finish before checker sources enter the build. The assumption audit and kernel check must both succeed before the live comparison. To repeat this locally, install GNU Make and set `KAKOI_PROOF_JOBS=3` when running the candidate script. Local verification defaults to the serial build.
+
 Run `python3 -B tests/ci_selection.py -v` to test selection. Run `sh scripts/check.sh` and `sh scripts/native_candidate.sh` for the two native checks. For release evidence use the full procedure above.
 
 ## Shared checker evidence
