@@ -68,6 +68,8 @@ kakoi check examples/scalars/rejected/strict.koi
 
 `kakoi check` では、整数または真偽値を1つ抽選する式について、[条件による候補の絞り込みと、分岐後の変数の組み合わせ](docs/compiler.md#guarded-writes-and-correlated-branches)を検査できます。抽選で取り得る値をすべて考慮します。どちらの実行方式でも[1つの値を抽選](docs/compiler.md#single-draws)できます。`kakoi run examples/die.koi` で6面のサイコロを振れます。途中に空きがある集合で、小さい順に4番目の値を指定するには `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret` を実行します。`2` が表示されます。
 
+[`kakoi fmt --check examples/clock.koi`](docs/compiler.md#format-a-program) では、ファイルを書き換えずに整形の要否を確認できます。`--check` を外すとファイルを整形して保存します。[`kakoi repl`](docs/compiler.md#interactive-sessions) で `var h = 23;`、`h += 1;`、`h` を1行ずつ入力すると、`24` と表示されます。`:reset` で最初からやり直し、`:quit` で終了できます。
+
 ## 5ターンの戦闘を再現する
 
 [戦闘デモ](examples/battle.koi)では、HP 25 から始めて、HP が残っているターンごとに 1〜8 のダメージを抽選します。同じシードを指定して、両方の実行方式で試せます。

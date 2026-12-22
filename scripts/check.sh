@@ -23,6 +23,7 @@ kakoi --version
 kakoic --version
 python3 -B tests/conformance.py -v
 python3 -B tests/guidance.py -v
+python3 -B tests/tools.py -v
 python3 -B tests/scalar.py
 python3 -B tests/release_checks.py -v
 python3 -B tests/native.py -v

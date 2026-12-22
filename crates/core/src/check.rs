@@ -705,7 +705,10 @@ impl<'a> Checker<'a> {
                 });
                 self.locals.get_mut(dest.0).unwrap().value = value;
             }
-            Stmt::Call(Name("print", span), args) if self.locals.get("print").is_none() => {
+            Stmt::Call(Name(callee, span), args)
+                if callee.is_empty()
+                    || *callee == "print" && self.locals.get("print").is_none() =>
+            {
                 let mut regs = vec![];
                 for e in args {
                     let Some(mut v) = self.expr(e) else { continue };
@@ -754,7 +757,14 @@ fn stop_at_limit(errors: &mut Vec<Diagnostic>, span: Span, frontier: usize) {
     }
 }
 
-pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
+pub fn lower(file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
+    lower_with_exports(file, None)
+}
+
+pub(crate) fn lower_with_exports(
+    mut file: File,
+    exports: Option<&mut Vec<Option<String>>>,
+) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let mut budget = Budget::default();
     let types = declarations(&file, &mut errors, &mut budget);
@@ -814,6 +824,26 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     if c.errors.is_empty() {
         if let Some(error) = c.gap {
             return Err(vec![error]);
+        }
+        if let Some(exports) = exports {
+            // Feed the final values through ordinary block liveness and
+            // register remapping. The session intercepts this one observation
+            // as typed data before any display formatting.
+            let mut slots: Vec<_> = c.locals.current().values().collect();
+            slots.sort_by_key(|local| local.span.0);
+            let mut regs = Vec::with_capacity(slots.len());
+            for local in slots {
+                let Some(value) = local.value else {
+                    return Err(vec![
+                        local
+                            .span
+                            .error(DiagnosticCode::InternalError, "missing session value"),
+                    ]);
+                };
+                exports.push(value.name.map(str::to_owned));
+                regs.push(value.id);
+            }
+            c.mark(crate::repl::EXPORT, Inst::Print(regs));
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
     }

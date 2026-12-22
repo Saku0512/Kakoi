@@ -1,4 +1,6 @@
 mod declarations;
+mod interactive;
+pub(crate) use interactive::interactive;
 mod types;
 use crate::{
     BigInt, Diagnostic, DiagnosticCode, Kind, Result, Span, Token,
@@ -169,16 +171,22 @@ pub(super) fn other_scalar(name: &str) -> bool {
     )
 }
 
+impl<'a> Parser<'a> {
+    fn new(tokens: &'a [Token<'a>]) -> Self {
+        Self {
+            tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
+            pos: 0,
+            type_uses: vec![],
+            deferred: None,
+            recover_gaps: false,
+            disabled: None,
+            draw: None,
+        }
+    }
+}
+
 pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
-    let mut p = Parser {
-        tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
-        pos: 0,
-        type_uses: vec![],
-        deferred: None,
-        recover_gaps: false,
-        disabled: None,
-        draw: None,
-    };
+    let mut p = Parser::new(tokens);
     let mut f = File {
         errors: vec![],
         decls: vec![],
@@ -215,28 +223,9 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 }
             }
             let before = p.deferred.is_some();
-            p.type_uses.clear();
-            p.recover_gaps = false;
-            p.draw = None;
-            let body = p.body(0)?;
-            // A feature gap in control flow or a domain query must prevent
-            // execution, but independent checks in the same entry can run.
-            // Never consume an earlier module-level diagnostic here.
-            let gap = if !before && p.recover_gaps {
-                p.deferred.take()
-            } else {
-                None
-            };
+            let entry = p.entry_body(parameters, !primary, false)?;
             if name == "main" && p.deferred.is_none() {
-                f.entries.push(Entry {
-                    recovery: !primary,
-                    draw: p.draw,
-                    recover_gaps: p.recover_gaps,
-                    gap,
-                    type_uses: std::mem::take(&mut p.type_uses),
-                    parameters,
-                    body,
-                });
+                f.entries.push(entry);
             } else if name == "main" && !primary && !before {
                 // Unsupported syntax in a discarded body must not replace
                 // its entry error or reach lowering. Grammar errors still win.
@@ -304,12 +293,45 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(t.raw.parse().unwrap())
     }
-    fn body(&mut self, depth: usize) -> Result<Vec<Stmt<'a>>> {
+    // Files and sessions share recovery rules. Only defer a gap to
+    // lowering when it arose inside this body and independent checks can
+    // still run. An earlier module-level gap stays with the parser.
+    fn entry_body(
+        &mut self,
+        parameters: Vec<Name<'a>>,
+        recovery: bool,
+        interactive: bool,
+    ) -> Result<Entry<'a>> {
+        let before = self.deferred.is_some();
+        self.type_uses.clear();
+        self.recover_gaps = false;
+        self.draw = None;
+        let body = self.body(0, interactive)?;
+        let gap = if !before && self.recover_gaps {
+            self.deferred.take()
+        } else {
+            None
+        };
+        Ok(Entry {
+            recovery,
+            draw: self.draw,
+            recover_gaps: self.recover_gaps,
+            gap,
+            type_uses: std::mem::take(&mut self.type_uses),
+            parameters,
+            body,
+        })
+    }
+    fn body(&mut self, depth: usize, interactive: bool) -> Result<Vec<Stmt<'a>>> {
         if depth >= 64 {
             return Err(self.peek().span.limit());
         }
         let mut statements = Vec::new();
-        while !self.take("}") {
+        while if interactive {
+            self.peek().kind != Kind::End
+        } else {
+            !self.take("}")
+        } {
             let token = self.peek();
             if self.take("if") {
                 self.recover_gaps = true;
@@ -353,17 +375,24 @@ impl<'a> Parser<'a> {
                         Some(self.expr(0, 0)?)
                     };
                     statements.push(Stmt::Return(token.span, result));
+                } else if interactive && self.is_expression() {
+                    // An empty name is never a source identifier. Display an
+                    // expression even when a user binding shadows print.
+                    let expr = self.expr(0, 0)?;
+                    statements.push(Stmt::Call(Name("", expr.span), vec![expr]));
                 } else {
                     statements.push(self.stmt()?);
                 }
-                self.expect(";")?;
+                if !interactive || self.peek().kind != Kind::End {
+                    self.expect(";")?;
+                }
             }
         }
         Ok(statements)
     }
     fn block(&mut self, depth: usize) -> Result<Vec<Stmt<'a>>> {
         self.expect("{")?;
-        self.body(depth)
+        self.body(depth, false)
     }
 
     fn stmt(&mut self) -> Result<Stmt<'a>> {

@@ -1,0 +1,190 @@
+//! Only whitespace between tokens may change. Keep comments in the token
+//! stream, including which side of a line break they occupy.
+use super::{Error, Temp, diagnostics, failed};
+use kakoi_core::{Kind, Token, scan, validate};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{self, Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
+
+fn layout(tokens: &[Token<'_>]) -> String {
+    let mut out = String::new();
+    let mut indent = 0;
+    let mut prev = "";
+    let mut can_call = false;
+    let mut operand = false;
+    let mut unary = false;
+    let mut newline = false;
+    let mut after_comment = false;
+    for t in tokens {
+        let s = t.raw;
+        if t.kind == Kind::End {
+            break;
+        }
+        let comment = t.kind == Kind::Trivia;
+        if comment && !s.starts_with('/') {
+            newline |= s.contains('\n');
+            continue;
+        }
+        if s == "}" {
+            indent -= 1;
+        }
+        let line = if comment || after_comment {
+            newline || prev.starts_with("//")
+        } else {
+            matches!(prev, "{" | ";") && s != "}"
+                || prev == "}" && s != "else"
+                || s == "}" && prev != "{"
+        };
+        if !out.is_empty() {
+            if line {
+                out.push('\n');
+                if s == "fn" && prev == ";" && indent == 0 {
+                    out.push('\n');
+                }
+                for _ in 0..indent {
+                    out.push_str("    ");
+                }
+            } else if comment || after_comment {
+                out.push_str(if s.starts_with("//") { "  " } else { " " });
+            } else if !(matches!(s, ")" | "]" | "[" | "," | ";" | ":" | "::" | "..")
+                || matches!(prev, "(" | "[" | "::" | ".." | "?" | "!")
+                || unary
+                || s == "(" && can_call
+                || prev == "{" && s == "}")
+            {
+                out.push(' ');
+            }
+        }
+        out.push_str(s);
+        if s == "{" {
+            indent += 1;
+        }
+        if !comment {
+            unary = s == "-" && !operand;
+            can_call = t.kind == Kind::Word && !matches!(s, "if" | "for" | "in");
+            operand = matches!(
+                t.kind,
+                Kind::Word | Kind::Integer | Kind::Char(_) | Kind::Text(_)
+            ) || matches!(s, ")" | "]");
+        }
+        after_comment = comment;
+        newline = false;
+        prev = s;
+    }
+    out.push('\n');
+    out
+}
+
+fn significant(t: &&Token<'_>) -> bool {
+    t.kind != Kind::Trivia || t.raw.starts_with('/')
+}
+
+fn replace(file: &Path, original: &[u8], text: &str) -> io::Result<()> {
+    let meta = file.symlink_metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.permissions().readonly() {
+        return Err(io::Error::other(
+            "expected a writable regular file with a single link",
+        ));
+    }
+    // Check write access without truncation. Stage in the same directory so
+    // a failed write or rename leaves the original source intact.
+    let _access = fs::OpenOptions::new().write(true).open(file)?;
+    let parent = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = Temp::make(parent)?;
+    let path = temp.0.join("formatted");
+    let mut staged = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)?;
+    staged.write_all(text.as_bytes())?;
+    staged.set_permissions(meta.permissions())?;
+    staged.sync_all()?;
+    let now = file.symlink_metadata()?;
+    if (now.dev(), now.ino(), now.mode(), now.nlink()) != (meta.dev(), meta.ino(), meta.mode(), 1)
+        || fs::read(file)? != original
+    {
+        return Err(io::Error::other("file changed while formatting"));
+    }
+    fs::rename(path, file)
+}
+
+pub(super) fn run(
+    args: &[OsString],
+    mut json: bool,
+    path: &mut Option<std::path::PathBuf>,
+) -> Result<u8, Error> {
+    let mut check = false;
+    let mut file = None;
+    for arg in args {
+        match arg.to_str() {
+            Some("--check") if !check => check = true,
+            Some(super::JSON_FLAG) if !json => json = true,
+            _ if file.is_none() && (arg == "-" || !arg.as_encoded_bytes().starts_with(b"-")) => {
+                file = Some(Path::new(arg));
+            }
+            _ => return Err((2, "Usage: kakoi fmt [--check] [FILE|-]".into())),
+        }
+    }
+    let file = file.unwrap_or(Path::new("-"));
+    *path = Some(file.to_owned());
+    let stdin = file == Path::new("-");
+    let src = if stdin {
+        let mut bytes = vec![];
+        io::stdin().read_to_end(&mut bytes).map_err(failed)?;
+        bytes
+    } else {
+        let meta = file.symlink_metadata().map_err(failed)?;
+        if !meta.is_file() {
+            return Err(failed("expected a regular source file"));
+        }
+        fs::read(file).map_err(failed)?
+    };
+    if let Err(errors) = validate(&src) {
+        let _ = diagnostics::report(file, &src, &errors, json, diagnostics::Language::English);
+        return Ok(diagnostics::status(errors[0].code));
+    }
+    let tokens = scan(&src).expect("validated source");
+    let text = layout(&tokens);
+    let bytes = text.as_bytes();
+    if src != bytes {
+        // Token budgets include whitespace. Recheck before emitting anything.
+        validate(bytes).map_err(|errors| {
+            (
+                diagnostics::status(errors[0].code),
+                format!("formatted source failed verification: {}", errors[0].code),
+            )
+        })?;
+        let next = scan(bytes).expect("validated layout");
+        if !tokens
+            .iter()
+            .filter(significant)
+            .map(|t| (&t.kind, t.raw))
+            .eq(next.iter().filter(significant).map(|t| (&t.kind, t.raw)))
+            || layout(&next) != text
+        {
+            return Err(failed(
+                "formatter could not preserve the token stream and stable layout",
+            ));
+        }
+    }
+    if check {
+        return Ok(if src == bytes { 0 } else { 6 });
+    }
+    if stdin {
+        let mut out = io::stdout().lock();
+        out.write_all(bytes)
+            .and_then(|_| out.flush())
+            .map_err(kakoi_core::output_failure)?;
+    } else if src != bytes {
+        replace(file, &src, &text).map_err(failed)?;
+    }
+    Ok(0)
+}

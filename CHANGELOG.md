@@ -13,6 +13,8 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Check straight-line programs with `fn main()`, named types, initialized bindings, reassignment, scalar expressions and `print`. Support integer intervals, strict writes, explicit `wrap`, `base` conversion and Unicode scalar length constraints.
 - Use arbitrary-precision integers, division toward zero and length-delimited UTF-8 strings. Preserve embedded NUL bytes and output order.
 - Run `kakoi check`, `build`, `run`, `run --interpret` and `doctor`. Emit KIR, LLVM IR, assembly, objects or executables with `kakoic`. Native optimization levels range from `-O0` (default) through `-O3`.
+- Format checked programs with [`kakoi fmt`](docs/compiler.md#format-a-program). The non-writing `--check` mode returns 6 when the layout would change.
+- Evaluate scalar entries in [`kakoi repl`](docs/compiler.md#interactive-sessions). Keep successful bindings and draws across submissions.
 - Add [offline diagnostic explanations and Japanese check output](docs/compiler.md#explain-a-code-or-check-in-japanese) with `kakoi explain CODE` and `kakoi check FILE --lang ja`.
 - Report English source diagnostics and versioned JSON Lines records with byte spans, related locations and constraint evidence. Distinguish [source errors, unsupported features and work limits](docs/compiler.md#results-and-limits).
 - Resolve nested local names in branch and loop bodies. Check shadowing, initializer visibility, immutable writes and scope exit.

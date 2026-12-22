@@ -322,6 +322,55 @@ The last two lines are `9` and `6`. The first assignment keeps the intermediate 
 
 For `bounce` with positive interval width `d = upper - lower`, the runtime reduces the offset from the lower endpoint modulo `2*d` and folds the second half of that period back toward the lower endpoint. It uses arbitrary-precision integers and skips whole periods in one operation. The [native tests](../tests/native.py) compare both engines against stepwise reflection at all four optimization levels.
 
+## Format a program
+
+Use `kakoi fmt [--check] [FILE|-]` on one complete program accepted by `kakoi check`. Omit the path or pass `-` to read standard input and write formatted UTF-8 to standard output. Pass a path to update that file in place. Prefix a path beginning with a dash with `./`.
+
+```sh
+printf '%s\n' 'fn main(){print(1+2);}' | kakoi fmt -
+kakoi fmt --check examples/clock.koi
+```
+
+The first command prints the following program. The second succeeds silently.
+
+```kakoi
+fn main() {
+    print(1 + 2);
+}
+```
+
+`--check` never writes source. It returns 0 for an unchanged program and 6 if formatting would change the input. Both results are silent. Invalid input, unsupported features, resource limits and I/O failures retain the [usual exit codes](#results-and-limits). Use `--diagnostic-format=json` for machine-readable errors.
+
+The formatter indents blocks with four spaces and emits LF between lines. It keeps the spelling and order of tokens and comments, including escapes, parentheses and semicolons. It keeps inline comments inline and standalone comments on their own lines. It may remove blank lines around comments. The contents of comments and literals stay unchanged. Before emitting changed text it scans and checks it again, compares the token stream and verifies that a second pass gives the same bytes. It never runs the program or consumes a draw.
+
+File mode accepts regular files and refuses symbolic links. Changing a file requires a writable file with a single hard link and a writable parent directory. The formatter writes and syncs a temporary file in that directory, copies the permission bits, checks the original again and renames the new file over it. An error before replacement leaves the original intact. An unchanged file keeps its inode. A replacement gets a new inode and may change ownership or extended metadata. Avoid concurrent edits. Use standard input for a preview.
+
+## Interactive sessions
+
+Run `kakoi repl` without arguments. Supply declarations, statements and expressions directly. The driver reads lines until an entry is complete. It displays prompts on stderr only when both input and stderr are terminals. Piped input produces just program output and expression results on stdout.
+
+```sh
+kakoi repl <<'KOI'
+type Hour = int[0..23] => wrap;
+var h = Hour(22);
+for (i in int[1..3]) {
+    h += 1;
+}
+h
+let roll = ?int[1..6];
+roll == roll
+KOI
+```
+
+The session prints `1` and `true` on separate lines. Each expression displays its value using the same format as `print`. Declarations and assignments are silent. Put type declarations first within an entry and terminate them with a semicolon. A final top-level expression, binding, assignment or print call can omit its semicolon. Nested statements follow the usual file grammar. Continue an unfinished expression, block or block comment on the next line. Write `} else {` together because a complete entry runs immediately.
+
+The parser, checker and interpreter process one entry at a time. Bindings in the same scope must have different names. A nested block can shadow an outer binding. The session retains types, mutability, constraints and the **concrete values** of successful entries. It checks those declarations again with the new input under the compiler work limits. Earlier initializers, draws and output never run again. A later entry can use the observed result of a draw. A single file must pass checking for all possible draws.
+
+- A rejected entry consumes no draws, produces no program output and leaves the previous bindings intact. Diagnostic locations refer to the current entry.
+- A runtime failure discards every binding and assignment from that entry. Output already written and choices already consumed remain observable. The session continues after either kind of error.
+- Between entries, type `:reset` on its own line to clear types and bindings and start a fresh choice stream. This also restarts any test ranks. Use `:quit` or EOF to finish. EOF during an incomplete entry reports an error.
+- The process returns 0 for a clean session, 1 if any entry failed even before a reset, 2 for invalid options and 5 for a fatal I/O or internal error. The session uses English text diagnostics. It requires no native toolchain.
+
 ## Diagnostics
 
 Both tools default to English on stderr. A source diagnostic includes the original path, a one-based line and byte column, a stable code, a zero-based half-open byte span and a reason. For example, checking a file containing `fn main(){var hour:int[0..23]=24;}` produces the following output.
@@ -387,6 +436,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 | 3 | Unsupported core feature or disabled extension |
 | 4 | Compiler work budget exhausted |
 | 5 | File, toolchain, linking or internal error |
+| 6 | `kakoi fmt --check` would change the source |
 
 Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
 
