@@ -336,7 +336,7 @@ fn uncertain_joins_keep_declared_types_but_never_supply_payloads() {
         ),
         (
             "var x=0;if(?bool){x=1;}if(x==0){print(1/x);}",
-            "UnsupportedCore",
+            "ZeroDivisor",
         ),
         (
             "var x=0;if(false){x=1;}else if(?bool){}print(1/x);",

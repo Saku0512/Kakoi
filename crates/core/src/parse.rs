@@ -67,6 +67,7 @@ pub struct Decl<'a> {
     pub correction: Option<(Correction, Span)>,
 }
 pub struct Entry<'a> {
+    pub draw: Option<Span>,
     pub recovery: bool,
     pub recover_gaps: bool,
     pub gap: Option<Diagnostic>,
@@ -104,6 +105,7 @@ pub struct Expr<'a> {
     pub span: Span,
 }
 pub enum Node<'a> {
+    Draw(Span, TypeExpr<'a>),
     Lit(Value),
     Unsupported(Span, &'static str, Vec<Expr<'a>>),
     Metadata(Name<'a>, Name<'a>),
@@ -129,6 +131,7 @@ struct Parser<'a> {
     deferred: Option<Diagnostic>,
     recover_gaps: bool,
     disabled: Option<Diagnostic>,
+    draw: Option<Span>,
 }
 fn reserved(name: &str) -> bool {
     matches!(
@@ -174,6 +177,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         deferred: None,
         recover_gaps: false,
         disabled: None,
+        draw: None,
     };
     let mut f = File {
         errors: vec![],
@@ -211,6 +215,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             let before = p.deferred.is_some();
             p.type_uses.clear();
             p.recover_gaps = false;
+            p.draw = None;
             let body = p.body(0)?;
             // A feature gap in control flow or a domain query must prevent
             // execution, but independent checks in the same entry can run.
@@ -223,6 +228,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             if name == "main" && p.deferred.is_none() {
                 f.entries.push(Entry {
                     recovery: !primary,
+                    draw: p.draw,
                     recover_gaps: p.recover_gaps,
                     gap,
                     type_uses: std::mem::take(&mut p.type_uses),
@@ -516,9 +522,15 @@ impl<'a> Parser<'a> {
                 }
             }
             _ if self.take("?") => {
-                self.draw_type()?;
                 draw = true;
-                Node::Unsupported(t.span, "draw", vec![])
+                match self.single_draw_type()? {
+                    Some(ty) => {
+                        self.draw.get_or_insert(t.span);
+                        self.recover_gaps = true;
+                        Node::Draw(t.span, ty)
+                    }
+                    None => Node::Unsupported(t.span, "draw", vec![]),
+                }
             }
             _ if matches!(t.raw, "[" | "{") => {
                 Node::Unsupported(t.span, "aggregate literal", self.aggregate(depth)?)

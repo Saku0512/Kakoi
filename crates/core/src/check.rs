@@ -1,12 +1,16 @@
 mod blocks;
 mod control;
 mod domains;
+mod flow;
 mod loops;
 mod text;
 use crate::integer_set::IntegerSet;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 fn record<T>(errors: &mut Vec<Diagnostic>, result: Result<T>) -> Option<T> {
     result.map_err(|e| errors.push(e)).ok()
@@ -66,6 +70,18 @@ struct Checker<'a> {
     skipped: bool,
     scope_budget: usize,
     ranks: usize,
+    // Remaining rank budget at the last visit to each assignment.
+    reached_writes: HashMap<Span, usize>,
+    rank_path: Vec<u32>,
+    symbolic: bool,
+    // Source offsets where the scalar flow pass can raise a phase 7
+    // diagnostic. An incomplete rank may revisit any of these sites.
+    flow_sites: HashSet<usize>,
+    constants: HashSet<Span>,
+    known_guards: HashMap<Span, bool>,
+    empty_loops: HashSet<Span>,
+    invalid_exprs: HashSet<Span>,
+    destinations: HashMap<Span, (Name<'a>, Domain<'a>)>,
     loop_work: usize,
     loop_site: Option<Span>,
     loop_domains: HashMap<usize, Option<Domain<'a>>>,
@@ -88,6 +104,15 @@ impl<'a> Checker<'a> {
             skipped: false,
             scope_budget: 1_048_576,
             ranks: 65536,
+            reached_writes: HashMap::new(),
+            rank_path: vec![],
+            symbolic: false,
+            flow_sites: HashSet::new(),
+            constants: HashSet::new(),
+            known_guards: HashMap::new(),
+            empty_loops: HashSet::new(),
+            invalid_exprs: HashSet::new(),
+            destinations: HashMap::new(),
             loop_work: 1_048_576,
             loop_site: None,
             loop_domains: HashMap::new(),
@@ -107,11 +132,22 @@ impl<'a> Checker<'a> {
     }
     fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
         if let Some(Value::Int(n)) = fact {
-            self.bits += n.bits();
-            if n.bits() > 1_048_576 || self.bits > 67_108_864 {
-                self.budget.exhausted = Some(span);
-                return Err(span.limit());
-            }
+            self.charge_integer(span, n)?;
+        }
+        Ok(())
+    }
+    fn charge_integer(&mut self, span: Span, n: &BigInt) -> Result<()> {
+        self.bits += n.bits();
+        if n.bits() > 1_048_576 || self.bits > 67_108_864 {
+            self.budget.exhausted = Some(span);
+            return Err(span.error(
+                "ResourceLimit",
+                if n.bits() > 1_048_576 {
+                    "integer computation exceeded 1048576 magnitude bits"
+                } else {
+                    "integer analysis exceeded 67108864 cumulative bits"
+                },
+            ));
         }
         Ok(())
     }
@@ -157,6 +193,16 @@ impl<'a> Checker<'a> {
             }
         }
         let knowledge = args.iter().map(|a| a.knowledge).max().unwrap();
+        // A variable dividend cannot make a closed nonzero divisor fail
+        // on a later rank. A closed zero can still be a flow error.
+        if self.symbolic
+            && knowledge != Knowledge::Constant
+            && matches!(op, Op::Div | Op::Rem)
+            && !(args[1].knowledge == Knowledge::Constant
+                && matches!(self.fact(args[1].id), Value::Int(n) if n != &BigInt::ZERO))
+        {
+            self.flow_sites.insert(span.0);
+        }
         let flow = knowledge == Knowledge::Flow;
         let regs = args.iter().map(|a| a.id).collect::<Vec<_>>();
         let id = if knowledge == Knowledge::TypeOnly || (self.skipped && flow) {
@@ -189,7 +235,7 @@ impl<'a> Checker<'a> {
     }
     fn write(
         &mut self,
-        Name(dest, span): Name<'_>,
+        Name(dest, span): Name<'a>,
         d: &Domain<'a>,
         v: Candidate<'a>,
     ) -> Result<Candidate<'a>> {
@@ -213,6 +259,16 @@ impl<'a> Checker<'a> {
                     format!("'{dest}' expects {expected}, got {actual}"),
                 )
                 .with_evidence(dest, expected, actual));
+        }
+        if self.symbolic {
+            if v.knowledge != Knowledge::Constant
+                && d.correction.is_none()
+                && (d.bounds.is_some() || !d.text.unrestricted())
+            {
+                self.flow_sites.insert(span.0);
+            }
+            self.destinations
+                .insert(span, (Name(dest, span), d.clone()));
         }
         if v.knowledge == Knowledge::TypeOnly {
             return Ok(Candidate {
@@ -379,6 +435,25 @@ impl<'a> Checker<'a> {
     }
 
     fn expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
+        let result = self.check_expr(e);
+        if self.symbolic {
+            // A singleton flow domain alone cannot certify a constant.
+            match result {
+                Some(v) if v.knowledge == Knowledge::Constant => {
+                    self.constants.insert(e.span);
+                    if let Value::Bool(value) = self.fact(v.id) {
+                        self.known_guards.insert(e.span, *value);
+                    }
+                }
+                None => {
+                    self.invalid_exprs.insert(e.span);
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+    fn check_expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
         if self.budget.exhausted.is_some() {
             return None;
         }
@@ -391,6 +466,31 @@ impl<'a> Checker<'a> {
                     self.operands(operands);
                 }
                 return self.unsupported(*span, feature);
+            }
+            Node::Draw(at, ty) => {
+                let d = self.domain(ty)?;
+                let placeholder = match d.ty {
+                    Type::Int => {
+                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_none() {
+                            self.errors.push(at.error(
+                                "InvalidDomain",
+                                "a draw requires a finite nonempty integer domain",
+                            ));
+                            // The base and nominal types are still known.
+                            // Flow will supply no payload for this draw.
+                        }
+                        Value::Int(BigInt::ZERO)
+                    }
+                    Type::Bool => Value::Bool(false),
+                    _ => return self.unsupported(*at, "non-integer or non-Boolean draw"),
+                };
+                // Never choose a sample. This pass needs only the type.
+                self.constant(*at, placeholder).map(|id| Candidate {
+                    id,
+                    name: d.name,
+                    knowledge: Knowledge::TypeOnly,
+                    pending: false,
+                })
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
@@ -455,7 +555,7 @@ impl<'a> Checker<'a> {
     }
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        if self.loop_site.is_none() {
+        if self.loop_site.is_none() && !self.symbolic {
             return domain(&self.types, ty, &mut self.errors, &mut self.budget);
         }
         // A type expression starts at a unique source atom. Its domain
@@ -527,6 +627,9 @@ impl<'a> Checker<'a> {
                 );
             }
             Stmt::Set(dest, op, expr) => {
+                if self.loop_site.is_some() && !self.skipped {
+                    self.reached_writes.insert(dest.1, self.ranks);
+                }
                 let rhs = self.expr(expr);
                 let Some(local) = self.locals.get_mut(dest.0) else {
                     self.missing_local(*dest);
@@ -606,20 +709,30 @@ fn stop_at_limit(errors: &mut Vec<Diagnostic>, span: Span, frontier: usize) {
     }
 }
 
-pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
+pub fn lower(
+    mut file: File,
+    static_only: bool,
+) -> std::result::Result<Option<Program>, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     let mut budget = Budget::default();
     let types = declarations(&file, &mut errors, &mut budget);
     if budget.exhausted.is_some() {
-        errors.sort_by_key(Diagnostic::order);
+        errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
     let mut c = Checker::new(types, errors, budget);
+    let mut draw = None;
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
-        c.skipped = false;
+        if !entry.recovery {
+            draw = entry.draw;
+        }
+        // The structural pass visits even unreachable source. For a symbolic
+        // entry the alternative pass owns all reachable payload obligations.
+        c.symbolic = entry.draw.is_some() && !entry.recovery;
+        c.skipped = c.symbolic;
         c.recover_gaps = entry.recover_gaps;
         if c.recover_gaps {
             for name in entry.type_uses {
@@ -653,19 +766,74 @@ pub fn lower(mut file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
                 break 'entries;
             }
         }
+        if c.symbolic {
+            if let Err(limit) = flow::analyze(&mut c, &entry.body) {
+                c.errors.push(limit);
+                break 'entries;
+            }
+        }
     }
     if c.errors.is_empty() {
         if let Some(error) = c.gap {
             return Err(vec![error]);
         }
-        return blocks::finish(c.program).map_err(|e| vec![e]);
+        if let Some(at) = draw {
+            // No placeholder or partially lowered program may escape.
+            return if static_only {
+                Ok(None)
+            } else {
+                Err(vec![at.gap("draw execution")])
+            };
+        }
+        return blocks::finish(c.program).map(Some).map_err(|e| vec![e]);
     }
     // A domain can be recognized as unsupported only after resolving its
     // operands. A phase-zero feature gap must not outrank a source error.
     if c.errors.iter().any(|e| e.phase != 0) {
         c.errors.retain(|e| e.code != "UnsupportedCore");
     }
-    c.errors.sort_by_key(Diagnostic::order);
-    c.errors.dedup_by_key(|d| (d.code, d.span));
-    Err(c.errors)
+    c.errors.sort_by(|a, b| a.order().cmp(&b.order()));
+    let mut seen = HashMap::<_, usize>::new();
+    let mut errors: Vec<Diagnostic> = vec![];
+    let mut details = HashSet::new();
+    for d in c.errors {
+        if let Some(&i) = seen.get(&(d.code, d.span)) {
+            let first = &mut errors[i];
+            // A shared diagnostic message need not imply identical
+            // candidate evidence. Keep each detail tied to its own rank.
+            let detail =
+                if let Some(ev) = d.evidence.as_ref().filter(|_| d.evidence != first.evidence) {
+                    Some(format!(
+                        "'{}' requires {}, got {}",
+                        ev.destination, ev.expected, ev.actual
+                    ))
+                } else if d.message != first.message {
+                    Some(d.message)
+                } else {
+                    None
+                };
+            let mut related = d.related;
+            if let Some(message) = detail {
+                if let Some(note) = related.first_mut().filter(|_| !d.ranks.is_empty()) {
+                    note.message.push_str(&format!(", {message}"));
+                } else {
+                    related.push(crate::Related {
+                        span: d.span,
+                        message,
+                    });
+                }
+            }
+            for note in related {
+                if details.insert((i, note.span, note.message.clone())) {
+                    first.related.push(note);
+                }
+            }
+        } else {
+            let i = errors.len();
+            seen.insert((d.code, d.span), i);
+            details.extend(d.related.iter().map(|n| (i, n.span, n.message.clone())));
+            errors.push(d);
+        }
+    }
+    Err(errors)
 }
