@@ -21,6 +21,10 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Provide a [tutorial](docs/tutorial.md), [benchmarks](docs/benchmarks.md), a relocatable archive with the matching runtime and [candidate checks](docs/release.md) with checksums and per-revision evidence.
 - Test the installed tools, generated arithmetic, malformed IR, checked examples, native optimization levels and shared Rust/Coq inputs. Coq 8.20.1 and Python are used for verification. Linked programs need neither.
 
+### Security
+
+- Document [private reporting and verification](SECURITY.md) in English and [Japanese](SECURITY.ja.md). Distinguish proof results from implementation tests and archive checks.
+
 ### Known limits
 
 General functions, control flow, aggregates, patterns, lifetime features and probability are outside the [compiler subset](docs/compiler.md#supported-source). Work budgets can stop checking without a source verdict. The [shared checks](docs/release.md#shared-checker-evidence) compare decisions, primary codes and byte spans on a fixed corpus. The [proofs](docs/type-safety.md#proof-boundaries) concern formal models. End-to-end correctness of Rust, LLVM and generated machine code remains open.
