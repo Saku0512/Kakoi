@@ -90,6 +90,20 @@ class Native(unittest.TestCase):
         self.assertEqual(report.count(b"(LLVM 19.1.7)"), 2)
         self.assertEqual(self.cli(driver, "run", self.src, env=config), b"Saku 0\n")
 
+    def test_doctor_requires_block_runtime_symbols(self):
+        # A scalar-only runtime used to pass the link check. Remove one
+        # definition at a time, leaving the installed archive untouched.
+        archive = self.root / "incomplete.a"
+        for name in ("condition", "stage", "enter"):
+            symbol = "koi_v1_" + name
+            with self.subTest(symbol=symbol):
+                subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
+                                self.runtime, archive], check=True)
+                error = self.cli("kakoi", "doctor", status=5,
+                                 env={"KAKOI_RUNTIME": str(archive)})
+                self.assertIn(b"Native link check failed", error)
+                self.assertIn(symbol.encode(), error)
+
     def test_doctor_and_backend_reject_bad_tools(self):
         bad = self.root / "invalid.a"
         bad.write_bytes(b"not a real archive")

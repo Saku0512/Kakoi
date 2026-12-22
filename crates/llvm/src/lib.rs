@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 mod elf;
 mod toolchain;
-use kakoi_core::ir::{Inst, Op, Program, Type};
+use kakoi_core::ir::{Edge, Inst, Op, Program, Type};
 use std::{
     collections::BTreeSet,
     fmt::Write,
@@ -37,6 +37,16 @@ fn symbol(op: Op) -> &'static str {
     }
 }
 
+fn transfer(body: &mut String, edge: &Edge) {
+    for reg in &edge.args {
+        writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+    }
+    body.push_str("  call void @koi_v1_enter()\n");
+    writeln!(body, "  br label %bb{}", edge.target).unwrap();
+}
+
+const FINISH: &str = "  call void @koi_v1_finish()\n  ret i32 0\n";
+
 pub fn lower(ir: &Program) -> Result<String, String> {
     ir.verify()?;
     let mut header = format!(
@@ -48,10 +58,42 @@ pub fn lower(ir: &Program) -> Result<String, String> {
         declare void @koi_v1_finish()\n"
     );
     let mut body = String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
+    if ir.has_blocks() {
+        header.push_str("declare zeroext i8 @koi_v1_condition(i64)\ndeclare void @koi_v1_stage(i64)\ndeclare void @koi_v1_enter()\n");
+        body.push_str("  br label %bb0\n");
+    }
+    let mut param = 0;
     let mut declared = BTreeSet::new();
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
         match &step.inst {
+            Inst::Block => {
+                param = 0;
+                writeln!(body, "bb{id}:").unwrap();
+            }
+            Inst::Param => {
+                // koi_v1_enter assigns consecutive handles to the selected
+                // edge's arguments. No predecessor handles survive the edge.
+                writeln!(body, "  %r{id} = add i64 0, {param}").unwrap();
+                param += 1;
+            }
+            Inst::Jump(edge) => transfer(&mut body, edge),
+            Inst::Branch(cond, yes, no) => {
+                writeln!(
+                    body,
+                    "  %flag{id} = call zeroext i8 @koi_v1_condition(i64 %r{cond})"
+                )
+                .unwrap();
+                writeln!(body, "  %test{id} = icmp ne i8 %flag{id}, 0").unwrap();
+                writeln!(body, "  br i1 %test{id}, label %yes{id}, label %no{id}").unwrap();
+                // Distinct edge blocks also handle two different transfers
+                // from the same branch into the very same join.
+                writeln!(body, "yes{id}:").unwrap();
+                transfer(&mut body, yes);
+                writeln!(body, "no{id}:").unwrap();
+                transfer(&mut body, no);
+            }
+            Inst::Exit => body.push_str(FINISH),
             Inst::Const(v) => {
                 let text = v.to_string();
                 let kind = match v.ty() {
@@ -106,7 +148,10 @@ pub fn lower(ir: &Program) -> Result<String, String> {
             }
         }
     }
-    body.push_str("  call void @koi_v1_finish()\n  ret i32 0\n}\n");
+    if !ir.has_blocks() {
+        body.push_str(FINISH);
+    }
+    body.push_str("}\n");
     Ok(header + &body)
 }
 

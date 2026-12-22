@@ -18,6 +18,8 @@ pub struct Decl<'a> {
 }
 pub struct Entry<'a> {
     pub recovery: bool,
+    pub control: Option<Diagnostic>,
+    pub type_uses: Vec<Name<'a>>,
     pub parameters: Vec<Name<'a>>,
     pub body: Vec<Stmt<'a>>,
 }
@@ -28,7 +30,14 @@ pub struct File<'a> {
     pub entries: Vec<Entry<'a>>,
     pub end: Span,
 }
+pub struct Arm<'a> {
+    pub condition: Option<Expr<'a>>,
+    pub body: Vec<Stmt<'a>>,
+}
 pub enum Stmt<'a> {
+    If(Span, Vec<Arm<'a>>),
+    For(Span, Name<'a>, Option<TypeExpr<'a>>, Vec<Stmt<'a>>),
+    Return(Span, Option<Expr<'a>>),
     Bind(bool, Name<'a>, Option<TypeExpr<'a>>, Expr<'a>),
     Set(Name<'a>, Option<(Op, Span)>, Expr<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
@@ -40,7 +49,7 @@ pub struct Expr<'a> {
 }
 pub enum Node<'a> {
     Lit(Value),
-    Unsupported(Span, &'static str),
+    Unsupported(Span, &'static str, Vec<Expr<'a>>),
     Read(Name<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
     Apply(Op, Span, Vec<Expr<'a>>),
@@ -49,6 +58,9 @@ pub enum Node<'a> {
 struct Parser<'a> {
     tokens: Vec<&'a Token<'a>>,
     pos: usize,
+    // Type references never depend on value frames. Keep even the ones
+    // inside a type expression whose domain cannot yet be represented.
+    type_uses: Vec<Name<'a>>,
     // Grammar failures propagate immediately. These later-phase diagnostics
     // must never prevent a syntax check of the remaining tokens.
     deferred: Option<Diagnostic>,
@@ -82,7 +94,7 @@ fn reserved(name: &str) -> bool {
             | "void"
     ) || other_scalar(name)
 }
-fn other_scalar(name: &str) -> bool {
+pub(super) fn other_scalar(name: &str) -> bool {
     matches!(
         name,
         "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "float" | "rational" | "char"
@@ -93,6 +105,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
     let mut p = Parser {
         tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
         pos: 0,
+        type_uses: vec![],
         deferred: None,
         disabled: None,
     };
@@ -130,10 +143,24 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 }
             }
             let before = p.deferred.is_some();
+            p.type_uses.clear();
             let body = p.body(0)?;
+            let control = body.iter().find_map(|stmt| match stmt {
+                Stmt::If(span, _) => Some(span.gap("if")),
+                Stmt::For(span, ..) => Some(span.gap("for")),
+                _ => None,
+            });
+            // A control-flow entry is always gated after name resolution.
+            // A body-local gap (return or an unsupported type) must not
+            // discard the surrounding scopes. Keep earlier module errors.
+            if !before && control.is_some() {
+                p.deferred = None;
+            }
             if name == "main" && p.deferred.is_none() {
                 f.entries.push(Entry {
                     recovery: !primary,
+                    control,
+                    type_uses: std::mem::take(&mut p.type_uses),
                     parameters,
                     body,
                 });
@@ -211,34 +238,45 @@ impl<'a> Parser<'a> {
         while !self.take("}") {
             let token = self.peek();
             if self.take("if") {
-                self.defer(token.span.gap("if"));
+                // Keep an else-if chain flat. Only brace nesting consumes depth.
+                let mut arms = Vec::new();
                 loop {
                     self.expect("(")?;
-                    self.expr(0, 0)?;
+                    let condition = Some(self.expr(0, 0)?);
                     self.expect(")")?;
-                    self.block(depth + 1)?;
+                    arms.push(Arm {
+                        condition,
+                        body: self.block(depth + 1)?,
+                    });
                     if !self.take("else") {
                         break;
                     }
                     if !self.take("if") {
-                        self.block(depth + 1)?;
+                        arms.push(Arm {
+                            condition: None,
+                            body: self.block(depth + 1)?,
+                        });
                         break;
                     }
                 }
+                statements.push(Stmt::If(token.span, arms));
             } else if self.take("for") {
-                self.defer(token.span.gap("for"));
                 self.expect("(")?;
-                self.name()?;
+                let name = self.name()?;
                 self.expect("in")?;
-                self.ty()?;
+                let domain = self.ty()?;
                 self.expect(")")?;
-                self.block(depth + 1)?;
+                let body = self.block(depth + 1)?;
+                statements.push(Stmt::For(token.span, name, domain, body));
             } else {
                 if self.take("return") {
                     self.defer(token.span.gap("return"));
-                    if self.peek().raw != ";" {
-                        self.expr(0, 0)?;
-                    }
+                    let result = if self.peek().raw == ";" {
+                        None
+                    } else {
+                        Some(self.expr(0, 0)?)
+                    };
+                    statements.push(Stmt::Return(token.span, result));
                 } else {
                     statements.push(self.stmt()?);
                 }
@@ -247,10 +285,9 @@ impl<'a> Parser<'a> {
         }
         Ok(statements)
     }
-    fn block(&mut self, depth: usize) -> Result<()> {
+    fn block(&mut self, depth: usize) -> Result<Vec<Stmt<'a>>> {
         self.expect("{")?;
-        self.body(depth)?;
-        Ok(())
+        self.body(depth)
     }
 
     fn stmt(&mut self) -> Result<Stmt<'a>> {
@@ -313,7 +350,8 @@ impl<'a> Parser<'a> {
     }
     // Aggregate and extension syntax is checked, but no values are
     // constructed. Only parenthesized draws may be followed by selectors.
-    fn aggregate(&mut self, depth: usize) -> Result<()> {
+    fn aggregate(&mut self, depth: usize) -> Result<Vec<Expr<'a>>> {
+        let mut values = vec![];
         let record = self.take("{");
         let close = if record {
             "}"
@@ -322,19 +360,20 @@ impl<'a> Parser<'a> {
             "]"
         };
         if self.take(close) {
-            return Ok(());
+            return Ok(values);
         }
         loop {
             if record {
                 self.name()?;
                 self.expect(":")?;
             }
-            self.expr(0, depth + 1)?;
+            values.push(self.expr(0, depth + 1)?);
             if !self.take(",") {
                 break;
             }
         }
-        self.expect(close)
+        self.expect(close)?;
+        Ok(values)
     }
 
     fn odds(&mut self, depth: usize) -> Result<()> {
@@ -354,6 +393,25 @@ impl<'a> Parser<'a> {
         self.expect("}")
     }
 
+    // Bound the actual tree as well as parser recursion. Deferred operators
+    // still retain their children for name lookup, including skipped operands.
+    fn expression(&self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
+        let height = match &node {
+            Node::Call(_, args) | Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
+                1 + args.iter().map(|arg| arg.height).max().unwrap_or(0)
+            }
+            _ => 1,
+        };
+        if height > 128 {
+            return Err(start.limit());
+        }
+        Ok(Expr {
+            height,
+            node,
+            span: Span(start.0, self.tokens[self.pos - 1].span.1),
+        })
+    }
+
     fn expr(&mut self, min: u8, depth: usize) -> Result<Expr<'a>> {
         use Op::*;
         let t = self.peek();
@@ -361,7 +419,7 @@ impl<'a> Parser<'a> {
             return Err(t.span.limit());
         }
         let mut draw = false;
-        let mut node = match &t.kind {
+        let node = match &t.kind {
             Kind::Float | Kind::Char => {
                 self.pos += 1;
                 Node::Unsupported(
@@ -371,6 +429,7 @@ impl<'a> Parser<'a> {
                     } else {
                         "char"
                     },
+                    vec![],
                 )
             }
             Kind::Integer => {
@@ -379,7 +438,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     self.draw_type()?;
                     draw = true;
-                    Node::Unsupported(t.span, "counted draw")
+                    Node::Unsupported(t.span, "counted draw", vec![])
                 } else {
                     Node::Lit(Value::Int(n))
                 }
@@ -387,15 +446,14 @@ impl<'a> Parser<'a> {
             _ if self.take("?") => {
                 self.draw_type()?;
                 draw = true;
-                Node::Unsupported(t.span, "draw")
+                Node::Unsupported(t.span, "draw", vec![])
             }
             _ if matches!(t.raw, "[" | "{") => {
-                self.aggregate(depth)?;
-                Node::Unsupported(t.span, "aggregate literal")
+                Node::Unsupported(t.span, "aggregate literal", self.aggregate(depth)?)
             }
             _ if t.raw == "odds" => {
                 self.odds(depth)?;
-                Node::Unsupported(t.span, "odds")
+                Node::Unsupported(t.span, "odds", vec![])
             }
             Kind::Text(s) => {
                 self.pos += 1;
@@ -420,7 +478,10 @@ impl<'a> Parser<'a> {
                         return Err(self.syntax("expected min, max or size"));
                     }
                     self.pos += 1;
-                    Node::Unsupported(op.span, "type metadata")
+                    if !reserved(name.0) {
+                        self.type_uses.push(name);
+                    }
+                    Node::Unsupported(op.span, "type metadata", vec![])
                 } else if self.take("(") {
                     Node::Call(name, self.args(depth)?)
                 } else if reserved(name.0) {
@@ -430,35 +491,22 @@ impl<'a> Parser<'a> {
                 }
             }
         };
+        let mut left = self.expression(t.span, node)?;
         if !draw && matches!(self.peek().raw, "[" | ".") {
-            node = Node::Unsupported(self.peek().span, "selector");
+            let at = self.peek().span;
+            let mut operands = vec![left];
             loop {
                 if self.take(".") {
                     self.name()?;
                 } else if self.take("[") {
-                    self.expr(0, depth + 1)?;
+                    operands.push(self.expr(0, depth + 1)?);
                     self.expect("]")?;
                 } else {
                     break;
                 }
             }
+            left = self.expression(t.span, Node::Unsupported(at, "selector", operands))?;
         }
-        // Nested groups can hide long left-associative spines. Bound the
-        // actual tree as well as parser recursion, including on error paths.
-        let height = match &node {
-            Node::Call(_, args) | Node::Apply(_, _, args) => {
-                1 + args.iter().map(|arg| arg.height).max().unwrap_or(0)
-            }
-            _ => 1,
-        };
-        if height > 128 {
-            return Err(t.span.limit());
-        }
-        let mut left = Expr {
-            height,
-            node,
-            span: Span(t.span.0, self.tokens[self.pos - 1].span.1),
-        };
         let mut comparison = false;
 
         loop {
@@ -500,15 +548,19 @@ impl<'a> Parser<'a> {
             let span = self.peek().span;
             self.pos += 1;
             self.membership_type()?;
-            left.node = Node::Unsupported(span, "membership");
-            left.span.1 = self.tokens[self.pos - 1].span.1;
+            left = self.expression(t.span, Node::Unsupported(span, "membership", vec![left]))?;
         }
         if min == 0 && matches!(self.peek().raw, "&&" | "||") {
             let span = self.peek().span;
+            // Keep the chain flat until short-circuit lowering is available.
+            let mut operands = vec![left];
             while self.take("&&") || self.take("||") {
-                left.span.1 = self.expr(1, depth + 1)?.span.1;
+                operands.push(self.expr(1, depth + 1)?);
             }
-            left.node = Node::Unsupported(span, "short-circuit logic");
+            left = self.expression(
+                t.span,
+                Node::Unsupported(span, "short-circuit logic", operands),
+            )?;
         }
         Ok(left)
     }
