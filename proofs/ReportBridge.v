@@ -41,9 +41,9 @@ Proof.
   pose proof (verdict_decides _ _ _ _ (strict_write_exact explicit d a xs ys O S K X Y F)) as V.
   split;[now intros <-|eapply unique_decision;exact V].
 Qed.
-Theorem blocked_opaque i t m h :
+Theorem blocked_opaque i t m h flow :
   (exists r, In r (limits (info t)) /\ Runtime.kind r = ReadLimit /\ amount r = 0%nat) ->
-  opaque (fun v => variable (Bind i t m v h)).
+  opaque (fun v => variable (Bind i t m v h flow)).
 Proof.
   intros [r [I [K Z]]].
   assert (B:blockedFact t = true).

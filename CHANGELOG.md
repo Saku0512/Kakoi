@@ -4,7 +4,9 @@ Compiler versions follow [Semantic Versioning](https://semver.org/). The [langua
 
 ## Unreleased
 
-The compiler is currently `0.1.0-dev`. It implements a subset of language **v0.3.0** with no extensions enabled.
+### Compiler v0.1.0
+
+The first native compiler targets a subset of language **v0.3.0** with no extensions enabled. The publication date is recorded on the [GitHub release](https://github.com/Saku0512/Kakoi/releases) when published.
 
 ### Compiler and runtime
 
@@ -21,4 +23,4 @@ The compiler is currently `0.1.0-dev`. It implements a subset of language **v0.3
 
 ### Known limits
 
-General functions, control flow, aggregates, patterns, lifetime features and probability are outside the [compiler subset](docs/compiler.md#supported-source). Work budgets can stop checking without a source verdict. The shared checker suite records differences in diagnostic codes and spans. The [proofs](docs/type-safety.md#proof-boundaries) concern formal models. End-to-end correctness of Rust, LLVM and generated machine code remains open.
+General functions, control flow, aggregates, patterns, lifetime features and probability are outside the [compiler subset](docs/compiler.md#supported-source). Work budgets can stop checking without a source verdict. The [shared checks](docs/release.md#shared-checker-evidence) compare decisions, primary codes and byte spans on a fixed corpus. The [proofs](docs/type-safety.md#proof-boundaries) concern formal models. End-to-end correctness of Rust, LLVM and generated machine code remains open.

@@ -8,8 +8,8 @@ Open Scope nat_scope.
 Set Implicit Arguments.
 Require Export SourceTypes.
 Record expr := Expr { label : desc; pending : bool; tree : term; known : option datum }.
-Record binding := Bind { index:nat; localType:desc; mutable:bool; fact:option datum; hint:option desc }.
-Definition Local i t m v := Bind i t m v None.
+Record binding := Bind { index:nat; localType:desc; mutable:bool; fact:option datum; hint:option desc; flowFact:bool }.
+Definition Local i t m v := Bind i t m v None m.
 Definition scope := list (string*binding).
 Definition scopes := list scope.
 Fixpoint local (env : scopes) x :=

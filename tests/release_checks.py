@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import benchmark
 import package
 import release
+import release_policy as policy
 
 
 class Comparison(unittest.TestCase):
@@ -65,7 +66,24 @@ class Comparison(unittest.TestCase):
                    for c in compare.CASES]
         with patch.object(compare, "CASES", changed), self.assertRaises(ValueError):
             compare.inventory()
+        with patch.object(compare, "DIAGNOSTIC_CASES", compare.DIAGNOSTIC_CASES[:-1]), self.assertRaises(ValueError):
+            compare.inventory()
         self.assertEqual(rows, compare.inventory())
+
+    def test_comparable_differences_cannot_be_allowlisted(self):
+        original = json.loads(compare.BASELINE.read_text("utf-8"))
+        row = next(r for r in compare.inventory() if r.name == "unknown-type")
+        expected = compare.expected_report()["cases"][row.name]["rust"]
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "differences.json"
+            for stale in (["reject", "InvalidDeclaration", 26, 26],
+                          ["reject", "UnknownType", 7, 8], ["unsupported", "UnsupportedCore", 7, 14]):
+                original["differences"][row.name] = [
+                    row.clause, hashlib.sha256(row.source).hexdigest(), expected, stale]
+                baseline.write_text(json.dumps(original))
+                with patch.object(compare, "BASELINE", baseline), self.assertRaisesRegex(
+                        ValueError, "invalid baseline difference"):
+                    compare.expected_report()
 
     def test_report_preserves_differences_and_their_expected_diagnostics(self):
         for field in ("missing", "span", "code", "counts", "secondary", "verdict"):
@@ -76,7 +94,7 @@ class Comparison(unittest.TestCase):
             elif field == "span":
                 cases["strict-write"]["coq"] = ["reject", "ConstraintViolation", 0, 1]
             elif field == "code":
-                cases["unknown-type"]["coq"] = cases["unknown-type"]["rust"]
+                cases["unknown-type"]["coq"] = ["reject", "InvalidDeclaration", 26, 26]
             elif field == "counts":
                 data["counts"]["match"] += 1
             elif field == "secondary":
@@ -139,7 +157,8 @@ class Packaging(unittest.TestCase):
         guide = (package.ROOT / "docs/install.md").read_text("utf-8")
         commands, = [s for s in re.findall(r"^```sh\n(.*?)^```$", guide, re.M | re.S)
                      if "sha256sum" in s]
-        version = re.search(r"^version=(\S+)$", commands, re.M)[1]
+        version = package.compiler_version()
+        self.assertEqual(re.findall(r"^version=(\S+)$", commands, re.M), [version])
         name = package.basename(version)
         with tempfile.TemporaryDirectory(prefix="Kakoi install ") as tmp:
             root = Path(tmp)
@@ -233,6 +252,146 @@ class Packaging(unittest.TestCase):
                 self.assertEqual(original, {p.name: p.read_bytes() for p in out.iterdir()})
 
 
+class ReleaseControls(unittest.TestCase):
+    def setUp(self):
+        self.state = {"rulesets?per_page=100": [],
+                      "environments?per_page=100": dict(total_count=0, environments=[]),
+                      "": {"owner": dict(type="User", login="Saku0512", id=1)}}
+        self.changes = []
+
+    def create(self, path, method, body):
+        from copy import deepcopy
+        data = deepcopy(body)
+        self.changes.append((path, method))
+        if path == "rulesets":
+            listing = self.state["rulesets?per_page=100"]
+            listing.append({"id": len(listing) + 1})
+            self.state[f"rulesets/{len(listing)}"] = data
+        elif path == policy.ENV:
+            self.assertEqual(data["reviewers"], [{"type": "User", "id": 1}])
+            self.state["environments?per_page=100"] = dict(
+                total_count=1, environments=[dict(name="compiler-release")])
+            self.state[path] = dict(can_admins_bypass=data["can_admins_bypass"],
+                                    deployment_branch_policy=data["deployment_branch_policy"],
+                                    protection_rules=[dict(type="required_reviewers",
+                                        prevent_self_review=data["prevent_self_review"], reviewers=[
+                                        dict(type="User", reviewer=dict(login="Saku0512"))])])
+            self.state[policy.POLICIES] = dict(total_count=0, branch_policies=[])
+        elif path == policy.POLICIES:
+            self.state[path] = dict(total_count=1, branch_policies=[data])
+        else:
+            self.fail(path)
+
+    def test_release_controls_are_explicit_and_idempotent(self):
+        with self.assertRaisesRegex(ValueError, "missing release controls"):
+            policy.inspect(self.state.__getitem__)
+        self.assertFalse(self.changes)
+        policy.inspect(self.state.__getitem__, self.create)
+        policy.inspect(self.state.__getitem__)
+        policy.inspect(self.state.__getitem__, self.create)
+        self.assertEqual(self.changes, [("rulesets", "POST")] * 3 + [
+            (policy.ENV, "PUT"), (policy.POLICIES, "POST")])
+
+    def test_release_branch_is_separately_required_and_provisioned(self):
+        policy.inspect(self.state.__getitem__, self.create)
+        self.state["rulesets?per_page=100"].pop()
+        self.changes.clear()
+        with self.assertRaisesRegex(ValueError, "Kakoi release branches"):
+            policy.inspect(self.state.__getitem__)
+        policy.inspect(self.state.__getitem__, self.create)
+        self.assertEqual(self.changes, [("rulesets", "POST")])
+        release = self.state["rulesets/3"]
+        self.assertEqual(release["conditions"]["ref_name"],
+                         dict(include=["refs/heads/release/v*"], exclude=[]))
+        self.assertEqual(release["rules"], self.state["rulesets/1"]["rules"])
+        self.assertEqual(release["rules"][-1]["parameters"]["required_status_checks"],
+                         [dict(context=name, integration_id=15368) for name in ("linux", "verify")])
+
+    def test_branch_checks_require_actions_and_single_owner_workflow(self):
+        from copy import deepcopy
+        policy.inspect(self.state.__getitem__, self.create)
+        self.changes.clear()
+        for branch in ("rulesets/1", "rulesets/3"):
+            for key, wrong in [
+                ("required_approving_review_count", 1), ("require_code_owner_review", True),
+                ("require_last_push_approval", True), ("required_review_thread_resolution", False),
+                ("required_reviewers", [{"type": "Team"}]),
+                ("require_extra_approval_for_unattributed_changes", True),
+                ("strict_required_status_checks_policy", False),
+                ("integration_id", -1), ("integration_id", 99999),
+            ]:
+                for value in (None, wrong):
+                    state = deepcopy(self.state)
+                    review, checks = [rule["parameters"] for rule in state[branch]["rules"][-2:]]
+                    target = (checks["required_status_checks"][0] if key == "integration_id"
+                              else checks if key in checks else review)
+                    if value is None:
+                        if key not in target:
+                            continue
+                        del target[key]
+                    else:
+                        target[key] = value
+                    with self.subTest(branch=branch, key=key, value=value), self.assertRaises(ValueError):
+                        policy.inspect(state.__getitem__, self.create)
+        self.assertFalse(self.changes)
+
+    def test_missing_controls_do_not_trigger_writes_before_conflict_detection(self):
+        policy.inspect(self.state.__getitem__, self.create)
+        self.state["rulesets?per_page=100"].pop()
+        self.state[policy.ENV]["can_admins_bypass"] = True
+        self.changes.clear()
+        with self.assertRaises(ValueError):
+            policy.inspect(self.state.__getitem__, self.create)
+        self.assertFalse(self.changes)
+
+    def test_never_relax_conflicting_controls(self):
+        from copy import deepcopy
+        policy.inspect(self.state.__getitem__, self.create)
+        self.changes.clear()
+        for name, edit in [
+            ("release disabled", lambda s: s["rulesets/3"].update(enforcement="disabled")),
+            ("release pattern", lambda s: s["rulesets/3"]["conditions"]["ref_name"].update(
+                include=["refs/heads/release/v0.1.0"])),
+            ("release bypass", lambda s: s["rulesets/3"].update(bypass_actors=[{}])),
+            ("admin bypass", lambda s: s[policy.ENV].update(can_admins_bypass=True)),
+            ("unknown admin bypass", lambda s: s[policy.ENV].pop("can_admins_bypass")),
+            ("prevent self review", lambda s: s[policy.ENV]["protection_rules"][0].update(
+                prevent_self_review=True)),
+            ("unknown self review", lambda s: s[policy.ENV]["protection_rules"][0].pop("prevent_self_review")),
+            ("unknown ref type", lambda s: s[policy.POLICIES]["branch_policies"][0].pop("type")),
+            ("branch", lambda s: s["rulesets/1"].update(enforcement="disabled")),
+            ("status", lambda s: s["rulesets/1"]["rules"][-1]["parameters"]["required_status_checks"].pop()),
+            ("unresolved", lambda s: s["rulesets/1"]["rules"][-2]["parameters"].update(
+                required_review_thread_resolution=False)),
+            ("bypass", lambda s: s["rulesets/1"].update(bypass_actors=[{}])),
+            ("tags", lambda s: s["rulesets/2"]["rules"].pop()),
+            ("approval", lambda s: s[policy.ENV].update(protection_rules=[])),
+            ("wrong owner", lambda s: s[policy.ENV]["protection_rules"][0]["reviewers"][0]
+                ["reviewer"].update(login="another-user")),
+            ("extra reviewer", lambda s: s[policy.ENV]["protection_rules"][0]["reviewers"].append(
+                dict(type="Team", reviewer=dict(login="another-user")))),
+            ("all branches", lambda s: s[policy.ENV].update(deployment_branch_policy=None)),
+            ("other branch", lambda s: s[policy.POLICIES]["branch_policies"][0].update(name="release/*")),
+            ("tag", lambda s: s[policy.POLICIES]["branch_policies"][0].update(type="tag")),
+            ("partial", lambda s: s[policy.POLICIES].update(total_count=2)),
+        ]:
+            state = deepcopy(self.state)
+            edit(state)
+            for writer in (None, self.create):
+                with self.subTest(name=name, apply=bool(writer)), self.assertRaises(ValueError):
+                    policy.inspect(state.__getitem__, writer)
+        self.assertFalse(self.changes)
+
+    def test_policy_checked_before_transfer_and_after_approval(self):
+        workflow = (package.ROOT / ".github/workflows/candidate.yml").read_text("utf-8")
+        verify, publish = workflow.split("\n  publish:\n")
+        for job, action in [(verify, "validate"), (publish, "publish")]:
+            self.assertNotIn("--apply", job)
+            self.assertLess(job.index("python3 -B scripts/release_policy.py"),
+                            job.index(f"python3 -B scripts/release.py {action}"))
+        self.assertIn("environment: compiler-release", publish)
+
+
 class Release(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -258,6 +417,7 @@ class Release(unittest.TestCase):
                 path.write_bytes((package.ROOT / name).read_bytes())
             else:
                 path.write_text("fixture " + name)
+        (self.root / "INSTALL.md").write_text(f"version={self.version}\n")
         (self.root / "docs").mkdir()
         (self.root / "docs/install.md").write_bytes((self.root / "INSTALL.md").read_bytes())
         for name in release.DOCUMENTS:
@@ -365,6 +525,13 @@ class Release(unittest.TestCase):
                 release.seal(self.out, self.sha)
             self.assertFalse((self.out / "SHA256SUMS").exists())
             source.write_bytes(original)
+
+    def test_seal_rejects_matching_but_misversioned_guides(self):
+        for text in ["version=0.1.0-dev", "missing assignment", "version=0.1.0\nversion=0.1.0"]:
+            for name in ("INSTALL.md", "docs/install.md"):
+                (self.root / name).write_text(text)
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "guide version"):
+                self.prepare()
 
     def test_seal_rejects_stale_instructions_and_example(self):
         for name in ("INSTALL.md", "examples/clock.koi"):

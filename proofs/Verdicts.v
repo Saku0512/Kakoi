@@ -22,7 +22,11 @@ Inductive contextPart :=
 | FunctionSite (name:string) | StatementSite (ordinal:nat)
 | LocalSite (name:string) | ParameterSite (name:string) | CallSite (name:string)
 | ReturnSite | PrintSite (position:nat) | FieldSite (name:string) | ElementSite (i:nat)
-| RankSite (rank:Z) | NameSite (name:string) | ThenSite | ElseSite | LoopSite | GuardSite | OddsSite | OperatorSite (op:string).
+| RankSite (rank:Z) | NameSite (name:string) | ThenSite | ElseSite | LoopSite | GuardSite | OddsSite
+| FlowSite | NameAt (identifier:string) (remaining:nat)
+| CallAt (callee:string) (remaining:nat)
+| OperatorSite (op:string) (remaining:nat) (flow:bool)
+| ClauseSite (owner:string) (offset count:nat).
 Record diagnostic := Issue {
   cause : reason; location : list contextPart; expectedName : string;
   expectedSet : option spans; possibleSet : option spans }.

@@ -128,6 +128,19 @@ Proof.
   - apply unique_key,selected_key.
 Qed.
 
+(* When registration fails there is no procedure environment. The
+   fallback is used only if no specific declaration failure was found. *)
+Theorem registration_key_exact s ts e first rest k :
+  Declarations.collect (inputBudget s) ts = None ->
+  registrationFailures ts = first::rest ->
+  diagnosticKey s ts (selectIssue s ts e) = k <->
+  primaryKey (diagnosticKey s ts) (rest ++ [first]) k.
+Proof.
+  intros C R. unfold selectIssue. rewrite C,R. split.
+  - intros <-. apply selected_key.
+  - apply unique_key,selected_key.
+Qed.
+
 Lemma no_large_loop ds cap ts :
   largeLoop ds cap ts = None <->
   forall prefix suffix n, ts = prefix++suffix -> loopSize ds suffix = Some n -> (n <= cap)%Z.

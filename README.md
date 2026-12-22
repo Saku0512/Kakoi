@@ -78,9 +78,9 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 ## Project status
 
-[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. The compiler has its own release cycle and has no published version yet.
+[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases) and the [Linux installation guide](docs/install.md).
 
-The [0.1.0-dev compiler](docs/compiler.md#supported-source) runs the clock above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
+The [0.1.0 compiler](docs/compiler.md#supported-source) runs the clock above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 

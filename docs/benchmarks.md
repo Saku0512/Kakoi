@@ -1,5 +1,7 @@
 # Linux compiler baseline
 
+The measurements below come from the pre-release build. Keep its original version and toolchain with the results.
+
 Run `python3 scripts/benchmark.py --repeats 5 --level 0` from the repository root with the build prerequisites and GNU time installed.
 
 - kakoi 0.1.0-dev | Kakoi 0.3.0 (partial core) | extensions: none | x86_64-unknown-linux-gnu | LLVM 19.1.7 (required)
