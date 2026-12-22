@@ -1,4 +1,5 @@
-//! Each instruction defines its own register. Print has no result.
+//! A value register is the step index of its definition. In block form
+//! every live-in must be a parameter, including on loop back edges.
 //! Nominal checks happen before lowering. Wrap stays explicit in the IR.
 use crate::{BigInt, Span};
 use std::{
@@ -101,7 +102,33 @@ impl Op {
 
 pub type Reg = usize;
 #[derive(Debug)]
+pub struct Edge {
+    /// Step index of the target Block, never the entry.
+    pub target: usize,
+    /// Passed simultaneously, in target parameter order.
+    pub args: Vec<Reg>,
+}
+
+impl fmt::Display for Edge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "bb{}(", self.target)?;
+        for (i, r) in self.args.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "%{r}")?;
+        }
+        write!(f, ")")
+    }
+}
+
+#[derive(Debug)]
 pub enum Inst {
+    Block,
+    Param,
+    Jump(Edge),
+    Branch(Reg, Edge, Edge),
+    Exit,
     Const(Value),
     Apply(Op, Vec<Reg>),
     Print(Vec<Reg>),
@@ -115,22 +142,130 @@ pub struct Step {
 #[derive(Debug, Default)]
 pub struct Program(pub Vec<Step>);
 impl Program {
+    pub fn has_blocks(&self) -> bool {
+        matches!(self.0.first().map(|step| &step.inst), Some(Inst::Block))
+    }
+
+    // The shape pass establishes the boundaries used by both interpreters.
+    // All blocks must be reachable. Cycles are allowed, without requiring
+    // termination, but there must be a path to an explicit exit.
+    fn verify_blocks(&self) -> Result<(), String> {
+        let mut reached = vec![false; self.0.len()];
+        let mut work = vec![0];
+        let mut exit = false;
+        while let Some(start) = work.pop() {
+            if !matches!(self.0.get(start).map(|s| &s.inst), Some(Inst::Block)) {
+                return Err(format!("invalid block target bb{start}"));
+            }
+            if reached[start] {
+                continue;
+            }
+            reached[start] = true;
+            let mut params = start != 0;
+            let mut id = start + 1;
+            loop {
+                let bad = || format!("missing terminator in bb{start}");
+                let step = self.0.get(id).ok_or_else(bad)?;
+                match &step.inst {
+                    Inst::Block => return Err(bad()),
+                    Inst::Param if !params => return Err(format!("misplaced parameter at %{id}")),
+                    Inst::Param => {}
+                    Inst::Jump(e) => {
+                        work.push(e.target);
+                        break;
+                    }
+                    Inst::Branch(_, a, b) => {
+                        work.extend([a.target, b.target]);
+                        break;
+                    }
+                    Inst::Exit => {
+                        exit = true;
+                        break;
+                    }
+                    _ => params = false,
+                }
+                id += 1;
+            }
+            if self
+                .0
+                .get(id + 1)
+                .is_some_and(|s| !matches!(s.inst, Inst::Block))
+            {
+                return Err(format!("instruction after terminator at %{id}"));
+            }
+        }
+        if !exit {
+            return Err("no reachable exit".into());
+        }
+        for (id, step) in self.0.iter().enumerate() {
+            if matches!(step.inst, Inst::Block) && !reached[id] {
+                return Err(format!("unreachable block bb{id}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Verify the IR contract without evaluating it. Registers are step
     /// indices, not runtime handles. Spans can overlap or repeat (e.g. wrap).
     pub fn verify(&self) -> Result<(), String> {
+        let blocks = self.has_blocks();
+        if blocks {
+            self.verify_blocks()?;
+        }
+        let mut block_start = 0;
         for (id, step) in self.0.iter().enumerate() {
+            if matches!(step.inst, Inst::Block) {
+                block_start = id;
+            }
             let fail = || format!("invalid instruction at %{id}");
             let Span(start, end) = step.span;
             if start >= end || end > isize::MAX as usize {
                 return Err(format!("invalid source span at %{id}: {start}..{end}"));
             }
             let input = |&reg: &Reg| {
+                // The only way to refer to a predecessor value is to
+                // transfer it into a block parameter on every incoming edge.
+                if reg < block_start {
+                    return Err(format!("non-local operand %{reg} at %{id}"));
+                }
                 self.0[..id]
                     .get(reg)
                     .and_then(|s| s.ty)
                     .ok_or_else(|| format!("invalid operand %{reg} at %{id}"))
             };
+            let transfer = |e: &Edge| -> Result<(), String> {
+                if e.target == 0 {
+                    return Err(format!("edge to entry at %{id}"));
+                }
+                // verify_blocks has already checked every reachable target.
+                let mut params = self.0[e.target + 1..]
+                    .iter()
+                    .take_while(|s| matches!(s.inst, Inst::Param));
+                for reg in &e.args {
+                    if params.next().and_then(|s| s.ty) != Some(input(reg)?) {
+                        return Err(fail());
+                    }
+                }
+                if params.next().is_some() {
+                    return Err(fail());
+                }
+                Ok(())
+            };
             let ty = match &step.inst {
+                Inst::Block | Inst::Exit if blocks => None,
+                Inst::Param if blocks => Some(step.ty.ok_or_else(fail)?),
+                Inst::Jump(e) if blocks => {
+                    transfer(e)?;
+                    None
+                }
+                Inst::Branch(cond, a, b) if blocks => {
+                    if input(cond)? != Type::Bool {
+                        return Err(fail());
+                    }
+                    transfer(a)?;
+                    transfer(b)?;
+                    None
+                }
                 Inst::Const(v) => Some(v.ty()),
                 Inst::Apply(op, args) => {
                     // No scalar operation takes more than three operands.
@@ -154,6 +289,7 @@ impl Program {
                     }
                     None
                 }
+                _ => return Err(fail()),
             };
             if ty != step.ty {
                 return Err(fail());
@@ -180,9 +316,39 @@ impl Program {
         self.verify()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut regs: Vec<Option<Value>> = Vec::new();
-        for step in &self.0 {
-            let get = |i: &usize| regs[*i].as_ref().unwrap();
+        let mut pc = 0;
+        let mut start = 0;
+        let mut incoming = Vec::new().into_iter();
+        while let Some(step) = self.0.get(pc) {
+            let get = |i: &usize| regs[*i - start].as_ref().unwrap();
             let result = match &step.inst {
+                Inst::Block => None,
+                Inst::Param => incoming.next(),
+                Inst::Exit => break,
+                Inst::Jump(_) | Inst::Branch(..) => {
+                    let edge = match &step.inst {
+                        Inst::Jump(e) => e,
+                        Inst::Branch(cond, yes, no) => {
+                            if matches!(get(cond), Value::Bool(true)) {
+                                yes
+                            } else {
+                                no
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    incoming = edge
+                        .args
+                        .iter()
+                        .map(get)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter();
+                    regs.clear();
+                    start = edge.target;
+                    pc = start;
+                    continue;
+                }
                 Inst::Const(v) => Some(v.clone()),
                 Inst::Apply(op, args) => {
                     match op.eval(&args.iter().map(get).collect::<Vec<_>>()) {
@@ -206,6 +372,7 @@ impl Program {
                 }
             };
             regs.push(result);
+            pc += 1;
         }
         out.flush()
     }
@@ -217,6 +384,26 @@ impl fmt::Display for Program {
                 write!(f, "%{i}: {ty:?} = ")?
             }
             let args = match &step.inst {
+                Inst::Block => {
+                    write!(f, "bb{i}:")?;
+                    &[][..]
+                }
+                Inst::Param => {
+                    write!(f, "param")?;
+                    &[][..]
+                }
+                Inst::Exit => {
+                    write!(f, "exit")?;
+                    &[][..]
+                }
+                Inst::Jump(e) => {
+                    write!(f, "jump {e}")?;
+                    &[][..]
+                }
+                Inst::Branch(cond, a, b) => {
+                    write!(f, "branch %{cond}, {a}, {b}")?;
+                    &[][..]
+                }
                 Inst::Const(v) => {
                     write!(f, "const {v:?}")?;
                     &[][..]

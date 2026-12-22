@@ -1,6 +1,6 @@
-//! Private ABI for generated, single-threaded, straight-line programs.
+//! Private ABI for generated, single-threaded programs.
 //! A handle is an index into the current thread's arena. No interior
-//! pointers escape a call. The arena is released on finish or thread exit.
+//! pointers escape a call. Edges stage live values before the arena is recycled.
 use kakoi_core::ir::{Op, Value};
 use std::{
     cell::RefCell,
@@ -9,6 +9,7 @@ use std::{
 
 thread_local! {
     static ARENA:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
+    static INCOMING:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
 }
 
 fn store(value: Value) -> u64 {
@@ -17,6 +18,33 @@ fn store(value: Value) -> u64 {
         a.push(value);
         id as u64
     })
+}
+
+/// Branch on the Boolean payload, never the numeric handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_condition(id: u64) -> u8 {
+    ARENA.with_borrow(|arena| match arena[id as usize] {
+        Value::Bool(value) => u8::from(value),
+        _ => unreachable!("verified Boolean condition"),
+    })
+}
+
+/// Stage arguments from the old arena. Repeated or permuted arguments
+/// must all observe the same predecessor state, including on a back edge.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_stage(id: u64) {
+    let value = ARENA.with_borrow(|a| a[id as usize].clone());
+    INCOMING.with_borrow_mut(|next| next.push(value));
+}
+
+/// The first N handles in the new arena are its N parameters in order.
+/// Recycling both buffers bounds retained slots by block size, not trips.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_enter() {
+    ARENA.with_borrow_mut(|a| {
+        a.clear();
+        INCOMING.with_borrow_mut(|next| std::mem::swap(a, next));
+    });
 }
 
 /// # Safety
@@ -105,6 +133,7 @@ pub extern "C" fn koi_v1_line() {
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_finish() {
     ARENA.with_borrow_mut(Vec::clear);
+    INCOMING.with_borrow_mut(Vec::clear);
     output(io::stdout().flush())
 }
 
@@ -139,4 +168,28 @@ fn zero_divisor_stops_the_native_process() {
         assert!(result.stdout.ends_with(b"1\n"));
         assert_eq!(result.stderr, b"Kakoi runtime error: ZeroDivisor\n");
     }
+}
+
+#[test]
+fn edges_transfer_in_parallel_and_release_dead_values() {
+    store(Value::Bool(true));
+    store(Value::Bool(false));
+    for _ in 0..1000 {
+        store(Value::Int(99.into()));
+        let first = koi_v1_condition(0);
+        koi_v1_stage(1);
+        koi_v1_stage(0);
+        koi_v1_stage(0);
+        koi_v1_enter();
+        assert_eq!(koi_v1_condition(0), 1 - first);
+        assert_eq!(koi_v1_condition(1), first);
+        assert_eq!(koi_v1_condition(2), first);
+        assert_eq!(ARENA.with_borrow(Vec::len), 3);
+        assert_eq!(INCOMING.with_borrow(Vec::len), 0);
+    }
+    koi_v1_enter();
+    assert_eq!(ARENA.with_borrow(Vec::len), 0);
+    store(Value::Bool(true));
+    koi_v1_finish();
+    assert_eq!(ARENA.with_borrow(Vec::len), 0);
 }

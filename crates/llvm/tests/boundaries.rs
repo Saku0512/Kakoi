@@ -282,3 +282,216 @@ fn linked_arithmetic_failures_preserve_prior_output_at_every_level() {
         }
     }
 }
+
+mod blocks {
+    use super::*;
+    use kakoi_core::ir::Edge;
+
+    fn unit(inst: Inst) -> Step {
+        Step {
+            span: Span(0, 1),
+            ty: None,
+            inst,
+        }
+    }
+    fn param() -> Step {
+        Step {
+            inst: Inst::Param,
+            ..int(0)
+        }
+    }
+    fn edge(target: usize, args: &[usize]) -> Edge {
+        Edge {
+            target,
+            args: args.to_vec(),
+        }
+    }
+    fn flag(b: bool) -> Step {
+        Step {
+            span: Span(0, 1),
+            ty: Some(Type::Bool),
+            inst: Inst::Const(Value::Bool(b)),
+        }
+    }
+
+    fn sum() -> Program {
+        use Inst::*;
+        Program(vec![
+            // bb0: i = sum = 0
+            unit(Block),
+            int(0),
+            unit(Jump(edge(3, &[1, 1]))),
+            // bb3(i, sum): continue while i < 129
+            unit(Block),
+            param(),
+            param(),
+            int(129),
+            Step {
+                ty: Some(Type::Bool),
+                ..apply(Op::Lt, &[4, 6])
+            },
+            unit(Branch(7, edge(9, &[4, 5]), edge(16, &[5]))),
+            // bb9: (next, sum + next)
+            unit(Block),
+            param(),
+            param(),
+            int(1),
+            apply(Op::Add, &[10, 12]),
+            apply(Op::Add, &[11, 13]),
+            unit(Jump(edge(3, &[13, 14]))),
+            // bb16
+            unit(Block),
+            param(),
+            print(&[17]),
+            unit(Exit),
+        ])
+    }
+
+    fn swap(b: bool) -> Program {
+        use Inst::*;
+        Program(vec![
+            unit(Block),
+            flag(b),
+            int(10),
+            int(20),
+            unit(Branch(1, edge(5, &[3, 2]), edge(5, &[2, 3]))),
+            unit(Block),
+            param(),
+            param(),
+            print(&[6, 7]),
+            unit(Exit),
+        ])
+    }
+
+    fn skipped_failure() -> Program {
+        use Inst::*;
+        Program(vec![
+            unit(Block),
+            flag(false),
+            unit(Branch(1, edge(3, &[]), edge(8, &[]))),
+            unit(Block),
+            int(1),
+            int(0),
+            apply(Op::Div, &[4, 5]),
+            unit(Exit),
+            unit(Block),
+            int(42),
+            print(&[9]),
+            unit(Exit),
+        ])
+    }
+
+    #[test]
+    fn verifier_runs_before_effects_even_on_untaken_edges() {
+        let dir = TestDir::new("bad-edge");
+        use Inst::*;
+        let bad = Program(vec![
+            unit(Block),
+            print(&[]),
+            flag(false),
+            unit(Branch(2, edge(usize::MAX, &[]), edge(4, &[]))),
+            unit(Block),
+            unit(Exit),
+        ]);
+        let mut bad_loop = sum();
+        bad_loop.0[15] = unit(Jump(edge(3, &[4, 14])));
+        let invalid_operand = Program(vec![
+            unit(Block),
+            print(&[]),
+            flag(false),
+            unit(Branch(2, edge(4, &[]), edge(7, &[]))),
+            unit(Block),
+            print(&[2]),
+            unit(Exit),
+            unit(Block),
+            unit(Exit),
+        ]);
+        for ir in [bad, bad_loop, invalid_operand] {
+            let mut out = vec![];
+            assert!(ir.interpret(&mut out).is_err());
+            assert!(out.is_empty());
+            assert!(lower(&ir).is_err());
+            for kind in [Emit::Kir, Emit::Llvm, Emit::Asm, Emit::Obj, Emit::Exe] {
+                assert!(emit(&ir, kind, &dir.0).is_err());
+                assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+            }
+        }
+    }
+
+    fn diamond(selected: bool) -> Program {
+        use Inst::*;
+        let text = |s: &str| Step {
+            span: Span(0, 1),
+            ty: Some(Type::String),
+            inst: Const(Value::String(s.into())),
+        };
+        Program(vec![
+            unit(Block),
+            flag(selected),
+            unit(Branch(1, edge(3, &[]), edge(6, &[]))),
+            unit(Block),
+            text("海\0"),
+            unit(Jump(edge(9, &[4]))),
+            unit(Block),
+            text("else"),
+            unit(Jump(edge(9, &[7]))),
+            unit(Block),
+            Step {
+                ty: Some(Type::String),
+                ..unit(Param)
+            },
+            print(&[10]),
+            unit(Exit),
+        ])
+    }
+
+    fn cases() -> [(Program, &'static str); 6] {
+        [
+            (sum(), "8385\n"),
+            (diamond(true), "海\0\n"),
+            (diamond(false), "else\n"),
+            (swap(true), "20 10\n"),
+            (swap(false), "10 20\n"),
+            (skipped_failure(), "42\n"),
+        ]
+    }
+
+    #[test]
+    fn interpreter_and_exit_cleanup() {
+        for (ir, want) in cases() {
+            let mut out = Vec::new();
+            ir.interpret(&mut out).unwrap();
+            assert_eq!(out, want.as_bytes());
+            let llvm = lower(&ir).unwrap();
+            assert_eq!(llvm.matches("call void @koi_v1_init()").count(), 1);
+            let exits = ir.0.iter().filter(|s| matches!(s.inst, Inst::Exit)).count();
+            assert_eq!(
+                llvm.matches("call void @koi_v1_finish()\n  ret i32 0")
+                    .count(),
+                exits
+            );
+        }
+    }
+    #[test]
+    #[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+    fn native_branches_joins_and_back_edges_at_every_level() {
+        for (ir, want) in cases() {
+            let mut expected = Vec::new();
+            ir.interpret(&mut expected).unwrap();
+            assert_eq!(expected, want.as_bytes());
+            for level in [
+                Optimization::O0,
+                Optimization::O1,
+                Optimization::O2,
+                Optimization::O3,
+            ] {
+                let dir = TestDir::new("native-blocks");
+                let exe = emit_with(&ir, Emit::Exe, &dir.0, level).unwrap();
+                let result = std::process::Command::new(exe).output().unwrap();
+                assert!(result.status.success(), "{level:?}: {result:?}");
+                assert_eq!(result.stdout, expected);
+                assert!(result.stderr.is_empty());
+            }
+        }
+    }
+}

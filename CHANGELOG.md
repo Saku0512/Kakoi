@@ -14,6 +14,8 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 - Use arbitrary-precision integers, division toward zero and length-delimited UTF-8 strings. Preserve embedded NUL bytes and output order.
 - Run `kakoi check`, `build`, `run`, `run --interpret` and `doctor`. Emit KIR, LLVM IR, assembly, objects or executables with `kakoic`. Native optimization levels range from `-O0` (default) through `-O3`.
 - Report English source diagnostics and versioned JSON Lines records with byte spans, related locations and constraint evidence. Distinguish [source errors, unsupported features and work limits](docs/compiler.md#results-and-limits).
+- Resolve nested local names in branch and loop bodies before reporting unsupported source control flow. Check shadowing, initializer visibility, immutable writes and scope exit.
+- Verify and run [typed KIR blocks](docs/compiler.md#control-flow-blocks) with branches, joins and back edges in the interpreter and LLVM backend. Source-level `if` and `for` execution is still pending.
 
 ### Installation and verification
 
