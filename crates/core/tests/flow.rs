@@ -475,3 +475,26 @@ fn resource_limits_respect_the_earliest_pending_obligation() {
     let body = format!("for(j in int[0..1]){{{earlier}{later}if(j==1){{{limit}}}}}");
     assert_eq!(diagnostics(&body)[0].code, "ConstraintViolation");
 }
+
+#[test]
+fn constant_nonzero_divisors_cannot_change_an_earlier_verdict() {
+    for op in ["/", "%"] {
+        let body = format!(
+            "for(j in int[0..1]){{print(j{op}1);let y:int[0]=?int[0..1];for(i in int[0..65536]){{print(i+1);}}}}"
+        );
+        assert_eq!(diagnostics(&body)[0].code, "MissingEvidence", "{body}");
+    }
+}
+
+#[test]
+fn exhausted_operand_does_not_reopen_completed_operations() {
+    let prefix = "var x=0;for(i in int[1..12]){x=x*2;if(?bool){x+=1;}}";
+    let tail = "(x/(x+1)==1/?int[0])==(?bool&&?bool)";
+    for body in [
+        format!("{prefix}let b={tail};"),
+        format!("{prefix}if({tail}){{}}"),
+        format!("{prefix}print({tail});"),
+    ] {
+        assert_eq!(diagnostics(&body)[0].code, "ZeroDivisor", "{body}");
+    }
+}

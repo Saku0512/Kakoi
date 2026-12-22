@@ -190,7 +190,14 @@ impl<'a> Checker<'a> {
             }
         }
         let knowledge = args.iter().map(|a| a.knowledge).max().unwrap();
-        if self.symbolic && knowledge != Knowledge::Constant && matches!(op, Op::Div | Op::Rem) {
+        // A variable dividend cannot make a closed nonzero divisor fail
+        // on a later rank. A closed zero can still be a flow error.
+        if self.symbolic
+            && knowledge != Knowledge::Constant
+            && matches!(op, Op::Div | Op::Rem)
+            && !(args[1].knowledge == Knowledge::Constant
+                && matches!(self.fact(args[1].id), Value::Int(n) if n != &BigInt::ZERO))
+        {
             self.flow_sites.insert(span.0);
         }
         let flow = knowledge == Knowledge::Flow;

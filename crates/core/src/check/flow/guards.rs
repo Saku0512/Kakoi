@@ -82,12 +82,16 @@ impl<'a> Flow<'_, 'a> {
         e: &Expr<'a>,
         paths: Paths<'a>,
     ) -> Result<(Paths<'a>, Paths<'a>, Paths<'a>)> {
-        if self.c.invalid_exprs.contains(&e.span) || self.invalid.contains(&e.span) {
+        self.pending = e.span.0;
+        let result = if self.c.invalid_exprs.contains(&e.span) || self.invalid.contains(&e.span) {
             self.cost(e.span, paths.iter().map(Path::cost).sum())?;
             self.outcomes(e, paths.clone())?;
-            return Ok((vec![], vec![], paths));
-        }
-        self.outcomes(e, paths)
+            (vec![], vec![], paths)
+        } else {
+            self.outcomes(e, paths)?
+        };
+        self.pending = e.span.1;
+        Ok(result)
     }
 
     fn outcomes(

@@ -75,6 +75,7 @@ struct Flow<'c, 'a> {
     work: usize,
     // Lower bounds for an unfinished operation and any future back edge.
     pending: usize,
+    enclosing: usize,
     replay: usize,
     ranks: Vec<u32>,
     invalid: HashSet<Span>,
@@ -98,6 +99,7 @@ pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> 
             .map(|e| (e.span, e.code))
             .collect(),
         pending: 0,
+        enclosing: usize::MAX,
         replay: usize::MAX,
         c,
         work: 1_048_576,
@@ -112,7 +114,8 @@ pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> 
             checker: flow.c,
             from,
         }
-        .body(body);
+        .body(body)
+        .min(flow.enclosing);
         flow.c.errors.retain(|e| e.phase != 7 || e.span.0 <= first);
         if !flow.c.errors.iter().any(|e| e.phase != 0) {
             return Err(limit);
@@ -223,6 +226,17 @@ impl Pending<'_, '_> {
 }
 
 impl<'a> Flow<'_, 'a> {
+    // An operation can precede its unfinished operand in source order.
+    // Restore the previous bound on success only. On exhaustion we still
+    // need the earliest enclosing obligation, even after the cursor moved.
+    fn enter_site(&mut self, at: Span) -> usize {
+        let outer = self.enclosing;
+        if self.c.flow_sites.contains(&at.0) {
+            self.enclosing = outer.min(at.0);
+        }
+        outer
+    }
+
     fn cost(&mut self, at: Span, n: usize) -> Result<()> {
         self.work = self.work.checked_sub(n).ok_or_else(|| {
             at.error("ResourceLimit", "flow analysis exceeded 1048576 work units")
@@ -276,7 +290,7 @@ impl<'a> Flow<'_, 'a> {
             let incoming = paths.len();
             match stmt {
                 Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
-                    self.pending = name.1.0;
+                    let outer = self.enter_site(name.1);
                     let mut values = self.expr(rhs, &mut paths)?;
                     if let Stmt::Set(_, Some((op, at)), _) = stmt {
                         let left = paths.iter().map(|p| p.get(name.0)).collect();
@@ -294,7 +308,7 @@ impl<'a> Flow<'_, 'a> {
                             path.assign(name.0, value);
                         }
                     }
-                    self.pending = rhs.span.1;
+                    self.enclosing = outer;
                     if paths.len() > incoming {
                         self.join(name.1, &mut paths)?;
                     }
@@ -303,11 +317,11 @@ impl<'a> Flow<'_, 'a> {
                     self.pending = name.1.0;
                     self.cost(name.1, paths.len())?;
                     for arg in args {
-                        self.pending = arg.span.0;
+                        let outer = self.enter_site(arg.span);
                         let count = paths.len();
                         let mut values = self.expr(arg, &mut paths)?;
                         self.write(arg.span, &mut values, &mut paths)?;
-                        self.pending = arg.span.1;
+                        self.enclosing = outer;
                         if paths.len() > count {
                             self.join(arg.span, &mut paths)?;
                         }
@@ -468,6 +482,13 @@ impl<'a> Flow<'_, 'a> {
     }
 
     fn expr(&mut self, e: &Expr<'a>, paths: &mut Paths<'a>) -> Result<Values> {
+        self.pending = e.span.0;
+        let result = self.evaluate(e, paths)?;
+        self.pending = e.span.1;
+        Ok(result)
+    }
+
+    fn evaluate(&mut self, e: &Expr<'a>, paths: &mut Paths<'a>) -> Result<Values> {
         self.cost(e.span, paths.len())?;
         // Keep vector positions aligned while excluding alternatives on
         // which an earlier operand would have stopped execution.
@@ -509,6 +530,7 @@ impl<'a> Flow<'_, 'a> {
             Node::Call(name, args) => {
                 let mut out = None;
                 for arg in args {
+                    let outer = self.enter_site(arg.span);
                     let mut v = self.expr(arg, paths)?;
                     if (name.0 == "base" && args.len() == 1 && !self.invalid.contains(&name.1))
                         || self.c.destinations.contains_key(&arg.span)
@@ -516,6 +538,7 @@ impl<'a> Flow<'_, 'a> {
                         self.write(arg.span, &mut v, paths)?;
                         out = Some(v);
                     }
+                    self.enclosing = outer;
                 }
                 out.unwrap_or_else(|| vec![None; paths.len()])
             }
@@ -531,8 +554,11 @@ impl<'a> Flow<'_, 'a> {
                     Op::Add | Op::Sub | Op::Neg | Op::Mul | Op::Div | Op::Rem
                 ) =>
             {
+                let outer = self.enter_site(*at);
                 let (left, right) = self.operands(args, paths)?;
-                self.calculate(*at, *op, left, right, paths)?
+                let result = self.calculate(*at, *op, left, right, paths)?;
+                self.enclosing = outer;
+                result
             }
             Node::Logic { .. } | Node::Membership(..) | Node::Apply(..) => {
                 self.boolean_values(e, paths)?
