@@ -29,8 +29,13 @@ jobs:
     steps:
       # A skipped required job can count as passing. Fail explicitly instead.
       - name: Require successful security checks
-        if: needs.security.result != 'success'
-        run: exit 1
+        if: ${{ !cancelled() }}
+        env:
+          POLICY_RESULT: ${{ needs.security.result }}
+          CHECKED_SHA: ${{ needs.security.outputs.checked_sha }}
+        run: |
+          test "$POLICY_RESULT" = success
+          test -n "$CHECKED_SHA" && test "$CHECKED_SHA" = "$GITHUB_SHA"
       - name: Install checkout tools
         run: |
           apt-get update

@@ -16,6 +16,29 @@ import check_workflows as policy
 import cleanup_branch as cleanup
 
 
+class DependencyTool(unittest.TestCase):
+    def test_corrupt_download_stops_before_extraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            curl = root / "curl"
+            curl.write_text("""#!/bin/sh
+set -eu
+while [ "$1" != "-o" ]; do shift; done
+printf 'wrong archive' > "$2"
+""")
+            tar = root / "tar"
+            tar.write_text('#!/bin/sh\ntouch "$TMPDIR/extracted"\nexit 1\n')
+            curl.chmod(0o755)
+            tar.chmod(0o755)
+            env = dict(os.environ, TMPDIR=tmp, PATH=f"{tmp}:{os.environ['PATH']}", LC_ALL="C")
+            run = subprocess.run(["sh", "scripts/check_dependencies.sh"], cwd=ROOT, env=env,
+                                 capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("tool.tar.gz: FAILED", run.stdout)
+            self.assertFalse((root / "extracted").exists())
+            self.assertEqual(set(root.iterdir()), {curl, tar})
+
+
 class Workflows(unittest.TestCase):
     def setUp(self):
         self.candidate = policy.read(ROOT / ".github/workflows/candidate.yml")
@@ -42,7 +65,7 @@ class Workflows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copytree(ROOT / ".github", root / ".github")
-            for file in ("Cargo.toml", "Cargo.lock"):
+            for file in ("Cargo.toml", "Cargo.lock", "deny.toml"):
                 shutil.copy(ROOT / file, root)
             for manifest in (ROOT / "crates").glob("*/Cargo.toml"):
                 dst = root / manifest.relative_to(ROOT)
@@ -66,6 +89,63 @@ class Workflows(unittest.TestCase):
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)
+
+    def test_required_checks_must_be_enforced(self):
+        for file, job, index in [
+            ("compiler", "linux", None), ("candidate", "verify", None),
+            ("security", "policy", None), ("security", "policy", 1),
+            ("security", "policy", 2), ("candidate", "verify", 0),
+        ]:
+            for key, value in [("continue-on-error", "true"), ("if", "false")]:
+                doc = policy.read(ROOT / f".github/workflows/{file}.yml")
+                target = doc["jobs"][job]
+                if index is not None:
+                    target = target["steps"][index]
+                target[key] = value
+                with self.subTest(job=job, index=index, key=key), self.assertRaises(ValueError):
+                    policy.workflow(file + ".yml", doc)
+
+    def test_policy_result_belongs_to_this_revision(self):
+        gate = self.candidate["jobs"]["verify"]["steps"][0]
+        for result, revision, ok in [
+            ("success", "a" * 40, True), ("skipped", "a" * 40, False),
+            ("cancelled", "a" * 40, False), ("failure", "a" * 40, False),
+            ("success", "", False), ("success", "b" * 40, False),
+        ]:
+            env = dict(GITHUB_SHA="a" * 40, CHECKED_SHA=revision, POLICY_RESULT=result)
+            run = subprocess.run(["sh", "-ec", gate["run"]], env=env, capture_output=True)
+            with self.subTest(result=result, revision=revision):
+                self.assertEqual(run.returncode == 0, ok)
+
+    def test_workflow_events_and_cleanup_checkout(self):
+        for event, value in [("pull_request", {"branches": ["main", "release/v*"], "paths": ["docs/*"]}),
+                             ("push", {"branches": ["main"]})]:
+            doc = deepcopy(self.candidate)
+            doc["on"][event] = value
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                policy.workflow("candidate.yml", doc)
+        for option, value in [("repository", "other/repo"), ("persist-credentials", "true")]:
+            doc = deepcopy(self.cleanup)
+            doc["jobs"]["cleanup"]["steps"][0]["with"][option] = value
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                policy.workflow("cleanup.yml", doc)
+        doc = deepcopy(self.cleanup)
+        doc["jobs"]["cleanup"]["steps"].append({"run": "echo extra"})
+        with self.assertRaises(ValueError):
+            policy.workflow("cleanup.yml", doc)
+
+    def test_dependency_rules_and_inventory(self):
+        from tomllib import loads
+        policy_data = loads((ROOT / "deny.toml").read_text())
+        for section, key, value in [
+            ("advisories", "ignore", ["test"]), ("bans", "wildcards", "allow"),
+            ("sources", "unknown-git", "warn"), ("sources", "allow-git", ["https://example.invalid"]),
+            ("graph", "all-features", False), ("licenses", "allow", ["MIT", "GPL-3.0-only"]),
+        ]:
+            changed = deepcopy(policy_data)
+            changed[section][key] = value
+            with self.subTest(setting=key), self.assertRaises(ValueError):
+                policy.dependencies(changed)
 
     def test_only_approved_jobs_can_write(self):
         for name, job, key, value in [
@@ -96,6 +176,38 @@ class Workflows(unittest.TestCase):
                 del doc["on"][key]
             with self.subTest(key=key), self.assertRaises(ValueError):
                 policy.workflow(filename, doc)
+
+    def test_confirmation_records_only_the_checked_commit(self):
+        security = policy.read(ROOT / ".github/workflows/security.yml")
+        done = security["jobs"]["policy"]["steps"][-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp, "results")
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            for sha in ("0" * 40, head):
+                output.write_text("")
+                result = subprocess.run(["bash", "-ec", done["run"]], cwd=ROOT,
+                                        env=dict(os.environ, GITHUB_SHA=sha, GITHUB_OUTPUT=str(output)))
+                self.assertEqual(result.returncode == 0, sha == head)
+                self.assertEqual(output.read_text(), f"checked_sha={head}\n" if sha == head else "")
+
+    def test_pr_jobs_do_not_receive_publication_secrets(self):
+        for placeholder in ["${{ secrets.RELEASE_KEY }}", "${{ secrets['RELEASE_KEY'] }}"]:
+            for scope in ["workflow", "job", "step"]:
+                doc = deepcopy(self.candidate)
+                job = doc["jobs"]["verify"]
+                target = {"workflow": doc, "job": job, "step": job["steps"][1]}[scope]
+                target["env"] = {"RELEASE": placeholder}
+                with self.subTest(scope=scope, placeholder=placeholder), self.assertRaises(ValueError):
+                    policy.workflow("candidate.yml", doc)
+
+    def test_schedule_matches_documented_windows(self):
+        bot = policy.read(ROOT / ".github/dependabot.yml")
+        windows = {u["package-ecosystem"]: u["schedule"] for u in bot["updates"]}
+        for ecosystem, time in (("cargo", "09:00"), ("github-actions", "09:30")):
+            self.assertEqual(windows[ecosystem], dict(interval="weekly", day="monday",
+                                                     time=time, timezone="Asia/Tokyo"))
+        security = policy.read(ROOT / ".github/workflows/security.yml")
+        self.assertEqual(security["on"]["schedule"], [{"cron": "17 21 * * *"}])
 
     def test_checkout_and_failure_propagation(self):
         for changes in [{}, {"persist-credentials": "true"}]:
@@ -162,6 +274,11 @@ class BranchDeletion(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(tmp.name)
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file")
+        isolated = patch.dict(os.environ, git_env, clear=True)
+        isolated.start()
+        self.addCleanup(isolated.stop)
         self.git("init", "-q", "--bare", "remote.git")
         self.git("init", "-q", "work")
         os.chdir("work")
@@ -182,12 +299,14 @@ class BranchDeletion(unittest.TestCase):
         # verify the API arguments without contacting GitHub.
         event = deepcopy(EVENT)
         event["pull_request"]["head"]["sha"] = self.head
+        event["pull_request"]["merge_commit_sha"] = self.git("rev-parse", "HEAD")
         payload = Path("event.json").resolve()
         payload.write_text(json.dumps(event))
         gh = Path("gh").resolve()
         gh.write_text("""#!/bin/sh
 set -eu
 case "$*" in
+    "api --method GET repos/example/Kakoi") echo '{"default_branch":"main"}' ;;
     "api --method GET repos/example/Kakoi/branches/feature%2Fa-test")
         echo "$BRANCH_JSON" ;;
     "api --method GET repos/example/Kakoi/pulls -f state=open -f head=example:feature/a-test -f per_page=1" | \
@@ -199,15 +318,21 @@ esac
         gh.chmod(0o755)
         env = dict(os.environ, PATH=f"{gh.parent}:{os.environ['PATH']}", GITHUB_EVENT_NAME="pull_request",
                    GITHUB_EVENT_PATH=str(payload), GITHUB_REPOSITORY=REPO, GITHUB_REF=REF,
-                   BRANCH_JSON=json.dumps(self.branch))
+                   GITHUB_RUN_ATTEMPT="1", BRANCH_JSON=json.dumps(self.branch))
         command = [sys.executable, "-I", str(ROOT / "scripts/cleanup_branch.py")]
         subprocess.run(command, env=dict(env, GITHUB_EVENT_NAME="push"), check=True, capture_output=True)
         self.assertEqual(self.remote(), self.head)
+        subprocess.run(command, env=dict(env, GITHUB_RUN_ATTEMPT="2"), check=True, capture_output=True)
+        self.assertEqual(self.remote(), self.head)
+        payload.write_text(json.dumps(dict(event, pull_request=dict(event["pull_request"], merge_commit_sha=self.head))))
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        self.assertEqual(self.remote(), self.head)
+        payload.write_text(json.dumps(event))
         subprocess.run(command, env=env, check=True, capture_output=True)
         self.assertEqual(self.remote(), "")
 
     def test_exact_source_and_idempotent_retry(self):
-        with patch.object(cleanup, "api", side_effect=[self.branch, [], []]):
+        with patch.object(cleanup, "api", side_effect=[self.branch, [], [], {"default_branch": "main"}]):
             self.assertEqual(cleanup.delete_if_unchanged(REPO, SOURCE, self.head), "Removed merged branch")
             self.assertEqual(self.remote(), "")
             cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
@@ -222,6 +347,20 @@ esac
             cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
             self.assertEqual(self.remote(), self.git("rev-parse", "HEAD"))
 
+    def test_malformed_pr_lists_never_authorize_deletion(self):
+        for response in (None, {}, False, "", 0):
+            for position in (0, 1):
+                replies = [self.branch] + [[]] * position + [response, []]
+                with self.subTest(response=response, position=position):
+                    with patch.object(cleanup, "api", side_effect=replies), self.assertRaises(ValueError):
+                        cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
+                    self.assertEqual(self.remote(), self.head)
+
+    def test_default_branch_changed_since_merge(self):
+        with patch.object(cleanup, "api", side_effect=[self.branch, [], [], {"default_branch": SOURCE}]):
+            cleanup.delete_if_unchanged(REPO, SOURCE, self.head)
+        self.assertEqual(self.remote(), self.head)
+
     def test_incomplete_or_inconsistent_metadata_retains_the_ref(self):
         for changes in [{"protected": None}, {"name": "other"}, {"commit": {"sha": "f" * 40}}]:
             with patch.object(cleanup, "api", return_value=dict(self.branch, **changes)):
@@ -232,7 +371,9 @@ esac
         self.assertEqual(self.remote(), self.head)
 
     def test_lease_rejects_push_during_metadata_checks(self):
-        def advance(repo, path, **params):
+        def advance(repo, path="", **params):
+            if not path:
+                return {"default_branch": "main"}
             if path.startswith("branches/"):
                 self.git("push", "-q", "origin", "HEAD:" + self.ref)
                 return self.branch

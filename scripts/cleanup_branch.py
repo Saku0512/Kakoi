@@ -26,8 +26,8 @@ def candidate(event, repository, ref):
     return name, sha
 
 
-def api(repo, path, **params):
-    args = ["gh", "api", "--method", "GET", f"repos/{repo}/{path}"]
+def api(repo, path="", **params):
+    args = ["gh", "api", "--method", "GET", f"repos/{repo}/{path}".rstrip("/")]
     for key, value in params.items():
         args.extend(["-f", f"{key}={value}"])
     return json.loads(subprocess.check_output(args))
@@ -44,9 +44,18 @@ def delete_if_unchanged(repo, name, sha):
             or branch["commit"]["sha"] != sha):
         return "Protected or changed"
     owner = repo.split("/")[0]
-    if (api(repo, "pulls", state="open", head=f"{owner}:{name}", per_page=1)
-            or api(repo, "pulls", state="open", base=name, per_page=1)):
-        return "Still in use by another PR"
+    # Only a successful, empty list confirms there are no other open PRs.
+    for query in ({"head": f"{owner}:{name}"}, {"base": name}):
+        matches = api(repo, "pulls", state="open", **query, per_page=1)
+        if not isinstance(matches, list):
+            raise ValueError("Unexpected open PR response")
+        if matches:
+            return "Still in use by another PR"
+    default = api(repo)["default_branch"]
+    if not isinstance(default, str) or not default:
+        raise ValueError("Missing current default branch")
+    if default == name:
+        return "Now the default branch"
     # The remote must still have the exact merged SHA, even after the API reads.
     subprocess.run([*git, "push", f"--force-with-lease={ref}:{sha}", "origin", ":" + ref],
                    check=True)
@@ -57,7 +66,12 @@ if __name__ == "__main__":
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     repo = os.environ["GITHUB_REPOSITORY"]
     source = candidate(event, repo, os.environ["GITHUB_REF"])
-    if os.environ["GITHUB_EVENT_NAME"] == "pull_request" and source:
+    if (os.environ["GITHUB_EVENT_NAME"] == "pull_request" and source
+            and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"):
+        merged = event["pull_request"]["merge_commit_sha"]
+        checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        if checkout != merged:
+            raise ValueError("Cleanup checkout does not match the recorded merge")
         print(delete_if_unchanged(repo, *source))
     else:
         print("No eligible merged branch")
