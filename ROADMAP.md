@@ -2,17 +2,17 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · [Compiler 0.1.0](docs/compiler.md) is available from source. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline. The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
 Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
 
 | Compiler | What users can do | Release demonstration |
 | --- | --- | --- |
-| [v0.1.0](#v010) | Check, build and run a native program | The README clock prints `Saku 0` |
-| [v0.2.0](#v020) | Write functions, branch, recurse and loop | Compute 8,385 over 129 ranks |
-| [v0.3.0](#v030) | Define numeric domains, predicates and corrections | Guard a port number and catch an invalid money correction |
-| [v0.4.0](#v040) | Validate Unicode text and structured data | Enforce a username policy and validate nested records |
-| [v0.5.0](#v050) | Combine domains, sample values and replay draws | Run the specification's five-turn `attack` program |
+| [v0.1.0](#v010) | Build native programs with branches, loops and finite integer draws | Replay a five-turn battle from a seed |
+| [v0.2.0](#v020) | Write reusable functions, recurse and return early | Compute 8,385 over 129 ranks |
+| [v0.3.0](#v030) | Use fixed widths, rationals, floats and custom corrections | Guard a port number and catch an invalid money correction |
+| [v0.4.0](#v040) | Validate patterns and structured data | Enforce a username policy and validate nested records |
+| [v0.5.0](#v050) | Sample composite domains, weight enums and replay choice traces | Run the specification's five-turn `attack` program |
 | [v0.6.0](#v060) | Check the full core with reproducible diagnostics | Match the core conformance cases across optimization levels |
 | [v0.7.0](#v070) | Limit, move, borrow and expire values | Consume a ticket once across a function boundary |
 | [v0.8.0](#v080) | Compute exact probabilities and evolve typed values | Compare dice models and route `Egg` through `Phoenix` |
@@ -51,41 +51,66 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 
 ## v0.1.0
 
-### First native release
+### First native release and playable demo
 
 [Install from source](docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Conformance runner](tests/conformance.py)
 
-**Deliverable** · An installable Linux x86-64 toolchain and a walkthrough from source to executable.
+**Deliverable** · Install the Linux x86-64 toolchain, run the clock, then play back a five-turn battle using a fixed seed. Write the demo in one `fn main()` using core language v0.3.0 with no extensions.
+
+### Straight-line baseline
 
 - Set up the Rust workspace, build and test automation, a pinned LLVM toolchain and a documented linker and runtime configuration.
 - Implement UTF-8 scanning, byte spans, comments, literals, precedence, type declarations, `fn main()`, `let`, `var`, assignment, `+=` and `print`. Start with `int`, `bool`, `string`, closed integer ranges and string length. Use mathematical integer arithmetic from day one.
 - Check nominal identity, mutability, initialization, scalar writes, strict ranges and `wrap`. Lower the supported operations to typed IR. Add an IR verifier, interpreter, LLVM object emission and native linking.
 - Start a conformance runner with the clock and its negative cases. Ship `kakoi check`, `kakoi build`, `kakoi run` and version reporting. Let `kakoic` emit typed Kakoi IR, LLVM IR, assembly and object files so the steps from a checked write to native instructions are visible. Report unsupported core constructs as implementation gaps during partial releases. Distinguish those gaps from invalid source and resource exhaustion.
 
-**Release checks**
+**Baseline checks**
 
 [Debian 13 x86-64 candidate checks](.github/workflows/candidate.yml) · [Test workflow](.github/workflows/compiler.yml) · [Release tracker](https://github.com/Saku0512/Kakoi/issues/19)
 
-The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `-O3`, a [tested tutorial](docs/tutorial.md), [shared checker cases](docs/release.md#shared-checker-evidence), an informational [benchmark baseline](docs/benchmarks.md) and the paired Linux runtime archive. General functions, control flow and declaration fragments start in [v0.2.0](#v020). The [known limits](docs/KNOWN_LIMITS.md) distinguish this subset from full language coverage.
+The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `-O3`, a [tested tutorial](docs/tutorial.md), [shared checker cases](docs/release.md#shared-checker-evidence), an informational [benchmark baseline](docs/benchmarks.md) and the paired Linux runtime archive. These checks record the original milestone. The [known limits](docs/KNOWN_LIMITS.md) describe the baseline until the expanded implementation is qualified.
 
 - [x] On a clean machine, run the [opening program](docs/language-specification.md#source-and-execution) unchanged through all three commands. The linked executable prints exactly `Saku 0` followed by LF.
 - [x] Compare interpreted and native output. Inspect the emitted IR and assembly for the clock. Exercise wraparound in both directions, integer arithmetic beyond 64 bits, multibyte string lengths and invalid UTF-8.
 - [x] A write of 24 to strict `int[0..23]` fails at the destination. A failed build cannot cause `run` to execute an older binary.
 
+### Expanded v0.1.0 scope
+
+All 34 additional issues are part of this release. Follow [the release tracker](https://github.com/Saku0512/Kakoi/issues/19) for status and dependencies. Target `release/v0.1.0` in implementation PRs.
+
+| Workstream | Required capability | Issues |
+| --- | --- | --- |
+| Control flow and scopes | Introduce lexical scopes, shadowing and verified KIR blocks. Execute `if` chains, short-circuit `&&` and `\|\|`, and finite integer `for` loops. | [#26](https://github.com/Saku0512/Kakoi/issues/26) [#27](https://github.com/Saku0512/Kakoi/issues/27) [#28](https://github.com/Saku0512/Kakoi/issues/28) [#29](https://github.com/Saku0512/Kakoi/issues/29) [#30](https://github.com/Saku0512/Kakoi/issues/30) |
+| Integer domains and boundary policies | Normalize finite integer sets. Support union, intersection, difference, `::size`, `::min`, `::max`, scalar `in`, `clamp` and `bounce`. | [#31](https://github.com/Saku0512/Kakoi/issues/31) [#32](https://github.com/Saku0512/Kakoi/issues/32) [#33](https://github.com/Saku0512/Kakoi/issues/33) [#34](https://github.com/Saku0512/Kakoi/issues/34) [#35](https://github.com/Saku0512/Kakoi/issues/35) [#36](https://github.com/Saku0512/Kakoi/issues/36) |
+| Static analysis and diagnostics | Preserve path facts at joins, narrow guards, check loop ranks and order independent diagnostics. | [#37](https://github.com/Saku0512/Kakoi/issues/37) [#38](https://github.com/Saku0512/Kakoi/issues/38) [#39](https://github.com/Saku0512/Kakoi/issues/39) [#40](https://github.com/Saku0512/Kakoi/issues/40) |
+| Sampling and runtime | Sample distinct finite integer values uniformly with `?T`. Preserve draw order and reuse across both engines. | [#41](https://github.com/Saku0512/Kakoi/issues/41) [#42](https://github.com/Saku0512/Kakoi/issues/42) [#43](https://github.com/Saku0512/Kakoi/issues/43) |
+| Characters and strings | Support Unicode scalar `char`, character ranges and string `bytes`, `prefix` and `suffix` constraints. | [#44](https://github.com/Saku0512/Kakoi/issues/44) [#45](https://github.com/Saku0512/Kakoi/issues/45) [#46](https://github.com/Saku0512/Kakoi/issues/46) |
+| Developer tools | Ship `kakoi fmt`, `kakoi repl`, `kakoi run --seed`, `kakoi explain` and `kakoi check --lang ja`. Keep English as the default. | [#47](https://github.com/Saku0512/Kakoi/issues/47) [#48](https://github.com/Saku0512/Kakoi/issues/48) [#49](https://github.com/Saku0512/Kakoi/issues/49) [#50](https://github.com/Saku0512/Kakoi/issues/50) [#51](https://github.com/Saku0512/Kakoi/issues/51) |
+| Verification and release checks | Extend conformance, optimization parity, generated tests and Coq comparisons. Recheck the installed Linux archive. | [#52](https://github.com/Saku0512/Kakoi/issues/52) [#53](https://github.com/Saku0512/Kakoi/issues/53) [#54](https://github.com/Saku0512/Kakoi/issues/54) [#55](https://github.com/Saku0512/Kakoi/issues/55) [#56](https://github.com/Saku0512/Kakoi/issues/56) |
+| Documentation and examples | Publish runnable English and Japanese guidance, updated compatibility notes and the five-turn demo. | [#57](https://github.com/Saku0512/Kakoi/issues/57) [#58](https://github.com/Saku0512/Kakoi/issues/58) [#59](https://github.com/Saku0512/Kakoi/issues/59) |
+
+**Release checks for the expanded compiler**
+
+- [ ] Keep the original clock checks green. Sum `int[1..129]` to 8,385, exercise empty and nested loops and verify that skipped branches consume no draws.
+- [ ] Test overlapping and gapped sets, empty extrema, guard invalidation after a write, repeated reflection and multibyte string constraints. Preserve nominal type checks.
+- [ ] Replay the same five-turn HP transcript from a documented seed in the interpreter and native builds at `-O0` through `-O3`. Verify clamping at zero. Keep the full specification example with a user-defined `attack` function in [v0.5.0](#v050).
+- [ ] Test the five new CLI features from the extracted archive. Verify English defaults, Japanese diagnostics and stable machine-readable results.
+- [ ] Complete all workstreams and rerun the [release checks](#verification-for-every-release) on the expanded candidate. Record the revision, proof audit, updated fixture counts, package checksums and remaining limits in [#19](https://github.com/Saku0512/Kakoi/issues/19) before opening a PR to `main`.
+
 ## v0.2.0
 
-### Functions and control flow
+### Functions, recursion and early returns
 
 **Deliverable** · Single-file programs with reusable functions and a declaration-only checking mode.
 
-- Add function signatures, forward references, recursion, nested scopes, shadowing, argument checks, return values and coverage of all reachable exits. Register declarations before checking bodies.
-- Implement `if`, `else if`, `else`, short-circuit Boolean operators and `for` over integer intervals. Compile loops as control flow with early returns and no mandatory source unrolling.
+- Add function signatures, forward references, recursion, parameter scopes, argument checks, return values and coverage of all reachable exits. Register declarations before checking bodies.
+- Extend the v0.1.0 branch and loop implementation to function bodies. Support early returns through nested control flow without mandatory source unrolling.
 - Lower calls with left-to-right, once-only argument evaluation. Preserve source locations through IR blocks. Add diagnostics for duplicate bindings, unresolved names, bad arity, invalid entry points, type dependency cycles and missing returns.
 - Check declaration fragments without requiring `main`. Reject requests to execute fragments. Exercise uncalled functions and structurally invalid code after a return.
 
 **Release checks**
 
-- [ ] Sum `int[1..129]` to 8,385. Exercise an empty loop, a singleton and a first-rank return from a huge interval without constructing the remaining ranks.
+- [ ] Repeat the 8,385 sum in a function. Exercise an empty loop, a singleton and a first-rank return from a huge interval without constructing the remaining ranks.
 - [ ] Compare recursive calls, nested early returns and observable argument order in the IR interpreter and native code.
 - [ ] Accept the same valid fragment in declaration mode and diagnose the missing entry point in executable mode.
 
@@ -96,8 +121,8 @@ The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `
 **Deliverable** · Numeric APIs whose parameter, return and storage types enforce domain rules.
 
 - Implement all signed and unsigned fixed widths, exact rationals and binary64. Specify runtime representations and test decimal conversion, negative division, signed zero, NaN comparisons, subnormals and exact output.
-- Track declared types, nominal identities, pending arithmetic results and flow facts separately. Add constructors, `base`, `in`, open and strided ranges, interval inference and guard narrowing.
-- Implement strict writes, `clamp`, `wrap`, `bounce`, `respawn`, independent directions, `where` and custom corrections for supported scalar types. Check purity and dependency cycles through validation helpers. Schedule random replacement with sampling in v0.5.0.
+- Track declared types, nominal identities, pending arithmetic results and flow facts separately. Extend constructors, `base`, `in`, interval inference and guard narrowing to the new numeric types. Add open and strided ranges.
+- Extend strict writes and the v0.1.0 policies to eligible numeric types. Add `respawn`, independent directions, `where` and custom corrections. Check purity and dependency cycles through validation helpers. Schedule random replacement with sampling in v0.5.0.
 - Apply finalization rules to bindings, assignments, parameters, explicit conversions and returns. Preserve the old destination on a failed write. Guard LLVM division and narrowing operations before emission. Keep intermediate values exact where required and disable floating-point reassociation and contraction.
 
 **Release checks**
@@ -112,7 +137,7 @@ The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `
 
 **Deliverable** · Structured records with independently constrained fields and collections.
 
-- Complete character and string operations, scalar and byte lengths, lexical ranges, character sets, prefixes, suffixes, containment, escapes and the specification's pattern grammar.
+- Build on v0.1.0 characters, byte and scalar lengths, prefixes and suffixes. Complete lexical ranges, character sets, containment and the specification’s pattern grammar.
 - Add arrays, structs and enums. Implement contextual literal checking, common-width inference, field access, indexing, aggregate invariance and nested constraint diagnostics.
 - Define storage ownership inside the Rust runtime, equality, ordering, metadata and deterministic rendering. Keep source evaluation order separate from canonical field order.
 - Support aggregate predicates, checked index operations and propagation of known field, length and element facts.
@@ -129,10 +154,10 @@ The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `
 
 **Deliverable** · Reproducible simulations using the core language's domain operations.
 
-- Implement union, intersection, difference, normalized keys, finite covers, filters, cardinality, extrema and rank selection. Preserve the specified enumeration order for scalars and products.
-- Add single and counted draws, weighted enum sampling and `=> random`. Separate distinct domain values from sampling weights. Support large integer intervals without materializing all values.
-- Expose a test interface for deterministic choice streams. Record choices, results and failures for replay. Check that skipped expressions consume no draws and reused bindings retain their original draw.
-- Ship runnable examples for dice, constrained strings and a five-turn battle. Include build, run and replay instructions.
+- Generalize v0.1.0 integer set operations, cardinality, extrema and rank selection to eligible domains. Add normalized keys, finite covers and filters. Preserve the specified enumeration order for scalars and products.
+- Extend single draws beyond integers. Add counted draws, weighted enum sampling and `=> random`. Separate distinct domain values from sampling weights. Support large integer intervals without materializing all values.
+- Extend seeded execution and deterministic test streams with recorded choices, results and failures for replay. Check that skipped expressions consume no draws and reused bindings retain their original draw.
+- Extend the v0.1.0 dice and battle demos with constrained string sampling and the unchanged specification battle. Include build, run and replay instructions.
 
 **Release checks**
 
@@ -197,8 +222,8 @@ The v0.1.0 scope also includes `kakoi doctor`, JSON diagnostics, `-O0` through `
 
 **Deliverable** · A toolchain that can be installed, used and upgraded on clean Linux and Windows x86-64 hosts.
 
-- Complete `kakoi fmt` and `kakoi test`. Preserve comments and literal meaning. Keep test discovery and execution order deterministic. Run tests against public commands as well as library entry points.
-- Provide English and Japanese diagnostics, source excerpts and editor-readable output. Map source locations through optimized native builds and supply a debugging guide.
+- Extend `kakoi fmt` and the REPL to the full supported language. Complete `kakoi test`. Preserve comments and literal meaning. Keep test discovery and execution order deterministic. Run tests against public commands as well as library entry points.
+- Complete English and Japanese diagnostic coverage across all tools, including source excerpts and editor-readable output. Map source locations through optimized native builds and supply a debugging guide.
 - Package the driver, compiler and runtime. Publish supported targets, LLVM and linker requirements, checksums, dependency licenses, build instructions and clean uninstall steps. Test paths with spaces and non-ASCII characters.
 - Capture reference measurements for cold builds, checking time, peak memory, executable size and runtime. Include very large intervals, nested conditions, aggregates, exact odds and lifetime-heavy calls. Publish the workload, host and accepted regression thresholds.
 - Freeze the proposed 1.0 command surface and diagnostic schema. Rehearse an upgrade from the previous minor release with migration examples.
