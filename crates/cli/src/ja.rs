@@ -68,20 +68,27 @@ fn evidence(code: DiagnosticCode, ev: &Evidence) -> String {
             "「{dest}」の型 {ty} が許す値の集合は空集合です。検査した候補は {got} です。"
         );
     }
+    // Only inspect the outer constraint. A quoted prefix or suffix can
+    // contain a complete integer set description.
+    let constraint = expected.split_once('[');
     // Flow evidence for a character can name just the destination type.
-    let condition = if ev.actual.starts_with('\'') && !expected.contains('[') {
+    let condition = if ev.actual.starts_with('\'') && constraint.is_none() {
         format!("文字の制約（型 {expected}）")
+    } else if let Some((ty, excluded)) = constraint
+        .and_then(|(ty, rule)| Some((ty, rule.strip_prefix("all except ")?.strip_suffix(']')?)))
+    {
+        format!("制約 {ty}（{excluded} を除くすべての整数）")
     } else {
         format!("制約 {expected}")
     };
-    let observation = match expected.split_once('[') {
+    let observation = match constraint {
         Some((_, rule)) if rule.starts_with("len: ") => "検査した文字列の Unicode スカラー値の数",
         Some((_, rule)) if rule.starts_with("bytes: ") => "検査した文字列の UTF-8 バイト数",
         _ => "検査した候補",
     };
     if code == DiagnosticCode::MissingEvidence {
         format!(
-            "「{dest}」のすべての候補が {condition} を満たすと証明できません。{observation}は {got} です。"
+            "「{dest}」のすべての候補が{condition} を満たすと証明できません。{observation}は {got} です。"
         )
     } else {
         format!("「{dest}」の{condition} を満たしません。{observation}は {got} です。")
@@ -180,8 +187,15 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             "print の呼び出し結果は値として使えません。"
         }
         InvalidOperation => {
-            if let Some((_, types)) = message.split_once(" to ") {
-                return format!("型 {types} には演算子「{}」を適用できません。", name());
+            // Debug names such as Int can also be user-defined type names.
+            // The checker reports the operands' base types for this operation.
+            if let Some(types) = message
+                .strip_prefix("cannot apply ")
+                .and_then(|m| m.split_once(" to ["))
+                .and_then(|(_, types)| types.strip_suffix(']'))
+            {
+                let types = types.to_ascii_lowercase().replace(", ", " と ");
+                return format!("基本型 {types} には演算子「{}」を適用できません。", name());
             }
             return format!("この型には演算子「{}」を適用できません。", name());
         }

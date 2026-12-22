@@ -212,7 +212,7 @@ class Guidance(unittest.TestCase):
         self.assertIn('"apple, got q"', lines[4])
         self.assertNotIn("requires", lines[4])
 
-    def test_japanese_preserves_the_kind_of_evidence(self):
+    def test_japanese_constraint_and_type_descriptions(self):
         for source, required, misleading in [
             ('fn main(){let y:int[0..3]=?int[0..5];}', "検査した候補", "違反し得る候補は int[0..5]"),
             ('type T=string[len:1/2];fn main(){}', "分数", "小数"),
@@ -221,6 +221,11 @@ class Guidance(unittest.TestCase):
             ('fn main(){let x:string[len:2]="海";}', "スカラー値の数は 1", "候補は 1"),
             ('fn main(){let x:string[bytes:2]="海";}', "バイト数は 3", "候補は 3"),
             ("fn main(){var c='k';if(?bool){c='a';}let x:char['z']=c;}", "文字の制約", "必要な値は char、"),
+            ("type Int=bool;fn main(){print(Int(true)+1);}", "基本型 bool と int", "[Bool, Int]"),
+            ("fn main(){print(!1);}", "基本型 int", "[Int]"),
+            (r"type A=int \ int[3..5];fn main(){let x:A=4;}", "3..5 を除くすべての整数", "all except"),
+            ('fn main(){let x:string[prefix:"[all except 3..5]"]="a";}',
+             'string[prefix: "[all except 3..5]"]', "を除くすべての整数"),
         ]:
             with self.subTest(source=source):
                 self.src.write_text(source, encoding="utf-8")
