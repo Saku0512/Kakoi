@@ -5,6 +5,7 @@ pub mod integer_set;
 pub mod ir;
 mod lex;
 mod parse;
+pub mod sampling;
 pub use lex::{Kind, Token, scan};
 pub use num_bigint::BigInt;
 
@@ -131,8 +132,7 @@ pub fn check_all(bytes: &[u8]) -> std::result::Result<ir::Program, Vec<Diagnosti
         .ok_or_else(|| vec![Span(0, 0).error("InternalError", "missing executable program")])
 }
 
-/// Validate source without requesting executable code. Single integer and
-/// Boolean draws can supply static facts before runtime sampling is available.
+/// Validate source without sampling or requesting executable code.
 pub fn validate(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
     analyze(bytes, true).map(drop)
 }

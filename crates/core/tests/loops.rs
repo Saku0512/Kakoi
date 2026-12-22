@@ -121,14 +121,14 @@ fn nested_depth_respects_parser_limit() {
 #[test]
 fn a_gap_cannot_turn_a_partial_trace_into_a_fact() {
     let src = b"fn main(){print(?bool);var x=0;for(i in int[1..3]){x+=i;}let y:int[6]=x;}";
-    assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
+    check(src).unwrap().verify().unwrap();
     let src = b"fn main(){var x=0;for(i in bool){x=1;}print(1/x);}";
     assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
 }
 
 #[test]
 fn failed_prerequisites_never_reuse_retired_registers() {
-    for expr in ["unknown", "?int[0..1]", "true"] {
+    for expr in ["unknown", "?int[1..0]", "true"] {
         let src =
             format!("fn main(){{var x:int={expr};for(i in int[1..3]){{print(x);x=i;}}print(x);}}");
         assert!(check(src.as_bytes()).is_err());
@@ -211,7 +211,7 @@ fn nested_loops_do_not_invent_writes_under_uncertain_guards() {
         );
     }
     let src = b"fn main(){var x=0;if(?bool){for(i in int[1..2]){x=i;let x=1;}}print(1/x);}";
-    assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
+    check(src).unwrap().verify().unwrap();
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn unavailable_enumeration_distinguishes_self_writes_from_aliases() {
 #[test]
 fn uncertain_nested_write_cannot_restore_an_entry_fact() {
     let src = b"fn main(){var x=0;if(?bool){for(i in int[1..2]){if(?bool){x=1;}}}print(1/x);}";
-    assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
+    check(src).unwrap().verify().unwrap();
 }
 
 #[test]

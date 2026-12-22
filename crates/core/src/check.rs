@@ -4,12 +4,13 @@ mod domains;
 mod flow;
 mod loops;
 mod text;
-use crate::integer_set::IntegerSet;
 use crate::{BigInt, Diagnostic, Result, Span, ir::*, parse::*};
+use crate::{integer_set::IntegerSet, sampling::Population};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
 };
 
 fn record<T>(errors: &mut Vec<Diagnostic>, result: Result<T>) -> Option<T> {
@@ -91,8 +92,8 @@ struct Checker<'a> {
     types: Types<'a>,
     locals: Scopes<'a>,
     program: Program,
-    // The executable scalar subset has no external inputs. Retain exact payloads
-    // for checking, but always emit the actual operations for both backends.
+    // A draw has a type placeholder here. The flow pass owns its payload
+    // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
     bits: u64,
 }
@@ -270,7 +271,8 @@ impl<'a> Checker<'a> {
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
         }
-        if v.knowledge == Knowledge::TypeOnly {
+        // Type-only inputs still need an executable correction instruction.
+        if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
             return Ok(Candidate {
                 name: d.name,
                 pending: false,
@@ -469,28 +471,28 @@ impl<'a> Checker<'a> {
             }
             Node::Draw(at, ty) => {
                 let d = self.domain(ty)?;
-                let placeholder = match d.ty {
+                let (population, placeholder) = match d.ty {
                     Type::Int => {
-                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_none() {
+                        let set = d.bounds.unwrap_or_else(|| Arc::new(IntegerSet::all()));
+                        if set.minimum().is_none() {
+                            // Preserve type information for independent errors.
                             self.errors.push(at.error(
                                 "InvalidDomain",
                                 "a draw requires a finite nonempty integer domain",
                             ));
-                            // The base and nominal types are still known.
-                            // Flow will supply no payload for this draw.
                         }
-                        Value::Int(BigInt::ZERO)
+                        (Population::Int(set), Value::Int(BigInt::ZERO))
                     }
-                    Type::Bool => Value::Bool(false),
+                    Type::Bool => (Population::Bool, Value::Bool(false)),
                     _ => return self.unsupported(*at, "non-integer or non-Boolean draw"),
                 };
-                // Never choose a sample. This pass needs only the type.
-                self.constant(*at, placeholder).map(|id| Candidate {
-                    id,
-                    name: d.name,
-                    knowledge: Knowledge::TypeOnly,
-                    pending: false,
-                })
+                self.push(*at, Inst::Draw(population), Some(placeholder))
+                    .map(|id| Candidate {
+                        id,
+                        name: d.name,
+                        knowledge: Knowledge::TypeOnly,
+                        pending: false,
+                    })
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
@@ -777,13 +779,8 @@ pub fn lower(
         if let Some(error) = c.gap {
             return Err(vec![error]);
         }
-        if let Some(at) = draw {
-            // No placeholder or partially lowered program may escape.
-            return if static_only {
-                Ok(None)
-            } else {
-                Err(vec![at.gap("draw execution")])
-            };
+        if static_only && draw.is_some() {
+            return Ok(None);
         }
         return blocks::finish(c.program).map(Some).map_err(|e| vec![e]);
     }

@@ -35,6 +35,7 @@ The last two commands each print `Saku 0` followed by LF. The linked executable 
 | `KAKOI_LLVM_BIN` | Search `PATH` for `opt-19` and `llc-19` | Override with a directory containing `opt` and `llc`. Both must report LLVM **19.1.7**. |
 | `CC` | `cc` | Native linker driver executable. Pass a path or command name without extra arguments. |
 | `KAKOI_RUNTIME` | `libkakoi_runtime.a` next to the compiler or under `../lib/kakoi` | Override with the matching static archive from the same build. |
+| `KAKOI_TEST_RANKS` | Unset | Supply [zero-based ranks](#single-draws) for testing. Unset it for normal execution. |
 | `TMPDIR` | System temporary directory | Use an executable filesystem for `run`. |
 
 The Rust workspace requires Rust 1.85 or later. Building from source requires access to the locked Cargo dependencies. Use the same installation prefix for the compiler and runtime. The private ABI may change between builds.
@@ -48,7 +49,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, single draws, a Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
@@ -76,6 +77,7 @@ Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a registe
 | Instruction | Inputs and declared result |
 | --- | --- |
 | `Const` | An integer, Boolean, Unicode scalar character or UTF-8 string. The declared type must match the payload. Strings retain embedded zero bytes. |
+| `Draw` | A finite nonempty integer population or both Booleans. The result type must match the population. Each evaluation requests one fresh choice. |
 | `Apply Neg`, `Apply Not` | Exactly one integer or one Boolean, respectively. Return the same scalar type. |
 | `Apply Add/Sub/Mul/Div/Rem` | Exactly two integers. Return an arbitrary-precision integer. Division truncates toward zero. |
 | `Apply Eq/Ne/Lt/Le/Gt/Ge` | Exactly two values of the same scalar type. Return a Boolean. |
@@ -87,7 +89,7 @@ Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a registe
 | `Apply Both`, `Apply Either` | Two Booleans. Combine pure constraint checks by conjunction or disjunction. |
 | `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
 
-Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and zero divisors on reachable paths before execution. A hand-built, well-typed division or remainder by zero instead stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
+Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and those proven zero on a reachable path. A divisor that can be zero for some draws can still reach execution. Division or remainder by zero stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
 
 ### Control-flow blocks
 
@@ -124,6 +126,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 - Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, `base` and `print`.
 - `int`, `bool`, `char` and `string`. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, prefixes and suffixes.
 - Distinct nominal types, strict writes, direct refinements and [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies) on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
+- [Single draws](#single-draws) from finite nonempty integer sets and Boolean types.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
 The [scope checker](../crates/core/src/check.rs) resolves names inside parsed `if` arms and `for` bodies. Each arm gets its own frame. The immutable loop variable shares its body frame. An initializer sees the previous binding, and a second declaration in the same frame is an error. The nearest value binding wins on reads and writes. Type annotations, membership domains, draws and metadata such as `T::size` use the module type namespace. On scope exit, inner bindings disappear and writes through unshadowed outer bindings remain in their original slots.
@@ -145,9 +148,9 @@ fn main() {
 
 This prints `2 true`. Tests run once in source order until an arm is selected. A missing final `else` leaves the incoming values unchanged when all tests fail. Comparisons bind more tightly than `&&`, which binds more tightly than `||`. Both operands must be Boolean and their nominal identities must be compatible. A skipped operand still contributes its type. Structural errors and closed constant errors such as `false && (1 / 0 == 0)` are diagnosed even on skipped paths.
 
-[Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. For executable scalar programs the checker determines the exact outgoing values. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments.
+[Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. For deterministic scalar programs the checker determines the exact outgoing values. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments.
 
-Explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, sampling, additional policies and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+Explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, counted draws, additional policies and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
 ### Guarded writes and correlated branches
 
@@ -172,7 +175,25 @@ The true branch intersects the candidates with `Port`. The false branch removes 
 
 The [flow checker](../crates/core/src/check/flow.rs) keeps combinations of values together at a join. If two branches assign either `(1, 1)` or `(2, 2)` to `x` and `y`, then `x - y` fits `int[0]` on both paths. Within one path arithmetic uses operand intervals independently, even in `x - x`. A direct copy retains holes in an integer set. A strict destination must admit every successful candidate at that occurrence. Disjoint domains produce `ConstraintViolation`. Partial overlap produces `MissingEvidence`, as in an unguarded write of the example's `x` to `Port`.
 
-Runtime sampling is pending. For an otherwise valid program containing a draw, `build`, both forms of `run`, `kakoic` and the program-producing Rust APIs return `UnsupportedCore` before emitting any artifact. Source diagnostics take precedence.
+### Single draws
+
+Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. Both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors. Counted draws, weighted sampling and `run --seed` remain outside this subset.
+
+```sh
+kakoi run examples/die.koi
+KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret
+KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi -O3
+```
+
+The first command prints a value from 1 through 6. The next two print `2`, the value at zero-based rank 3 in `-4, -3, -2, 2, 3, 4`. Boolean ranks 0 and 1 select `false` and `true`.
+
+Each executed KIR `draw` requests a fresh choice in source order, even if its result goes unused. Reading a binding reuses its value. Skipped branches, skipped operands and empty loops consume nothing. The interpreter and linked runtime start a new stream for each execution. Checking, building and emitting KIR never sample.
+
+The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and normalized integer intervals. For a population of size N greater than one, it reads random bytes from `/dev/urandom`, keeps the number of bits needed for N − 1 and retries with fresh bytes if the candidate is at least N. A singleton needs no random bits. A read failure stops execution with `ChoiceUnavailable`.
+
+For tests, set `KAKOI_TEST_RANKS` to a comma-separated sequence of unsigned ASCII decimal ranks. Each draw consumes one entry, including a singleton. An empty variable supplies zero entries. A missing entry raises `ChoiceExhausted`. A malformed field (including an empty field) or a rank outside the current population raises `InvalidRank`. Unused entries have no effect. The test stream never falls back to random bytes. Rust callers can pass `Choices::from_ranks` or `Choices::from_reader` to `Program::interpret_with` to control the stream directly.
+
+Both engines flush earlier output on a runtime failure, omit the failing print and stop. The CLI exits with status 1 and reports `Kakoi runtime error` followed by the reason. With JSON diagnostics, `kakoi run` uses the version 1 `DriverError` record. Output failures take precedence.
 
 ### Finite integer loops
 
@@ -317,7 +338,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 | Exit | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Invalid source in the supported subset |
+| 1 | Invalid source in the supported subset or a runtime failure during execution |
 | 2 | Invalid command line |
 | 3 | Unsupported core feature or disabled extension |
 | 4 | Compiler work budget exhausted |

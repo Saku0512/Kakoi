@@ -10,7 +10,7 @@ mod numbers;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Fact {
-    Int(Rc<IntegerSet>),
+    Int(Arc<IntegerSet>),
     Exact(Value),
     Either,
 }
@@ -18,7 +18,7 @@ type Values = Vec<Option<Fact>>;
 impl Fact {
     fn exact(v: Value) -> Self {
         match v {
-            Value::Int(n) => Self::Int(Rc::new(numbers::interval(n.clone(), n))),
+            Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
             other => Self::Exact(other),
         }
     }
@@ -640,7 +640,7 @@ impl<'a> Flow<'_, 'a> {
             let set = self.arithmetic(at, op, &a, &b)?;
             self.c.charge_integer(at, set.minimum().unwrap())?;
             self.c.charge_integer(at, &set.maximum().unwrap())?;
-            out.push(Some(Fact::Int(Rc::new(set))));
+            out.push(Some(Fact::Int(Arc::new(set))));
         }
         if !zero.is_empty() && out.iter().all(Option::is_none) {
             for index in zero {
@@ -678,7 +678,7 @@ impl<'a> Flow<'_, 'a> {
                     };
                     self.cost(at, input.cost() + target.cost())?;
                     if let Some(kind) = d.correction {
-                        *input = Rc::new(numbers::image(kind, input, target));
+                        *input = Arc::new(numbers::image(kind, input, target));
                         continue;
                     }
                     let inside = input.intersection(target).minimum().is_some();

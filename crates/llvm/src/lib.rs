@@ -5,7 +5,7 @@ mod elf;
 mod toolchain;
 use kakoi_core::ir::{Edge, Inst, Op, Program, Type, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write,
     fs,
     path::{Path, PathBuf},
@@ -57,6 +57,21 @@ fn transfer(body: &mut String, edge: &Edge) {
 
 const FINISH: &str = "  call void @koi_v1_finish()\n  ret i32 0\n";
 
+// Binary populations and UTF-8 literals are both length-delimited. Include
+// one extra byte so even an empty payload has a valid non-null address.
+fn global_bytes(header: &mut String, name: &str, id: usize, bytes: &[u8]) {
+    write!(
+        header,
+        "@{name}{id} = private unnamed_addr constant [{} x i8] c\"",
+        bytes.len() + 1
+    )
+    .unwrap();
+    for b in bytes {
+        write!(header, "\\{b:02X}").unwrap();
+    }
+    header.push_str("\\00\"\n");
+}
+
 pub fn lower(ir: &Program) -> Result<String, String> {
     ir.verify()?;
     let mut header = format!(
@@ -74,6 +89,7 @@ pub fn lower(ir: &Program) -> Result<String, String> {
     }
     let mut param = 0;
     let mut declared = BTreeSet::new();
+    let mut populations = BTreeMap::new();
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
         match &step.inst {
@@ -123,20 +139,28 @@ pub fn lower(ir: &Program) -> Result<String, String> {
                     Type::String => 2,
                     Type::Char => unreachable!("handled above"),
                 };
-                write!(
-                    header,
-                    "@lit{id} = private unnamed_addr constant [{} x i8] c\"",
-                    text.len() + 1
-                )
-                .unwrap();
-                for b in text.bytes() {
-                    write!(header, "\\{b:02X}").unwrap()
-                }
-                header.push_str("\\00\"\n");
+                global_bytes(&mut header, "lit", id, text.as_bytes());
                 writeln!(
                     body,
                     "  %r{id} = call i64 @koi_v1_literal(ptr @lit{id}, i64 {}, i8 zeroext {kind})",
                     text.len()
+                )
+                .unwrap();
+            }
+            Inst::Draw(population) => {
+                // Share only the immutable data. Every evaluation must call
+                // the runtime, even for an unused result or a singleton.
+                if populations.is_empty() {
+                    header.push_str("declare i64 @koi_v1_draw(ptr, i64)\n");
+                }
+                let (global, len) = *populations.entry(population).or_insert_with(|| {
+                    let bytes = population.encode();
+                    global_bytes(&mut header, "population", id, &bytes);
+                    (id, bytes.len())
+                });
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_draw(ptr @population{global}, i64 {len})"
                 )
                 .unwrap();
             }

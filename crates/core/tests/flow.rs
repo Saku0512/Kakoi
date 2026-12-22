@@ -3,9 +3,10 @@ use kakoi_core::{check_all, validate};
 fn accepted(body: &str) {
     let s = format!("type Port=int[1..65535];fn main(){{{body}}}");
     validate(s.as_bytes()).unwrap_or_else(|e| panic!("{s}: {e:?}"));
-    // Execution has a separate capability boundary until sampling lands.
-    let err = check_all(s.as_bytes()).unwrap_err();
-    assert_eq!(err[0].code, "UnsupportedCore", "{s}");
+    check_all(s.as_bytes())
+        .unwrap_or_else(|e| panic!("{s}: {e:?}"))
+        .verify_source(&s)
+        .unwrap();
 }
 
 fn rejects(body: &str, code: &str) {

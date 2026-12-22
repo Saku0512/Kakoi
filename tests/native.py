@@ -96,7 +96,7 @@ class Native(unittest.TestCase):
         archive = self.root / "incomplete.a"
         for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
                      "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
-                     "starts_with", "ends_with", "both"):
+                     "starts_with", "ends_with", "both", "draw"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -292,6 +292,140 @@ esac""")
         self.assertIn(b"ZeroDivisor", rejection)
         for level in LEVELS:
             self.assertEqual(self.cli("kakoi", "run", self.src, level, status=1), rejection)
+
+    def test_draw_examples_and_default_source(self):
+        self.env.pop("KAKOI_TEST_RANKS", None)
+        for name, values in [("die", range(1, 7)), ("gapped", [-4, -3, -2, 2, 3, 4])]:
+            source = Path(__file__).resolve().parents[1] / f"examples/{name}.koi"
+            self.cli("kakoi", "build", source, "-o", self.out, env={"KAKOI_TEST_RANKS": ""})
+            expected = [f"{n}\n".encode() for n in values]
+            for args in [("kakoi", "run", source, "--interpret"), (self.out,)]:
+                with self.subTest(example=name, engine=args[0]):
+                    # Check support, never a statistical property of a sample.
+                    self.assertIn(self.cli(*args), expected)
+                    for rank, line in enumerate(expected):
+                        self.assertEqual(self.cli(*args, env={"KAKOI_TEST_RANKS": str(rank)}), line)
+        for mode in ["--interpret", "-O3"]:
+            self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                      env={"KAKOI_TEST_RANKS": "bad"}), b"Saku 0\n")
+
+    def check_draw_runs(self, cases):
+        # Compile once per level, then reuse each binary with different streams.
+        for mode in ["--interpret", *LEVELS]:
+            if mode == "--interpret":
+                args = ("kakoi", "run", self.src, mode)
+            else:
+                self.cli("kakoi", "build", mode, self.src, "-o", self.out,
+                         env={"KAKOI_TEST_RANKS": "invalid"})
+                args = (self.out,)
+            for stream, output, error in cases:
+                with self.subTest(mode=mode, stream=stream):
+                    p = subprocess.run(args, cwd=self.root, capture_output=True, timeout=45,
+                                       env={**self.env, "KAKOI_TEST_RANKS": stream})
+                    expected = f"Kakoi runtime error: {error}\n".encode() if error else b""
+                    self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                     (1 if error else 0, output, expected))
+
+    def test_draw_order_at_every_level(self):
+        self.src.write_text("""type Face=int[1..6]=>wrap;
+            type Gate=bool;
+            fn main(){
+                let singleton=?int[9];
+                let unused=?bool;
+                let x=?Face;
+                print(x,x,x+1,base(x+1));
+                var sum=0;
+                for(i in int[1..4]){
+                    let gate=?Gate;
+                    if(gate && ?bool){sum+=?int[10..16];}
+                    else if(gate || ?bool){sum+=?int[1..7];}
+                    print(i,gate,sum);
+                }
+                print(?int[0..9]-?int[0..9], ?int[0..9]);
+            }""")
+        # For each gate only one of the two right operands is evaluated.
+        stream = "0,1,5," "0,0," "0,1,4," "1,0,5," "1,1,3,"
+        trace = b"6 6 1 7\n1 false 0\n2 false 5\n3 true 11\n4 true 24\n"
+        self.check_draw_runs([
+            (stream + "9,7,4,invalid", trace + b"2 4\n", None),
+            (stream + "9,7", trace, "ChoiceExhausted"),
+            ("1", b"", "InvalidRank"),
+            ("0,2", b"", "InvalidRank"),
+            ("0,1", b"", "ChoiceExhausted"),
+        ])
+
+    def test_nested_draws_against_reference(self):
+        self.src.write_text("""type T=int[0..10]=>clamp;
+            fn main(){
+                var hp:T=?int[-5..15];var x=?int[-6..4];var y=?int[2..9];
+                for(i in int[-2|1..2]){
+                    for(j in int[3..4]){
+                        let a=x;
+                        if(?bool && (?bool || x<0)){x=y;y=a;hp+=?int[-4..6];}
+                        else if(?bool){hp-=?int[1..5];y+=j;}
+                        else{x+=i;let x=?int[1..2];print(x);}
+                        print(hp,x,y,a);
+                    }
+                }
+                print(?int[0..1]);
+            }""")
+
+        def reference(seed):
+            # Record the choices requested by independent Python control flow.
+            rng = random.Random(seed)
+            ranks, lines = [], []
+
+            def draw(lo, hi):
+                value = rng.randint(lo, hi)
+                ranks.append(str(value - lo))
+                return value
+
+            hp = min(10, max(0, draw(-5, 15)))
+            x, y = draw(-6, 4), draw(2, 9)
+            for i in [-2, 1, 2]:
+                for j in [3, 4]:
+                    a = x
+                    if draw(0, 1) and (draw(0, 1) or x < 0):
+                        x, y = y, a
+                        hp = min(10, max(0, hp + draw(-4, 6)))
+                    elif draw(0, 1):
+                        hp = max(0, hp - draw(1, 5))
+                        y += j
+                    else:
+                        x += i
+                        lines.append(str(draw(1, 2)))
+                    lines.append(f"{hp} {x} {y} {a}")
+            lines.append(str(draw(0, 1)))
+            return ",".join(ranks), ("\n".join(lines) + "\n").encode(), None
+
+        self.check_draw_runs([reference(seed) for seed in range(100)])
+
+    def test_huge_draw_ranks_at_every_level(self):
+        bound = 1 << 160
+        # Known negative prefix [-bound..-1], then a small union whose
+        # distinct ascending members Python can enumerate independently.
+        tail = sorted({0, 11, 15, *range(7, 10), *range(9, 11)})
+        self.src.write_text(f"""type Gap=int[11|7..9|-{bound}..-1|9..10|-1..0|15|15];
+            fn main(){{let n:Gap=?Gap;print(n, n in Gap);}}""")
+        pairs = [(0, -bound), (1 << 128, (1 << 128) - bound), (bound - 1, -1)]
+        pairs.extend(enumerate(tail, bound))
+        cases = [(str(rank), f"{n} true\n".encode(), None) for rank, n in pairs]
+        cases.append((str(bound + len(tail)), b"", "InvalidRank"))
+        self.check_draw_runs(cases)
+
+    def test_draw_failures_at_every_level(self):
+        self.src.write_text('fn main(){print(42);print("partial",6/?int[0..2],7%?int[0..2],?bool);}')
+        # A failure suppresses this print and wins over any later bad rank.
+        cases = [
+            ("", b"42\n", "ChoiceExhausted"),
+            ("1,1", b"42\n", "ChoiceExhausted"),
+            ("0,bad", b"42\n", "ZeroDivisor"),
+            ("1,0,bad", b"42\n", "ZeroDivisor"),
+            ("1,2,1,bad", b"42\npartial 6 1 true\n", None),
+        ]
+        for bad in ["-1", "+1", " 1", "1 ", "１", "1.0", "3", "1,", "1,,0", "1,1,2"]:
+            cases.append((bad, b"42\n", "InvalidRank"))
+        self.check_draw_runs(cases)
 
     def test_source_branches_and_boolean_chains_at_every_level(self):
         rows, expected = [], []

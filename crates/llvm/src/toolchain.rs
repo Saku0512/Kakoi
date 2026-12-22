@@ -97,7 +97,7 @@ pub(super) fn runtime() -> Result<PathBuf, String> {
     path.canonicalize().map_err(|e| e.to_string())
 }
 
-// Exercise all scalar symbols, membership and block transfers in the
+// Exercise all scalar symbols, draws, membership and block transfers in the
 // same link. An archive missing any of them must fail the installation check.
 fn link_probe() -> Result<kakoi_core::ir::Program, String> {
     let source = br#"type N=int[0..2]=>wrap;
@@ -108,7 +108,7 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
             if (1 in int[0|2]) { x=1; }
             print(N(3),C(3),B(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
                   1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k"],
-                  'a' in char['a'..'z'],x);
+                  'a' in char['a'..'z'],x,?int[1..6],?bool);
         }"#;
     kakoi_core::check(source).map_err(|d| d.message)
 }

@@ -1,7 +1,10 @@
 //! A value register is the step index of its definition. In block form
 //! every live-in must be a parameter, including on loop back edges.
 //! Nominal checks happen before lowering. Integer correction stays explicit in the IR.
-use crate::{BigInt, Span};
+use crate::{
+    BigInt, Span,
+    sampling::{Choices, Population},
+};
 use std::{
     fmt,
     io::{self, Write},
@@ -185,6 +188,8 @@ pub enum Inst {
     Branch(Reg, Edge, Edge),
     Exit,
     Const(Value),
+    /// One fresh choice when control reaches this instruction.
+    Draw(Population),
     Apply(Op, Vec<Reg>),
     Print(Vec<Reg>),
 }
@@ -194,6 +199,16 @@ pub struct Step {
     pub ty: Option<Type>,
     pub inst: Inst,
 }
+/// Distinguish execution failures from writes to the output stream.
+#[derive(Debug)]
+pub struct RuntimeError(&'static str);
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for RuntimeError {}
+
 #[derive(Debug, Default)]
 pub struct Program(pub Vec<Step>);
 impl Program {
@@ -322,6 +337,7 @@ impl Program {
                     None
                 }
                 Inst::Const(v) => Some(v.ty()),
+                Inst::Draw(population) if population.valid() => Some(population.ty()),
                 Inst::Apply(op, args) => {
                     // No scalar operation takes more than three operands.
                     let mut types = [Type::Int; 3];
@@ -367,7 +383,13 @@ impl Program {
         Ok(())
     }
 
-    pub fn interpret(&self, mut out: impl Write) -> io::Result<()> {
+    pub fn interpret(&self, out: impl Write) -> io::Result<()> {
+        self.interpret_with(out, &mut Choices::from_env())
+    }
+
+    /// Use the supplied stream in execution order. Verification is independent
+    /// of the stream and completes before the first observable effect.
+    pub fn interpret_with(&self, mut out: impl Write, choices: &mut Choices) -> io::Result<()> {
         self.verify()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut regs: Vec<Option<Value>> = Vec::new();
@@ -403,13 +425,18 @@ impl Program {
                     continue;
                 }
                 Inst::Const(v) => Some(v.clone()),
-                Inst::Apply(op, args) => {
-                    match op.eval(&args.iter().map(get).collect::<Vec<_>>()) {
+                Inst::Apply(..) | Inst::Draw(_) => {
+                    let value = match &step.inst {
+                        Inst::Apply(op, args) => op.eval(&args.iter().map(get).collect::<Vec<_>>()),
+                        Inst::Draw(population) => choices.draw(population),
+                        _ => unreachable!(),
+                    };
+                    match value {
                         Ok(value) => Some(value),
                         Err(code) => {
                             // Match the runtime's error order for buffered writers.
                             out.flush()?;
-                            return Err(io::Error::other(code));
+                            return Err(io::Error::other(RuntimeError(code)));
                         }
                     }
                 }
@@ -455,6 +482,13 @@ impl fmt::Display for Program {
                 }
                 Inst::Branch(cond, a, b) => {
                     write!(f, "branch %{cond}, {a}, {b}")?;
+                    &[][..]
+                }
+                Inst::Draw(population) => {
+                    match population {
+                        Population::Int(set) => write!(f, "draw int[{set}]")?,
+                        Population::Bool => write!(f, "draw bool")?,
+                    }
                     &[][..]
                 }
                 Inst::Const(v) => {

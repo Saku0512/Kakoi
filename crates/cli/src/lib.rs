@@ -145,8 +145,15 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         }
     };
     if opts.interpret {
-        ir.interpret(io::stdout().lock())
-            .map_err(kakoi_core::output_failure)?;
+        ir.interpret(io::stdout().lock()).map_err(|e| {
+            if e.get_ref()
+                .is_some_and(|cause| cause.is::<kakoi_core::ir::RuntimeError>())
+            {
+                (1, format!("Kakoi runtime error: {e}"))
+            } else {
+                kakoi_core::output_failure(e)
+            }
+        })?;
         return Ok(0);
     }
     if opts.command == "run" {

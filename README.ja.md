@@ -64,9 +64,9 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。[有限整数集合のループ](docs/compiler.md#finite-integer-loops)では、重複する値をまとめ、小さい順に1回ずつ処理します。`kakoi run examples/sum.koi` を実行すると、1 から 129 までの合計 `8385` が表示されます。`main` 以外のユーザー定義関数、集約型、抽選の実行には未対応です。
+どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。[有限整数集合のループ](docs/compiler.md#finite-integer-loops)では、重複する値をまとめ、小さい順に1回ずつ処理します。`kakoi run examples/sum.koi` を実行すると、1 から 129 までの合計 `8385` が表示されます。`main` 以外のユーザー定義関数、集約型、個数を指定する抽選には未対応です。
 
-`kakoi check` では、整数または真偽値を1つ抽選する式について、[条件による候補の絞り込みと、分岐後の変数の組み合わせ](docs/compiler.md#guarded-writes-and-correlated-branches)を検査できます。抽選で取り得る値をすべて考慮します。抽選を含むプログラムはまだ実行できません。
+`kakoi check` では、整数または真偽値を1つ抽選する式について、[条件による候補の絞り込みと、分岐後の変数の組み合わせ](docs/compiler.md#guarded-writes-and-correlated-branches)を検査できます。抽選で取り得る値をすべて考慮します。どちらの実行方式でも[1つの値を抽選](docs/compiler.md#single-draws)できます。`kakoi run examples/die.koi` で6面のサイコロを振れます。途中に空きがある集合で、小さい順に4番目の値を指定するには `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret` を実行します。`2` が表示されます。
 
 ## Coq での検証
 
