@@ -172,7 +172,9 @@ Membership observes its operand once, compares compatible base values across nom
 
 ### Integer boundary policies
 
-A declaration can select a policy for both directions. The checker first normalizes the integer set. A single finite closed interval qualifies, including a singleton. A gap, an empty or unbounded set, or a non-integer base produces `InvalidPolicy` at the policy name, even for an unused declaration. A new named type defaults to strict checking, including when its base has a policy.
+The short forms `=> clamp`, `=> bounce` and `=> wrap` apply in both directions. The checker normalizes the integer set first. A single finite closed interval qualifies, including a singleton. A new named type defaults to strict checking, even when its base has a policy. Strict checking allows gaps and empty sets.
+
+For these three corrections, a supported type that fails the interval requirement produces `InvalidPolicy` at the policy name, even for an unused declaration. Examples include `int`, `int[1|4]`, `int[1..0]`, `bool` and `string`. Types and range forms outside the compiler subset, such as `float[0.0..1.0]` and `int[0..]`, still produce `UnsupportedCore`.
 
 ```kakoi
 type Level = int[0..10] => clamp;
@@ -195,7 +197,7 @@ The first two lines are `10 7 2` and `0 3 8`. A clamp stops at the nearest endpo
 
 The last two lines are `9` and `6`. The first assignment keeps the intermediate sum exact. The two compound assignments finalize separate writes, so the second starts at 10. A constructor also finalizes its argument. Comparisons, membership and `base` can observe a pending value before correction. A policy cannot convert a different nominal type.
 
-For a positive interval width `d = upper - lower`, the runtime reduces the offset from the lower endpoint modulo `2*d` and folds the second half of that period back toward the lower endpoint. It uses arbitrary-precision integers and skips whole periods in one operation. The [native tests](../tests/native.py) compare both engines against stepwise reflection at all four optimization levels.
+For `bounce` with positive interval width `d = upper - lower`, the runtime reduces the offset from the lower endpoint modulo `2*d` and folds the second half of that period back toward the lower endpoint. It uses arbitrary-precision integers and skips whole periods in one operation. The [native tests](../tests/native.py) compare both engines against stepwise reflection at all four optimization levels.
 
 ## Diagnostics
 

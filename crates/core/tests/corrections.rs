@@ -1,4 +1,4 @@
-use kakoi_core::check;
+use kakoi_core::{Span, check};
 
 fn run(src: &str, want: &str) {
     let program = check(src.as_bytes()).unwrap_or_else(|e| panic!("{src}: {e:?}"));
@@ -35,6 +35,27 @@ fn validate_unused_policies_after_normalization() {
             fn main(){{print(T(1),S(9),S(-2));}}"
             ),
             "1 2 2\n",
+        );
+    }
+}
+
+#[test]
+fn distinguish_strict_domains_and_unsupported_forms_from_invalid_policies() {
+    run(
+        r"type G=int[1|4]=>strict;type E=int[1..0]=>strict;
+        fn main(){print(G(4),E::size);}",
+        "4 0\n",
+    );
+    for decl in [
+        "float[0.0..1.0]=>clamp",
+        "int[0..]=>bounce",
+        "int[0..10]{overflow=>clamp;}",
+    ] {
+        let src = format!("type T={decl};fn main(){{}}");
+        assert_eq!(
+            check(src.as_bytes()).unwrap_err().code,
+            "UnsupportedCore",
+            "{src}"
         );
     }
 }
@@ -99,14 +120,53 @@ fn lower_one_correction_per_write_and_none_for_membership() {
         }}"
         );
         let program = check(src.as_bytes()).unwrap();
-        assert_eq!(
-            program
-                .0
-                .iter()
-                .filter(|s| matches!(s.inst, Inst::Apply(o,_) if o==op))
-                .count(),
-            3,
-            "{src}"
+        let corrections: Vec<_> = program
+            .0
+            .iter()
+            .filter_map(|s| match s.inst {
+                Inst::Apply(kind @ (Op::Wrap | Op::Clamp | Op::Bounce), _) => Some((kind, s.span)),
+                _ => None,
+            })
+            .collect();
+        // Counting alone would allow a duplicate to mask a missed write.
+        let writes = ["x:T", "x=", "x+="].map(|site| {
+            let start = src.find(site).unwrap();
+            (op, Span(start, start + 1))
+        });
+        assert_eq!(corrections, writes, "{src}");
+    }
+}
+
+#[test]
+fn checking_uses_corrected_values_for_constants_and_reachable_paths() {
+    for (policy, overflow, underflow) in [("clamp", 10, 0), ("bounce", 7, 3)] {
+        let decl = format!("type T=int[0..10]=>{policy};");
+        // The candidate at the correction site is 13 or -3.
+        for (body, stored, phase) in [
+            ("let x=T(13);", overflow, 6),
+            ("let x=T(9)+4;", overflow, 6),
+            ("let x:T=-3;", underflow, 6),
+            ("var x:T=1;x=-3;", underflow, 7),
+            ("var x=T(9);x+=4;", overflow, 7),
+            ("var x:T=1;if(x==1){x-=4;}", underflow, 7),
+        ] {
+            let src = format!("{decl}fn main(){{{body}print(1/(x-{stored}));}}");
+            let error = check(src.as_bytes()).unwrap_err();
+            assert_eq!(
+                (error.code, error.phase, &src[error.span.0..error.span.1]),
+                ("ZeroDivisor", phase, "/"),
+                "{src}"
+            );
+        }
+        // The branch that would divide by zero on the raw value is dead.
+        run(
+            &format!(
+                "{decl}fn main(){{
+            var x:T=9;x+=4;
+            if(x==13){{print(1/(x-13));}}else{{print(x);}}
+        }}"
+            ),
+            &format!("{overflow}\n"),
         );
     }
 }
