@@ -223,8 +223,14 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             f.families.push(p.family_decl()?);
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
+            let before_signature = p.deferred.is_some();
             let (parameters, result) = p.signature()?;
             let valid_entry = parameters.is_empty() && matches!(&result, ReturnType::Void);
+            if name == "main" && !valid_entry && !before_signature {
+                // An unsupported result or parameter does not make an
+                // invalid entry executable or outrank its entry error.
+                p.deferred = None;
+            }
             let primary = name == "main" && f.main.is_none() && valid_entry;
             if name == "main" {
                 if let Some(first) = f.main {
