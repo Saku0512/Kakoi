@@ -286,11 +286,20 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             return Err(p.syntax("expected type or fn"));
         }
     }
-    // Syntax-only productions never reach type checking or code generation.
-    match p.disabled.or(p.deferred) {
-        Some(diagnostic) => Err(diagnostic),
-        None => Ok(f),
+    // A disabled family still reaches module registration. Earlier disabled
+    // syntax takes precedence; the family otherwise outranks a core gap.
+    if let Some(disabled) = p.disabled {
+        if f.family_gap
+            .as_ref()
+            .is_none_or(|family| disabled.span.0 < family.span.0)
+        {
+            return Err(disabled);
+        }
     }
+    if f.family_gap.is_some() {
+        return Ok(f);
+    }
+    p.deferred.map_or(Ok(f), Err)
 }
 
 impl<'a> Parser<'a> {

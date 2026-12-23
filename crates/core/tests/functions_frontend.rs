@@ -60,6 +60,11 @@ fn all_module_names_are_registered_before_resolving_bodies() {
         "DuplicateBinding"
     );
     assert_eq!(errors("family X = A | B;")[0].code, "UnsupportedExtension");
+    contains(
+        "family X = A | B where true; fn main() {}",
+        "UnsupportedExtension",
+        "family",
+    );
 }
 
 #[test]
