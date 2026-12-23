@@ -75,9 +75,13 @@ def cargo_graph():
                 if p["name"] not in package.WORKSPACE}
     require(set(external) == set(listed), "Cargo SBOM differs from reviewed notices")
     for key, p in external.items():
-        require(key in locked and p.get("checksum") == locked[key].get("checksum")
-                and p.get("license") == listed[key] and p.get("source", "").startswith("registry+"),
+        lock = locked.get(key, {})
+        require(p.get("source") == lock.get("source") and
+                (p.get("source") or "").startswith("registry+") and
+                re.fullmatch(r"[0-9a-f]{64}", lock.get("checksum", "")) and
+                p.get("license") == listed[key],
                 f"unreviewed Cargo component {key}")
+        p["checksum"] = lock["checksum"]
     edges = set()
     for pid, node in nodes.items():
         for dep in node["deps"]:
@@ -197,8 +201,9 @@ def generate(archive, version):
             "creationInfo": {"created": created, "creators": [GENERATOR]},
             "documentDescribes": [root], "packages": packages, "files": file_rows,
             "relationships": relationships,
-            "comment": "Normal Cargo components are statically linked into the binaries or runtime; "
-                       "build helpers are not distributed separately. Rust standard-library object "
+            "comment": "Normal Cargo components enter the static build graph; optimization may "
+                       "remove individual objects. Build helpers are not distributed separately. "
+                       "Rust standard-library object "
                        "attribution is coarse. LLVM 19, the C linker, glibc and libgcc are external "
                        "tools or system requirements, not shipped in this archive. See THIRD_PARTY_NOTICES.md."}
     validate_data(data, archive, version)

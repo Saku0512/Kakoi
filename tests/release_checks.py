@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 import sys
@@ -41,6 +42,42 @@ def fixture_sbom(path, archive, version):
     with patch.object(sbom, "cargo_graph", return_value=fixture_graph()), \
          patch.object(sbom.subprocess, "check_output", side_effect=version_output):
         sbom.write(path, archive, version)
+
+
+class SBOMGraph(unittest.TestCase):
+    def test_metadata_uses_selected_lockfile_checksums(self):
+        listed = sbom.notices("Cargo dependencies")
+        locked = {(p["name"], p["version"]): p for p in
+                  tomllib.loads((package.ROOT / "Cargo.lock").read_text())["package"]}
+        packages = []
+        for (name, version), license in sorted({**listed, **{
+                (name, "0.1.0"): "MIT" for name in package.WORKSPACE}}.items()):
+            packages.append({"id": f"{name}@{version}", "name": name, "version": version,
+                             "license": license, "source": locked[(name, version)].get("source")})
+        members = [p["id"] for p in packages if p["name"] in package.WORKSPACE]
+        root = next(p["id"] for p in packages if p["name"] == "kakoi-cli")
+        nodes = [{"id": p["id"], "deps": ([{"pkg": q["id"], "dep_kinds": [
+            {"kind": "build" if q["name"] == "autocfg" else None}]} for q in packages
+            if q["name"] not in package.WORKSPACE] if p["id"] == root else [])}
+            for p in packages]
+        metadata = {"packages": packages, "workspace_members": members, "resolve": {"nodes": nodes}}
+        tree = "\n".join(f'{p["name"]} v{p["version"]}|{p["license"]}' for p in packages)
+
+        def output(args, **_):
+            if args[:2] == ["cargo", "tree"]:
+                return tree
+            self.assertIn("--filter-platform", args)
+            return json.dumps(metadata).encode()
+
+        with patch.object(package, "verify_cargo_notices"), \
+             patch.object(sbom.subprocess, "check_output", side_effect=output):
+            selected, edges, normal = sbom.cargo_graph()
+        self.assertEqual(set(selected), {p["id"] for p in packages})
+        self.assertEqual(len(edges), len(listed))
+        self.assertNotIn("autocfg@1.5.2", normal)
+        for (name, version) in listed:
+            self.assertEqual(selected[f"{name}@{version}"]["checksum"],
+                             locked[(name, version)]["checksum"])
 
 
 class Comparison(unittest.TestCase):
