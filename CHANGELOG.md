@@ -4,6 +4,10 @@ Compiler versions follow [Semantic Versioning](https://semver.org/). The [langua
 
 ## Unreleased
 
+### Compiler v0.2.0
+
+- Check signatures, calls and returns in every function body. Use [`kakoi check --declarations FILE`](docs/compiler.md#v020-function-front-end) for a declaration fragment without `main`. Executable commands still require `main`. Execution of user-defined functions is pending.
+
 ### Compiler v0.1.0
 
 The first native compiler targets a subset of language **v0.3.0** with no extensions enabled. The publication date is recorded on the [GitHub release](https://github.com/Saku0512/Kakoi/releases) when published.

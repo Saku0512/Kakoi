@@ -81,6 +81,7 @@ source_codes! {
     DependencyCycle => 4, InvalidDeclaration => 4,
     WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5,
     ZeroDivisor => 6, InvalidDomain => 6, ConstraintViolation => 6, MissingEvidence => 6,
+    MissingReturn => 7,
     UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,
 }
 
@@ -179,6 +180,7 @@ impl Diagnostic {
             "UnknownType" | "WrongType" | "ConstraintViolation" => 2,
             "UnknownName" | "InvalidOperation" | "MissingEvidence" => 3,
             "DependencyCycle" | "InvalidPolicy" => 4,
+            "MissingReturn" => 10,
             _ => 5,
         };
         (self.phase, self.span.0, self.span.1, self.ranks(), tie)
@@ -206,6 +208,15 @@ pub fn check_all(bytes: &[u8]) -> std::result::Result<ir::Program, Vec<Diagnosti
 /// Neither path executes the program or consumes choices.
 pub fn validate(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
     check_all(bytes).map(drop)
+}
+
+/// Check declarations and every function body without requiring an executable
+/// entry point or lowering functions into the still single-entry KIR.
+pub fn validate_declarations(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
+    let source = lex::decode(bytes).map_err(|e| vec![e])?;
+    let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
+    let file = parse::file(&tokens).map_err(|e| vec![e])?;
+    check::declarations_only(file)
 }
 
 #[cfg(test)]

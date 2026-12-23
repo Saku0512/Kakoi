@@ -208,6 +208,7 @@ pub(super) fn declarations<'a>(
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
     invalid_types: &HashSet<&'a str>,
+    require_entry: bool,
 ) -> Types<'a> {
     let mut index: HashMap<&str, &Decl> = HashMap::new();
     let mut types: Types<'a> = invalid_types.iter().map(|&name| (name, None)).collect();
@@ -218,7 +219,8 @@ pub(super) fn declarations<'a>(
         }
         index.insert(name, decl);
     }
-    if file.main.is_none()
+    if require_entry
+        && file.main.is_none()
         && file.functions.is_empty()
         && file.families.is_empty()
         && !index.contains_key("main")

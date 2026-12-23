@@ -85,8 +85,35 @@ struct Flow<'c, 'a> {
     closed: HashSet<(Span, &'static str)>,
 }
 
-pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> {
-    let mut flow = Flow {
+// Check reachable writes and report whether any path reaches the end.
+// Reuse the ordinary guard splits, loop ranks and joins. Calls are never
+// executed and an unknown result cannot establish a return.
+pub(super) fn function_body<'a>(
+    c: &mut Checker<'a>,
+    body: &[Stmt<'a>],
+    parameters: &[Parameter<'a>],
+    domains: &[Option<Domain<'a>>],
+) -> Result<bool> {
+    let mut path = Path::default();
+    path.frames.push(BTreeMap::new());
+    for (param, domain) in parameters.iter().zip(domains) {
+        let fact = match domain {
+            Some(d) if d.ty == Type::Bool => Some(Fact::Either),
+            Some(d) if d.ty == Type::Int => d
+                .bounds
+                .clone()
+                .filter(|s| s.minimum().is_some())
+                .map(Fact::Int),
+            _ => None,
+        };
+        path.bind(param.name.0, fact);
+    }
+    let mut flow = new_flow(c);
+    Ok(!flow.block(body, vec![path], None)?.is_empty())
+}
+
+fn new_flow<'c, 'a>(c: &'c mut Checker<'a>) -> Flow<'c, 'a> {
+    Flow {
         metadata: HashMap::new(),
         invalid: c
             .errors
@@ -107,7 +134,11 @@ pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> 
         c,
         work: 1_048_576,
         ranks: vec![],
-    };
+    }
+}
+
+pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> {
+    let mut flow = new_flow(c);
     if let Err(limit) = flow.block(body, vec![Path::default()], None) {
         // A future error can only outrank an existing flow diagnostic
         // at a strictly earlier source site. A tie belongs to the earlier

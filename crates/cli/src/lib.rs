@@ -45,7 +45,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE [--lang en|ja] | explain CODE | fmt [--check] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi check FILE [--declarations] [--lang en|ja] | explain CODE | fmt [--check] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -56,6 +56,7 @@ struct Options {
     seed: Option<u64>,
     language: Language,
     optimization: Optimization,
+    declarations: bool,
 }
 const JSON_FLAG: &str = "--diagnostic-format=json";
 
@@ -94,9 +95,11 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
     let mut seed = None;
     let mut language = None;
     let mut optimization = None;
+    let mut declarations = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some(JSON_FLAG) if !seen_json => seen_json = true,
+            Some("--declarations") if command == "check" && !declarations => declarations = true,
             Some("-o") if output.is_none() && command == "build" => {
                 output = Some(args.next()?.into())
             }
@@ -155,6 +158,7 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
         interpret,
         seed,
         language: language.unwrap_or(Language::English),
+        declarations,
     })
 }
 type Error = (u8, String);
@@ -172,7 +176,11 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         }
     })?;
     let result = if opts.command == "check" {
-        kakoi_core::validate(&input).map(|()| None)
+        if opts.declarations {
+            kakoi_core::validate_declarations(&input).map(|()| None)
+        } else {
+            kakoi_core::validate(&input).map(|()| None)
+        }
     } else {
         kakoi_core::check_all(&input).map(Some)
     };

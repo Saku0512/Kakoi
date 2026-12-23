@@ -25,6 +25,7 @@ SOURCES = {
     "UnknownName": 'fn main(){\r\n\tprint("海",missing);\r\n}'.encode(),
     "DependencyCycle": b"type First=Second;type Second=First;fn main(){}",
     "InvalidDeclaration": b"type T=bool[1];fn main(){}",
+    "MissingReturn": b"fn missing()->int{} fn main(){}",
     "WrongArity": b"fn main(){print(base());}",
     "NotMutable": b"fn main(){let x=1;x=2;}",
     "WrongType": b"fn main(){let flag:bool=1;}",

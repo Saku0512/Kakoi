@@ -385,7 +385,12 @@ impl<'a> Checker<'a> {
         args.iter().filter_map(|e| self.expr(e)).collect()
     }
 
-    fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Option<Candidate<'a>> {
+    fn call(
+        &mut self,
+        Name(name, span): Name<'a>,
+        args: &[Expr<'a>],
+        used: bool,
+    ) -> Option<Candidate<'a>> {
         let values = self.operands(args);
         if let Some(local) = self.locals.get(name) {
             if local.mutable.is_some() {
@@ -405,6 +410,23 @@ impl<'a> Checker<'a> {
         }
         if other_scalar(name) {
             return self.unsupported(span, name);
+        }
+        if name == "main"
+            && !self.recovering_entry
+            && self.functions.get(name).is_some_and(Option::is_some)
+        {
+            if !args.is_empty() {
+                self.errors.push(span.error(
+                    DiagnosticCode::WrongArity,
+                    format!("main expects 0 arguments, got {}", args.len()),
+                ));
+            }
+            if used {
+                self.errors.push(span.error(
+                    DiagnosticCode::InvalidOperation,
+                    "void function 'main' cannot supply a value",
+                ));
+            }
         }
         if name == "main" || self.functions.contains_key(name) {
             return self.unsupported(span, "function call");
@@ -535,7 +557,7 @@ impl<'a> Checker<'a> {
                 self.membership(*at, candidate?, d?)
             }
             Node::Read(name) => return self.read(*name),
-            Node::Call(name, args) => return self.call(*name, args),
+            Node::Call(name, args) => return self.call(*name, args, true),
             Node::Apply(op, span, args) => {
                 let values = self.operands(args);
                 if values.len() != args.len() {
@@ -645,7 +667,13 @@ impl<'a> Checker<'a> {
             Stmt::Return(span, result) => {
                 self.unsupported(*span, "return");
                 if let Some(expr) = result {
-                    self.expr(expr);
+                    let entry = !self.recovering_entry && self.functions.contains_key("main");
+                    if self.expr(expr).is_some() && entry {
+                        self.errors.push(expr.span.error(
+                            DiagnosticCode::WrongType,
+                            "void function cannot return a value",
+                        ));
+                    }
                 }
                 self.skipped = true;
             }
@@ -738,7 +766,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Call(name, args) => {
-                self.call(*name, args);
+                self.call(*name, args, false);
             }
         }
     }
@@ -770,6 +798,32 @@ pub fn lower(file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     lower_with_exports(file, None)
 }
 
+pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<Diagnostic>> {
+    let mut errors = std::mem::take(&mut file.errors);
+    let mut budget = Budget::default();
+    let modules = functions::register(&file, &mut errors);
+    let types = declarations(
+        &file,
+        &mut errors,
+        &mut budget,
+        &modules.invalid_types,
+        false,
+    );
+    functions::validate(&file, &types, &modules, &mut errors, &mut budget, true);
+    if let Some(gap) = file.family_gap {
+        errors.push(gap);
+    }
+    if let Some(at) = budget.exhausted {
+        errors.push(at.limit());
+    }
+    let errors = ordered_diagnostics(errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 pub(crate) fn lower_with_exports(
     mut file: File,
     exports: Option<&mut Vec<Option<String>>>,
@@ -778,12 +832,19 @@ pub(crate) fn lower_with_exports(
     let family_gap = file.family_gap.take();
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
-    let types = declarations(&file, &mut errors, &mut budget, &modules.invalid_types);
+    let types = declarations(
+        &file,
+        &mut errors,
+        &mut budget,
+        &modules.invalid_types,
+        true,
+    );
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
-    let function_gap = functions::validate(&file, &types, &modules, &mut errors, &mut budget);
+    let function_gap =
+        functions::validate(&file, &types, &modules, &mut errors, &mut budget, false);
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
@@ -869,16 +930,21 @@ pub(crate) fn lower_with_exports(
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
     }
+    Err(ordered_diagnostics(c.errors))
+}
+
+// Both modes retain distinct evidence for later ranks at the same site.
+fn ordered_diagnostics(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
     // A domain can be recognized as unsupported only after resolving its
     // operands. A phase-zero feature gap must not outrank a source error.
-    if c.errors.iter().any(|e| e.phase != 0) {
-        c.errors.retain(|e| e.code != "UnsupportedCore");
+    if diagnostics.iter().any(|e| e.phase != 0) {
+        diagnostics.retain(|e| e.code != "UnsupportedCore");
     }
-    c.errors.sort_by(|a, b| a.order().cmp(&b.order()));
+    diagnostics.sort_by(|a, b| a.order().cmp(&b.order()));
     let mut seen = HashMap::<_, usize>::new();
     let mut errors: Vec<Diagnostic> = vec![];
     let mut details = HashSet::new();
-    for mut d in c.errors {
+    for mut d in diagnostics {
         if let Some(&i) = seen.get(&(d.code, d.span)) {
             let first = &mut errors[i];
             // A shared diagnostic message need not imply identical
@@ -926,5 +992,5 @@ pub(crate) fn lower_with_exports(
             errors.push(d);
         }
     }
-    Err(errors)
+    errors
 }
