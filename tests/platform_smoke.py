@@ -66,6 +66,15 @@ def no_glibc_dependency(driver, executable, archive, *, cwd, env):
         assert b"GLIBC_" not in versions, (path, versions)
 
 
+def deployment_baseline(driver, executable, *, cwd, env):
+    if sys.platform != "darwin":
+        return
+    for path in (driver, executable):
+        build = run("xcrun", "vtool", "-show-build", path, cwd=cwd, env=env).stdout
+        assert b"minos" in build and b"sdk" in build, (path, build)
+        print(f"Mach-O deployment {path.name}: {build.decode().strip()}", flush=True)
+
+
 def main():
     products = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="kakoi native ") as directory:
@@ -94,6 +103,7 @@ def main():
         output = src.with_suffix(SUFFIX)
         assert run(output, cwd=place, env=env).stdout == b"Saku 0\n"
         no_glibc_dependency(driver, output, library / ARCHIVE, cwd=place, env=env)
+        deployment_baseline(driver, output, cwd=place, env=env)
         run(compiler, src, "--emit", "obj", cwd=place, env=env)
         assert src.with_suffix(".obj" if os.name == "nt" else ".o").is_file()
 

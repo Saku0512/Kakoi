@@ -58,6 +58,7 @@ jobs:
         run: |
           sw_vers
           xcodebuild -version
+          echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-unset}"
           xcrun --show-sdk-version
           xcrun --find clang
           clang --version

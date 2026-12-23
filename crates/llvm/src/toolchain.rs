@@ -84,9 +84,7 @@ pub(super) fn llvm(name: &str) -> Result<PathBuf, String> {
             continue;
         };
         let banner = run(Command::new(&path).arg("--version")).map_err(|error| {
-            format!(
-                "{error}; verify the LLVM tool executable matches the host OS and architecture"
-            )
+            format!("{error}; verify the LLVM tool executable matches the host OS and architecture")
         })?;
         let version = banner.lines().find_map(|line| {
             let mut words = line.split_whitespace();

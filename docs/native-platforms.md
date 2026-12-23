@@ -16,7 +16,9 @@ a native object and executable. The platform qualification also compares
 `-O0` through `-O3` with the interpreter for a normal program, seeded replay
 and a runtime failure. It checks compile-time JSON diagnostics, missing tools
 and a foreign executable format. On musl it inspects both the installed driver
-and linked program for glibc dynamic dependencies and version references.
+and linked program plus the runtime archive for glibc dynamic dependencies
+and version references. On macOS it records the compiler and generated
+executable's Mach-O minimum OS and SDK versions.
 
 | Native target | CI host baseline | C linker driver | Runtime archive |
 | --- | --- | --- | --- |
@@ -28,10 +30,11 @@ and linked program for glibc dynamic dependencies and version references.
 | `aarch64-apple-darwin` | `macos-15` on Apple silicon with its Xcode SDK and Command Line Tools | `clang` | `libkakoi_runtime.a` |
 | `x86_64-pc-windows-msvc` | `windows-2025` with the installed Visual Studio MSVC toolchain and Windows SDK | LLVM 19 `clang.exe` using the MSVC toolchain | `kakoi_runtime.lib` |
 
-The platform workflow records the actual OS, libc, compiler, linker and SDK
-versions in each job log. This table names the selected CI images, not minimum supported
-versions. The Linux GNU compiler still needs the native glibc and linker at
-build time; musl packages must not pull in a glibc loader or versioned symbol.
+The platform workflow records the actual OS, libc, compiler, linker, SDK and
+Mach-O deployment versions in each job log. This table names the selected CI
+images, not minimum supported versions. The Linux GNU compiler still needs
+the native glibc and linker at build time; musl packages must not pull in a
+glibc loader or versioned symbol.
 macOS requires the native Xcode tools and SDK. Windows requires the MSVC
 toolchain and Windows SDK as well as the pinned LLVM tools; a MinGW shell or
 GNU target is not part of this release contract.
