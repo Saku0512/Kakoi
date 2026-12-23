@@ -125,7 +125,11 @@ pub(super) fn validate<'a>(
             ReturnType::Scalar(ty) => domain(types, ty, errors, budget),
             ReturnType::Void | ReturnType::Unsupported => None,
         };
-        if modules.functions.get(fun.name.0).is_some_and(Option::is_some) {
+        if modules
+            .functions
+            .get(fun.name.0)
+            .is_some_and(Option::is_some)
+        {
             names.insert(fun.name.0, signatures.len());
         }
         signatures.push(Signature {
@@ -186,7 +190,10 @@ pub(super) fn validate<'a>(
             if record(errors, paths) == Some(true) {
                 errors.push(body.end.error(
                     DiagnosticCode::MissingReturn,
-                    format!("function '{}' may fall through without a return", fun.name.0),
+                    format!(
+                        "function '{}' may fall through without a return",
+                        fun.name.0
+                    ),
                 ));
             }
         }
@@ -449,7 +456,12 @@ impl<'a> Returns<'a, '_> {
         }
     }
 
-    fn call(&mut self, name: Name<'a>, args: &[Expr<'a>], site: Option<Span>) -> Option<Domain<'a>> {
+    fn call(
+        &mut self,
+        name: Name<'a>,
+        args: &[Expr<'a>],
+        site: Option<Span>,
+    ) -> Option<Domain<'a>> {
         let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
         if self.local(name.0).is_some() {
             return None;
@@ -543,13 +555,10 @@ impl<'a> Returns<'a, '_> {
 
     // None means a failed write. A successful open expression has no
     // constant register but still contributes its destination to flow.
-    fn write(
-        &mut self,
-        name: Name<'a>,
-        domain: &Domain<'a>,
-        span: Span,
-    ) -> Option<Option<Reg>> {
-        self.scalar.destinations.insert(name.1, (name, domain.clone()));
+    fn write(&mut self, name: Name<'a>, domain: &Domain<'a>, span: Span) -> Option<Option<Reg>> {
+        self.scalar
+            .destinations
+            .insert(name.1, (name, domain.clone()));
         let Some(&id) = self.closed.get(&span) else {
             return Some(None);
         };
@@ -604,7 +613,10 @@ impl<'a> Returns<'a, '_> {
                 let set = d.bounds.as_deref();
                 if member.0 == "size" {
                     if let Some(set) = set {
-                        record(self.errors, self.scalar.budget.charge_domain(set.cost(), member.1))?;
+                        record(
+                            self.errors,
+                            self.scalar.budget.charge_domain(set.cost(), member.1),
+                        )?;
                     }
                 }
                 let value = set.and_then(|set| match member.0 {
@@ -689,9 +701,9 @@ impl<'a> Returns<'a, '_> {
                     let id = record(self.errors, self.scalar.apply(*at, *op, regs))?;
                     self.remember(expr.span, id);
                 } else if matches!(op, Op::Div | Op::Rem)
-                    && self.closed.get(&args[1].span).is_some_and(|&id| {
-                        matches!(self.scalar.fact(id), Value::Int(n) if n == &BigInt::ZERO)
-                    })
+                    && self.closed.get(&args[1].span).is_some_and(
+                        |&id| matches!(self.scalar.fact(id), Value::Int(n) if n == &BigInt::ZERO),
+                    )
                 {
                     self.errors.push(
                         at.error(DiagnosticCode::ZeroDivisor, "division or remainder by zero"),

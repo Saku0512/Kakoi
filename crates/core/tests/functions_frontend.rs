@@ -369,7 +369,10 @@ fn return_analysis_uses_only_surviving_paths() {
         ] {
             assert_eq!(errors.len(), 1, "{source}: {errors:?}");
             let d = &errors[0];
-            assert_eq!((d.phase, d.code, d.span), (7, "MissingReturn", Span(at, at + 1)));
+            assert_eq!(
+                (d.phase, d.code, d.span),
+                (7, "MissingReturn", Span(at, at + 1))
+            );
         }
     }
 }
@@ -421,12 +424,18 @@ fn closed_operations_and_domain_errors_match_in_both_modes() {
     for (source, code) in [
         ("fn f(){print(?int[1..]);}", "InvalidDomain"),
         ("fn f(){for(i in int[..1]){}}", "InvalidDomain"),
-        ("type A=int[1..2]; fn f(){print(?A[1..]);}", "UnsupportedCore"),
+        (
+            "type A=int[1..2]; fn f(){print(?A[1..]);}",
+            "UnsupportedCore",
+        ),
         ("fn f(){let x:int[1..2]=3;}", "ConstraintViolation"),
         ("fn f(){var x:int[1..2]=1; x=3;}", "ConstraintViolation"),
         ("type T=int[1]; fn f(){T(3);}", "ConstraintViolation"),
         ("type T=int[0]; fn f(){print(1/T::min);}", "ZeroDivisor"),
-        ("type T=int[0..2]=>wrap; fn f(){print(1/T(3));}", "ZeroDivisor"),
+        (
+            "type T=int[0..2]=>wrap; fn f(){print(1/T(3));}",
+            "ZeroDivisor",
+        ),
     ] {
         for ds in [
             errors(source),
