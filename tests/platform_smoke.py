@@ -62,8 +62,14 @@ def no_glibc_dependency(driver, executable, archive, *, cwd, env):
     for path in (driver, executable, archive):
         dynamic = run("readelf", "-d", path, cwd=cwd, env=env).stdout
         versions = run("readelf", "--version-info", path, cwd=cwd, env=env).stdout
-        assert b"libc.so.6" not in dynamic and b"ld-linux" not in dynamic, (path, dynamic)
-        assert b"GLIBC_" not in versions, (path, versions)
+        assert b"libc.so.6" not in dynamic, (path, dynamic)
+        # A version named GLIBC_2.0 can be provided by libgcc_s itself on
+        # Alpine ARM64. Only a version requirement owned by libc.so.6 is a
+        # glibc runtime dependency.
+        assert b"File: libc.so.6" not in versions, (path, versions)
+        if path != archive:
+            headers = run("readelf", "-l", path, cwd=cwd, env=env).stdout
+            assert b"ld-linux" not in headers, (path, headers)
 
 
 def deployment_baseline(driver, executable, *, cwd, env):

@@ -61,6 +61,8 @@ jobs:
           echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-unset}"
           xcrun --show-sdk-version
           xcrun --find clang
+          xcrun --find ld
+          xcrun ld -v
           clang --version
           rustc -vV
       - name: Record Windows SDK and linker baseline
@@ -70,8 +72,14 @@ jobs:
           cmd /c ver
           rustc -vV
           clang.exe --version
-          Get-Command link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
-          Write-Output "VisualStudioVersion=$env:VisualStudioVersion"
+          $probe = Join-Path $env:RUNNER_TEMP 'kakoi-link-baseline.exe'
+          clang.exe '-###' -x c - -o $probe 2>&1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsRoot) { throw 'MSVC installation not found' }
+          Get-ChildItem (Join-Path $vsRoot 'VC\Tools\MSVC') -Directory | Select-Object -ExpandProperty Name
+          Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib') -Directory | Select-Object -ExpandProperty Name
       - name: Test and build the native workspace
         run: |
           cargo fmt --all -- --check
@@ -121,6 +129,7 @@ jobs:
           cat /etc/os-release
           ldd --version || true
           cc --version
+          ld --version | head -n 1
           rustc -vV
       - name: Test and build the native workspace
         run: |
