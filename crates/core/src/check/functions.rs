@@ -173,7 +173,7 @@ pub(super) fn validate<'a>(
             nonvoid: signature.nonvoid,
         };
         for (param, ty) in fun.parameters.iter().zip(&signature.parameters) {
-            returns.bind(param.name, ty.clone());
+            returns.bind(param.name, ty.clone(), None);
         }
         let exits = returns.statements(&body.body);
         if declaration_only {
@@ -222,7 +222,7 @@ pub(super) fn validate<'a>(
                 nonvoid: false,
             };
             for param in &entry.parameters {
-                returns.bind(*param, None);
+                returns.bind(*param, None, None);
             }
             returns.statements(&entry.body);
             if declaration_only {
@@ -379,9 +379,14 @@ impl<'a> Resolver<'a, '_> {
     }
 }
 
-// This pass uses types rather than representative values. It checks all
-// bodies, including uncalled functions, without executing recursive calls or
-// walking the values of a finite interval.
+#[derive(Clone)]
+struct Binding<'a> {
+    domain: Domain<'a>,
+    constant: Option<Reg>,
+}
+
+// Check every body without executing calls. Only immutable, closed
+// initializers carry a value, after the destination has finalized it.
 struct Returns<'a, 'b> {
     types: &'b Types<'a>,
     names: &'b HashMap<&'a str, usize>,
@@ -389,7 +394,7 @@ struct Returns<'a, 'b> {
     errors: &'b mut Vec<Diagnostic>,
     scalar: &'b mut Checker<'a>,
     closed: HashMap<Span, Reg>,
-    frames: Vec<HashMap<&'a str, Option<Domain<'a>>>>,
+    frames: Vec<HashMap<&'a str, Option<Binding<'a>>>>,
     result: Option<Domain<'a>>,
     nonvoid: bool,
 }
@@ -404,13 +409,13 @@ impl<'a> Returns<'a, '_> {
         }
     }
 
-    fn bind(&mut self, name: Name<'a>, domain: Option<Domain<'a>>) {
+    fn bind(&mut self, name: Name<'a>, domain: Option<Domain<'a>>, constant: Option<Reg>) {
         self.frames
             .last_mut()
             .unwrap()
             .entry(name.0)
             .and_modify(|slot| *slot = None)
-            .or_insert(domain);
+            .or_insert_with(|| domain.map(|domain| Binding { domain, constant }));
     }
 
     fn population(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
@@ -433,7 +438,7 @@ impl<'a> Returns<'a, '_> {
         domain(self.types, ty, self.errors, &mut self.scalar.budget)
     }
 
-    fn local(&self, name: &str) -> Option<Option<Domain<'a>>> {
+    fn local(&self, name: &str) -> Option<Option<Binding<'a>>> {
         self.frames
             .iter()
             .rev()
@@ -500,6 +505,15 @@ impl<'a> Returns<'a, '_> {
             return valid.then(|| signature.result.clone()).flatten();
         }
         if name.0 == "print" {
+            for (arg, value) in args.iter().zip(&values) {
+                if matches!(arg.node, Node::Apply(..)) {
+                    if let Some(n) = value.as_ref().and_then(|d| d.name) {
+                        if let Some(Some(d)) = self.types.get(n) {
+                            self.write(Name(n, arg.span), d, arg.span);
+                        }
+                    }
+                }
+            }
             if site.is_some() {
                 self.errors.push(name.1.error(
                     DiagnosticCode::InvalidOperation,
@@ -582,7 +596,13 @@ impl<'a> Returns<'a, '_> {
                 self.remember(expr.span, id);
                 Some(Self::plain(value.ty()))
             }
-            Node::Read(name) => self.local(name.0).flatten(),
+            Node::Read(name) => {
+                let local = self.local(name.0)??;
+                if let Some(id) = local.constant {
+                    self.remember(expr.span, id);
+                }
+                Some(local.domain)
+            }
             Node::Draw(at, ty) => {
                 let d = self.population(ty)?;
                 match d.ty {
@@ -766,7 +786,7 @@ impl<'a> Returns<'a, '_> {
     fn block(&mut self, body: &[Stmt<'a>], binder: Option<(Name<'a>, Option<Domain<'a>>)>) -> bool {
         self.frames.push(HashMap::new());
         if let Some((name, value)) = binder {
-            self.frames.last_mut().unwrap().insert(name.0, value);
+            self.bind(name, value, None);
         }
         let returns = self.statements(body);
         self.frames.pop();
@@ -797,26 +817,31 @@ impl<'a> Returns<'a, '_> {
                     }
                     returned = true;
                 }
-                Stmt::Bind(_, name, annotation, value) => {
+                Stmt::Bind(mutable, name, annotation, value) => {
                     let actual = self.expr(value);
                     let declared = match annotation {
                         Annotation::Scalar(ty) => self.ty(ty),
-                        Annotation::Inferred => actual.clone(),
+                        Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
+                            Some(n) => self.types.get(n).cloned().flatten(),
+                            None if *mutable => Some(Self::plain(d.ty)),
+                            None => Some(d.clone()),
+                        }),
                         Annotation::Unsupported => None,
                     };
-                    let valid = match (&declared, &actual) {
-                        (Some(expected), Some(actual)) => {
-                            self.require(name.1, expected, actual);
-                            Self::compatible(expected, actual)
-                                && self.write(*name, expected, value.span).is_some()
+                    let written = declared.as_ref().zip(actual).and_then(|(expected, actual)| {
+                        self.require(name.1, expected, &actual);
+                        if Self::compatible(expected, &actual) {
+                            self.write(*name, expected, value.span)
+                        } else {
+                            None
                         }
-                        _ => false,
-                    };
-                    self.bind(*name, declared.filter(|_| valid));
+                    });
+                    let constant = written.flatten().filter(|_| !*mutable);
+                    self.bind(*name, declared.filter(|_| written.is_some()), constant);
                 }
                 Stmt::Set(name, op, value) => {
                     let actual = self.expr(value);
-                    let expected = self.local(name.0).flatten();
+                    let expected = self.local(name.0).flatten().map(|b| b.domain);
                     if let (Some(expected), Some(actual)) = (expected, actual) {
                         if let Some((op, at)) = op {
                             let result = op.result(&[expected.ty, actual.ty]);

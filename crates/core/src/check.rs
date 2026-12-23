@@ -385,7 +385,12 @@ impl<'a> Checker<'a> {
         args.iter().filter_map(|e| self.expr(e)).collect()
     }
 
-    fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Option<Candidate<'a>> {
+    fn call(
+        &mut self,
+        Name(name, span): Name<'a>,
+        args: &[Expr<'a>],
+        used: bool,
+    ) -> Option<Candidate<'a>> {
         let values = self.operands(args);
         if let Some(local) = self.locals.get(name) {
             if local.mutable.is_some() {
@@ -405,6 +410,23 @@ impl<'a> Checker<'a> {
         }
         if other_scalar(name) {
             return self.unsupported(span, name);
+        }
+        if name == "main"
+            && !self.recovering_entry
+            && self.functions.get(name).is_some_and(Option::is_some)
+        {
+            if !args.is_empty() {
+                self.errors.push(span.error(
+                    DiagnosticCode::WrongArity,
+                    format!("main expects 0 arguments, got {}", args.len()),
+                ));
+            }
+            if used {
+                self.errors.push(span.error(
+                    DiagnosticCode::InvalidOperation,
+                    "void function 'main' cannot supply a value",
+                ));
+            }
         }
         if name == "main" || self.functions.contains_key(name) {
             return self.unsupported(span, "function call");
@@ -535,7 +557,7 @@ impl<'a> Checker<'a> {
                 self.membership(*at, candidate?, d?)
             }
             Node::Read(name) => return self.read(*name),
-            Node::Call(name, args) => return self.call(*name, args),
+            Node::Call(name, args) => return self.call(*name, args, true),
             Node::Apply(op, span, args) => {
                 let values = self.operands(args);
                 if values.len() != args.len() {
@@ -645,6 +667,12 @@ impl<'a> Checker<'a> {
             Stmt::Return(span, result) => {
                 self.unsupported(*span, "return");
                 if let Some(expr) = result {
+                    if !self.recovering_entry && self.functions.contains_key("main") {
+                        self.errors.push(expr.span.error(
+                            DiagnosticCode::WrongType,
+                            "void function cannot return a value",
+                        ));
+                    }
                     self.expr(expr);
                 }
                 self.skipped = true;
@@ -738,7 +766,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Call(name, args) => {
-                self.call(*name, args);
+                self.call(*name, args, false);
             }
         }
     }

@@ -453,3 +453,60 @@ fn closed_operations_and_domain_errors_match_in_both_modes() {
     let good = format!("fn f(){{print(1/({big}-1));}}");
     assert!(validate_declarations(good.as_bytes()).is_ok());
 }
+
+#[test]
+fn main_only_checks_precede_lowering_gaps() {
+    for (source, code) in [
+        ("fn main(){main(1);}", "WrongArity"),
+        ("fn main(){print(main());}", "InvalidOperation"),
+        ("fn main(){if(true){return 1;}}", "WrongType"),
+    ] {
+        let ds = errors(source);
+        assert_eq!(ds[0].code, code, "{source}");
+        assert_eq!(ds, validate_declarations(source.as_bytes()).unwrap_err());
+    }
+    let valid = "fn main(){main();}";
+    assert!(validate_declarations(valid.as_bytes()).is_ok());
+    assert_eq!(errors(valid)[0].code, "UnsupportedCore");
+}
+
+#[test]
+fn immutable_facts_and_inferred_writes_observe_lexical_scope() {
+    for (source, code) in [
+        (
+            "fn unused() { let z = 0; let n = z; return; print(1 / n); }",
+            "ZeroDivisor",
+        ),
+        (
+            "fn unused() { let z = 0; if (true) { let z = 1; } print(1 / z); }",
+            "ZeroDivisor",
+        ),
+        (
+            "type T=int[0..1]=>wrap; fn f(){let z=T(1)+1; print(1/z);}",
+            "ZeroDivisor",
+        ),
+        (
+            "type T = int[1]; fn unused() { let x = T(1) + 1; }",
+            "ConstraintViolation",
+        ),
+        (
+            "type T = int[1]; fn unused() { print(T(1) + 1); }",
+            "ConstraintViolation",
+        ),
+    ] {
+        assert_eq!(errors(source)[0].code, code, "{source}");
+        let ds = validate_declarations(source.as_bytes()).unwrap_err();
+        assert_eq!(ds[0].code, code, "{source}");
+    }
+    for source in [
+        "fn f(){var x=?int[0..1]; x=4;}",
+        "fn f(n:int[0..1]){var x=n; x=4;}",
+        "fn f(){let z=0; if(true){let z=1; print(1/z);}}",
+        "fn f(){let z=0; for(z in int[1..2]){print(1/z);}}",
+        "fn f(){var x=0; x=1; let n=x; print(1/n);}",
+        "type T=int[1]; fn f(){print(base(T(1)+1));}",
+    ] {
+        assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
+        assert_eq!(errors(source)[0].code, "UnsupportedCore", "{source}");
+    }
+}
