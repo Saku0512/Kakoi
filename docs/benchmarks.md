@@ -1,6 +1,6 @@
 # Linux compiler baseline
 
-The measurements below come from the pre-release build. Keep its original version and toolchain with the results.
+The measurements below come from the pre-release build. Keep its original version and toolchain with the results. Each new sealed candidate records fresh measurements from its tested installation in the attached `benchmarks.md`; this historical table is not a substitute for those measurements.
 
 Run `python3 scripts/benchmark.py --repeats 5 --level 0` from the repository root with the build prerequisites and GNU time installed.
 

@@ -40,5 +40,6 @@ kakoi doctor >>"$out/versions.log" 2>&1
 kakoic --version >>"$out/versions.log"
 run proofs.log sh proofs/check.sh --compare "$out/compare.json"
 run package.log python3 scripts/package.py "$out" --installed "$installed"
+run benchmarks.md python3 scripts/benchmark.py --installed "$installed" --repeats 5 --level 0
 python3 scripts/release.py seal "$out" "$sha"
 (cd "$out" && sha256sum -c SHA256SUMS)

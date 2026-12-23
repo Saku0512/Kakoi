@@ -70,6 +70,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, choices=range(1, 101), default=5, metavar="N")
     parser.add_argument("--level", choices=("0", "1", "2", "3"), default="0")
+    parser.add_argument("--installed", type=Path, help="use the already tested compiler installation")
     args = parser.parse_args()
     level = "-O" + args.level
     os.chdir(ROOT)
@@ -77,8 +78,10 @@ def main():
         os.environ.pop(key, None)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        subprocess.run(["sh", "scripts/install.sh"], env={**os.environ, "PREFIX": tmp}, check=True)
-        driver = work / "bin/kakoi"
+        installed = args.installed.resolve() if args.installed else work
+        if not args.installed:
+            subprocess.run(["sh", "scripts/install.sh"], env={**os.environ, "PREFIX": str(installed)}, check=True)
+        driver = installed / "bin/kakoi"
         subprocess.run([driver, "doctor"], stdout=subprocess.DEVNULL, check=True)
         binary = work / "clock"
         rows = []
@@ -102,8 +105,8 @@ def main():
             add(name, len(data), "run", [binary], expected)
         cpu = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                    if line.startswith("model name"))
-        print("# Linux compiler baseline\n")
-        print(f"Run `python3 scripts/benchmark.py --repeats {args.repeats} --level {args.level}` "
+        print("# Linux compiler candidate measurements\n")
+        print(f"Run `python3 scripts/benchmark.py --repeats {args.repeats} --level {args.level} --installed PREFIX` "
               "from the repository root with the build prerequisites and GNU time installed.\n")
         print(f"- {banner}\n- Cargo release profile, {level}, Linux {platform.release()}, {cpu}, "
               f"{' '.join(platform.libc_ver())}")

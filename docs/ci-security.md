@@ -57,7 +57,7 @@ The separate package checks still validate exact Linux notices and shipped asset
 | Native compiler / linux | Push and PR | Contents read for checkout and installed tests |
 | Security / policy | Called by Compiler candidate, push to main, manual and daily at 21:17 UTC on main | Contents read for source and dependency checks. Scheduled refresh starts when the workflow reaches main. |
 | Compiler candidate / verify | PR to main or a release branch, release push, manual | Contents read for verification. The security job must succeed and report the exact SHA under test. |
-| Compiler candidate / publish | Manual dispatch on main with a tag, after verification and compiler-release approval | Contents write for the already verified distribution. Empty tags run verification only. |
+| Compiler candidate / publish | Manual dispatch on main with a tag, after verification and compiler-release approval | Contents write, identity, attestations and artifact metadata write for the exact tested distribution. Empty tags run verification only. |
 | Remove merged release work branch / cleanup | Closed and merged same-repository PR into release/v* | Contents write for the exact source ref and pull requests read to check for other open work. No permissions by default. |
 
 The security workflow reports its checkout SHA after both the workflow checks
@@ -66,8 +66,8 @@ skipped or mismatched results. Read-only jobs cannot inherit secrets or referenc
 repository secrets in expressions. The policy checker also rejects ignored failures
 in the required jobs.
 
-Checkouts disable persisted credentials. No job requests identity or attestation
-grants. Keep any future grants confined to the approved provenance job.
+Checkouts disable persisted credentials. Only the protected publication job requests identity or attestation
+grants, after a successful full candidate run. It attests and verifies the transferred archive and SBOM before publication. Other jobs cannot sign release artifacts.
 The protected publication environment and tag checks are described in the
 [release guide](release.md). Inspect failures in the Security job under the
 candidate run, or the scheduled Security workflow, before retrying.

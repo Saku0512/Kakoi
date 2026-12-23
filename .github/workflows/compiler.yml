@@ -27,7 +27,7 @@ jobs:
           python3 -B scripts/ci_scope.py
       - name: Install the Debian toolchain
         if: steps.scope.outputs.mode != 'docs'
-        run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19
+        run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19 python3-jsonschema
       - name: Test the installed compiler and native output
         if: steps.scope.outputs.mode != 'docs'
         run: sh scripts/check.sh

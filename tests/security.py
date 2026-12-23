@@ -90,7 +90,10 @@ class SecurityDocs(unittest.TestCase):
     def test_release_commands(self):
         blocks = [re.findall(r"^```sh\n(.+?)^```$", page, re.M | re.S) for page in self.pages]
         self.assertEqual(blocks[0], blocks[1])
-        self.assertEqual(len(blocks[0]), 1)
+        self.assertEqual(len(blocks[0]), 2)
+        for marker in ("--signer-workflow", "--source-digest", "--predicate-type", "sbom.spdx.json",
+                       "Provenance and SBOM OK"):
+            self.assertIn(marker, blocks[0][1])
         with tempfile.TemporaryDirectory(prefix="Kakoi verification ") as tmp:
             name = package.basename(self.version) + ".tar.gz"
             self.assertRegex(name, r"^kakoi-[a-zA-Z0-9_.+-]+\Z")
@@ -163,6 +166,34 @@ class Workflows(unittest.TestCase):
         self.assertIn("workflow_call", security["on"])
         self.assertIn("sh scripts/check_dependencies.sh",
                       [s.get("run") for s in security["jobs"]["policy"]["steps"]])
+
+    def test_native_and_release_paths_have_sbom_validator(self):
+        compiler = policy.read(ROOT / ".github/workflows/compiler.yml")
+        for steps in (compiler["jobs"]["linux"]["steps"],
+                      self.candidate["jobs"]["verify"]["steps"],
+                      self.candidate["jobs"]["publish"]["steps"]):
+            installs = [s.get("run", "") for s in steps if s.get("name", "").startswith("Install")]
+            self.assertTrue(any("python3-jsonschema" in command for command in installs))
+
+    def test_candidate_evidence_staging_keeps_all_metadata_without_archive(self):
+        steps = self.candidate["jobs"]["verify"]["steps"]
+        stage = next(s for s in steps if s.get("name") == "Stage candidate evidence")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "candidate")
+            source.mkdir()
+            expected = {"SHA256SUMS", "sbom.spdx.json", "candidate.json", "compare.json",
+                        "benchmarks.md", "installation.sha256", "compiler.log", "proofs.log",
+                        "package.log", "versions.log", "RELEASE_NOTES.md", "KNOWN_LIMITS.md",
+                        "kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.sha256"}
+            for name in expected | {"kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz"}:
+                (source / name).write_text(name)
+            script = stage["run"].replace("${{ steps.candidate.outcome }}", "success")
+            subprocess.run(["sh", "-ec", script], env=dict(os.environ, RUNNER_TEMP=tmp), check=True)
+            self.assertEqual({p.name for p in Path(tmp, "evidence").iterdir()}, expected)
+            (source / "sbom.spdx.json").unlink()
+            Path(tmp, "evidence", "sbom.spdx.json").unlink()
+            self.assertNotEqual(subprocess.run(["sh", "-ec", script],
+                                env=dict(os.environ, RUNNER_TEMP=tmp), capture_output=True).returncode, 0)
 
     def test_external_actions_and_reusable_workflows(self):
         for value in ["./.github/actions/build", "./.github/workflows/security.yml",

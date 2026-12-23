@@ -12,7 +12,7 @@ Start at the repository root. On Debian 13, install the following packages as an
 
 ```sh
 apt-get update
-apt-get install ca-certificates cargo rustc rustfmt gcc libc6-dev llvm-19 python3
+apt-get install ca-certificates cargo rustc rustfmt gcc libc6-dev llvm-19 python3 python3-jsonschema
 ```
 
 As an ordinary user, build the locked workspace and install it under your home directory.
