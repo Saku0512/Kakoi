@@ -610,6 +610,8 @@ class Release(unittest.TestCase):
             lambda d: d["packages"].remove(next(p for p in d["packages"] if p["name"] == "itoa")),
             lambda d: d["files"].pop(0),
             lambda d: d["packages"][0]["checksums"][0].update(checksumValue="0" * 64),
+            lambda d: next(p for p in d["packages"] if p["name"] == "rust-std").update(
+                versionInfo="1.99.0"),
             lambda d: d.update(spdxVersion="SPDX-0.0"),
         ]:
             changed = json.loads(json.dumps(original))

@@ -167,6 +167,14 @@ class Workflows(unittest.TestCase):
         self.assertIn("sh scripts/check_dependencies.sh",
                       [s.get("run") for s in security["jobs"]["policy"]["steps"]])
 
+    def test_native_and_release_paths_have_sbom_validator(self):
+        compiler = policy.read(ROOT / ".github/workflows/compiler.yml")
+        for steps in (compiler["jobs"]["linux"]["steps"],
+                      self.candidate["jobs"]["verify"]["steps"],
+                      self.candidate["jobs"]["publish"]["steps"]):
+            installs = [s.get("run", "") for s in steps if s.get("name", "").startswith("Install")]
+            self.assertTrue(any("python3-jsonschema" in command for command in installs))
+
     def test_external_actions_and_reusable_workflows(self):
         for value in ["./.github/actions/build", "./.github/workflows/security.yml",
                       "org/repo/path@" + "b" * 40, "org/repo/.github/workflows/w.yml@" + "1" * 40]:

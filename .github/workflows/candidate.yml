@@ -55,13 +55,13 @@ jobs:
         run: python3 -B tests/ci_selection.py -v
       - name: Install native build tools
         if: steps.scope.outputs.mode != 'docs'
-        run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19
+        run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19 python3-jsonschema
       - name: Test shared Rust diagnostics and the distribution
         if: steps.scope.outputs.mode == 'native'
         run: sh scripts/native_candidate.sh
       - name: Install proof tools
         if: steps.scope.outputs.mode == 'full'
-        run: apt-get install -y --no-install-recommends coq make time python3-jsonschema
+        run: apt-get install -y --no-install-recommends coq make time
       - name: Verify the checked-out revision
         if: steps.scope.outputs.mode == 'full'
         id: candidate

@@ -213,7 +213,7 @@ def package(out, installed=None):
     sbom_path = out / sbom.NAME
     if path.exists() or sidecar.exists() or sbom_path.exists():
         raise FileExistsError(f"refusing to replace existing output for {path.name}")
-    # Keep both files private through the smoke test. Hard links publish
+    # Keep all outputs private through the smoke test and SBOM validation. Hard links publish
     # without replacing any existing file, including a concurrent build.
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
