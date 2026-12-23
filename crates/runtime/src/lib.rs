@@ -1,6 +1,7 @@
 //! Private ABI for generated, single-threaded programs.
 //! A handle is an index into the current thread's arena. No interior
 //! pointers escape a call. Edges stage live values before the arena is recycled.
+#![deny(unsafe_op_in_unsafe_fn)]
 use kakoi_core::{
     ir::{Op, Value},
     sampling::{Choices, Population},
@@ -32,6 +33,23 @@ fn store(value: Value) -> u64 {
     })
 }
 
+/// Limit a borrow of a generated global to one synchronous decoder call.
+///
+/// # Safety
+/// `ptr` must be non-null, valid for `len` readable bytes (including when
+/// `len == 0`), and immutable for the duration of the callback. The byte
+/// length must fit in `isize`. The higher-ranked callback cannot return a
+/// reference borrowed from the input; decoded values must own their data.
+unsafe fn with_global<T>(
+    ptr: *const u8,
+    len: usize,
+    decode: impl for<'a> FnOnce(&'a [u8]) -> T,
+) -> T {
+    // SAFETY: the caller's generated-global contract supplies a live,
+    // non-null readable region of exactly this length. u8 has alignment 1.
+    decode(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
 /// Branch on the Boolean payload, never the numeric handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_condition(id: u64) -> u8 {
@@ -61,19 +79,25 @@ pub extern "C" fn koi_v1_enter() {
 
 /// # Safety
 /// The caller supplies a non-null pointer to a generated immutable UTF-8
-/// global containing at least len bytes, live throughout this call. The
-/// arena owns a copy of the value, including for empty strings.
+/// global containing at least `len` bytes, live throughout this call, with
+/// `len <= isize::MAX`. The backend emits an extra byte for empty literals.
+/// The arena owns a copy of the value, including for empty strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn koi_v1_literal(ptr: *const u8, len: usize, kind: u8) -> u64 {
-    // SAFETY: the backend emits a trailing byte even for zero-length data.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-    let s = std::str::from_utf8(bytes).expect("bad literal encoding");
-    store(match kind {
-        0 => Value::Int(s.parse().expect("bad integer")),
-        1 => Value::Bool(s.parse().expect("bad boolean")),
-        2 => Value::String(s.into()),
-        _ => unreachable!("bad literal type"),
-    })
+    // SAFETY: lower_with_seed emits an immutable global with len payload
+    // bytes and a trailing byte, so the pointer is non-null even at len 0.
+    let value = unsafe {
+        with_global(ptr, len, |bytes| {
+            let s = std::str::from_utf8(bytes).expect("bad literal encoding");
+            match kind {
+                0 => Value::Int(s.parse().expect("bad integer")),
+                1 => Value::Bool(s.parse().expect("bad boolean")),
+                2 => Value::String(s.into()),
+                _ => unreachable!("bad literal type"),
+            }
+        })
+    };
+    store(value)
 }
 
 #[unsafe(no_mangle)]
@@ -92,8 +116,10 @@ fn runtime_error(code: &str) -> ! {
 
 /// # Safety
 /// The caller supplies a non-null pointer to an immutable generated global
-/// containing at least len bytes. It stays live until koi_v1_finish so its
-/// address cannot be reused for another population during this execution.
+/// containing at least `len` bytes, with `len <= isize::MAX`. The backend
+/// emits an extra byte for empty populations. It stays live until
+/// `koi_v1_finish` so its address cannot be reused for another population
+/// during this execution. No concurrent mutation is permitted.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn koi_v1_draw(ptr: *const u8, len: usize) -> u64 {
     let value = DRAWS.with_borrow_mut(|state| {
@@ -105,10 +131,11 @@ pub unsafe extern "C" fn koi_v1_draw(ptr: *const u8, len: usize) -> u64 {
             .populations
             .entry((ptr.addr(), len))
             .or_insert_with(|| {
-                // SAFETY: the backend passes the exact payload size of a live
-                // global. Decode into owned data without retaining the slice.
-                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-                Population::decode(bytes).unwrap_or_else(|code| runtime_error(code))
+                // SAFETY: lower_with_seed passes the exact payload size of
+                // an immutable global that outlives this execution. The
+                // decoder returns an owned value and retains no pointer.
+                unsafe { with_global(ptr, len, Population::decode) }
+                    .unwrap_or_else(|code| runtime_error(code))
             });
         draws.choices.draw(population)
     });
@@ -165,17 +192,23 @@ fn reset() {
     DRAWS.set(None);
 }
 
+fn ignore_sigpipe() -> io::Result<()> {
+    // SAFETY: init runs on the generated main thread before program output
+    // or worker threads. SIG_IGN installs no Rust callback and remains the
+    // process disposition until this standalone executable terminates.
+    if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 /// Native programs enter through the generated C main, bypassing Rust's
 /// normal SIGPIPE setup. Let writes report EPIPE just as the interpreter does.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_init() {
     reset();
-    // SAFETY: called once by main before any program output or threads.
-    // SIG_IGN is a system disposition, with no Rust callback or borrowed data.
-    // It remains in effect for the lifetime of this standalone executable.
-    if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
-        output(Err(io::Error::last_os_error()));
-    }
+    output(ignore_sigpipe());
 }
 
 /// Generated only for seeded runs, once after init and before any draw.
@@ -238,6 +271,50 @@ fn draws_continue_across_edges_and_restart_on_init() {
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     assert!(result.stdout.ends_with(b"true"));
     assert_eq!(result.stderr, b"Kakoi runtime error: ChoiceExhausted\n");
+}
+
+#[test]
+fn literal_owns_utf8_and_accepts_an_empty_global() {
+    let mut source = "海🐚".as_bytes().to_vec();
+    // SAFETY: source is live and immutable for the duration of this call.
+    let id = unsafe { koi_v1_literal(source.as_ptr(), source.len(), 2) };
+    source.fill(0);
+    assert_eq!(
+        ARENA.with_borrow(|a| a[id as usize].clone()),
+        Value::String("海🐚".into())
+    );
+
+    // SAFETY: the trailing byte gives the zero-length global a valid address.
+    let empty = unsafe { koi_v1_literal(b"\0".as_ptr(), 0, 2) };
+    assert_eq!(
+        ARENA.with_borrow(|a| a[empty as usize].clone()),
+        Value::String("".into())
+    );
+    koi_v1_finish();
+    assert_eq!(ARENA.with_borrow(Vec::len), 0);
+}
+
+#[test]
+fn malformed_population_exits_with_runtime_error() {
+    const CHILD: &str = "KAKOI_TEST_INVALID_POPULATION_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        koi_v1_init();
+        let bytes = b"!";
+        // SAFETY: the byte array is immutable and live through this call.
+        unsafe { koi_v1_draw(bytes.as_ptr(), bytes.len()) };
+        panic!("invalid population returned to generated code");
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "malformed_population_exits_with_runtime_error",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(result.stderr, b"Kakoi runtime error: InvalidDomain\n");
 }
 
 // An arithmetic failure terminates the native process. Isolate it so a

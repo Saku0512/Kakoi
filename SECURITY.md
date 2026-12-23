@@ -36,7 +36,7 @@ Type safety is a statement about the [formal model](docs/type-safety.md). Each s
 | Coq | The checker soundness and finite-schedule results depend on the stated premises and the Coq kernel. The assumption audit and `coqchk` check the formal development. They do not discharge a theorem’s explicit premises. Some source judgments share scanning and elaboration with the checker. Full independent correspondence to the specification remains open. See the [proof boundaries](docs/type-safety.md#proof-boundaries). |
 | Rust compiler | Tests and the [shared Rust/Coq comparison](docs/release.md#shared-checker-evidence) check selected inputs. Agreement on this corpus cannot establish equivalence on all inputs. |
 | LLVM backend | IR verification and native output tests exercise lowering and optimization. Correct code generation through LLVM and the system linker remains unproved. |
-| Runtime | The static runtime manages values in an arena. Tests exercise memory handling, output and failures. Memory safety across the private ABI and correctness of native execution remain unproved. |
+| Runtime | The static runtime manages values in an arena. [Reviewed Rust boundaries](docs/unsafe-boundaries.md) record the private ABI contracts and tests for memory handling, output and failures. Memory safety across the private ABI and correctness of native execution remain unproved. |
 | Distribution | Checksums bind the archive to a digest. They cannot authenticate its builder or prove that the executable implements the specification. |
 
 ## Trust Boundaries
