@@ -147,6 +147,28 @@ class DistributionTests(unittest.TestCase):
                     install.uninstall(alias)
                 install.uninstall(alias / "via alias")
 
+    def test_cli_handles_non_encodable_prefix(self):
+        target = install.host_target()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "extracted"
+            root.mkdir()
+            files = {}
+            for name in install.expected_files(target):
+                data = (dist.ROOT / "scripts/native_install.py").read_bytes() if name == "install.py" else b"fixture"
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                files[name] = dist.sha(data)
+            (root / "manifest.json").write_bytes(dist.json_bytes(
+                {"schema": 1, "version": "0.1.0", "revision": "a" * 40,
+                 "target": target, "files": files}))
+            prefix = Path(tmp) / "installed 日本語"
+            env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+            for action in ("install", "uninstall"):
+                subprocess.run([sys.executable, str(root / "install.py"), action,
+                                "--prefix", str(prefix)], env=env, check=True, timeout=30)
+            self.assertFalse(prefix.exists())
+
 
 def native_smoke(products):
     target = install.host_target()

@@ -133,7 +133,7 @@ def install(root, prefix):
         if prefix.exists():
             raise FileExistsError(f"installation appeared during copy: {prefix}")
         stage.rename(prefix)
-    print(f"Installed Kakoi {manifest['version']} ({target}) at {prefix}")
+    print(f"Installed Kakoi {manifest['version']} ({target})")
 
 
 def uninstall(prefix):
@@ -143,7 +143,7 @@ def uninstall(prefix):
     # Only the files recorded by the package are removed. Reject modifications,
     # additions and symlinks rather than deleting somebody else's data.
     shutil.rmtree(prefix)
-    print(f"Removed Kakoi {manifest['version']} ({target}) from {prefix}")
+    print(f"Removed Kakoi {manifest['version']} ({target})")
 
 
 def main():
