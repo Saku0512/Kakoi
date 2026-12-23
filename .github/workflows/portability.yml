@@ -27,7 +27,7 @@ jobs:
       - name: Install LLVM 19 on macOS Intel
         if: matrix.runner == 'macos-15-intel'
         run: |
-          micromamba create -y -p "$RUNNER_TEMP/llvm19" -c conda-forge 'llvm-tools-19=19.1.7'
+          micromamba create -y -p "$RUNNER_TEMP/llvm19" -c conda-forge 'llvm-tools=19.1.7'
           "$RUNNER_TEMP/llvm19/bin/opt" --version
           "$RUNNER_TEMP/llvm19/bin/llc" --version
           echo "KAKOI_LLVM_BIN=$RUNNER_TEMP/llvm19/bin" >> "$GITHUB_ENV"
