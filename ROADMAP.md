@@ -108,13 +108,15 @@ All ten issues are required. S and A indicate priority. The [proof record](docs/
 
 ### Release checks for the expanded compiler
 
-- [ ] Keep the original clock checks green. Sum `int[1..129]` to 8,385, exercise empty and nested loops and verify that skipped branches consume no draws.
-- [ ] Test overlapping and gapped sets, empty extrema, guard invalidation after a write, repeated reflection and multibyte string constraints. Preserve nominal type checks.
-- [ ] Replay the same five-turn HP transcript from a documented seed in the interpreter and native builds at `-O0` through `-O3`. Verify clamping at zero. Keep the full specification example with a user-defined `attack` function in [v0.5.0](#v050).
-- [ ] Test the five new CLI features from the extracted archive. Verify English defaults, Japanese diagnostics and stable machine-readable results.
-- [ ] Verify private reporting, both security policies, dependency checks, Action pins, job permissions and Rust safety contracts. Validate the candidate SBOM and test provenance verification without publishing.
-- [ ] Complete all pre-merge checks and rerun the [release checks](#verification-for-every-release) on the expanded candidate. Record the revision, proof audit, updated fixture counts, package checksums and remaining limits in [#19](https://github.com/Saku0512/Kakoi/issues/19) before opening a PR to `main`.
-- [ ] Confirm Dependabot runs on the default branch once the configuration lands. At approved publication, verify the actual archive and SBOM attestations and record the evidence in the release tracker.
+The seven checks below were completed for the published [v0.1.0 release](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0); qualification and the explicitly waived reporter test are recorded in [#19](https://github.com/Saku0512/Kakoi/issues/19).
+
+- [x] Keep the original clock checks green. Sum `int[1..129]` to 8,385, exercise empty and nested loops and verify that skipped branches consume no draws.
+- [x] Test overlapping and gapped sets, empty extrema, guard invalidation after a write, repeated reflection and multibyte string constraints. Preserve nominal type checks.
+- [x] Replay the same five-turn HP transcript from a documented seed in the interpreter and native builds at `-O0` through `-O3`. Verify clamping at zero. Keep the full specification example with a user-defined `attack` function in [v0.5.0](#v050).
+- [x] Test the five new CLI features from the extracted archive. Verify English defaults, Japanese diagnostics and stable machine-readable results.
+- [x] Verify private reporting, both security policies, dependency checks, Action pins, job permissions and Rust safety contracts. Validate the candidate SBOM and test provenance verification without publishing.
+- [x] Complete all pre-merge checks and rerun the [release checks](#verification-for-every-release) on the expanded candidate. Record the revision, proof audit, updated fixture counts, package checksums and remaining limits in [#19](https://github.com/Saku0512/Kakoi/issues/19) before opening a PR to `main`.
+- [x] Confirm Dependabot runs on the default branch once the configuration lands. At approved publication, verify the actual archive and SBOM attestations and record the evidence in the release tracker.
 
 ## v0.2.0
 
