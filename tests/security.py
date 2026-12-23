@@ -175,6 +175,26 @@ class Workflows(unittest.TestCase):
             installs = [s.get("run", "") for s in steps if s.get("name", "").startswith("Install")]
             self.assertTrue(any("python3-jsonschema" in command for command in installs))
 
+    def test_candidate_evidence_staging_keeps_all_metadata_without_archive(self):
+        steps = self.candidate["jobs"]["verify"]["steps"]
+        stage = next(s for s in steps if s.get("name") == "Stage candidate evidence")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp, "candidate")
+            source.mkdir()
+            expected = {"SHA256SUMS", "sbom.spdx.json", "candidate.json", "compare.json",
+                        "benchmarks.md", "installation.sha256", "compiler.log", "proofs.log",
+                        "package.log", "versions.log", "RELEASE_NOTES.md", "KNOWN_LIMITS.md",
+                        "kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.sha256"}
+            for name in expected | {"kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz"}:
+                (source / name).write_text(name)
+            script = stage["run"].replace("${{ steps.candidate.outcome }}", "success")
+            subprocess.run(["sh", "-ec", script], env=dict(os.environ, RUNNER_TEMP=tmp), check=True)
+            self.assertEqual({p.name for p in Path(tmp, "evidence").iterdir()}, expected)
+            (source / "sbom.spdx.json").unlink()
+            Path(tmp, "evidence", "sbom.spdx.json").unlink()
+            self.assertNotEqual(subprocess.run(["sh", "-ec", script],
+                                env=dict(os.environ, RUNNER_TEMP=tmp), capture_output=True).returncode, 0)
+
     def test_external_actions_and_reusable_workflows(self):
         for value in ["./.github/actions/build", "./.github/workflows/security.yml",
                       "org/repo/path@" + "b" * 40, "org/repo/.github/workflows/w.yml@" + "1" * 40]:

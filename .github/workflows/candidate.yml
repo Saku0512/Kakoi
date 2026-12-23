@@ -71,17 +71,24 @@ jobs:
           sh scripts/candidate.sh "$RUNNER_TEMP/candidate"
           digest=$(sha256sum "$RUNNER_TEMP/candidate/SHA256SUMS")
           echo "verified_sums=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Stage candidate evidence
+        if: always() && steps.scope.outputs.mode == 'full'
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          for file in "$RUNNER_TEMP"/candidate/*.log "$RUNNER_TEMP"/candidate/*.json "$RUNNER_TEMP"/candidate/*.md "$RUNNER_TEMP"/candidate/*.sha256 "$RUNNER_TEMP"/candidate/SHA256SUMS; do
+            if [ -f "$file" ]; then cp "$file" "$RUNNER_TEMP/evidence/"; fi
+          done
+          if [ "${{ steps.candidate.outcome }}" = success ]; then
+            for name in SHA256SUMS sbom.spdx.json candidate.json compare.json benchmarks.md installation.sha256; do
+              test -s "$RUNNER_TEMP/evidence/$name"
+            done
+          fi
       - name: Retain evidence even on failure
         if: always() && steps.scope.outputs.mode == 'full'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: evidence-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/candidate/*.log
-            ${{ runner.temp }}/candidate/*.json
-            ${{ runner.temp }}/candidate/*.md
-            ${{ runner.temp }}/candidate/*.sha256
-            ${{ runner.temp }}/candidate/SHA256SUMS
+          path: ${{ runner.temp }}/evidence/
           retention-days: 30
       - name: Check distribution prerequisites
         if: github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''

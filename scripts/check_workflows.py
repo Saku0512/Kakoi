@@ -98,6 +98,14 @@ def candidate(doc):
     require(events.get("pull_request") == {"branches": ["main", "release/v*"]}
             and events.get("push") == {"branches": ["release/v*"]}
             and "workflow_dispatch" in events, "missing candidate coverage")
+    stage, retain = (next((s for s in verify["steps"] if s.get("name") == name), None)
+                     for name in ("Stage candidate evidence", "Retain evidence even on failure"))
+    require(stage is not None and retain is not None and
+            stage.get("if") == retain.get("if") == "always() && steps.scope.outputs.mode == 'full'" and
+            retain.get("with", {}).get("path") == "${{ runner.temp }}/evidence/" and
+            "candidate/*.json" in stage.get("run", "") and
+            "candidate/SHA256SUMS" in stage["run"],
+            "candidate evidence must be staged as one directory")
     publish = jobs["publish"]
     steps = publish["steps"]
     require([step.get("name") for step in steps[2:]] == [
