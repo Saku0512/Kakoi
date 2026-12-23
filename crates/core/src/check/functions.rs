@@ -173,7 +173,7 @@ pub(super) fn validate<'a>(
             nonvoid: signature.nonvoid,
         };
         for (param, ty) in fun.parameters.iter().zip(&signature.parameters) {
-            returns.bind(param.name, ty.clone(), None);
+            returns.bind(param.name, ty.clone(), None, false);
         }
         let exits = returns.statements(&body.body);
         returns.deferred(body, declaration_only);
@@ -220,7 +220,7 @@ pub(super) fn validate<'a>(
                 nonvoid: false,
             };
             for param in &entry.parameters {
-                returns.bind(*param, None, None);
+                returns.bind(*param, None, None, false);
             }
             returns.statements(&entry.body);
             returns.deferred(entry, declaration_only);
@@ -379,10 +379,11 @@ impl<'a> Resolver<'a, '_> {
 struct Binding<'a> {
     domain: Domain<'a>,
     constant: Option<Reg>,
+    mutable: bool,
 }
 
-// Check every body without executing calls. Only immutable, closed
-// initializers carry a value, after the destination has finalized it.
+// Check every body without executing calls. Closed values can flow through
+// straight-line bindings, after the destination has finalized them.
 struct Returns<'a, 'b> {
     types: &'b Types<'a>,
     names: &'b HashMap<&'a str, usize>,
@@ -413,13 +414,23 @@ impl<'a> Returns<'a, '_> {
         }
     }
 
-    fn bind(&mut self, name: Name<'a>, domain: Option<Domain<'a>>, constant: Option<Reg>) {
+    fn bind(
+        &mut self,
+        name: Name<'a>,
+        domain: Option<Domain<'a>>,
+        constant: Option<Reg>,
+        mutable: bool,
+    ) {
         self.frames
             .last_mut()
             .unwrap()
             .entry(name.0)
             .and_modify(|slot| *slot = None)
-            .or_insert_with(|| domain.map(|domain| Binding { domain, constant }));
+            .or_insert_with(|| domain.map(|domain| Binding {
+                domain,
+                constant,
+                mutable,
+            }));
     }
 
     fn population(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
@@ -788,13 +799,50 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn block(&mut self, body: &[Stmt<'a>], binder: Option<(Name<'a>, Option<Domain<'a>>)>) -> bool {
+        // Each arm sees the incoming state. A write in one arm cannot make a
+        // closed value available to its siblings or after the join.
+        let incoming = self.frames.clone();
         self.frames.push(HashMap::new());
         if let Some((name, value)) = binder {
-            self.bind(name, value, None);
+            self.bind(name, value, None, false);
         }
         let returns = self.statements(body);
-        self.frames.pop();
+        self.frames = incoming;
         returns
+    }
+
+    fn forget_written(&mut self, bodies: &[&[Stmt<'a>]]) {
+        fn collect<'a>(body: &[Stmt<'a>], names: &mut HashSet<&'a str>) {
+            for stmt in body {
+                match stmt {
+                    Stmt::Set(name, _, _) => {
+                        names.insert(name.0);
+                    }
+                    Stmt::If(_, arms) => {
+                        for arm in arms {
+                            collect(&arm.body, names);
+                        }
+                    }
+                    Stmt::For(_, _, _, inner) => collect(inner, names),
+                    _ => {}
+                }
+            }
+        }
+        let mut names = HashSet::new();
+        for body in bodies {
+            collect(body, &mut names);
+        }
+        for frame in &mut self.frames {
+            for (&name, binding) in frame {
+                if names.contains(name) {
+                    if let Some(binding) = binding {
+                        if binding.mutable {
+                            binding.constant = None;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn statements(&mut self, body: &[Stmt<'a>]) -> bool {
@@ -841,13 +889,23 @@ impl<'a> Returns<'a, '_> {
                                 None
                             }
                         });
-                    let constant = written.flatten().filter(|_| !*mutable);
-                    self.bind(*name, declared.filter(|_| written.is_some()), constant);
+                    let constant = written.flatten();
+                    self.bind(
+                        *name,
+                        declared.filter(|_| written.is_some()),
+                        constant,
+                        *mutable,
+                    );
                 }
                 Stmt::Set(name, op, value) => {
                     let actual = self.expr(value);
-                    let expected = self.local(name.0).flatten().map(|b| b.domain);
-                    if let (Some(expected), Some(actual)) = (expected, actual) {
+                    let previous = self.local(name.0).flatten();
+                    if let (Some(binding), Some(actual)) = (previous, actual) {
+                        if !binding.mutable {
+                            continue;
+                        }
+                        let expected = binding.domain;
+                        let mut next = None;
                         if let Some((op, at)) = op {
                             let result = op.result(&[expected.ty, actual.ty]);
                             if result != Some(expected.ty) {
@@ -867,13 +925,30 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
-                                self.scalar.destinations.insert(name.1, (*name, expected));
+                                let operands =
+                                    binding.constant.zip(self.closed.get(&value.span).copied());
+                                if let Some((left, right)) = operands {
+                                    if let Some(id) = record(
+                                        self.errors,
+                                        self.scalar.apply(*at, *op, vec![left, right]),
+                                    ) {
+                                        self.remember(name.1, id);
+                                        next = self.write(*name, &expected, name.1).flatten();
+                                    }
+                                } else {
+                                    self.scalar.destinations.insert(name.1, (*name, expected));
+                                }
                             }
                         } else {
                             self.require(name.1, &expected, &actual);
                             if Self::compatible(&expected, &actual) {
-                                self.write(*name, &expected, value.span);
+                                next = self.write(*name, &expected, value.span).flatten();
                             }
+                        }
+                        if let Some(Some(slot)) =
+                            self.frames.iter_mut().rev().find_map(|f| f.get_mut(name.0))
+                        {
+                            slot.constant = next;
                         }
                     }
                 }
@@ -907,6 +982,9 @@ impl<'a> Returns<'a, '_> {
                         }
                     }
                     returned |= all_return && !remaining;
+                    self.forget_written(
+                        &arms.iter().map(|arm| arm.body.as_slice()).collect::<Vec<_>>(),
+                    );
                 }
                 Stmt::For(at, name, ty, body) => {
                     let d = ty.as_ref().and_then(|ty| self.population(ty));
@@ -935,6 +1013,7 @@ impl<'a> Returns<'a, '_> {
                     });
                     let body_returns = self.block(body, Some((*name, d)));
                     returned |= definitely_nonempty && body_returns;
+                    self.forget_written(&[body.as_slice()]);
                 }
             }
         }

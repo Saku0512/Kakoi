@@ -530,3 +530,30 @@ fn recovery_keeps_independent_names_without_dependent_returns() {
         }
     }
 }
+
+#[test]
+fn closed_compound_writes_check_the_destination_in_uncalled_functions() {
+    for source in [
+        "fn f(){var x:int[1]=1;x+=1;}",
+        "type T=int[1]; fn f(){var x:T=T(1);x+=1;}",
+        "fn f(){var x:int[1]=1;if(true){print(1);}x+=1;}",
+    ] {
+        for result in [
+            check_all(source.as_bytes()).map(drop),
+            validate_declarations(source.as_bytes()),
+        ] {
+            let diagnostics = result.unwrap_err();
+            assert!(
+                diagnostics.iter().any(|d| d.code == "ConstraintViolation"),
+                "{source}: {diagnostics:?}"
+            );
+        }
+    }
+    assert!(validate_declarations(b"fn f(){var x:int[1]=1;x+=0;}").is_ok());
+    assert!(
+        validate_declarations(b"type T=int[0..1]=>wrap;fn f(){var x:T=T(1);x+=1;}").is_ok()
+    );
+    assert!(
+        validate_declarations(b"fn f(){var x:int[1]=1;if(?bool){x=1;}x+=0;}").is_ok()
+    );
+}
