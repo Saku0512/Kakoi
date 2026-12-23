@@ -1,29 +1,32 @@
 //! Structural checks for the ELF64 subset produced by llc and the host
 //! linker. Read fixed-size records only, without loading the runtime or
 //! executing the product. All offsets and sizes from the file are untrusted.
-use super::Emit;
-use std::{fs::File, io, os::unix::fs::FileExt};
+use super::{
+    Emit,
+    artifact::{read_at, u16_at, u32_at, u64_at},
+    target::Arch,
+};
+use std::io::{self, Read, Seek};
 
-fn u16_at(record: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(record[offset..offset + 2].try_into().unwrap())
-}
-
-fn u32_at(record: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap())
-}
-
-fn u64_at(record: &[u8], offset: usize) -> u64 {
-    u64::from_le_bytes(record[offset..offset + 8].try_into().unwrap())
-}
-
-pub(super) fn valid(file: &File, kind: Emit) -> io::Result<bool> {
-    let len = file.metadata()?.len();
-    let fits = |offset: u64, size: u64| offset <= len && size <= len - offset;
+pub(super) fn valid<R: Read + Seek>(
+    file: &mut R,
+    len: u64,
+    kind: Emit,
+    arch: Arch,
+) -> io::Result<bool> {
+    let fits = |offset, size| super::artifact::fits(len, offset, size);
+    if len < 64 {
+        return Ok(false);
+    }
     let mut h = [0; 64];
-    file.read_exact_at(&mut h, 0)?;
-    // ELF64, little-endian, current version, EM_X86_64.
+    read_at(file, 0, &mut h)?;
+    let machine = match arch {
+        Arch::X86_64 => 62,
+        Arch::Aarch64 => 183,
+    };
+    // ELF64, little-endian, current version, native machine.
     if !h.starts_with(b"\x7fELF\x02\x01\x01")
-        || u16_at(&h, 18) != 62
+        || u16_at(&h, 18) != machine
         || u32_at(&h, 20) != 1
         || u16_at(&h, 52) != 64
         || !matches!((kind, u16_at(&h, 16)), (Emit::Obj, 1) | (Emit::Exe, 2 | 3))
@@ -45,7 +48,7 @@ pub(super) fn valid(file: &File, kind: Emit) -> io::Result<bool> {
         let mut code = false;
         for i in 0..count {
             let mut s = [0; 64];
-            file.read_exact_at(&mut s, sections + i * 64)?;
+            read_at(file, sections + i * 64, &mut s)?;
             let ty = u32_at(&s, 4);
             let size = u64_at(&s, 32);
             // SHT_NOBITS has no file content.
@@ -68,7 +71,7 @@ pub(super) fn valid(file: &File, kind: Emit) -> io::Result<bool> {
     let mut mapped = false;
     for i in 0..count {
         let mut p = [0; 56];
-        file.read_exact_at(&mut p, ph + i * 56)?;
+        read_at(file, ph + i * 56, &mut p)?;
         if u32_at(&p, 0) == 1 {
             let addr = u64_at(&p, 16);
             let size = u64_at(&p, 32);

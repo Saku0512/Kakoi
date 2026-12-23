@@ -6,8 +6,9 @@ use crate::{
     ir::{Type, Value},
 };
 use num_bigint::Sign;
+#[cfg(unix)]
+use std::fs::File;
 use std::{
-    fs::File,
     io::{self, Read},
     sync::Arc,
 };
@@ -132,15 +133,34 @@ impl Read for Replay {
 }
 
 #[derive(Default)]
-struct OsEntropy(Option<File>);
+struct OsEntropy {
+    #[cfg(unix)]
+    file: Option<File>,
+}
 
 impl Read for OsEntropy {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let file = match &mut self.0 {
-            Some(file) => file,
-            slot => slot.insert(File::open("/dev/urandom")?),
-        };
-        file.read(buf)
+        #[cfg(unix)]
+        {
+            let file = match &mut self.file {
+                Some(file) => file,
+                slot => slot.insert(File::open("/dev/urandom")?),
+            };
+            return file.read(buf);
+        }
+        #[cfg(windows)]
+        {
+            kakoi_platform::fill_random(buf)?;
+            return Ok(buf.len());
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = buf;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "OS entropy is unavailable",
+            ))
+        }
     }
 }
 
