@@ -170,15 +170,29 @@ fn declaration_check_validates_every_body_without_an_entry() {
     assert_eq!(executable[0].code, "InvalidEntry");
     assert!(validate_declarations(b"type T = int;").is_ok());
     let invalid = "fn unused() -> int { return true; } fn main() {}";
-    for result in [validate_declarations(invalid.as_bytes()), check_all(invalid.as_bytes()).map(drop)] {
+    for result in [
+        validate_declarations(invalid.as_bytes()),
+        check_all(invalid.as_bytes()).map(drop),
+    ] {
         assert!(result.unwrap_err().iter().any(|d| d.code == "WrongType"));
     }
     let unreachable = "fn unused() -> int { return 1; print(missing); }";
-    assert!(validate_declarations(unreachable.as_bytes()).unwrap_err()
-        .iter().any(|d| d.code == "UnknownName"));
-    for source in ["fn main() {}", "fn main(x: int) {}", "fn main() -> int { return 1; }"] {
+    assert!(
+        validate_declarations(unreachable.as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|d| d.code == "UnknownName")
+    );
+    for source in [
+        "fn main() {}",
+        "fn main(x: int) {}",
+        "fn main() -> int { return 1; }",
+    ] {
         let result = validate_declarations(source.as_bytes());
-        assert!(result.is_ok() == (source == "fn main() {}"), "{source}: {result:?}");
+        assert!(
+            result.is_ok() == (source == "fn main() {}"),
+            "{source}: {result:?}"
+        );
     }
 }
 
@@ -188,15 +202,35 @@ fn function_returns_are_checked_without_executing_calls() {
         ("fn f() { return 1; }", "WrongType", "return"),
         ("fn f() -> int { return; }", "WrongType", "return"),
         ("fn f() -> int { return true; }", "WrongType", "return"),
-        ("fn f(x: bool) -> int { if (x) { return 1; } }", "InvalidOperation", "fn f"),
-        ("type A = int; type B = int; fn f(x: B) -> A { return x; }", "WrongType", "return"),
-        ("fn f() -> int { for (i in int[1..0]) { return i; } }", "InvalidOperation", "fn f"),
-        ("fn f() -> int { for (i in int) { return i; } }", "InvalidOperation", "fn f"),
+        (
+            "fn f(x: bool) -> int { if (x) { return 1; } }",
+            "InvalidOperation",
+            "fn f",
+        ),
+        (
+            "type A = int; type B = int; fn f(x: B) -> A { return x; }",
+            "WrongType",
+            "return",
+        ),
+        (
+            "fn f() -> int { for (i in int[1..0]) { return i; } }",
+            "InvalidOperation",
+            "fn f",
+        ),
+        (
+            "fn f() -> int { for (i in int) { return i; } }",
+            "InvalidOperation",
+            "fn f",
+        ),
     ] {
         let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
         let start = source.find(at).unwrap() + usize::from(at == "fn f") * 3;
-        assert!(diagnostics.iter().any(|d| d.code == code && d.span.0 == start),
-            "{source}: {diagnostics:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == code && d.span.0 == start),
+            "{source}: {diagnostics:?}"
+        );
     }
     for source in [
         "fn f() -> int { if (true) { return 1; } else { return 2; } }",
@@ -206,5 +240,48 @@ fn function_returns_are_checked_without_executing_calls() {
         "fn a() -> int { return b(); } fn b() -> int { return a(); }",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn failed_operands_do_not_create_dependent_call_errors() {
+    for source in [
+        "fn f(x: int) -> int { return x; } fn g() -> int { return f(missing); }",
+        "type T = int; fn g() -> bool { return T(missing); }",
+        "fn f(x: Missing) -> int { return x; } fn g() -> int { return f(1); }",
+    ] {
+        let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| matches!(d.code, "UnknownName" | "UnknownType"))
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.code != "WrongArity" && d.code != "WrongType"),
+            "{source}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn declaration_check_rejects_unsupported_and_closed_errors_in_uncalled_bodies() {
+    for source in ["fn f() { print(3?bool); }", "fn main() { print(3?bool); }"] {
+        let errors = validate_declarations(source.as_bytes()).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.code == "UnsupportedCore"),
+            "{source}: {errors:?}"
+        );
+    }
+    for source in [
+        "fn f() { let x = 1 / (1 - 1); }",
+        "fn f() { return; print(1 / 0); }",
+    ] {
+        let errors = validate_declarations(source.as_bytes()).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.code == "ZeroDivisor"),
+            "{source}: {errors:?}"
+        );
     }
 }

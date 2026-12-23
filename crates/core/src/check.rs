@@ -774,7 +774,13 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
     let mut errors = std::mem::take(&mut file.errors);
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
-    let types = declarations(&file, &mut errors, &mut budget, &modules.invalid_types, false);
+    let types = declarations(
+        &file,
+        &mut errors,
+        &mut budget,
+        &modules.invalid_types,
+        false,
+    );
     functions::validate(&file, &types, &modules, &mut errors, &mut budget, true);
     if let Some(gap) = file.family_gap {
         errors.push(gap);
@@ -782,9 +788,16 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
     if let Some(at) = budget.exhausted {
         errors.push(at.limit());
     }
+    if errors.iter().any(|e| e.phase != 0) {
+        errors.retain(|e| e.code != "UnsupportedCore");
+    }
     errors.sort_by(|a, b| a.order().cmp(&b.order()));
     errors.dedup_by(|a, b| a.code == b.code && a.span == b.span);
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 pub(crate) fn lower_with_exports(
@@ -795,12 +808,19 @@ pub(crate) fn lower_with_exports(
     let family_gap = file.family_gap.take();
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
-    let types = declarations(&file, &mut errors, &mut budget, &modules.invalid_types, true);
+    let types = declarations(
+        &file,
+        &mut errors,
+        &mut budget,
+        &modules.invalid_types,
+        true,
+    );
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
-    let function_gap = functions::validate(&file, &types, &modules, &mut errors, &mut budget, false);
+    let function_gap =
+        functions::validate(&file, &types, &modules, &mut errors, &mut budget, false);
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
