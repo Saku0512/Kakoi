@@ -2,6 +2,7 @@ mod blocks;
 mod control;
 mod domains;
 mod flow;
+mod functions;
 mod loops;
 mod text;
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
@@ -90,6 +91,7 @@ struct Checker<'a> {
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
+    functions: HashMap<&'a str, Option<Span>>,
     locals: Scopes<'a>,
     program: Program,
     // A draw has a type placeholder here. The flow pass owns its payload
@@ -98,7 +100,12 @@ struct Checker<'a> {
     bits: u64,
 }
 impl<'a> Checker<'a> {
-    fn new(types: Types<'a>, errors: Vec<Diagnostic>, budget: Budget) -> Self {
+    fn new(
+        types: Types<'a>,
+        functions: HashMap<&'a str, Option<Span>>,
+        errors: Vec<Diagnostic>,
+        budget: Budget,
+    ) -> Self {
         Self {
             recover_gaps: false,
             gap: None,
@@ -121,6 +128,7 @@ impl<'a> Checker<'a> {
             recovering_entry: false,
             errors,
             types,
+            functions,
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
@@ -343,10 +351,11 @@ impl<'a> Checker<'a> {
                 DiagnosticCode::InvalidOperation,
                 format!("type '{name}' is not a value"),
             ),
-            None if matches!(name, "print" | "main") => span.error(
-                DiagnosticCode::InvalidOperation,
-                format!("function '{name}' is not a value"),
-            ),
+            None if matches!(name, "print" | "main") || self.functions.contains_key(name) => span
+                .error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("function '{name}' is not a value"),
+                ),
             None => span.error(
                 DiagnosticCode::UnknownName,
                 format!("unknown value '{name}'"),
@@ -397,7 +406,7 @@ impl<'a> Checker<'a> {
         if other_scalar(name) {
             return self.unsupported(span, name);
         }
-        if name == "main" {
+        if name == "main" || self.functions.contains_key(name) {
             return self.unsupported(span, "function call");
         }
         let target = if name == "base" {
@@ -766,13 +775,20 @@ pub(crate) fn lower_with_exports(
     exports: Option<&mut Vec<Option<String>>>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    let family_gap = file.family_gap.take();
     let mut budget = Budget::default();
-    let types = declarations(&file, &mut errors, &mut budget);
+    let modules = functions::register(&file, &mut errors);
+    let types = declarations(&file, &mut errors, &mut budget, &modules.invalid_types);
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
-    let mut c = Checker::new(types, errors, budget);
+    let function_gap = functions::validate(&file, &types, &modules, &mut errors, &mut budget);
+    if budget.exhausted.is_some() {
+        errors.sort_by(|a, b| a.order().cmp(&b.order()));
+        return Err(errors);
+    }
+    let mut c = Checker::new(types, modules.functions, errors, budget);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
@@ -820,6 +836,12 @@ pub(crate) fn lower_with_exports(
                 break 'entries;
             }
         }
+    }
+    for gap in [function_gap, family_gap].into_iter().flatten() {
+        c.gap = Some(match c.gap {
+            Some(previous) if previous.order() < gap.order() => previous,
+            _ => gap,
+        });
     }
     if c.errors.is_empty() {
         if let Some(error) = c.gap {

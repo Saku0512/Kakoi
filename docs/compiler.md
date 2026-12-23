@@ -64,6 +64,20 @@ candidate checks and distribution still build the GNU/Linux x86-64 release;
 the platform-specific release packaging and qualification are tracked by
 later v0.2.0 issues.
 
+### v0.2.0 function front end
+
+The parser retains typed parameters, optional result types, nested calls and
+bare or value returns in every function. It registers module declarations
+before resolving signature types and names in every body, including uncalled
+functions. Forward references and recursive function names resolve; type
+dependency cycles, duplicate declarations and invalid local scopes are
+diagnosed. The existing parameterless `fn main()` compiler path is unchanged.
+Family declaration heads participate in collision checks, while family values
+remain disabled.
+User function calls, return typing and multi-function execution still report
+`UnsupportedCore` until the subsequent function checking and backend issues
+are implemented. A valid signature is not yet an executable function.
+
 ## Diagnose a native installation
 
 Run `kakoi doctor` without a source file. The report includes the compiler build, language edition, enabled extensions, target triple, resolved `opt` and `llc` paths and versions, C linker driver and runtime archive. It uses the [same lookup code](../crates/llvm/src/toolchain.rs) as native emission, including the overrides above. Paths may contain spaces. Quote each path in the shell.
