@@ -95,8 +95,11 @@ Fixpoint follow path ts : tokens :=
     | OperatorSite x n _ => match siteAt (marked x) n ts with
         | [] => seek (marked x) ts | p => p end
     | ClauseSite x offset _ => skipn (2 + offset) (declarationStart x ts)
+    | GuardSite => tl (seek (marked "(") ts)
     | LoopSite | ThenSite => bodyStart ts
-    | ElseSite => bodyStart (seek (named "else") ts)
+    | ElseSite => match r with
+      | GuardSite::_ | ElseSite::_ => tl (seek (named "else") ts)
+      | _ => bodyStart (seek (named "else") ts) end
     | OddsSite => seek (named "odds") ts
     | _ => ts end in follow r next end.
 (* Locate the read that crosses a declared limit in a straight-line
