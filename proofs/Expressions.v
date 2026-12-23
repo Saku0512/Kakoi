@@ -188,10 +188,14 @@ Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) :
     if String.eqb s "-" || String.eqb s "!" then let! (a,tail) := readE 6 rest in let! r :=
       withinSite (OperatorSite s (untilSemicolon rest) (mutableRead env a))
         (demand InvalidOperation (unaryExpr (String.eqb s "-") a)) in Accepted (r,tail)
-    else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := domainCheck t (drawExpr t) in Accepted (v,tail)
+    else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in
+      let! v := withinSite (OperatorSite "?" (untilSemicolon rest) false) (domainCheck t (drawExpr t)) in
+      Accepted (v,tail)
     else aggregate fuel (readE 1) None ts
   | Constant (Int n)::Mark "?"::rest =>
-    let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := domainCheck t (counted n t) in Accepted (v,tail)
+    let! (t,tail) := demand UnknownType (readAtom ds rest) in
+    let! v := withinSite (OperatorSite "?" (untilSemicolon rest) false) (domainCheck t (counted n t)) in
+    Accepted (v,tail)
   | Name "odds"::Mark "{"::rest =>
     let pure := fun g ts => let! (a,r) := parse g 1 ts in
       let expand := unfoldHelper (List.length fs) ds fs (fun h xs => projectResult (parse h 1 xs)) in
