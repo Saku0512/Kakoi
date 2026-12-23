@@ -21,7 +21,12 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
         .iter()
         .map(|decl| (decl.name, Kind::Type))
         .chain(file.functions.iter().map(|fun| (fun.name, Kind::Function)))
-        .chain(file.families.iter().copied().map(|name| (name, Kind::Family)))
+        .chain(
+            file.families
+                .iter()
+                .copied()
+                .map(|name| (name, Kind::Family)),
+        )
         .collect::<Vec<_>>();
     heads.sort_by_key(|(name, _)| name.1.0);
     let mut first = HashMap::<&str, (Span, Kind)>::new();
@@ -43,8 +48,11 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
             // when their signatures are invalid.
             if !(name == "main" && kind == Kind::Function && prior_kind == Kind::Function) {
                 errors.push(
-                    span.error(DiagnosticCode::DuplicateBinding, format!("duplicate '{name}'"))
-                        .related(prior, "first declaration"),
+                    span.error(
+                        DiagnosticCode::DuplicateBinding,
+                        format!("duplicate '{name}'"),
+                    )
+                    .related(prior, "first declaration"),
                 );
             }
             if kind == Kind::Type || prior_kind == Kind::Type {
@@ -122,8 +130,11 @@ impl<'a> Resolver<'a, '_> {
         let frame = self.frames.last_mut().expect("function scope");
         if let Some(&(first, _)) = frame.get(name) {
             self.errors.push(
-                span.error(DiagnosticCode::DuplicateBinding, format!("duplicate '{name}'"))
-                    .related(first, "first binding"),
+                span.error(
+                    DiagnosticCode::DuplicateBinding,
+                    format!("duplicate '{name}'"),
+                )
+                .related(first, "first binding"),
             );
         } else {
             frame.insert(name, (span, mutable));
@@ -131,19 +142,31 @@ impl<'a> Resolver<'a, '_> {
     }
 
     fn local(&self, name: &str) -> Option<(Span, bool)> {
-        self.frames.iter().rev().find_map(|frame| frame.get(name).copied())
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.get(name).copied())
     }
 
     fn missing(&mut self, Name(name, span): Name<'a>) {
-        let (code, message) = if self.functions.contains_key(name) {
-            (DiagnosticCode::InvalidOperation, format!("function '{name}' is not a value"))
+        let (code, message) = if name == "print" || self.functions.contains_key(name) {
+            (
+                DiagnosticCode::InvalidOperation,
+                format!("function '{name}' is not a value"),
+            )
         } else if let Some(value) = self.types.get(name) {
             if value.is_none() {
                 return;
             }
-            (DiagnosticCode::InvalidOperation, format!("type '{name}' is not a value"))
+            (
+                DiagnosticCode::InvalidOperation,
+                format!("type '{name}' is not a value"),
+            )
         } else {
-            (DiagnosticCode::UnknownName, format!("unknown value '{name}'"))
+            (
+                DiagnosticCode::UnknownName,
+                format!("unknown value '{name}'"),
+            )
         };
         self.errors.push(span.error(code, message));
     }
@@ -157,8 +180,10 @@ impl<'a> Resolver<'a, '_> {
                 DiagnosticCode::InvalidOperation,
                 format!("'{}' is not callable", name.0),
             ));
-        } else if !matches!(name.0, "print" | "base" | "int" | "bool" | "char" | "string")
-            && !self.functions.contains_key(name.0)
+        } else if !matches!(
+            name.0,
+            "print" | "base" | "int" | "bool" | "char" | "string"
+        ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
             && !other_scalar(name.0)
         {
@@ -233,10 +258,12 @@ impl<'a> Resolver<'a, '_> {
                     self.expr(value);
                     if let Some((first, false)) = self.local(name.0) {
                         self.errors.push(
-                            name.1.error(
-                                DiagnosticCode::NotMutable,
-                                format!("'{}' is immutable", name.0),
-                            ).related(first, "immutable binding"),
+                            name.1
+                                .error(
+                                    DiagnosticCode::NotMutable,
+                                    format!("'{}' is immutable", name.0),
+                                )
+                                .related(first, "immutable binding"),
                         );
                     } else if self.local(name.0).is_none() {
                         self.missing(*name);

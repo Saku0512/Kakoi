@@ -351,10 +351,11 @@ impl<'a> Checker<'a> {
                 DiagnosticCode::InvalidOperation,
                 format!("type '{name}' is not a value"),
             ),
-            None if matches!(name, "print" | "main") || self.functions.contains_key(name) => span.error(
-                DiagnosticCode::InvalidOperation,
-                format!("function '{name}' is not a value"),
-            ),
+            None if matches!(name, "print" | "main") || self.functions.contains_key(name) => span
+                .error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("function '{name}' is not a value"),
+                ),
             None => span.error(
                 DiagnosticCode::UnknownName,
                 format!("unknown value '{name}'"),

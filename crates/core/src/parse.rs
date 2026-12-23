@@ -243,16 +243,30 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 }
             }
             let before = p.deferred.is_some();
-            let entry = p.entry_body(parameters.iter().map(|param| param.name).collect(), !primary, false)?;
+            let entry = p.entry_body(
+                parameters.iter().map(|param| param.name).collect(),
+                !primary,
+                false,
+            )?;
             if name != "main" {
-                f.functions.push(Function { name: Name(name, span), parameters, result, body: Some(entry) });
+                f.functions.push(Function {
+                    name: Name(name, span),
+                    parameters,
+                    result,
+                    body: Some(entry),
+                });
             } else {
-                f.functions.push(Function { name: Name(name, span), parameters, result, body: None });
+                f.functions.push(Function {
+                    name: Name(name, span),
+                    parameters,
+                    result,
+                    body: None,
+                });
                 if p.deferred.is_none() {
                     f.entries.push(entry);
                 } else if !primary && !before {
-                // Unsupported syntax in a discarded body must not replace
-                // its entry error or reach lowering. Grammar errors still win.
+                    // Unsupported syntax in a discarded body must not replace
+                    // its entry error or reach lowering. Grammar errors still win.
                     p.deferred = None;
                 }
             }
@@ -769,12 +783,25 @@ mod function_tests {
         assert_eq!(first.parameters[0].name.0, "x");
         assert!(first.parameters[0].ty.is_some());
         let body = &first.body.as_ref().unwrap().body;
-        let Stmt::If(_, arms) = &body[0] else { panic!("missing conditional") };
-        let Stmt::Return(_, Some(Expr { node: Node::Call(name, args), .. })) = &arms[0].body[0] else { panic!("missing return call") };
+        let Stmt::If(_, arms) = &body[0] else {
+            panic!("missing conditional")
+        };
+        let Stmt::Return(
+            _,
+            Some(Expr {
+                node: Node::Call(name, args),
+                ..
+            }),
+        ) = &arms[0].body[0]
+        else {
+            panic!("missing return call")
+        };
         assert_eq!(name.0, "second");
         assert_eq!(args.len(), 1);
         assert!(matches!(&args[0].node, Node::Call(Name("first", _), _)));
-        let Stmt::For(_, _, _, loop_body) = &body[1] else { panic!("missing loop") };
+        let Stmt::For(_, _, _, loop_body) = &body[1] else {
+            panic!("missing loop")
+        };
         assert!(matches!(&loop_body[0], Stmt::Call(Name("first", _), _)));
         assert!(matches!(&loop_body[1], Stmt::Return(_, None)));
         assert!(matches!(&file.functions[1].result, ReturnType::Void));
