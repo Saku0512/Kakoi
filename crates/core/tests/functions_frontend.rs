@@ -167,7 +167,7 @@ fn declaration_check_validates_every_body_without_an_entry() {
     let fragment = "type T = int; fn one(x: T) -> T { return x; } fn two() { return; }";
     assert!(validate_declarations(fragment.as_bytes()).is_ok());
     let executable = errors(fragment);
-    assert_eq!(executable[0].code, "InvalidEntry");
+    assert_eq!(executable[0].code, "UnsupportedCore");
     assert!(validate_declarations(b"type T = int;").is_ok());
     let invalid = "fn unused() -> int { return true; } fn main() {}";
     for result in [
@@ -317,6 +317,30 @@ fn declaration_check_preserves_metadata_names_and_checks_domain_eligibility() {
         "type T=int[1..2]; fn f()->T { return T::min; }",
         "type T=int[1..2]; fn f()->int { return T::size; }",
         "fn f() { let x=?bool; for (i in int[1..0]) { print(i); } }",
+    ] {
+        assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn declaration_check_preserves_nominal_identity_through_boolean_and_compound_operations() {
+    for source in [
+        "type A=bool; fn f(a:A)->bool { return !a; }",
+        "type A=bool; fn f(a:A)->bool { return a && true; }",
+        "type A=bool; type B=bool; fn f(a:A,b:B)->bool { return a && b; }",
+        "type A=int; type B=int; fn f(a:A,b:B) { var x:A=a; x+=b; }",
+        "type A=int; fn f(a:A) { var x:int=1; x+=a; }",
+    ] {
+        let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
+        assert!(
+            diagnostics.iter().any(|d| d.code == "WrongType"),
+            "{source}: {diagnostics:?}"
+        );
+    }
+    for source in [
+        "type A=bool; fn f(a:A)->A { return !a; }",
+        "type A=bool; fn f(a:A)->A { return a && true; }",
+        "type A=int; fn f(a:A) { var x:A=a; x+=1; }",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
     }

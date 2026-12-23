@@ -630,7 +630,7 @@ impl<'a> Returns<'a, '_> {
                     return None;
                 }
                 let mut value = Self::plain(result);
-                if result != Type::Bool {
+                if !matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge) {
                     value.name = name;
                 }
                 Some(value)
@@ -639,9 +639,26 @@ impl<'a> Returns<'a, '_> {
                 terms, operators, ..
             } => {
                 let mut valid = true;
+                let mut name = None;
                 for (i, term) in terms.iter().enumerate() {
                     match self.expr(term) {
-                        Some(value) if value.ty == Type::Bool => {}
+                        Some(value) if value.ty == Type::Bool => {
+                            if let Some(current) = value.name {
+                                if name.is_some_and(|previous| previous != current) {
+                                    let at = operators
+                                        .get(i.saturating_sub(1))
+                                        .copied()
+                                        .unwrap_or(term.span);
+                                    self.errors.push(at.error(
+                                        DiagnosticCode::WrongType,
+                                        "logical operands have incompatible nominal types",
+                                    ));
+                                    valid = false;
+                                } else {
+                                    name = Some(current);
+                                }
+                            }
+                        }
                         Some(_) => {
                             let at = operators
                                 .get(i.saturating_sub(1))
@@ -656,7 +673,11 @@ impl<'a> Returns<'a, '_> {
                         None => valid = false,
                     }
                 }
-                valid.then(|| Self::plain(Type::Bool))
+                valid.then(|| {
+                    let mut result = Self::plain(Type::Bool);
+                    result.name = name;
+                    result
+                })
             }
         }
     }
@@ -747,6 +768,18 @@ impl<'a> Returns<'a, '_> {
                                     DiagnosticCode::InvalidOperation,
                                     "invalid compound assignment",
                                 ));
+                            } else if expected.name.is_some()
+                                && actual.name.is_some()
+                                && expected.name != actual.name
+                            {
+                                self.errors.push(at.error(
+                                    DiagnosticCode::WrongType,
+                                    "operands have incompatible nominal types",
+                                ));
+                            } else {
+                                let mut result = Self::plain(expected.ty);
+                                result.name = expected.name.or(actual.name);
+                                self.require(name.1, &expected, &result);
                             }
                         } else {
                             self.require(name.1, &expected, &actual);

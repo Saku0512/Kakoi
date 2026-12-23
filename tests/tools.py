@@ -64,7 +64,7 @@ class Tools(unittest.TestCase):
         self.file.write_bytes(fragment)
         self.cli("check", "--declarations", self.file)
         for command in (("check",), ("build",), ("run", "--interpret")):
-            self.assertIn(b"InvalidEntry", self.cli(*command, self.file, status=1)[1])
+            self.assertIn(b"UnsupportedCore", self.cli(*command, self.file, status=3)[1])
 
         bad = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x, true); }".encode()
         self.file.write_bytes(bad)

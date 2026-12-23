@@ -221,7 +221,8 @@ pub(super) fn declarations<'a>(
     }
     if require_entry
         && file.main.is_none()
-        && file.families.iter().all(|name| name.0 != "main")
+        && file.functions.is_empty()
+        && file.families.is_empty()
         && !index.contains_key("main")
     {
         errors.push(
