@@ -61,12 +61,10 @@ the `.lib` runtime archive. Link flags for glibc and musl are selected only
 on Linux. The first-party native smoke workflow builds, installs and runs the
 tools and runtime on all seven hosts. The v0.1.0 `scripts/install.sh`, full
 candidate checks and distribution still build the GNU/Linux x86-64 release;
-the platform-specific release packaging and qualification are tracked by
-later v0.2.0 issues.
-
-The [native platform qualification](native-platforms.md) records the seven
-source-build hosts, installed smoke tests and toolchain requirements. Release
-archives and their relocation checks remain tracked separately.
+the [seven-target qualification](native-platforms.md) also builds, relocates
+and tests [native candidate archives](native_distribution.md) before the
+required verification job can pass for a release. Multi-target publication
+is tracked in #125.
 
 ### v0.2.0 function front end
 

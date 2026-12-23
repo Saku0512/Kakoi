@@ -1,20 +1,28 @@
-name: Native platform foundations
+name: Native qualification
 on:
-  pull_request:
-    branches: ['release/v0.2.0']
-  push:
-    branches: ['release/v0.2.0']
+  workflow_call:
+    outputs:
+      checked_sha:
+        description: Revision exercised on all seven native targets
+        value: ${{ jobs.complete.outputs.checked_sha }}
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   apple_windows:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-15, windows-2025]
+        include:
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    outputs:
+      intel: ${{ steps.archive.outputs.intel }}
+      apple: ${{ steps.archive.outputs.apple }}
+      windows: ${{ steps.archive.outputs.windows }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,22 +93,40 @@ jobs:
           cargo fmt --all -- --check
           cargo test --locked --workspace
           cargo build --locked --workspace --release
+        id: build
+        shell: bash
       - name: Smoke test the installed native commands
+        id: smoke
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
       - name: Build and verify the target distribution
+        id: archive
+        if: success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'
+        env:
+          KAKOI_EXPECT_TARGET: ${{ matrix.target }}
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/native_distribution.py target/release
 
-  linux:
+  linux_hosts:
     strategy:
       fail-fast: false
       matrix:
         include:
+          - runner: ubuntu-24.04
+            image: debian:13
+            target: x86_64-unknown-linux-gnu
           - runner: ubuntu-24.04-arm
             image: debian:13
+            target: aarch64-unknown-linux-gnu
           - runner: ubuntu-24.04
             image: alpine:3.23
+            target: x86_64-unknown-linux-musl
           - runner: ubuntu-24.04-arm
             image: alpine:3.23
+            target: aarch64-unknown-linux-musl
+    outputs:
+      gnu_x64: ${{ steps.archive.outputs.gnu_x64 }}
+      gnu_arm: ${{ steps.archive.outputs.gnu_arm }}
+      musl_x64: ${{ steps.archive.outputs.musl_x64 }}
+      musl_arm: ${{ steps.archive.outputs.musl_arm }}
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     steps:
@@ -118,13 +144,11 @@ jobs:
           persist-credentials: false
       - name: Checkout Alpine ARM without a JavaScript action
         if: matrix.runner == 'ubuntu-24.04-arm' && matrix.image == 'alpine:3.23'
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           git init .
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git remote add origin https://github.com/${{ github.repository }}.git
-          git fetch --depth=1 origin "$HEAD_SHA"
+          git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
       - name: Record Linux libc and linker baseline
         run: |
@@ -138,7 +162,40 @@ jobs:
           cargo fmt --all -- --check
           cargo test --locked --workspace
           cargo build --locked --workspace --release
+        id: build
       - name: Smoke test the installed native commands
+        id: smoke
         run: python3 -B tests/platform_smoke.py target/release
       - name: Build and verify the target distribution
+        id: archive
+        if: success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'
+        env:
+          KAKOI_EXPECT_TARGET: ${{ matrix.target }}
         run: python3 -B tests/native_distribution.py target/release
+
+  complete:
+    needs: [apple_windows, linux_hosts]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      checked_sha: ${{ steps.all.outputs.checked_sha }}
+    steps:
+      - id: all
+        env:
+          DESKTOP: ${{ needs.apple_windows.result }}
+          LINUX: ${{ needs.linux_hosts.result }}
+          INTEL: ${{ needs.apple_windows.outputs.intel }}
+          APPLE: ${{ needs.apple_windows.outputs.apple }}
+          WINDOWS: ${{ needs.apple_windows.outputs.windows }}
+          GNU_X64: ${{ needs.linux_hosts.outputs.gnu_x64 }}
+          GNU_ARM: ${{ needs.linux_hosts.outputs.gnu_arm }}
+          MUSL_X64: ${{ needs.linux_hosts.outputs.musl_x64 }}
+          MUSL_ARM: ${{ needs.linux_hosts.outputs.musl_arm }}
+        run: |
+          test "$DESKTOP" = success
+          test "$LINUX" = success
+          test -n "$GITHUB_SHA"
+          for revision in "$INTEL" "$APPLE" "$WINDOWS" "$GNU_X64" "$GNU_ARM" "$MUSL_X64" "$MUSL_ARM"; do
+            test "$revision" = "$GITHUB_SHA"
+          done
+          echo "checked_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
