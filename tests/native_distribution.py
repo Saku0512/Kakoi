@@ -26,16 +26,25 @@ class DistributionTests(unittest.TestCase):
                   mock.patch.object(dist, "banner")):
                 for target in dist.SYSTEM:
                     def rustc(args, **_kwargs):
+                        if "rev-parse" in args:
+                            return "a" * 40 + "\n"
                         return f"host: {target}\n" if "-vV" in args else "rustc 1.99.0 (test)"
                     with (self.subTest(target=target),
                           mock.patch.object(install, "host_target", return_value=target),
                           mock.patch.object(dist.subprocess, "check_output", side_effect=rustc)):
                         directory = dist.build(root / "packages", products)
+                        self.assertIn("0.1.0+g" + "a" * 12, directory.name)
                         self.assertEqual(dist.verify(directory, target)["target"], target)
                         archive = next(p for p in directory.iterdir() if p.suffix in (".zip", ".gz"))
-                        with mock.patch.object(install, "host_target", return_value="unsupported"):
-                            with self.assertRaisesRegex(ValueError, "missing or extra distribution files"):
-                                install.install(root, root / "wrong host")
+                        extracted = root / "extract" / directory.name
+                        for path, data in dist.archive_contents(archive, directory.name, target).items():
+                            destination = extracted / path
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            destination.write_bytes(data)
+                        with mock.patch.object(install, "host_target", side_effect=ValueError("unsupported host")):
+                            with self.assertRaisesRegex(ValueError, "unsupported host"):
+                                install.install(extracted, root / "wrong host")
+                        self.assertFalse((root / "wrong host").exists())
                         extra = directory / "extra"
                         extra.write_text("unlisted")
                         with self.assertRaisesRegex(ValueError, "extra distribution metadata"):
@@ -65,7 +74,12 @@ class DistributionTests(unittest.TestCase):
                         content = json.loads(original)
                         content["packages"][0]["checksums"][0]["checksumValue"] = "0" * 64
                         sbom.write_bytes(dist.json_bytes(content))
-                        with self.assertRaisesRegex(ValueError, "SBOM differs"):
+                        with self.assertRaisesRegex(ValueError, "SBOM digest mismatch"):
+                            dist.verify(directory, target)
+                        content = json.loads(original)
+                        content["creationInfo"]["creators"] = ["Tool: modified"]
+                        sbom.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "SBOM digest mismatch"):
                             dist.verify(directory, target)
                         sbom.write_bytes(original)
                         self.assertEqual(dist.verify(directory, target)["target"], target)
@@ -83,6 +97,7 @@ class DistributionTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(contents)
             (root / "manifest.json").write_text(json.dumps({"schema": 1, "version": "0.1.0",
+                                                             "revision": "a" * 40,
                                                              "target": target, "files": files}))
             prefix = Path(tmp) / "installed"
             install.install(root, prefix)
@@ -91,6 +106,10 @@ class DistributionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "extra distribution files"):
                 install.uninstall(prefix)
             (prefix / "extra").unlink()
+            (prefix / "extra directory").mkdir()
+            with self.assertRaisesRegex(ValueError, "unexpected directory"):
+                install.uninstall(prefix)
+            (prefix / "extra directory").rmdir()
             (prefix / "LICENSE").write_bytes(b"modified")
             with self.assertRaisesRegex(ValueError, "modified distribution file"):
                 install.uninstall(prefix)
@@ -118,7 +137,8 @@ def native_smoke(products):
             if os.name != "nt":
                 destination.chmod(0o755 if path.startswith("bin/") or path == "install.py" else 0o644)
         prefix = place / "installed Unicode 日本語"
-        install.install(root, prefix)
+        subprocess.run([sys.executable, str(root / "install.py"), "install", "--prefix", str(prefix)],
+                       cwd=place, check=True, timeout=90)
         exe = ".exe" if target.endswith("windows-msvc") else ""
         driver = prefix / "bin" / ("kakoi" + exe)
         environment = os.environ.copy()
@@ -136,7 +156,8 @@ def native_smoke(products):
         run("check", source)
         assert run("run", source, "-O2") == b"Saku 0\n"
         assert run("run", source, "--interpret") == b"Saku 0\n"
-        install.uninstall(prefix)
+        subprocess.run([sys.executable, str(prefix / "install.py"), "uninstall", "--prefix", str(prefix)],
+                       cwd=place, check=True, timeout=90)
         assert not prefix.exists() and manifest["target"] == target
     print(f"Verified native archive, metadata and installation for {target}")
 

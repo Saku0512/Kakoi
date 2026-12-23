@@ -11,7 +11,6 @@ import io
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -127,7 +126,7 @@ def banner(binary, name, version, target):
             f"binary version/target mismatch: {line}")
 
 
-def payload(products, version, target, rust_version, rows):
+def payload(products, version, target, revision, rust_version, rows):
     suffix = ".exe" if target.endswith("windows-msvc") else ""
     archive = "kakoi_runtime.lib" if suffix else "libkakoi_runtime.a"
     paths = {f"bin/kakoi{suffix}": products / ("kakoi" + suffix),
@@ -146,12 +145,13 @@ def payload(products, version, target, rust_version, rows):
     files["NOTICES.md"] = notices(target, rust_version, rows)
     require(set(files) == installer.expected_files(target), "wrong product inventory")
     files["manifest.json"] = json_bytes({"schema": 1, "version": version, "target": target,
+                                         "revision": revision,
                                          "files": {name: sha(data) for name, data in sorted(files.items())}})
     return files
 
 
-def archive_name(version, target):
-    return f"kakoi-{version}-{target}"
+def archive_name(version, target, revision):
+    return f"kakoi-{version}+g{revision[:12]}-{target}"
 
 
 def archive_bytes(name, target, files):
@@ -259,18 +259,21 @@ def verify(directory, expected_target=None):
             "archive SHA-256 or name mismatch")
     files = archive_contents(archive, name, target)
     manifest = json.loads(files["manifest.json"])
-    require(set(manifest) == {"schema", "target", "version", "files"} and
+    require(set(manifest) == {"schema", "target", "version", "revision", "files"} and
             manifest["schema"] == 1 and manifest["target"] == target and
-            name == archive_name(manifest["version"], target) and
+            isinstance(manifest["revision"], str) and
+            re.fullmatch(r"[0-9a-f]{40}", manifest["revision"]) and
+            name == archive_name(manifest["version"], target, manifest["revision"]) and
             manifest["files"] == {path: sha(contents) for path, contents in files.items()
                                   if path != "manifest.json"}, "invalid archive inventory")
     require((directory / (name + ".NOTICES.md")).read_bytes() == files["NOTICES.md"],
             "notice does not match archive")
     info = json.loads((directory / (name + ".dependencies.json")).read_bytes())
-    require(set(info) == {"schema", "name", "version", "target", "archive_sha256",
-                          "notices_sha256", "rust_version", "system", "cargo"} and
+    require(set(info) == {"schema", "name", "version", "target", "revision", "archive_sha256",
+                          "notices_sha256", "sbom_sha256", "rust_version", "system", "cargo"} and
             info["schema"] == 1 and info["name"] == name and
             info["version"] == manifest["version"] and info["target"] == target and
+            info["revision"] == manifest["revision"] and
             info["archive_sha256"] == sha(data) and
             info["notices_sha256"] == sha(files["NOTICES.md"]) and
             info["system"] == dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])) and
@@ -280,7 +283,9 @@ def verify(directory, expected_target=None):
                 for row in info["cargo"]), "invalid target dependency inventory")
     require(files["NOTICES.md"] == notices(target, info["rust_version"], info["cargo"]),
             "unverified dependency/license notice")
-    document = json.loads((directory / (name + ".sbom.spdx.json")).read_bytes())
+    sbom_data = (directory / (name + ".sbom.spdx.json")).read_bytes()
+    require(info["sbom_sha256"] == sha(sbom_data), "SBOM digest mismatch")
+    document = json.loads(sbom_data)
     reference = sbom(name, target, manifest["version"], info["rust_version"],
                      data, files, info["cargo"])
     reference["creationInfo"] = document.get("creationInfo")
@@ -294,11 +299,13 @@ def build(output, products):
     rows, versions = cargo_inventory(target)
     require(len(versions) == 1, "inconsistent workspace versions")
     version = versions.pop()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     rust_version = subprocess.check_output(["rustc", "--version"], text=True).split()[1]
     rust_host = subprocess.check_output(["rustc", "-vV"], text=True)
     require(f"host: {target}\n" in rust_host, "non-native Rust toolchain")
-    name = archive_name(version, target)
-    files = payload(products, version, target, rust_version, rows)
+    name = archive_name(version, target, revision)
+    files = payload(products, version, target, revision, rust_version, rows)
     data = archive_bytes(name, target, files)
     output.mkdir(parents=True, exist_ok=True)
     final = output / name
@@ -310,13 +317,15 @@ def build(output, products):
         (stage / (name + ext)).write_bytes(data)
         (stage / (name + ".sha256")).write_text(f"{sha(data)}  {name + ext}\n", encoding="ascii")
         (stage / (name + ".NOTICES.md")).write_bytes(files["NOTICES.md"])
+        sbom_data = json_bytes(sbom(name, target, version, rust_version, data, files, rows))
         (stage / (name + ".dependencies.json")).write_bytes(json_bytes(
             {"schema": 1, "name": name, "version": version, "target": target,
+             "revision": revision,
              "archive_sha256": sha(data), "notices_sha256": sha(files["NOTICES.md"]),
+             "sbom_sha256": sha(sbom_data),
              "rust_version": rust_version,
              "system": dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])), "cargo": rows}))
-        (stage / (name + ".sbom.spdx.json")).write_bytes(json_bytes(
-            sbom(name, target, version, rust_version, data, files, rows)))
+        (stage / (name + ".sbom.spdx.json")).write_bytes(sbom_data)
         verify(stage, target)
         stage.rename(final)
     print(f"Built and verified {final}")

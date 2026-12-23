@@ -1,6 +1,6 @@
 # Installing a native Kakoi archive
 
-Each candidate directory contains five files with the same `kakoi-VERSION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version and the exact build target. Until the v0.2.0 version bump, candidates built from this branch still report the workspace version; do not relabel their bytes as v0.2.0.
+Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. Until the v0.2.0 version bump, candidates built from this branch still report the workspace version; the revision suffix distinguishes them from the published v0.1.0 package.
 
 Choose the archive matching the machine. The installer requires Python 3.11+; Kakoi itself does not. The package includes `bin/kakoi`, `bin/kakoic`, the matching static runtime under `lib/kakoi`, examples, license/notice, and a manifest. Extract and install in a new, versioned directory outside the source checkout. Do not mix files from different triples or versions.
 
@@ -21,7 +21,7 @@ Set `KAKOI_LLVM_BIN` to the LLVM `bin` directory if the tools are not on `PATH`;
 Run these commands from the directory containing the five matching files. Replace the values with the actual archive stem and a fresh destination. `sha256sum` is available on Linux; on macOS use `shasum -a 256` instead.
 
 ```sh
-name=kakoi-VERSION-TRIPLE
+name=kakoi-VERSION+gREVISION-TRIPLE
 archive="$name.tar.gz"
 expected=$(cat "$name.sha256")
 actual=$(sha256sum "$archive") # macOS: actual=$(shasum -a 256 "$archive")
@@ -46,7 +46,7 @@ The uninstall command refuses a directory containing added or modified files. A 
 Run this in the directory containing the `.zip` and four matching metadata files. Set `$name` to the exact `x86_64-pc-windows-msvc` archive stem. Python 3.11+ is only needed for installation and removal. `Expand-Archive` creates the named subdirectory. The installer rejects other host targets, existing destinations and changed package bytes.
 
 ```powershell
-$name = 'kakoi-VERSION-x86_64-pc-windows-msvc'
+$name = 'kakoi-VERSION+gREVISION-x86_64-pc-windows-msvc'
 $archive = "$name.zip"
 $expected = (Get-Content "$name.sha256" -Raw).TrimEnd("`r", "`n")
 $actual = "{0}  {1}" -f (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant(), $archive

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -61,15 +62,21 @@ def expected_files(target):
             "install.py", "examples/clock.koi", "examples/battle.koi"}
 
 
-def safe_tree(root):
+def safe_tree(root, target):
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"missing or linked distribution directory: {root}")
     files = set()
+    allowed_dirs = {parent.as_posix() for file in expected_files(target)
+                    for parent in Path(file).parents if parent != Path(".")}
     for current, directories, names in os.walk(root, followlinks=False):
         for name in directories + names:
             path = Path(current) / name
             if path.is_symlink():
                 raise ValueError(f"symlink in distribution: {path}")
+        for name in directories:
+            path = Path(current) / name
+            if path.relative_to(root).as_posix() not in allowed_dirs:
+                raise ValueError(f"unexpected directory in distribution: {path}")
         for name in names:
             path = Path(current) / name
             if not path.is_file():
@@ -79,13 +86,15 @@ def safe_tree(root):
 
 
 def verify(root, target):
-    if safe_tree(root) != expected_files(target) | {"manifest.json"}:
+    if safe_tree(root, target) != expected_files(target) | {"manifest.json"}:
         raise ValueError("missing or extra distribution files")
     manifest = json.loads((root / "manifest.json").read_text("utf-8"))
-    if (set(manifest) != {"schema", "version", "target", "files"}
+    if (set(manifest) != {"schema", "version", "target", "revision", "files"}
             or manifest["schema"] != 1 or manifest["target"] != target
             or set(manifest["files"]) != expected_files(target)
-            or not isinstance(manifest["version"], str) or not manifest["version"]):
+            or not isinstance(manifest["version"], str) or not manifest["version"]
+            or not isinstance(manifest["revision"], str)
+            or not re.fullmatch(r"[0-9a-f]{40}", manifest["revision"])):
         raise ValueError("invalid distribution manifest")
     for name, checksum in manifest["files"].items():
         if not isinstance(checksum, str) or len(checksum) != 64 or digest(root / name) != checksum:
