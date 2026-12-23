@@ -95,6 +95,7 @@ Fixpoint follow path ts : tokens :=
     | OperatorSite x n _ => match siteAt (marked x) n ts with
         | [] => seek (marked x) ts | p => p end
     | ClauseSite x offset _ => skipn (2 + offset) (declarationStart x ts)
+    | GuardSite => tl (seek (marked "(") ts)
     | LoopSite | ThenSite => bodyStart ts
     | ElseSite => bodyStart (seek (named "else") ts)
     | OddsSite => seek (named "odds") ts

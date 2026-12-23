@@ -286,7 +286,7 @@ Fixpoint conditional fuel ds fs (parse : reportReader expr) (walk : walker) env 
           (if falls y && falls n then Some (Exits (afterBlock env y) (afterBlock env n)
               (fun u v => Cond (tree guard) (emit y u) (emit n v))) else None) end in
       Accepted (branch,after)
-    else refusal WrongType end.
+    else withinSite GuardSite (refusal WrongType) end.
 
 (* A back edge is permitted only for a reusable body. Track outer slots
    vacated by a transfer along normal exits. A replacement restores a slot.
