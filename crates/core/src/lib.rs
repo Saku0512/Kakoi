@@ -208,6 +208,15 @@ pub fn validate(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
     check_all(bytes).map(drop)
 }
 
+/// Check declarations and every function body without requiring an executable
+/// entry point or lowering functions into the still single-entry KIR.
+pub fn validate_declarations(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
+    let source = lex::decode(bytes).map_err(|e| vec![e])?;
+    let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
+    let file = parse::file(&tokens).map_err(|e| vec![e])?;
+    check::declarations_only(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

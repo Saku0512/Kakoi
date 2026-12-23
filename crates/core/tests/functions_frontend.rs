@@ -1,4 +1,4 @@
-use kakoi_core::{Diagnostic, Span, check_all};
+use kakoi_core::{Diagnostic, Span, check_all, validate_declarations};
 
 fn errors(source: &str) -> Vec<Diagnostic> {
     check_all(source.as_bytes()).unwrap_err()
@@ -129,7 +129,7 @@ fn parameter_loop_and_local_scopes_resolve_without_module_fallback() {
 
 #[test]
 fn signature_types_use_forward_graph_and_report_cycles_and_invalid_positions() {
-    let forward = "fn f(x: B) -> A { return x; } type A = B; type B = int; fn main() {}";
+    let forward = "fn f(x: B) -> A { return A(base(x)); } type A = B; type B = int; fn main() {}";
     assert!(errors(forward).iter().all(|d| d.code == "UnsupportedCore"));
     let direct = "type A = A; fn f(x: A) {} fn main() {}";
     let cycle = errors(direct);
@@ -160,4 +160,51 @@ fn signature_types_use_forward_graph_and_report_cycles_and_invalid_positions() {
         "InvalidDeclaration",
         "void",
     );
+}
+
+#[test]
+fn declaration_check_validates_every_body_without_an_entry() {
+    let fragment = "type T = int; fn one(x: T) -> T { return x; } fn two() { return; }";
+    assert!(validate_declarations(fragment.as_bytes()).is_ok());
+    let executable = errors(fragment);
+    assert_eq!(executable[0].code, "InvalidEntry");
+    assert!(validate_declarations(b"type T = int;").is_ok());
+    let invalid = "fn unused() -> int { return true; } fn main() {}";
+    for result in [validate_declarations(invalid.as_bytes()), check_all(invalid.as_bytes()).map(drop)] {
+        assert!(result.unwrap_err().iter().any(|d| d.code == "WrongType"));
+    }
+    let unreachable = "fn unused() -> int { return 1; print(missing); }";
+    assert!(validate_declarations(unreachable.as_bytes()).unwrap_err()
+        .iter().any(|d| d.code == "UnknownName"));
+    for source in ["fn main() {}", "fn main(x: int) {}", "fn main() -> int { return 1; }"] {
+        let result = validate_declarations(source.as_bytes());
+        assert!(result.is_ok() == (source == "fn main() {}"), "{source}: {result:?}");
+    }
+}
+
+#[test]
+fn function_returns_are_checked_without_executing_calls() {
+    for (source, code, at) in [
+        ("fn f() { return 1; }", "WrongType", "return"),
+        ("fn f() -> int { return; }", "WrongType", "return"),
+        ("fn f() -> int { return true; }", "WrongType", "return"),
+        ("fn f(x: bool) -> int { if (x) { return 1; } }", "InvalidOperation", "fn f"),
+        ("type A = int; type B = int; fn f(x: B) -> A { return x; }", "WrongType", "return"),
+        ("fn f() -> int { for (i in int[1..0]) { return i; } }", "InvalidOperation", "fn f"),
+        ("fn f() -> int { for (i in int) { return i; } }", "InvalidOperation", "fn f"),
+    ] {
+        let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
+        let start = source.find(at).unwrap() + usize::from(at == "fn f") * 3;
+        assert!(diagnostics.iter().any(|d| d.code == code && d.span.0 == start),
+            "{source}: {diagnostics:?}");
+    }
+    for source in [
+        "fn f() -> int { if (true) { return 1; } else { return 2; } }",
+        "fn f() -> int { if (false) { print(2); } else if (true) { return 1; } }",
+        "fn f() -> int { for (i in int[1..9]) { return i; } }",
+        "fn f() { return; }",
+        "fn a() -> int { return b(); } fn b() -> int { return a(); }",
+    ] {
+        assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
+    }
 }

@@ -78,9 +78,14 @@ dependency cycles, duplicate declarations and invalid local scopes are
 diagnosed. The existing parameterless `fn main()` compiler path is unchanged.
 Family declaration heads participate in collision checks, while family values
 remain disabled.
-User function calls, return typing and multi-function execution still report
-`UnsupportedCore` until the subsequent function checking and backend issues
-are implemented. A valid signature is not yet an executable function.
+`kakoi check --declarations FILE` checks a fragment without requiring `main`.
+It checks all function bodies, including uncalled functions, for name resolution,
+call arity, nominal types, return types and reachable fallthrough. A valid
+declaration check does not generate code. Ordinary `check`, `build` and `run`
+still require a unique parameterless, void `main`. User function execution and
+multi-function lowering still report `UnsupportedCore` until the KIR and backend
+issues are implemented. Runtime boundary constraints and effects are also
+pending; declaration checking does not certify their runtime behavior.
 
 ## Diagnose a native installation
 

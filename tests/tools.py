@@ -59,6 +59,29 @@ class Tools(unittest.TestCase):
         self.assertEqual(before, self.file.stat().st_ino)
         self.assertEqual(list(self.root.iterdir()), [self.file])
 
+    def test_declaration_check_mode_and_diagnostic_span(self):
+        fragment = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x); }".encode()
+        self.file.write_bytes(fragment)
+        self.cli("check", "--declarations", self.file)
+        for command in (("check",), ("build",), ("run", "--interpret")):
+            self.assertIn(b"InvalidEntry", self.cli(*command, self.file, status=1)[1])
+
+        bad = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x, true); }".encode()
+        self.file.write_bytes(bad)
+        expected = bad.index(b"f(x, true)")
+        flag = "--diagnostic-format=json"
+        for mode in ((), ("--declarations",)):
+            raw = self.cli("check", *mode, self.file, flag, status=1)[1]
+            found = [json.loads(line) for line in raw.splitlines()]
+            self.assertTrue(any(d["code"] == "WrongArity" and
+                                d["span"] == {"start": expected, "end": expected + 1}
+                                for d in found), found)
+        japanese = self.cli("check", "--declarations", self.file,
+                            "--lang", "ja", status=1)[1].decode()
+        self.assertIn("引数は 1 個必要", japanese)
+        self.cli("check", "--declarations", "--declarations", self.file, status=2)
+        self.cli("run", "--declarations", self.file, status=2)
+
     def test_fmt_examples(self):
         for file in sorted(EXAMPLES.rglob("*.koi")):
             if file.parent.name == "rejected":

@@ -62,9 +62,9 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "基本型に合う制約を選び、同じ条件名を重複させないでください。",
         ),
         WrongArity => (
-            "A constructor or conversion received the wrong number of arguments. Pass a single expression.",
+            "A function, constructor or conversion received the wrong number of arguments. Match the declared parameter list; constructors and conversions take one expression.",
             "type T=int;fn main(){print(T(1));}",
-            "コンストラクタや変換には引数を一つ渡してください。",
+            "関数には宣言された個数の引数を、コンストラクタや変換には引数を一つ渡してください。",
         ),
         NotMutable => (
             "The target is immutable. Use var for a changing value or copy a loop index into a separate variable.",

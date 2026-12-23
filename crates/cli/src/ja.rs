@@ -153,9 +153,14 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             _ => "この型には指定された制約を適用できません。",
         },
         WrongArity => {
+            let expected = match message.split_whitespace().nth(2).unwrap_or("?") {
+                "one" => "1",
+                count => count,
+            };
             return format!(
-                "「{}」の引数は一つ必要です。指定された引数の数は {} です。",
+                "「{}」の引数は {} 個必要です。指定された引数の数は {} です。",
                 name(),
+                expected,
                 message.split_whitespace().last().unwrap_or("?")
             );
         }
