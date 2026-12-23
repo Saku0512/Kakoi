@@ -20,23 +20,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install LLVM 19 on macOS
-        if: runner.os == 'macOS'
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        if: matrix.runner == 'macos-15-intel'
+        with:
+          micromamba-version: '2.0.5-0'
+      - name: Install LLVM 19 on macOS Intel
+        if: matrix.runner == 'macos-15-intel'
         run: |
-          if [ "$RUNNER_ARCH" = X64 ]; then
-            asset=LLVM-19.1.7-macOS-X64.tar.xz
-            archive="$RUNNER_TEMP/$asset"
-            root="$RUNNER_TEMP/llvm-19.1.7"
-            curl -fL --retry 3 "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/$asset" -o "$archive"
-            actual=$(shasum -a 256 "$archive" | awk '{print $1}')
-            test "$actual" = 49405e75fbe7ad6f8139a33f59ec8c5112b75b3027405c7b92d19f4c6f02c78a
-            mkdir -p "$root"
-            tar -xf "$archive" -C "$root" --strip-components=1
-            echo "KAKOI_LLVM_BIN=$root/bin" >> "$GITHUB_ENV"
-          else
-            brew install llvm@19
-            echo "KAKOI_LLVM_BIN=$(brew --prefix llvm@19)/bin" >> "$GITHUB_ENV"
-          fi
+          micromamba create -y -p "$RUNNER_TEMP/llvm19" -c conda-forge 'llvm-tools-19=19.1.7'
+          "$RUNNER_TEMP/llvm19/bin/opt" --version
+          "$RUNNER_TEMP/llvm19/bin/llc" --version
+          echo "KAKOI_LLVM_BIN=$RUNNER_TEMP/llvm19/bin" >> "$GITHUB_ENV"
+      - name: Install LLVM 19 on macOS ARM64
+        if: matrix.runner == 'macos-15'
+        run: |
+          brew install llvm@19
+          echo "KAKOI_LLVM_BIN=$(brew --prefix llvm@19)/bin" >> "$GITHUB_ENV"
       - name: Install LLVM 19 on Windows
         if: runner.os == 'Windows'
         shell: pwsh
