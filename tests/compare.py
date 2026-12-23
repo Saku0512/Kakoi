@@ -208,7 +208,12 @@ def verify_report(actual):
         changes = [name for name in sorted(set(expected["cases"]) | set(cases))
                    if json.dumps(cases.get(name), sort_keys=True) !=
                    json.dumps(expected["cases"].get(name), sort_keys=True)]
-        raise ValueError(f"unexpected comparison summary or changed cases {changes}")
+        primary = {name: {"rust": cases.get(name, {}).get("rust"),
+                          "coq": cases.get(name, {}).get("coq"),
+                          "expected_coq": expected["cases"].get(name, {}).get("coq")}
+                   for name in changes}
+        raise ValueError(f"unexpected comparison counts {actual.get('counts')}; "
+                         f"changed primary results {primary}")
 
 
 def write_report(path, data):
