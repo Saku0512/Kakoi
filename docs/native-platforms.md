@@ -18,18 +18,18 @@ and a runtime failure. It checks compile-time JSON diagnostics, missing tools
 and a foreign executable format. On musl it inspects both the installed driver
 and linked program plus the runtime archive for a glibc interpreter,
 `libc.so.6` dynamic dependencies and versions supplied by `libc.so.6`.
-On macOS it records the compiler and generated
-executable's Mach-O minimum OS and SDK versions.
+On macOS it records the compiler and generated executable's Mach-O minimum OS
+and SDK versions from `LC_BUILD_VERSION` or `LC_VERSION_MIN_MACOSX`.
 
 | Native target | CI host baseline | C linker driver | Runtime archive |
 | --- | --- | --- | --- |
 | `x86_64-unknown-linux-gnu` | Debian 13 x86-64 in the Native compiler workflow | `cc` (GCC and glibc development files) | `libkakoi_runtime.a` |
-| `aarch64-unknown-linux-gnu` | Debian 13 container on Ubuntu 24.04 ARM64 | `cc` (GCC and glibc development files) | `libkakoi_runtime.a` |
+| `aarch64-unknown-linux-gnu` | Debian 13 ARM64 container on Ubuntu 24.04 ARM64; [CI snapshot](https://github.com/Saku0512/Kakoi/actions/runs/51305947860/job/158492540671): Debian 13.8, glibc 2.41, GNU ld 2.44 | `cc` (GCC 14.2 and glibc development files) | `libkakoi_runtime.a` |
 | `x86_64-unknown-linux-musl` | Alpine 3.23 on Ubuntu 24.04 x86-64 | `cc` (GCC and musl development files) | `libkakoi_runtime.a` |
 | `aarch64-unknown-linux-musl` | Alpine 3.23 on Ubuntu 24.04 ARM64 | `cc` (GCC and musl development files) | `libkakoi_runtime.a` |
 | `x86_64-apple-darwin` | `macos-15-intel` with its Xcode SDK and Command Line Tools | `clang` | `libkakoi_runtime.a` |
 | `aarch64-apple-darwin` | `macos-15` on Apple silicon with its Xcode SDK and Command Line Tools | `clang` | `libkakoi_runtime.a` |
-| `x86_64-pc-windows-msvc` | `windows-2025` with the installed Visual Studio MSVC toolchain and Windows SDK | LLVM 19 `clang.exe` using the MSVC toolchain | `kakoi_runtime.lib` |
+| `x86_64-pc-windows-msvc` | `windows-2025`; [CI snapshot](https://github.com/Saku0512/Kakoi/actions/runs/51305947860/job/158492540715): MSVC 14.52.37025 and Windows SDK 10.0.26100.0 | LLVM 19 `clang.exe` using the MSVC linker | `kakoi_runtime.lib` |
 
 The platform workflow records the actual OS, libc, compiler, linker, SDK and
 Mach-O deployment versions in each job log. This table names the selected CI

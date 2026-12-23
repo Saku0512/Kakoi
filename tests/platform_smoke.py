@@ -77,7 +77,10 @@ def deployment_baseline(driver, executable, *, cwd, env):
         return
     for path in (driver, executable):
         build = run("xcrun", "vtool", "-show-build", path, cwd=cwd, env=env).stdout
-        assert b"minos" in build and b"sdk" in build, (path, build)
+        assert b"sdk" in build and (
+            b"cmd LC_BUILD_VERSION" in build and b" minos " in build
+            or b"cmd LC_VERSION_MIN_MACOSX" in build and b" version " in build
+        ), (path, build)
         print(f"Mach-O deployment {path.name}: {build.decode().strip()}", flush=True)
 
 
