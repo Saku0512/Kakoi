@@ -76,6 +76,9 @@ struct Checker<'a> {
     terminated: bool,
     return_domain: Option<Domain<'a>>,
     call_sigs: HashMap<&'a str, CallSig<'a>>,
+    // Valid typed expressions whose payload needs flow evidence at a strict
+    // boundary. An unknown flow value cannot discharge these obligations.
+    proof_sites: HashSet<Span>,
     // In control flow and domain queries, retain a gap as a fallback while
     // checking independent obligations. Never emit a partial program.
     recover_gaps: bool,
@@ -122,6 +125,7 @@ impl<'a> Checker<'a> {
             terminated: false,
             return_domain: None,
             call_sigs: HashMap::new(),
+            proof_sites: HashSet::new(),
             recover_gaps: false,
             gap: None,
             skipped: false,

@@ -158,6 +158,18 @@ def main():
             "fn main(){print(f(?int[0..2]),f(?int[0..2]));}", encoding="utf-8")
         same_execution(driver, functions, cwd=place, env=env, expected=0, seed="2026")
 
+        for source in (
+            "fn f(x:int[0..1])->int{return 99;}"
+            "fn main(){let y:int[0..1]=f(0);print(y);}",
+            "fn f(x:int)->int[0..1]{return x;}fn main(){print(f(99));}",
+        ):
+            functions.write_text(source, encoding="utf-8")
+            diagnostic = run(driver, "check", functions, cwd=place, env=env, expected=1)
+            assert b"MissingEvidence" in diagnostic.stderr, diagnostic
+            for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+                outcome = run(driver, "run", functions, mode, cwd=place, env=env, expected=1)
+                assert outcome.stdout == b"" and b"MissingEvidence" in outcome.stderr, outcome
+
         failure = place / "失敗 with spaces.koi"
         failure.write_text('fn main(){print(?int[0..255]);print("partial",6/?int[0..1],?bool);}',
                            encoding="utf-8")

@@ -607,6 +607,7 @@ impl<'a> Flow<'_, 'a> {
                 same(value)
             }
             Node::Call(name, args) => {
+                let result = self.c.call_sigs.get(name.0).map(|sig| sig.result.clone());
                 let mut out = None;
                 for arg in args {
                     let outer = self.enter_site(arg.span);
@@ -615,11 +616,28 @@ impl<'a> Flow<'_, 'a> {
                         || self.c.destinations.contains_key(&arg.span)
                     {
                         self.write(arg.span, &mut v, paths)?;
-                        out = Some(v);
+                        if result.is_none() {
+                            out = Some(v);
+                        }
                     }
                     self.enclosing = outer;
                 }
-                out.unwrap_or_else(|| vec![None; paths.len()])
+                if let Some(result) = result {
+                    let fact = result.and_then(|d| match d.ty {
+                        Type::Int => d
+                            .bounds
+                            .filter(|set| set.minimum().is_some())
+                            .map(Fact::Int),
+                        Type::Bool => Some(Fact::Either),
+                        Type::Char | Type::String => None,
+                    });
+                    paths
+                        .iter()
+                        .map(|path| if path.stopped { None } else { fact.clone() })
+                        .collect()
+                } else {
+                    out.unwrap_or_else(|| vec![None; paths.len()])
+                }
             }
             Node::Unsupported(_, _, args) => {
                 for arg in args {
@@ -702,6 +720,11 @@ impl<'a> Flow<'_, 'a> {
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
+        let unknown = self.c.proof_sites.contains(&at)
+            && values
+                .iter()
+                .zip(paths.iter())
+                .any(|(value, path)| value.is_none() && !path.stopped && !path.failed);
         let mut good = false;
         let mut failure = None;
         for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
@@ -791,6 +814,15 @@ impl<'a> Flow<'_, 'a> {
             self.retire_failed(paths);
             // The write failed as a whole. Preserve unrelated facts on
             // surviving paths, never the accepted subset of this binding.
+            values.fill(None);
+        } else if unknown {
+            self.report(
+                at.error(
+                    DiagnosticCode::MissingEvidence,
+                    format!("cannot prove that every candidate satisfies '{}'", name.0),
+                )
+                .in_flow(true),
+            );
             values.fill(None);
         }
         Ok(())

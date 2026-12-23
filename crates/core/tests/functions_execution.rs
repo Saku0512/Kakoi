@@ -84,6 +84,57 @@ fn strict_call_and_return_boundaries() {
 }
 
 #[test]
+fn a_call_result_never_inherits_its_last_argument_fact() {
+    for source in [
+        "fn f(x:int[0..1])->int{return 99;}fn main(){let y:int[0..1]=f(0);print(y);}",
+        "fn f(x:int,y:int[0..1])->int{return 99;}fn main(){let z:int[0..1]=f(4,0);}",
+    ] {
+        let errors = check_all(source.as_bytes()).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.code == "MissingEvidence"),
+            "{source}: {errors:?}"
+        );
+    }
+    run(
+        "fn f(x:int[0..1])->int[99]{return 99;}fn main(){let y:int[99]=f(0);print(y);}",
+        "99\n",
+    );
+}
+
+#[test]
+fn open_strict_boundaries_require_evidence_in_every_function() {
+    for source in [
+        "fn f(x:int)->int[0..1]{return x;}fn main(){print(f(99));}",
+        "fn f(x:int)->int[0..1]{return x+1;}fn main(){print(f(99));}",
+        "fn f(x:string)->string[len:2]{return x;}fn main(){print(f(\"xyz\"));}",
+        "fn f(x:char)->char['a']{return x;}fn main(){print(f('z'));}",
+        "fn f(x:int[0..1]){}fn g(x:int){f(x);}fn main(){g(99);}",
+    ] {
+        for errors in [
+            check_all(source.as_bytes()).unwrap_err(),
+            kakoi_core::validate_declarations(source.as_bytes()).unwrap_err(),
+        ] {
+            assert!(
+                errors.iter().any(|d| d.code == "MissingEvidence"),
+                "{source}: {errors:?}"
+            );
+        }
+    }
+    run(
+        "fn f(x:int[0..1])->int[0..1]{return x;}fn main(){let y:int[0..1]=f(1);print(y);}",
+        "1\n",
+    );
+    run(
+        "fn f(x:string[len:2])->string[len:1..3]{return x;}fn main(){print(f(\"ab\"));}",
+        "ab\n",
+    );
+    run(
+        "type T=int[0..1]=>wrap;fn f(x:int)->T{return x;}fn main(){print(f(99));}",
+        "1\n",
+    );
+}
+
+#[test]
 fn recursive_resource_limit() {
     let source = "fn loop(n:int)->int{return loop(n+1);}fn main(){print(loop(0));}";
     let program = check_all(source.as_bytes()).unwrap();

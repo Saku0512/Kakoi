@@ -8,6 +8,28 @@ pub(super) struct Domain<'a> {
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
+impl Domain<'_> {
+    // A signature or local annotation is a valid source of evidence only if
+    // every value it admits also satisfies this strict destination.
+    pub(super) fn guaranteed_by(&self, actual: &Self) -> bool {
+        if self.ty != actual.ty || actual.name.is_some() && actual.name != self.name {
+            return false;
+        }
+        if self.correction.is_some() {
+            return true;
+        }
+        match self.ty {
+            Type::Int | Type::Char => self.bounds.as_ref().is_none_or(|target| {
+                actual.bounds.as_ref().is_some_and(|source| {
+                    let outside = source.difference(target);
+                    !outside.inverted() && outside.minimum().is_none()
+                })
+            }),
+            Type::String => actual.text.implies(&self.text),
+            Type::Bool => true,
+        }
+    }
+}
 // None reserves a declared name whose prerequisites failed. It must not
 // produce another UnknownType or expose an incomplete domain to a user.
 pub(super) type Types<'a> = HashMap<&'a str, Option<Domain<'a>>>;
