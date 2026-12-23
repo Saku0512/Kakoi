@@ -67,6 +67,12 @@ class DistributionTests(unittest.TestCase):
                             with self.assertRaisesRegex(ValueError, "unsupported host"):
                                 install.install(extracted, root / "wrong host")
                         self.assertFalse((root / "wrong host").exists())
+                        other_target = ("aarch64-apple-darwin" if target != "aarch64-apple-darwin"
+                                        else "x86_64-apple-darwin")
+                        with mock.patch.object(install, "host_target", return_value=other_target):
+                            with self.assertRaisesRegex(ValueError, "invalid distribution manifest|missing or extra distribution files"):
+                                install.install(extracted, root / "wrong target")
+                        self.assertFalse((root / "wrong target").exists())
                         extra = directory / "extra"
                         extra.write_text("unlisted")
                         with self.assertRaisesRegex(ValueError, "extra distribution metadata"):
