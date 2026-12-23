@@ -87,6 +87,8 @@ jobs:
           cargo build --locked --workspace --release
       - name: Smoke test the installed native commands
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
+      - name: Build and verify the target distribution
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/native_distribution.py target/release
 
   linux:
     strategy:
@@ -138,3 +140,5 @@ jobs:
           cargo build --locked --workspace --release
       - name: Smoke test the installed native commands
         run: python3 -B tests/platform_smoke.py target/release
+      - name: Build and verify the target distribution
+        run: python3 -B tests/native_distribution.py target/release
