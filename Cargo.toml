@@ -11,4 +11,4 @@ license = "MIT"
 [workspace.dependencies]
 kakoi-core = { path = "crates/core" }
 kakoi-llvm = { path = "crates/llvm" }
-num-bigint = "0.4"
+num-bigint = "0.5"
