@@ -288,7 +288,7 @@ fn literal_owns_utf8_and_accepts_an_empty_global() {
     let empty = unsafe { koi_v1_literal(b"\0".as_ptr(), 0, 2) };
     assert_eq!(
         ARENA.with_borrow(|a| a[empty as usize].clone()),
-        Value::String(String::new())
+        Value::String("".into())
     );
     koi_v1_finish();
     assert_eq!(ARENA.with_borrow(Vec::len), 0);
