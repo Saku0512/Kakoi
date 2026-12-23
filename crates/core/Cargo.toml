@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 num-bigint.workspace = true
+kakoi-platform = { path = "../platform" }

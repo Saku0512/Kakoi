@@ -1,0 +1,75 @@
+name: Native platform foundations
+on:
+  pull_request:
+    branches: ['release/v0.2.0']
+  push:
+    branches: ['release/v0.2.0']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  apple_windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install LLVM 19 on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm@19
+          echo "KAKOI_LLVM_BIN=$(brew --prefix llvm@19)/bin" >> "$GITHUB_ENV"
+      - name: Install LLVM 19 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install llvm --version=19.1.7 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
+          'KAKOI_LLVM_BIN=C:\Program Files\LLVM\bin' >> $env:GITHUB_ENV
+      - name: Test and build the native workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo build --locked --workspace --release
+      - name: Smoke test the installed native commands
+        run: python3 -B tests/platform_smoke.py target/release
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            image: debian:13
+          - runner: ubuntu-24.04
+            image: alpine:3.23
+          - runner: ubuntu-24.04-arm
+            image: alpine:3.23
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install checkout tools on Debian
+        if: matrix.image == 'debian:13'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3 cargo rustc rustfmt gcc libc6-dev llvm-19
+      - name: Install checkout tools on Alpine
+        if: matrix.image == 'alpine:3.23'
+        run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test and build the native workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo build --locked --workspace --release
+      - name: Smoke test the installed native commands
+        run: python3 -B tests/platform_smoke.py target/release

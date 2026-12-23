@@ -1,7 +1,11 @@
 //! The only crate that invokes LLVM. Use text IR and pinned command-line
 //! tools to avoid passing pointers or LLVM-owned resources across Rust FFI.
 #![forbid(unsafe_code)]
+mod artifact;
 mod elf;
+mod macho;
+mod pe;
+mod target;
 mod toolchain;
 use kakoi_core::ir::{Edge, Inst, Op, Program, Type, Value};
 use std::{
@@ -13,8 +17,8 @@ use std::{
 };
 pub use toolchain::doctor;
 use toolchain::{linker, llvm, runtime};
+pub use target::Target;
 
-pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const LLVM: &str = "19.1.7";
 
 fn symbol(op: Op) -> &'static str {
@@ -78,13 +82,16 @@ pub fn lower(ir: &Program) -> Result<String, String> {
 
 fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     ir.verify()?;
+    let target = Target::host()?;
     let mut header = format!(
-        "target triple = \"{TARGET}\"\n\
+        "target datalayout = \"{}\"\n\
+        target triple = \"{}\"\n\
         declare void @koi_v1_init()\n\
         declare i64 @koi_v1_literal(ptr, i64, i8 zeroext)\n\
         declare void @koi_v1_print(i64, i8 zeroext)\n\
         declare void @koi_v1_line()\n\
-        declare void @koi_v1_finish()\n"
+        declare void @koi_v1_finish()\n",
+        target.layout, target.triple
     );
     let mut body = String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
     if let Some(seed) = seed {
@@ -223,7 +230,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Emit {
     Kir,
     Llvm,
@@ -285,7 +292,8 @@ fn emit_artifact(
     optimization: Optimization,
     seed: Option<u64>,
 ) -> Result<PathBuf, String> {
-    let result = dir.join("output");
+    let target = Target::host()?;
+    let result = dir.join(format!("output{}", if kind == Emit::Exe && !target.executable_extension.is_empty() { ".exe" } else { "" }));
     if kind == Emit::Kir {
         ir.verify()?;
         fs::write(&result, ir.to_string()).map_err(|e| e.to_string())?;
@@ -313,9 +321,9 @@ fn emit_artifact(
         return Ok(module);
     }
     let (flag, filename) = if kind == Emit::Asm {
-        ("-filetype=asm", "module.s")
+        ("-filetype=asm", "module.s".to_owned())
     } else {
-        ("-filetype=obj", "module.o")
+        ("-filetype=obj", format!("module.{}", target.object_extension))
     };
     let obj = dir.join(filename);
     run(Command::new(llvm("llc")?)
@@ -338,11 +346,15 @@ fn emit_artifact(
     if kind != Emit::Exe {
         return Ok(obj);
     }
-    run(Command::new(linker()?)
-        .arg(obj)
-        .arg(runtime()?)
-        .args(["-ldl", "-lpthread", "-lm", "-o"])
-        .arg(&result))?;
+    let mut link = Command::new(linker()?);
+    if target.format == target::Format::Pe {
+        link.arg(format!("--target={}", target.triple));
+    }
+    link.arg(obj).arg(runtime()?);
+    if target.format == target::Format::Elf {
+        link.args(["-ldl", "-lpthread", "-lm"]);
+    }
+    run(link.arg("-o").arg(&result))?;
     toolchain::check_output(&result, Emit::Exe)?;
     Ok(result)
 }

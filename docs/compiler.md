@@ -42,6 +42,27 @@ The last two commands each print `Saku 0` followed by LF. The linked executable 
 
 The Rust workspace requires Rust 1.85 or later. Building from source requires access to the locked Cargo dependencies. Use the same installation prefix for the compiler and runtime. The private ABI may change between builds.
 
+### v0.2.0 native portability foundations
+
+The native backend now selects the current host from seven descriptors:
+`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
+`x86_64-apple-darwin`, `aarch64-apple-darwin` and
+`x86_64-pc-windows-msvc`. Each descriptor fixes the LLVM triple and data
+layout, object format and suffix, linker driver and static runtime archive.
+Unsupported hosts fail before LLVM starts. The format validator checks native
+ELF, Mach-O or PE/COFF records before accepting an object or executable.
+
+`KAKOI_LLVM_BIN` may point to a directory with unversioned `opt` and `llc`;
+otherwise the driver searches the platform's versioned command names and
+requires LLVM 19.1.7. macOS uses `clang`; Windows MSVC uses `clang.exe` and
+the `.lib` runtime archive. Link flags for glibc and musl are selected only
+on Linux. The first-party native smoke workflow builds, installs and runs the
+tools and runtime on all seven hosts. The v0.1.0 `scripts/install.sh`, full
+candidate checks and distribution still build the GNU/Linux x86-64 release;
+the platform-specific release packaging and qualification are tracked by
+later v0.2.0 issues.
+
 ## Diagnose a native installation
 
 Run `kakoi doctor` without a source file. The report includes the compiler build, language edition, enabled extensions, target triple, resolved `opt` and `llc` paths and versions, C linker driver and runtime archive. It uses the [same lookup code](../crates/llvm/src/toolchain.rs) as native emission, including the overrides above. Paths may contain spaces. Quote each path in the shell.

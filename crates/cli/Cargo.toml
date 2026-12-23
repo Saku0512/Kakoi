@@ -9,5 +9,6 @@ publish = false
 [dependencies]
 kakoi-core.workspace = true
 kakoi-llvm.workspace = true
+kakoi-platform = { path = "../platform" }
 serde_json = "1"
 unicode-width = "0.2"

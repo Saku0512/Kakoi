@@ -6,7 +6,6 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -85,10 +84,14 @@ fn significant(t: &&Token<'_>) -> bool {
 
 fn replace(file: &Path, original: &[u8], text: &str) -> io::Result<()> {
     let meta = file.symlink_metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.permissions().readonly() {
+    if !meta.is_file() || meta.permissions().readonly() {
         return Err(io::Error::other(
             "expected a writable regular file with a single link",
         ));
+    }
+    let before = kakoi_platform::snapshot(file)?;
+    if before.links != 1 {
+        return Err(io::Error::other("expected a writable regular file with a single link"));
     }
     // Check write access without truncation. Stage in the same directory so
     // a failed write or rename leaves the original source intact.
@@ -99,16 +102,19 @@ fn replace(file: &Path, original: &[u8], text: &str) -> io::Result<()> {
         .unwrap_or(Path::new("."));
     let temp = Temp::make(parent)?;
     let path = temp.0.join("formatted");
-    let mut staged = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&path)?;
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut staged = options.open(&path)?;
     staged.write_all(text.as_bytes())?;
     staged.set_permissions(meta.permissions())?;
     staged.sync_all()?;
     let now = file.symlink_metadata()?;
-    if (now.dev(), now.ino(), now.mode(), now.nlink()) != (meta.dev(), meta.ino(), meta.mode(), 1)
+    if !now.is_file() || kakoi_platform::snapshot(file)? != before
         || fs::read(file)? != original
     {
         return Err(io::Error::other("file changed while formatting"));
