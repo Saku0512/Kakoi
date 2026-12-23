@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from diagnostic_cases import DIAGNOSTIC_CASES
+from expanded_cases import expanded
 from scalar import diagnostics
 from scalar_cases import CASES, Case
 
@@ -19,12 +20,33 @@ from source_input import emit_input, example
 
 BASELINE = ROOT / "tests/coq-differences.json"
 
+# Named executable obligations from the expanded conformance map. Keep the
+# original source and independent Rust expectations in expanded_cases.py.
+# Each feature here is compared as a primary verdict/code/byte span, not as
+# an execution trace; draw seeds and ranks do not affect either checker.
+EXPANDED_NAMES = (
+    "branches-positive", "branches-negative", "short-circuit-negative",
+    "enumeration-positive", "loop-state-negative", "integer-sets-positive",
+    "metadata-negative", "membership-positive", "clamp-positive",
+    "clamp-negative", "bounce-positive", "guarded-draw-negative",
+    "loop-diagnostics-negative", "integer-draw-negative",
+    "boolean-draw-positive", "characters-positive", "utf8-bytes-negative",
+)
+
+
+def expanded_inventory():
+    rows = list(expanded())
+    cases = {row.name: row for row in rows}
+    if len(cases) != len(rows) or any(name not in cases for name in EXPANDED_NAMES):
+        raise ValueError("missing or duplicate expanded shared fixture")
+    return [cases[name] for name in EXPANDED_NAMES]
+
 
 def fingerprint(rows):
     # A regression can also remove a previously matching case. Pin the whole
     # shared input and diagnostic contract, independently of known exceptions.
     data = sorted((r.name, r.clause, r.mode, r.extensions, r.source.hex(), r.verdict,
-                   r.diagnostics) for r in rows)
+                   r.diagnostics, r.loop_rank) for r in rows)
     return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -35,7 +57,8 @@ def inventory():
     rows = [Case("clock", "Source and execution", clock, "accept", stdout=b"Saku 0\n", exit_status=0),
             *CASES, Case("depth-limit", "Conformance and limits",
                          b"fn main(){let a=" + b"!" * 64 + b"true;}", "limit",
-                         ((None, "ResourceLimit", 80, 84),)), *DIAGNOSTIC_CASES]
+                         ((None, "ResourceLimit", 80, 84),)), *DIAGNOSTIC_CASES,
+            *expanded_inventory()]
     if len({row.name for row in rows}) != len(rows):
         raise ValueError("duplicate fixture name")
     if any((row.mode, row.extensions) != ("executable", ()) for row in rows):
@@ -63,6 +86,25 @@ Definition summary s :=
         for i, row in enumerate(rows):
             emit_input(f"input{i}", row.source)
             print(f'Eval vm_compute in ("{i}:" ++ summary input{i}).')
+
+
+def generate_obligations(rows, path):
+    """Prove the pinned primary result for each newly shared obligation."""
+    with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
+        print("""From Coq Require Import String.
+Require Import SharedCases.
+Open Scope string_scope.""")
+        for i, row in enumerate(rows):
+            if row.name not in EXPANDED_NAMES:
+                continue
+            if row.verdict == "accept":
+                summary = "accept"
+            else:
+                _, code, start, end = row.diagnostics[0]
+                summary = f"{code} [{start},{end})"
+            name = row.name.replace("-", "_")
+            print(f'Example expanded_{name} : summary input{i} = "{summary}".')
+            print("Proof. vm_compute. reflexivity. Qed.")
 
 
 def record(verdict, code=None, start=None, end=None):
@@ -100,7 +142,7 @@ def rust(row, directory):
         if p.stderr:
             raise ValueError(f"{row.name}: unexpected diagnostics")
         return record("accept"), ()
-    records = diagnostics(p.stderr, path.name, len(row.source))
+    records = diagnostics(p.stderr, path.name, len(row.source), row.loop_rank)
     return record({1: "reject", 3: "unsupported", 4: "limit"}[p.returncode],
                   *records[0][1:]), records
 
@@ -123,6 +165,7 @@ def result(row, decision, records, coq):
     return {
         "clause": row.clause, "bytes_hex": row.source.hex(),
         "expected": [row.verdict, row.diagnostics],
+        "expected_loop_rank": row.loop_rank,
         "rust": decision, "rust_diagnostics": records, "coq": coq,
         "rust_expected": (decision[0], records) == (row.verdict, row.diagnostics),
         "comparison": classify(decision, coq),
@@ -187,6 +230,12 @@ def main(scratch, output):
     write_report(output, actual)
     print("Rust / Coq:", actual["counts"])
     verify_report(actual)
+    generate_obligations(rows, scratch / "SharedObligations.v")
+    subprocess.run(["coqc", "-q", "SharedObligations.v"], cwd=scratch,
+                   check=True, timeout=300)
+    subprocess.run(["coqchk", "-silent", "SharedObligations"], cwd=scratch,
+                   check=True, timeout=300)
+    print(f"Passed {len(EXPANDED_NAMES)} expanded Coq case proofs and coqchk.")
 
 
 if __name__ == "__main__":

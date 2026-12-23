@@ -27,12 +27,21 @@ class Comparison(unittest.TestCase):
         rows = compare.inventory()
         self.assertTrue({"clock", "strict-write", "nominal", "scalar-length", "depth-limit"}
                         <= {r.name for r in rows})
+        self.assertEqual({case.name for case in compare.expanded_inventory()},
+                         set(compare.EXPANDED_NAMES))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "Cases.v"
             compare.generate(rows, path)
             data = re.findall(r"map ascii_of_nat \[([^]]*)\]", path.read_text())
             self.assertEqual([bytes(map(int, block.split(";"))) for block in data],
                              [r.source for r in rows])
+            obligations = Path(directory) / "Obligations.v"
+            compare.generate_obligations(rows, obligations)
+            proof = obligations.read_text("ascii")
+            self.assertEqual(proof.count("Proof. vm_compute. reflexivity. Qed."),
+                             len(compare.EXPANDED_NAMES))
+            for row in compare.expanded_inventory():
+                self.assertIn("expanded_" + row.name.replace("-", "_"), proof)
         accepted = '= "0:accept" : string'
         self.assertEqual(compare.parse_coq(accepted, rows[:1]), [compare.record("accept")])
         for result in ["", accepted, accepted + "\n" + accepted, '= "1:accept" : string',
