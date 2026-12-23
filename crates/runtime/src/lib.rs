@@ -279,17 +279,23 @@ fn literal_owns_utf8_and_accepts_an_empty_global() {
     // SAFETY: source is live and immutable for the duration of this call.
     let id = unsafe { koi_v1_literal(source.as_ptr(), source.len(), 2) };
     source.fill(0);
-    assert_eq!(ARENA.with_borrow(|a| a[id as usize].clone()), Value::String("海🐚".into()));
+    assert_eq!(
+        ARENA.with_borrow(|a| a[id as usize].clone()),
+        Value::String("海🐚".into())
+    );
 
     // SAFETY: the trailing byte gives the zero-length global a valid address.
     let empty = unsafe { koi_v1_literal(b"\0".as_ptr(), 0, 2) };
-    assert_eq!(ARENA.with_borrow(|a| a[empty as usize].clone()), Value::String(String::new()));
+    assert_eq!(
+        ARENA.with_borrow(|a| a[empty as usize].clone()),
+        Value::String(String::new())
+    );
     koi_v1_finish();
     assert_eq!(ARENA.with_borrow(Vec::len), 0);
 }
 
 #[test]
-fn invalid_population_exits_before_retaining_a_handle() {
+fn malformed_population_exits_with_runtime_error() {
     const CHILD: &str = "KAKOI_TEST_INVALID_POPULATION_CHILD";
     if std::env::var_os(CHILD).is_some() {
         koi_v1_init();
@@ -299,7 +305,11 @@ fn invalid_population_exits_before_retaining_a_handle() {
         panic!("invalid population returned to generated code");
     }
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "invalid_population_exits_before_retaining_a_handle", "--nocapture"])
+        .args([
+            "--exact",
+            "malformed_population_exits_with_runtime_error",
+            "--nocapture",
+        ])
         .env(CHILD, "1")
         .output()
         .unwrap();
