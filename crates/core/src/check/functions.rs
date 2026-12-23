@@ -198,7 +198,13 @@ pub(super) fn validate<'a>(
             }
         }
     }
-    if declaration_only || gap.is_some() {
+    if declaration_only
+        || gap.is_some()
+        || file
+            .entries
+            .iter()
+            .any(|entry| !entry.recovery && module_syntax(&entry.body))
+    {
         for entry in &file.entries {
             let before = errors.len();
             let mut scope = Resolver {
@@ -506,6 +512,14 @@ impl<'a> Returns<'a, '_> {
                     if !Self::compatible(expected, actual) {
                         self.require(args[i].span, expected, actual);
                         valid = false;
+                    } else {
+                        let expected = expected.clone();
+                        if self
+                            .write(Name(name.0, args[i].span), &expected, args[i].span)
+                            .is_none()
+                        {
+                            valid = false;
+                        }
                     }
                 }
             }
@@ -823,6 +837,9 @@ impl<'a> Returns<'a, '_> {
                         )),
                         (true, Some(value), Some(expected), Some(actual)) => {
                             self.require(value.span, &expected, &actual);
+                            if Self::compatible(&expected, &actual) {
+                                self.write(Name("return", value.span), &expected, value.span);
+                            }
                         }
                         _ => {}
                     }

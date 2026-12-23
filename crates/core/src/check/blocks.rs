@@ -8,19 +8,58 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_TRANSFERS: usize = 1_048_576;
 
-pub(super) fn finish(mut ir: Program) -> Result<Program> {
+pub(super) fn finish(ir: Program) -> Result<Program> {
+    finish_with(ir, false)
+}
+
+pub(super) fn finish_function(ir: Program) -> Result<Program> {
+    finish_with(ir, true)
+}
+
+fn finish_with(mut ir: Program, function: bool) -> Result<Program> {
     let Some(span) =
         ir.0.iter()
-            .find(|s| matches!(s.inst, Inst::Branch(..)))
+            .find(|s| matches!(s.inst, Inst::Jump(..) | Inst::Branch(..)))
             .map(|s| s.span)
     else {
+        if !function {
+            return Ok(ir);
+        }
+        let at = ir.0.first().map_or(Span(0, 1), |step| step.span);
+        for step in &mut ir.0 {
+            match &mut step.inst {
+                Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
+                    for reg in args {
+                        *reg += 1;
+                    }
+                }
+                Inst::Return(Some(reg)) => *reg += 1,
+                Inst::Jump(edge) => {
+                    edge.target += 1;
+                    for reg in &mut edge.args {
+                        *reg += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        ir.0.insert(
+            0,
+            Step {
+                span: at,
+                ty: None,
+                inst: Inst::Block,
+            },
+        );
         return Ok(ir);
     };
-    ir.0.push(Step {
-        span,
-        ty: None,
-        inst: Inst::Exit,
-    });
+    if !function {
+        ir.0.push(Step {
+            span,
+            ty: None,
+            inst: Inst::Exit,
+        });
+    }
     let mut inputs: BTreeMap<usize, BTreeSet<Reg>> = BTreeMap::new();
     let mut needed = BTreeSet::new();
     let mut budget = MAX_TRANSFERS;
@@ -59,7 +98,12 @@ pub(super) fn finish(mut ir: Program) -> Result<Program> {
                     transfer(no)?;
                     needed.insert(*cond);
                 }
-                Inst::Apply(_, args) | Inst::Print(args) => needed.extend(args),
+                Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
+                    needed.extend(args)
+                }
+                Inst::Return(Some(reg)) => {
+                    needed.insert(*reg);
+                }
                 _ => {}
             }
         }
@@ -113,11 +157,12 @@ pub(super) fn finish(mut ir: Program) -> Result<Program> {
                 remap(yes);
                 remap(no);
             }
-            Inst::Apply(_, args) | Inst::Print(args) => {
+            Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
                 for i in args {
                     *i = regs[*i];
                 }
             }
+            Inst::Return(Some(reg)) => *reg = regs[*reg],
             _ => {}
         }
         regs[id] = out.len();

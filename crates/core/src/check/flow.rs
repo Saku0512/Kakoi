@@ -384,7 +384,8 @@ impl<'a> Flow<'_, 'a> {
                 Stmt::Return(at, expr) => {
                     self.pending = at.0;
                     if let Some(expr) = expr {
-                        self.expr(expr, &mut paths)?;
+                        let mut values = self.expr(expr, &mut paths)?;
+                        self.write(expr.span, &mut values, &mut paths)?;
                     }
                     paths.clear();
                 }

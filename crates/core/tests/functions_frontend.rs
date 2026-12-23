@@ -31,9 +31,7 @@ fn syntax_errors_point_at_the_first_unusable_token() {
 #[test]
 fn all_module_names_are_registered_before_resolving_bodies() {
     let valid = "fn first(x: Later) -> Later { return second(x); } fn second(y: Later) -> Later { return first(y); } type Later = int; fn main() {}";
-    let result = errors(valid);
-    assert_eq!(result.len(), 1, "{result:?}");
-    assert_eq!(result[0].code, "UnsupportedCore"); // Lowering follows in #108–#113.
+    assert!(check_all(valid.as_bytes()).is_ok());
 
     let invalid = "fn unused() { print(missing); } fn main() {}";
     contains(invalid, "UnknownName", "missing");
@@ -89,7 +87,7 @@ fn parameter_loop_and_local_scopes_resolve_without_module_fallback() {
             .any(|d| d.code == "DuplicateBinding" && d.span == Span(later, later + 1))
     );
     let nested = "fn f(x: int) { if (true) { let x = 1; print(x); } for (i in int[1..2]) { print(i); } print(x); } fn main() {}";
-    assert!(errors(nested).iter().all(|d| d.code == "UnsupportedCore"));
+    assert!(check_all(nested.as_bytes()).is_ok());
     let loop_duplicate = "fn f() { for (i in int[1..2]) { let i = 1; } } fn main() {}";
     let later = loop_duplicate.rfind("i =").unwrap();
     assert!(
@@ -130,7 +128,7 @@ fn parameter_loop_and_local_scopes_resolve_without_module_fallback() {
 #[test]
 fn signature_types_use_forward_graph_and_report_cycles_and_invalid_positions() {
     let forward = "fn f(x: B) -> A { return A(base(x)); } type A = B; type B = int; fn main() {}";
-    assert!(errors(forward).iter().all(|d| d.code == "UnsupportedCore"));
+    assert!(check_all(forward.as_bytes()).is_ok());
     let direct = "type A = A; fn f(x: A) {} fn main() {}";
     let cycle = errors(direct);
     assert!(
@@ -467,7 +465,7 @@ fn main_only_checks_precede_lowering_gaps() {
     }
     let valid = "fn main(){main();}";
     assert!(validate_declarations(valid.as_bytes()).is_ok());
-    assert_eq!(errors(valid)[0].code, "UnsupportedCore");
+    assert!(check_all(valid.as_bytes()).is_ok());
 }
 
 #[test]

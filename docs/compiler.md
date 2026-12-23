@@ -86,10 +86,15 @@ the destination policy on each write. For example, `var x:int[1]=1; x+=1;`
 fails even in an uncalled function. A reachable end in a non-void function reports `MissingReturn` (phase 7)
 on the closing brace. Argument and value-return mismatches point to the
 candidate expression. Ordinary `check`, `build` and `run`
-still require a unique parameterless, void `main`. User function execution and
-multi-function lowering still report `UnsupportedCore` until the KIR and backend
-issues are implemented. Runtime boundary constraints and effects are also
-pending; declaration checking does not certify their runtime behavior.
+still require a unique parameterless, void `main`. On the v0.2.0 development
+branch, these commands also lower scalar user functions, forward calls, mutual
+recursion and early returns into typed KIR and the native backend. Parameter
+and result constraints finalize once per boundary. The interpreter uses an
+explicit stack of at most 256 active function frames; native execution enforces
+the same limit in the runtime. A deeper call reports `RecursionLimit` after
+flushing completed output. A finite loop with an early return does not need
+to visit remaining ranks. The published v0.1.0 compiler remains limited to
+its documented single-entry subset.
 
 ## Diagnose a native installation
 
@@ -100,7 +105,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, seed initialization, single draws, a Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the native ELF, Mach-O or PE/COFF layout and entry point without running the executable; on Unix it also checks the owner execute bit. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under the system temporary directory and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, seed initialization, single draws, a Boolean branch test, block argument transfers, function calls, returns and the unreachable-path trap. A runtime archive that only provides the scalar operations fails this check. It checks the native ELF, Mach-O or PE/COFF layout and entry point without running the executable; on Unix it also checks the owner execute bit. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under the system temporary directory and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
