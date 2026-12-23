@@ -14,8 +14,10 @@ from package import (BIN, ROOT, RUNTIME, TARGET, basename, checksum, compiler_ve
 
 sys.path.insert(0, str(ROOT / "tests"))
 from compare import verify_report
+import sbom
+import provenance
 
-EVIDENCE = ("versions.log", "compiler.log", "proofs.log", "compare.json", "package.log", "installation.sha256")
+EVIDENCE = ("versions.log", "compiler.log", "proofs.log", "compare.json", "package.log", "installation.sha256", "benchmarks.md")
 DOCUMENTS = ("RELEASE_NOTES.md", "KNOWN_LIMITS.md")
 STABLE = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
@@ -38,7 +40,7 @@ def archive_path(out, version):
 
 def assets(out, version):
     archive = archive_path(out, version)
-    return [archive, archive.with_suffix(".sha256"), out / "candidate.json",
+    return [archive, archive.with_suffix(".sha256"), out / sbom.NAME, out / "candidate.json",
             *(out / name for name in (*EVIDENCE, *DOCUMENTS))]
 
 
@@ -52,6 +54,7 @@ def inventory(paths):
 def verify_bundle(out, version):
     archive = archive_path(out, version)
     verify_checksum(archive)
+    sbom.validate(out / sbom.NAME, archive, version)
     verify_report(json.loads((out / "compare.json").read_text("utf-8")))
     with tempfile.TemporaryDirectory() as tmp:
         prefix = Path(tmp)
@@ -102,7 +105,7 @@ def github(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
-def publish(out, tag, env, gh=github):
+def preflight(out, tag, env, gh=github):
     require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/main",
             "only an explicit dispatch on main can publish")
     sha = env["GITHUB_SHA"]
@@ -123,14 +126,35 @@ def publish(out, tag, env, gh=github):
     require(ref["type"] == "commit" and ref["sha"] == sha, "tag must point to the tested revision")
     current = gh("api", f"{api}/git/ref/heads/main", "--jq", ".object.sha")
     require(current == sha, "main moved after dispatch")
-    # Create only. No edit, delete, retag or clobber path.
-    print(gh("release", "create", tag, "--repo", repo, "--verify-tag", "--title", f"Kakoi {tag}",
-             "--notes-file", str(out / "RELEASE_NOTES.md"), *map(str, files)))
+    return files
+
+
+def publish(out, tag, env, gh=github):
+    files = preflight(out, tag, env, gh)
+    repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
+    archive = archive_path(out, tag[1:])
+    provenance.verify(archive, out / sbom.NAME, repo, sha, gh)
+    # A draft keeps uploads private until every server-side byte is checked.
+    # A failed check leaves the draft for explicit investigation, never clobbers it.
+    gh("release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
+       "--title", f"Kakoi {tag}", "--notes-file", str(out / "RELEASE_NOTES.md"),
+       *map(str, files))
+    with tempfile.TemporaryDirectory() as tmp:
+        downloaded = Path(tmp)
+        gh("release", "download", tag, "--repo", repo, "--dir", str(downloaded))
+        require({p.name for p in downloaded.iterdir()} == {p.name for p in files},
+                "draft release asset set changed")
+        for source in files:
+            require((downloaded / source.name).read_bytes() == source.read_bytes(),
+                    f"draft release asset changed: {source.name}")
+    current = gh("api", f"repos/{repo}/git/ref/heads/main", "--jq", ".object.sha")
+    require(current == sha, "main moved before publication")
+    print(gh("release", "edit", tag, "--repo", repo, "--draft=false"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("seal", "validate", "publish"))
+    parser.add_argument("action", choices=("seal", "validate", "preflight", "publish"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("value", help="revision for seal, existing tag for validate or publish")
     args = parser.parse_args()
@@ -138,5 +162,7 @@ if __name__ == "__main__":
         seal(args.directory, args.value)
     elif args.action == "validate":
         validate(args.directory, revision(), args.value)
+    elif args.action == "preflight":
+        preflight(args.directory, args.value, os.environ)
     else:
         publish(args.directory, args.value, os.environ)

@@ -90,7 +90,10 @@ class SecurityDocs(unittest.TestCase):
     def test_release_commands(self):
         blocks = [re.findall(r"^```sh\n(.+?)^```$", page, re.M | re.S) for page in self.pages]
         self.assertEqual(blocks[0], blocks[1])
-        self.assertEqual(len(blocks[0]), 1)
+        self.assertEqual(len(blocks[0]), 2)
+        for marker in ("--signer-workflow", "--source-digest", "--predicate-type", "sbom.spdx.json",
+                       "Provenance and SBOM OK"):
+            self.assertIn(marker, blocks[0][1])
         with tempfile.TemporaryDirectory(prefix="Kakoi verification ") as tmp:
             name = package.basename(self.version) + ".tar.gz"
             self.assertRegex(name, r"^kakoi-[a-zA-Z0-9_.+-]+\Z")

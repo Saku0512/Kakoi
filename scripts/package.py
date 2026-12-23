@@ -202,6 +202,7 @@ def smoke(path, version):
 
 
 def package(out, installed=None):
+    import sbom
     if platform.system() != "Linux" or platform.machine() != "x86_64" or platform.libc_ver()[0] != "glibc":
         raise ValueError(f"packaging requires {TARGET}")
     version = compiler_version()
@@ -209,7 +210,8 @@ def package(out, installed=None):
     out.mkdir(parents=True, exist_ok=True)
     path = out / (basename(version) + ".tar.gz")
     sidecar = path.with_suffix(".sha256")
-    if path.exists() or sidecar.exists():
+    sbom_path = out / sbom.NAME
+    if path.exists() or sidecar.exists() or sbom_path.exists():
         raise FileExistsError(f"refusing to replace existing output for {path.name}")
     # Keep both files private through the smoke test. Hard links publish
     # without replacing any existing file, including a concurrent build.
@@ -232,11 +234,15 @@ def package(out, installed=None):
         archive(prefix, version, candidate)
         (stage / sidecar.name).write_text(checksum(candidate), encoding="ascii")
         smoke(candidate, version)
+        sbom.write(stage / sbom.NAME, candidate, version)
+        sbom.validate(stage / sbom.NAME, candidate, version)
         os.link(stage / sidecar.name, sidecar)
         try:
+            os.link(stage / sbom.NAME, sbom_path)
             os.link(candidate, path)
         except OSError:
             sidecar.unlink()
+            sbom_path.unlink(missing_ok=True)
             raise
 
 

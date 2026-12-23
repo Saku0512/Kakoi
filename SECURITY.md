@@ -37,7 +37,7 @@ Type safety is a statement about the [formal model](docs/type-safety.md). Each s
 | Rust compiler | Tests and the [shared Rust/Coq comparison](docs/release.md#shared-checker-evidence) check selected inputs. Agreement on this corpus cannot establish equivalence on all inputs. |
 | LLVM backend | IR verification and native output tests exercise lowering and optimization. Correct code generation through LLVM and the system linker remains unproved. |
 | Runtime | The static runtime manages values in an arena. [Reviewed Rust boundaries](docs/unsafe-boundaries.md) record the private ABI contracts and tests for memory handling, output and failures. Memory safety across the private ABI and correctness of native execution remain unproved. |
-| Distribution | Checksums bind the archive to a digest. They cannot authenticate its builder or prove that the executable implements the specification. |
+| Distribution | Checksums and the SPDX SBOM bind the archive to its digest and dependency inventory. GitHub attestations verify the named workflow and source revision. They do not prove that the executable implements the specification. |
 
 ## Trust Boundaries
 
@@ -45,7 +45,7 @@ Treat source files, build scripts and executables as separate inputs. Check the 
 
 ## Supply Chain Security
 
-The [CI policy](docs/ci-security.md) covers locked dependencies, `cargo-deny`, pinned Action commits and job permissions. [Release controls](docs/release.md#github-release-controls) require checks and manual publication approval. Dependabot version updates and scheduled advisory checks start only after their respective configurations reach `main`. A passing PR check does not establish that either schedule has run. The [roadmap](ROADMAP.md#security-and-supply-chain) tracks SBOMs and build provenance attestations as planned work.
+The [CI policy](docs/ci-security.md) covers locked dependencies, `cargo-deny`, pinned Action commits and job permissions. [Release controls](docs/release.md#github-release-controls) require checks and manual publication approval. Dependabot version updates and scheduled advisory checks start only after their respective configurations reach `main`. A passing PR check does not establish that either schedule has run. The [release guide](docs/release.md#sbom-coverage) describes the SBOM's coverage and object attribution limits.
 
 ## Release Verification
 
@@ -61,7 +61,36 @@ Download the v0.1.0 archive and checksum below from that same release. Before ex
 )
 ```
 
-Proceed only if the block succeeds and prints `Checksum OK`. It compares the full checksum record, including the filename. Release metadata and matching files from one source cannot independently establish provenance. Only install from a trusted source.
+Proceed only if the block succeeds and prints `Checksum OK`. It compares the full checksum record, including the filename. Download the attached `sbom.spdx.json` and `candidate.json` from the same release. Check the release tag's commit against `revision` yourself. With a recent GitHub CLI and Python 3, run this block from the download directory to verify the signed artifact provenance and matching SPDX predicate:
+
+```sh
+(
+    set -e
+    sha=$(python3 -c 'import json; print(json.load(open("candidate.json"))["revision"])')
+    archive=kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+    gh attestation verify "$archive" --repo Saku0512/Kakoi --signer-workflow Saku0512/Kakoi/.github/workflows/candidate.yml --source-ref refs/heads/main --source-digest "$sha" --predicate-type https://slsa.dev/provenance/v1 --format json > archive.provenance.json
+    gh attestation verify sbom.spdx.json --repo Saku0512/Kakoi --signer-workflow Saku0512/Kakoi/.github/workflows/candidate.yml --source-ref refs/heads/main --source-digest "$sha" --predicate-type https://slsa.dev/provenance/v1 --format json > sbom.provenance.json
+    gh attestation verify "$archive" --repo Saku0512/Kakoi --signer-workflow Saku0512/Kakoi/.github/workflows/candidate.yml --source-ref refs/heads/main --source-digest "$sha" --predicate-type https://spdx.dev/Document/v2.3 --format json > archive.sbom.json
+    python3 - <<'PY'
+import hashlib, json
+from pathlib import Path
+archive = Path('kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz')
+sbom = json.loads(Path('sbom.spdx.json').read_text())
+digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+root, = [p for p in sbom['packages'] if p['SPDXID'] == 'SPDXRef-Distribution']
+if root['packageFileName'] != archive.name:
+    raise SystemExit('SBOM archive name differs')
+if {'algorithm': 'SHA256', 'checksumValue': digest} not in root['checksums']:
+    raise SystemExit('SBOM archive hash differs')
+if not any(item['verificationResult']['statement']['predicate'] == sbom
+           for item in json.loads(Path('archive.sbom.json').read_text())):
+    raise SystemExit('Attested SBOM differs')
+print('Provenance and SBOM OK')
+PY
+)
+```
+
+All three CLI calls must succeed; missing attestations, different bytes, another signer or a different source revision stop verification. A verified signature establishes the artifact's origin in the authorized workflow. It does not establish compiler correctness or remove the stated SBOM coverage limits.
 
 Follow the [installation guide](docs/install.md) using a fresh prefix. The guide sets `prefix` and unsets `KAKOI_RUNTIME` for the checks. Before changing `PATH`, confirm that `"$prefix/bin/kakoi" doctor` succeeds and `"$prefix/bin/kakoi" run "$prefix/examples/clock.koi"` prints `Saku 0`. This tests the new installation even if an older compiler is already on the system.
 

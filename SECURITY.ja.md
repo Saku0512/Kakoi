@@ -37,7 +37,7 @@ GitHub にログインして冒頭の非公開報告リンクを開くか、**Sa
 | Rust コンパイラ | テストと [Rust・Coq の比較](docs/release.md#shared-checker-evidence) で確認するのは選定した入力です。全入力での等価性は未証明です。 |
 | LLVM バックエンド | IR 検証とネイティブ出力のテストで変換と最適化を検査します。LLVM とシステムリンカを経たコード生成の正当性は未証明です。 |
 | ランタイム | 静的リンクするランタイムがアリーナで値を管理します。[Rust の境界のレビュー記録](docs/unsafe-boundaries.md)に内部 ABI の条件と、メモリ操作・出力・異常時のテストをまとめています。内部 ABI をまたぐメモリ安全性とネイティブ実行の正当性は未証明です。 |
-| 配布物 | チェックサムでアーカイブとハッシュ値の一致を確認できます。ビルド主体の認証や、実行ファイルが仕様に従うことの証明はできません。 |
+| 配布物 | チェックサムと SPDX SBOM はアーカイブをハッシュ値と依存関係一覧に結び付けます。GitHub の証明書はワークフローとソースのコミットを検証します。実行ファイルが仕様に従うことまでは証明しません。 |
 
 ## 信頼境界
 
@@ -45,7 +45,7 @@ GitHub にログインして冒頭の非公開報告リンクを開くか、**Sa
 
 ## サプライチェーンの管理
 
-[CI の方針](docs/ci-security.md) は依存関係の固定、`cargo-deny`、Action のコミット固定、ジョブごとの権限を扱います。[リリース管理](docs/release.md#github-release-controls) では検査の通過と公開前の手動承認が必要です。Dependabot によるバージョン更新と定期的なアドバイザリ検査は、それぞれの設定が `main` に反映されてから始まります。PR の検査に合格しても、定期実行の確認にはなりません。SBOM とビルド来歴の証明は [ロードマップ](ROADMAP.md#security-and-supply-chain) に含まれる予定項目です。
+[CI の方針](docs/ci-security.md) は依存関係の固定、`cargo-deny`、Action のコミット固定、ジョブごとの権限を扱います。[リリース管理](docs/release.md#github-release-controls) では検査の通過と公開前の手動承認が必要です。Dependabot によるバージョン更新と定期的なアドバイザリ検査は、それぞれの設定が `main` に反映されてから始まります。PR の検査に合格しても、定期実行の確認にはなりません。[リリース手順](docs/release.md#sbom-coverage) に SBOM の範囲とオブジェクト単位の対応付けの限界を記載しています。
 
 ## リリースの検証
 
@@ -61,7 +61,36 @@ v0.1.0 では、同じリリースから次のアーカイブとチェックサ�
 )
 ```
 
-コマンドが成功し、`Checksum OK` と表示された場合だけ先に進んでください。この手順ではファイル名を含むチェックサムの記録全体を比較します。同じ配布元のメタデータとファイルが一致しても、ビルド来歴を独立して証明することはできません。配布元を信頼できる場合に限りインストールしてください。
+コマンドが成功し、`Checksum OK` と表示された場合だけ先に進んでください。この手順ではファイル名を含むチェックサムの記録全体を比較します。同じリリースから `sbom.spdx.json` と `candidate.json` も取得してください。リリースタグのコミットと `revision` を自分で照合した上で、新しい GitHub CLI と Python 3 を使い、ダウンロード先で次を実行します。署名された来歴と同一内容の SPDX 証明を検査します。
+
+```sh
+(
+    set -e
+    sha=$(python3 -c 'import json; print(json.load(open("candidate.json"))["revision"])')
+    archive=kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+    gh attestation verify "$archive" --repo Saku0512/Kakoi --signer-workflow Saku0512/Kakoi/.github/workflows/candidate.yml --source-ref refs/heads/main --source-digest "$sha" --predicate-type https://slsa.dev/provenance/v1 --format json > archive.provenance.json
+    gh attestation verify sbom.spdx.json --repo Saku0512/Kakoi --signer-workflow Saku0512/Kakoi/.github/workflows/candidate.yml --source-ref refs/heads/main --source-digest "$sha" --predicate-type https://slsa.dev/provenance/v1 --format json > sbom.provenance.json
+    gh attestation verify "$archive" --repo Saku0512/Kakoi --signer-workflow Saku0512/Kakoi/.github/workflows/candidate.yml --source-ref refs/heads/main --source-digest "$sha" --predicate-type https://spdx.dev/Document/v2.3 --format json > archive.sbom.json
+    python3 - <<'PY'
+import hashlib, json
+from pathlib import Path
+archive = Path('kakoi-0.1.0-x86_64-unknown-linux-gnu.tar.gz')
+sbom = json.loads(Path('sbom.spdx.json').read_text())
+digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+root, = [p for p in sbom['packages'] if p['SPDXID'] == 'SPDXRef-Distribution']
+if root['packageFileName'] != archive.name:
+    raise SystemExit('SBOM archive name differs')
+if {'algorithm': 'SHA256', 'checksumValue': digest} not in root['checksums']:
+    raise SystemExit('SBOM archive hash differs')
+if not any(item['verificationResult']['statement']['predicate'] == sbom
+           for item in json.loads(Path('archive.sbom.json').read_text())):
+    raise SystemExit('Attested SBOM differs')
+print('Provenance and SBOM OK')
+PY
+)
+```
+
+CLI の3回の呼び出しがすべて成功する必要があります。証明の欠落、ファイルの改変、別の署名ワークフローや別のソースコミットは検証を失敗させます。署名は認められたワークフローでの配布物の出所を示しますが、コンパイラの正当性や SBOM に記載した範囲の完全性までは保証しません。
 
 [インストール手順](docs/install.md) に従い、新しいディレクトリに展開してください。手順では検査用に `prefix` を設定し、`KAKOI_RUNTIME` を解除します。`PATH` を変更する前に `"$prefix/bin/kakoi" doctor` が成功し、`"$prefix/bin/kakoi" run "$prefix/examples/clock.koi"` が `Saku 0` と出力することを確認します。これにより、旧版が既に存在する場合も今回インストールしたコンパイラを検査できます。
 

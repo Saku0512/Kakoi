@@ -7,6 +7,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 READ = {"contents": "read"}
+ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
+          "artifact-metadata": "write"}
+ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
 CLEANUP = ("github.run_attempt == '1' && github.event.pull_request.merge_commit_sha != '' && "
@@ -95,6 +98,24 @@ def candidate(doc):
     require(events.get("pull_request") == {"branches": ["main", "release/v*"]}
             and events.get("push") == {"branches": ["release/v*"]}
             and "workflow_dispatch" in events, "missing candidate coverage")
+    publish = jobs["publish"]
+    steps = publish["steps"]
+    require([step.get("name") for step in steps[2:]] == [
+        "Install SBOM schema validator", "Check live refs before attestations",
+        "Attest the verified archive", "Attest the verified SBOM",
+        "Attach the SBOM to the archive", "Verify attestations and staged bytes before publication"],
+        "publication must validate before attestation and verify before release")
+    preflight = steps[3]
+    require(preflight.get("id") == "preflight" and
+            "python3 -B scripts/release_policy.py" in preflight["run"] and
+            "python3 -B scripts/release.py preflight" in preflight["run"] and
+            steps[4].get("uses") == steps[5].get("uses") == steps[6].get("uses") == ATTEST_ACTION and
+            steps[4].get("with") == {"subject-path": "${{ steps.preflight.outputs.archive }}"} and
+            steps[5].get("with") == {"subject-path": "${{ runner.temp }}/candidate/sbom.spdx.json"} and
+            steps[6].get("with") == {"subject-path": "${{ steps.preflight.outputs.archive }}",
+                                      "sbom-path": "${{ runner.temp }}/candidate/sbom.spdx.json"} and
+            steps[7].get("run", "").startswith("python3 -B scripts/release.py publish "),
+            "publication provenance path changed")
 
 
 def security(doc):
@@ -141,7 +162,7 @@ def workflow(name, doc):
         if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml"}:
             require_enforced(job, label)
         if label == ("candidate.yml", "publish"):
-            require(permissions == {"contents": "write"} and job.get("if") == PUBLISH
+            require(permissions == ATTEST and job.get("if") == PUBLISH
                     and job.get("needs") == "verify" and job.get("environment") == "compiler-release",
                     "publication requires approved main dispatch, successful verification and a tag")
         elif label == ("cleanup.yml", "cleanup"):
@@ -149,6 +170,8 @@ def workflow(name, doc):
         else:
             require(permissions in ({}, READ), f"unexpected grant in {name}/{job_id}")
             require("secrets" not in job and not secret_reference(job), f"unexpected secrets in {name}/{job_id}")
+            require(not any(step.get("uses", "").startswith("actions/attest@") for step in job.get("steps", [])),
+                    f"unexpected attestation in {name}/{job_id}")
         for step in job.get("steps", []):
             check_action(step)
     if name == "candidate.yml":

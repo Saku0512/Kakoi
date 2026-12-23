@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import hashlib
+import jsonschema
 import re
 from pathlib import Path
 import tarfile
@@ -18,8 +19,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import benchmark
 import package
 import release
+import sbom
+import provenance
 import release_policy as policy
 import walkthrough
+
+
+def fixture_graph():
+    rows = {(name, "0.1.0"): "MIT" for name in package.WORKSPACE}
+    rows.update(sbom.notices("Cargo dependencies"))
+    selected = {f"{name}@{version}": {"name": name, "version": version,
+                "license": license, "checksum": None, "source": None}
+                for (name, version), license in rows.items()}
+    return selected, set(), set(selected)
+
+
+def fixture_sbom(path, archive, version):
+    def version_output(args, **kwargs):
+        return "rustc 1.85.1" if args[0] == "rustc" else "1797990000"
+
+    with patch.object(sbom, "cargo_graph", return_value=fixture_graph()), \
+         patch.object(sbom.subprocess, "check_output", side_effect=version_output):
+        sbom.write(path, archive, version)
 
 
 class Comparison(unittest.TestCase):
@@ -293,14 +314,22 @@ class Packaging(unittest.TestCase):
                 path = installed / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"build")
-            with patch.object(package, "smoke", side_effect=RuntimeError("failed")):
+            with patch.object(package, "compiler_version", return_value="0.1.0"), \
+                 patch.object(package, "verify_cargo_notices"), \
+                 patch.object(package, "smoke", side_effect=RuntimeError("failed")):
                 with self.assertRaises(RuntimeError):
                     package.package(out, installed)
             self.assertEqual(list(out.iterdir()), [])
-            with patch.object(package, "smoke"):
+            with patch.object(package, "compiler_version", return_value="0.1.0"), \
+                 patch.object(package, "verify_cargo_notices"), \
+                 patch.object(package, "smoke"), \
+                 patch.object(sbom, "cargo_graph", return_value=fixture_graph()), \
+                 patch.object(sbom.subprocess, "check_output",
+                              side_effect=lambda args, **kwargs:
+                              "rustc 1.85.1" if args[0] == "rustc" else "1797990000"):
                 package.package(out, installed)
                 original = {p.name: p.read_bytes() for p in out.iterdir()}
-                self.assertEqual(len(original), 2)
+                self.assertEqual(len(original), 3)
                 with self.assertRaises(FileExistsError):
                     package.package(out, installed)
                 self.assertEqual(original, {p.name: p.read_bytes() for p in out.iterdir()})
@@ -494,6 +523,8 @@ class Release(unittest.TestCase):
         self.archive.unlink(missing_ok=True)
         package.archive(self.root, self.version, self.archive)
         self.archive.with_suffix(".sha256").write_text(package.checksum(self.archive))
+        (self.out / sbom.NAME).unlink(missing_ok=True)
+        fixture_sbom(self.out / sbom.NAME, self.archive, self.version)
         release.seal(self.out, self.sha)
         self.env["KAKOI_VERIFIED_SUMS"] = hashlib.sha256((self.out / "SHA256SUMS").read_bytes()).hexdigest()
 
@@ -501,6 +532,25 @@ class Release(unittest.TestCase):
         if args[:2] == ("release", "create"):
             self.calls.append(args)
             return "simulated"
+        if args[:2] == ("release", "download"):
+            self.calls.append(args)
+            target = Path(args[args.index("--dir") + 1])
+            for source in release.assets(self.out, self.version) + [self.out / "SHA256SUMS"]:
+                (target / source.name).write_bytes(source.read_bytes())
+            return ""
+        if args[:2] == ("release", "edit"):
+            self.calls.append(args)
+            return "simulated"
+        if args[:2] == ("attestation", "verify"):
+            self.calls.append(args)
+            path = Path(args[2])
+            predicate = args[args.index("--predicate-type") + 1]
+            return json.dumps([{"verificationResult": {"statement": {
+                "predicateType": predicate,
+                "subject": [{"name": path.name, "digest": {
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}}],
+                "predicate": json.loads((self.out / sbom.NAME).read_text()) if predicate == provenance.SBOM else {},
+            }}}])
         if "--paginate" in args:
             return self.previous
         if args[1].endswith("/git/ref/heads/main"):
@@ -535,11 +585,88 @@ class Release(unittest.TestCase):
         self.reject()
         self.previous = ""
         release.publish(self.out, self.tag, self.env, self.gh)
-        cmd, = self.calls
+        cmd = next(c for c in self.calls if c[:2] == ("release", "create"))
         self.assertIn("--verify-tag", cmd)
+        self.assertIn("--draft", cmd)
         self.assertNotIn("--clobber", cmd)
         for asset in self.out.iterdir():
             self.assertIn(str(asset), cmd)
+        verifications = [c for c in self.calls if c[:2] == ("attestation", "verify")]
+        self.assertEqual(len(verifications), 3)
+        for args in verifications:
+            for flag, value in (("--repo", "example/kakoi"),
+                                ("--signer-workflow", "example/kakoi/.github/workflows/candidate.yml"),
+                                ("--source-ref", "refs/heads/main"),
+                                ("--source-digest", self.sha)):
+                self.assertEqual(args[args.index(flag) + 1], value)
+        self.assertEqual([c[c.index("--predicate-type") + 1] for c in verifications],
+                         [provenance.PROVENANCE, provenance.PROVENANCE, provenance.SBOM])
+        self.assertEqual(self.calls[-1][:2], ("release", "edit"))
+
+    def test_sbom_schema_and_archive_membership(self):
+        path = self.out / sbom.NAME
+        original = json.loads(path.read_text())
+        for change in [
+            lambda d: d["packages"].remove(next(p for p in d["packages"] if p["name"] == "itoa")),
+            lambda d: d["files"].pop(0),
+            lambda d: d["packages"][0]["checksums"][0].update(checksumValue="0" * 64),
+            lambda d: d.update(spdxVersion="SPDX-0.0"),
+        ]:
+            changed = json.loads(json.dumps(original))
+            change(changed)
+            path.write_text(json.dumps(changed))
+            with self.assertRaises((ValueError, jsonschema.ValidationError)):
+                sbom.validate(path, self.archive, self.version)
+        path.write_text(json.dumps(original))
+        sbom.validate(path, self.archive, self.version)
+        self.archive.write_bytes(b"changed")
+        with self.assertRaises((ValueError, tarfile.ReadError)):
+            sbom.validate(path, self.archive, self.version)
+
+    def test_provenance_failures_block_publication(self):
+        def reject_gh(*args):
+            if args[:2] == ("attestation", "verify"):
+                raise subprocess.CalledProcessError(1, args)
+            return self.gh(*args)
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.publish(self.out, self.tag, self.env, reject_gh)
+        self.assertFalse(any(c[:2] == ("release", "create") for c in self.calls))
+        self.calls.clear()
+
+        def modified_gh(*args, kind):
+            result = self.gh(*args)
+            if args[:2] != ("attestation", "verify"):
+                return result
+            data = json.loads(result)
+            statement = data[0]["verificationResult"]["statement"]
+            if kind == "digest":
+                statement["subject"][0]["digest"]["sha256"] = "0" * 64
+            elif kind == "predicate" and statement["predicateType"] == provenance.SBOM:
+                statement["predicate"] = {}
+            elif kind == "empty":
+                data = []
+            return json.dumps(data)
+
+        for kind in ("digest", "predicate", "empty"):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                release.publish(self.out, self.tag, self.env,
+                                lambda *args: modified_gh(*args, kind=kind))
+            self.assertFalse(any(c[:2] == ("release", "create") for c in self.calls))
+            self.calls.clear()
+
+    def test_draft_preserves_all_tested_bytes(self):
+        def tamper_gh(*args):
+            result = self.gh(*args)
+            if args[:2] == ("release", "download"):
+                target = Path(args[args.index("--dir") + 1])
+                (target / sbom.NAME).write_text("different")
+            return result
+
+        with self.assertRaisesRegex(ValueError, "draft release asset changed"):
+            release.publish(self.out, self.tag, self.env, tamper_gh)
+        self.assertTrue(any(c[:2] == ("release", "create") for c in self.calls))
+        self.assertFalse(any(c[:2] == ("release", "edit") for c in self.calls))
 
     def test_archive_notices_and_evidence_are_bound(self):
         self.archive.write_bytes(b"corruption")
@@ -598,6 +725,8 @@ class Release(unittest.TestCase):
                 self.archive.unlink()
                 package.archive(self.root, self.version, self.archive)
                 self.archive.with_suffix(".sha256").write_text(package.checksum(self.archive))
+                (self.out / sbom.NAME).unlink()
+                fixture_sbom(self.out / sbom.NAME, self.archive, self.version)
                 path.write_bytes(original)
                 with self.assertRaisesRegex(ValueError, "changed packaged file"):
                     release.seal(self.out, self.sha)

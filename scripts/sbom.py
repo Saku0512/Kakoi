@@ -1,0 +1,265 @@
+"""Generate and validate the locked Linux distribution's SPDX 2.3 SBOM.
+
+Generator version 1.0.0. The vendored SPDX v2.3 schema is validated with
+python3-jsonschema; no network request is made during packaging or release.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tomllib
+from datetime import datetime, timezone
+
+import jsonschema
+
+import package
+
+ROOT = package.ROOT
+NAME = "sbom.spdx.json"
+SCHEMA = ROOT / "schemas/spdx-2.3.schema.json"
+SCHEMA_SHA256 = "239208b7ac287b3cf5d9a9af23f9d69863971102a5e1587a27a398b43490b89b"
+GENERATOR = "Tool: kakoi-sbom-1.0.0"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def spdx_id(*parts):
+    return "SPDXRef-" + "-".join(re.sub(r"[^A-Za-z0-9.-]", "-", str(p)) for p in parts)
+
+
+def notices(section):
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    table = text.partition(f"## {section}\n")[2].partition("\n## ")[0]
+    rows = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \|", table, re.M)
+    require(rows and len(rows) == len(set(rows)), f"invalid {section} notice table")
+    return {(name, version): license for name, version, license in rows}
+
+
+def cargo_graph():
+    """Use the actual target's normal/build graph, never all of Cargo.lock."""
+    package.verify_cargo_notices((ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8"))
+    lines = subprocess.check_output([
+        "cargo", "tree", "--locked", "--offline", "--workspace", "--target", package.TARGET,
+        "--edges", "normal,build", "--prefix", "none", "--no-dedupe", "--format", "{p}|{l}",
+    ], cwd=ROOT, text=True).splitlines()
+    active = set()
+    for line in filter(None, lines):
+        identity, _ = line.rsplit("|", 1)
+        name, version, *_ = identity.split()
+        active.add((name, version.removeprefix("v")))
+    metadata = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--offline", "--format-version=1",
+    ], cwd=ROOT))
+    packages = {p["id"]: p for p in metadata["packages"]}
+    selected = {pid: p for pid, p in packages.items() if (p["name"], p["version"]) in active}
+    require({(p["name"], p["version"]) for p in selected.values()} == active,
+            "unresolved target dependency")
+    nodes = {n["id"]: n for n in metadata["resolve"]["nodes"] if n["id"] in selected}
+    require(set(nodes) == set(selected), "incomplete Cargo resolution")
+    locked = {(p["name"], p["version"]): p for p in
+              tomllib.loads((ROOT / "Cargo.lock").read_text("utf-8"))["package"]}
+    listed = notices("Cargo dependencies")
+    external = {(p["name"], p["version"]): p for p in selected.values()
+                if p["name"] not in package.WORKSPACE}
+    require(set(external) == set(listed), "Cargo SBOM differs from reviewed notices")
+    for key, p in external.items():
+        require(key in locked and p.get("checksum") == locked[key].get("checksum")
+                and p.get("license") == listed[key] and p.get("source", "").startswith("registry+"),
+                f"unreviewed Cargo component {key}")
+    edges = set()
+    for pid, node in nodes.items():
+        for dep in node["deps"]:
+            if dep["pkg"] not in selected:
+                continue
+            for kind in dep["dep_kinds"]:
+                if kind["kind"] in (None, "build"):
+                    edges.add((pid, dep["pkg"], kind["kind"] or "normal"))
+    normal = set(metadata["workspace_members"])
+    frontier = list(normal)
+    while frontier:
+        src = frontier.pop()
+        for parent, child, kind in edges:
+            if parent == src and kind == "normal" and child not in normal:
+                normal.add(child)
+                frontier.append(child)
+    build = set(metadata["workspace_members"])
+    frontier = list(build)
+    while frontier:
+        src = frontier.pop()
+        for parent, child, _ in edges:
+            if parent == src and child not in build:
+                build.add(child)
+                frontier.append(child)
+    require(set(selected) == build and set(metadata["workspace_members"]) <= set(selected),
+            "unclassified build component")
+    return selected, edges, normal
+
+
+def archived_files(archive, version):
+    result = {}
+    with tarfile.open(archive, "r:gz") as tar:
+        for item in tar:
+            folder, _, name = item.name.partition("/")
+            require(folder == package.basename(version) and name in package.REQUIRED
+                    and name not in result and item.isfile(), "unexpected SBOM archive entry")
+            result[name] = digest(tar.extractfile(item).read())
+    require(set(result) == package.REQUIRED, "missing SBOM archive component")
+    return result
+
+
+def generate(archive, version):
+    archive_hash = package.checksum(archive).split()[0]
+    files = archived_files(archive, version)
+    selected, edges, normal = cargo_graph()
+    rustc = subprocess.check_output(["rustc", "--version"], text=True).split()[1]
+    created = datetime.fromtimestamp(int(subprocess.check_output(
+        ["git", "show", "-s", "--format=%ct", "HEAD"], cwd=ROOT, text=True)),
+        timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    root = "SPDXRef-Distribution"
+    packages = [{"SPDXID": root, "name": package.basename(version), "versionInfo": version,
+                 "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                 "licenseDeclared": "MIT", "copyrightText": "Copyright (c) 2026 Saku0512",
+                 "primaryPackagePurpose": "ARCHIVE", "packageFileName": archive.name,
+                 "checksums": [{"algorithm": "SHA256", "checksumValue": archive_hash}],
+                 "comment": "The archive contains the exact files listed in this document."}]
+    relationships = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
+                      "relatedSpdxElement": root}]
+    file_rows = []
+    for name, sha in sorted(files.items()):
+        fid = spdx_id("File", name)
+        file_rows.append({"SPDXID": fid, "fileName": f"./{name}",
+                          "checksums": [{"algorithm": "SHA256", "checksumValue": sha}],
+                          "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"})
+        relationships.append({"spdxElementId": root, "relationshipType": "CONTAINS",
+                              "relatedSpdxElement": fid})
+    archive_id = spdx_id("File", archive.name)
+    file_rows.append({"SPDXID": archive_id, "fileName": archive.name,
+                      "checksums": [{"algorithm": "SHA256", "checksumValue": archive_hash}],
+                      "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"})
+    relationships.append({"spdxElementId": root, "relationshipType": "PACKAGE_OF",
+                          "relatedSpdxElement": archive_id})
+    for pid, p in sorted(selected.items(), key=lambda x: (x[1]["name"], x[1]["version"])):
+        name, ver = p["name"], p["version"]
+        sid = spdx_id("Cargo", name, ver)
+        packages.append({"SPDXID": sid, "name": name, "versionInfo": ver,
+                         "downloadLocation": f"https://crates.io/crates/{name}/{ver}" if p.get("source") else "NOASSERTION",
+                         "filesAnalyzed": False, "licenseDeclared": p["license"],
+                         "copyrightText": "NOASSERTION", "primaryPackagePurpose": "LIBRARY",
+                         "comment": ("Workspace source" if name in package.WORKSPACE else
+                                     "Statically linked normal dependency" if pid in normal else
+                                     "Build-time only, not shipped"),
+                         **({"checksums": [{"algorithm": "SHA256", "checksumValue": p["checksum"]}]}
+                            if p.get("checksum") else {})})
+        if name in package.WORKSPACE:
+            relationships.append({"spdxElementId": root, "relationshipType": "CONTAINS",
+                                  "relatedSpdxElement": sid})
+    for parent, child, kind in sorted(edges):
+        a, b = selected[parent], selected[child]
+        relationship = {"spdxElementId": spdx_id("Cargo", a["name"], a["version"]),
+                        "relatedSpdxElement": spdx_id("Cargo", b["name"], b["version"]),
+                        "relationshipType": "DEPENDS_ON" if kind == "normal" else "HAS_PREREQUISITE"}
+        if kind == "build":
+            relationship["comment"] = "Build-time dependency, not shipped as its own archive file"
+        relationships.append(relationship)
+    std = spdx_id("Rust", "std", rustc)
+    packages.append({"SPDXID": std, "name": "rust-std", "versionInfo": rustc,
+                     "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                     "licenseDeclared": "MIT OR Apache-2.0", "copyrightText": "NOASSERTION",
+                     "primaryPackagePurpose": "LIBRARY",
+                     "comment": "Rust standard library objects are linked into the static runtime. "
+                                "Object-level attribution to the reviewed notices is not asserted."})
+    relationships.append({"spdxElementId": spdx_id("Cargo", "kakoi-runtime", version),
+                          "relationshipType": "STATIC_LINK", "relatedSpdxElement": std})
+    for (name, ver), license in sorted(notices("Rust runtime components").items()):
+        sid = spdx_id("Rust", name, ver)
+        packages.append({"SPDXID": sid, "name": name, "versionInfo": ver,
+                         "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                         "licenseDeclared": license.replace("MIT/Apache-2.0", "MIT OR Apache-2.0"),
+                         "copyrightText": "NOASSERTION",
+                         "primaryPackagePurpose": "LIBRARY",
+                         "comment": "Reviewed Rust standard-library notice inventory; exact object linkage is unverified."})
+        relationships.append({"spdxElementId": std, "relationshipType": "OTHER",
+                              "relatedSpdxElement": sid,
+                              "comment": "Reviewed notice, not an assertion of object-level linkage"})
+    data = {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
+            "name": f"Kakoi {version} Linux distribution",
+            "documentNamespace": f"https://github.com/Saku0512/Kakoi/spdxdocs/{archive.name}-{archive_hash}",
+            "creationInfo": {"created": created, "creators": [GENERATOR]},
+            "documentDescribes": [root], "packages": packages, "files": file_rows,
+            "relationships": relationships,
+            "comment": "Normal Cargo components are statically linked into the binaries or runtime; "
+                       "build helpers are not distributed separately. Rust standard-library object "
+                       "attribution is coarse. LLVM 19, the C linker, glibc and libgcc are external "
+                       "tools or system requirements, not shipped in this archive. See THIRD_PARTY_NOTICES.md."}
+    validate_data(data, archive, version)
+    return data
+
+
+def validate_data(data, archive, version):
+    require(digest(SCHEMA.read_bytes()) == SCHEMA_SHA256, "SPDX schema changed")
+    jsonschema.Draft7Validator(json.loads(SCHEMA.read_text("utf-8"))).validate(data)
+    require(data["spdxVersion"] == "SPDX-2.3" and data["creationInfo"]["creators"] == [GENERATOR],
+            "unexpected SBOM generator or version")
+    expected = archived_files(archive, version)
+    actual = {r["fileName"].removeprefix("./"): r["checksums"][0]["checksumValue"]
+              for r in data["files"] if r["fileName"].startswith("./")}
+    require(actual == expected and len(actual) == len(expected), "SBOM archive content mismatch")
+    archive_hash = package.checksum(archive).split()[0]
+    root, = [p for p in data["packages"] if p["SPDXID"] == "SPDXRef-Distribution"]
+    require(root["checksums"] == [{"algorithm": "SHA256", "checksumValue": archive_hash}]
+            and root["packageFileName"] == archive.name, "SBOM archive digest mismatch")
+    require(data["documentNamespace"].endswith(f"/{archive.name}-{archive_hash}"),
+            "SBOM namespace differs from archive")
+    require([r for r in data["files"] if r["fileName"] == archive.name] == [
+        {"SPDXID": spdx_id("File", archive.name), "fileName": archive.name,
+         "checksums": [{"algorithm": "SHA256", "checksumValue": archive_hash}],
+         "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"}],
+        "SBOM archive file mismatch")
+    known = {(p["name"], p["versionInfo"]): p for p in data["packages"]}
+    require(len(known) == len(data["packages"]), "duplicate SBOM component")
+    listed = notices("Cargo dependencies")
+    require(all(key in known and known[key]["licenseDeclared"] == license for key, license in listed.items()),
+            "SBOM missing reviewed Cargo component")
+    cargo_keys = {(p["name"], p["versionInfo"]) for p in data["packages"]
+                  if p["SPDXID"].startswith("SPDXRef-Cargo-")}
+    require(cargo_keys == set(listed) | {(name, version) for name in package.WORKSPACE},
+            "SBOM Cargo graph changed")
+    rust_keys = notices("Rust runtime components")
+    require(all(key in known and known[key]["licenseDeclared"] ==
+                license.replace("MIT/Apache-2.0", "MIT OR Apache-2.0")
+                for key, license in rust_keys.items()), "SBOM missing Rust runtime notice")
+    require({(p["name"], p["versionInfo"]) for p in data["packages"]
+             if p["SPDXID"].startswith("SPDXRef-Rust-") and p["name"] != "rust-std"} ==
+            set(rust_keys), "SBOM Rust runtime inventory changed")
+    ids = {p["SPDXID"] for p in data["packages"]} | {f["SPDXID"] for f in data["files"]} | {"SPDXRef-DOCUMENT"}
+    require(len(ids) == len(data["packages"]) + len(data["files"]) + 1
+            and all(r["spdxElementId"] in ids and r["relatedSpdxElement"] in ids
+                    for r in data["relationships"]), "invalid SBOM relationships")
+    require({(r["spdxElementId"], r["relationshipType"], r["relatedSpdxElement"])
+             for r in data["relationships"] if r["spdxElementId"] == "SPDXRef-Distribution"
+             and r["relationshipType"] == "CONTAINS"} ==
+            {("SPDXRef-Distribution", "CONTAINS", spdx_id("File", name)) for name in expected} |
+            {("SPDXRef-Distribution", "CONTAINS", spdx_id("Cargo", name, version))
+             for name in package.WORKSPACE}, "SBOM distribution relationships changed")
+
+
+def validate(path, archive, version):
+    require(path.is_file() and not path.is_symlink(), "missing or invalid SBOM")
+    data = json.loads(path.read_text("utf-8"))
+    validate_data(data, archive, version)
+    return data
+
+
+def write(path, archive, version):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(generate(archive, version), stream, indent=2, ensure_ascii=False)
+        stream.write("\n")
