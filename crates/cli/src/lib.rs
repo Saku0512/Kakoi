@@ -6,13 +6,12 @@ mod ja;
 mod repl;
 use diagnostics::Language;
 use kakoi_core::sampling::Choices;
-use kakoi_llvm::{Emit, LLVM, Optimization, TARGET};
+use kakoi_llvm::{Emit, LLVM, Optimization, Target};
 use std::{
     env,
     ffi::OsString,
     fs, io,
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::{self, Command, ExitCode},
 };
@@ -23,7 +22,13 @@ impl Temp {
         let parent = parent.canonicalize()?;
         for i in 0..256 {
             let path = parent.join(format!(".kakoi-{}-{i}", process::id()));
-            match fs::DirBuilder::new().mode(0o700).create(&path) {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -221,18 +226,20 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         let status = Command::new(exe).status().map_err(failed)?;
         return Ok(status.code().unwrap_or(5) as u8);
     }
+    let target = Target::host().map_err(failed)?;
     let out = opts.output.unwrap_or_else(|| {
         file.with_extension(match opts.emit {
             Emit::Kir => "kir",
             Emit::Llvm => "ll",
             Emit::Asm => "s",
-            Emit::Obj => "o",
-            Emit::Exe => "",
+            Emit::Obj => target.object_extension,
+            Emit::Exe => target.executable_extension,
         })
     });
     if let Ok(existing) = out.metadata() {
-        let source = file.metadata().map_err(failed)?;
-        if (source.dev(), source.ino()) == (existing.dev(), existing.ino()) {
+        let source = kakoi_platform::snapshot(file).map_err(failed)?;
+        let output = kakoi_platform::snapshot(&out).map_err(failed)?;
+        if source.identity == output.identity {
             return Err(failed("refusing to overwrite the source file"));
         }
         if !existing.is_file() {
@@ -251,8 +258,9 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
 }
 
 fn version(tool: &str) -> String {
+    let target = Target::host().map_or("unsupported", |target| target.triple);
     format!(
-        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {TARGET} | LLVM {LLVM} (required)",
+        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {target} | LLVM {LLVM} (required)",
         env!("CARGO_PKG_VERSION")
     )
 }

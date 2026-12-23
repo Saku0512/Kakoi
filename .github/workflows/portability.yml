@@ -1,0 +1,144 @@
+name: Native platform foundations
+on:
+  pull_request:
+    branches: ['release/v0.2.0']
+  push:
+    branches: ['release/v0.2.0']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  apple_windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        if: matrix.runner == 'macos-15-intel'
+        with:
+          micromamba-version: '2.0.5-0'
+      - name: Install LLVM 19 on macOS Intel
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          micromamba create -y -p "$RUNNER_TEMP/llvm19" -c conda-forge 'llvm-tools=19.1.7'
+          "$RUNNER_TEMP/llvm19/bin/opt" --version
+          "$RUNNER_TEMP/llvm19/bin/llc" --version
+          echo "KAKOI_LLVM_BIN=$RUNNER_TEMP/llvm19/bin" >> "$GITHUB_ENV"
+      - name: Install LLVM 19 on macOS ARM64
+        if: matrix.runner == 'macos-15'
+        run: |
+          brew install llvm@19
+          echo "KAKOI_LLVM_BIN=$(brew --prefix llvm@19)/bin" >> "$GITHUB_ENV"
+      - name: Install LLVM 19 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $asset = 'clang+llvm-19.1.7-x86_64-pc-windows-msvc.tar.xz'
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          $llvmRoot = Join-Path $env:RUNNER_TEMP 'llvm-19.1.7'
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/$asset"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne 'b4557b4f012161f56a2f5d9e877ab9635cafd7a08f7affe14829bd60c9d357f0') { throw 'LLVM archive checksum mismatch' }
+          New-Item -ItemType Directory -Path $llvmRoot -Force | Out-Null
+          tar -xf $archive -C $llvmRoot --strip-components=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $llvmRoot 'bin'
+          $bin >> $env:GITHUB_PATH
+          "KAKOI_LLVM_BIN=$bin" >> $env:GITHUB_ENV
+      - name: Record Apple SDK and linker baseline
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-unset}"
+          xcrun --show-sdk-version
+          xcrun --find clang
+          xcrun --find ld
+          xcrun ld -v
+          clang --version
+          rustc -vV
+      - name: Record Windows SDK and linker baseline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c ver
+          rustc -vV
+          clang.exe --version
+          $probe = Join-Path $env:RUNNER_TEMP 'kakoi-link-baseline.exe'
+          clang.exe '-###' -x c - -o $probe 2>&1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsRoot) { throw 'MSVC installation not found' }
+          Get-ChildItem (Join-Path $vsRoot 'VC\Tools\MSVC') -Directory | Select-Object -ExpandProperty Name
+          Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib') -Directory | Select-Object -ExpandProperty Name
+      - name: Test and build the native workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo build --locked --workspace --release
+      - name: Smoke test the installed native commands
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
+      - name: Build and verify the target distribution
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/native_distribution.py target/release
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            image: debian:13
+          - runner: ubuntu-24.04
+            image: alpine:3.23
+          - runner: ubuntu-24.04-arm
+            image: alpine:3.23
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install checkout tools on Debian
+        if: matrix.image == 'debian:13'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3 cargo rustc rustfmt gcc libc6-dev llvm-19
+      - name: Install checkout tools on Alpine
+        if: matrix.image == 'alpine:3.23'
+        run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19 binutils
+      - if: matrix.runner != 'ubuntu-24.04-arm' || matrix.image != 'alpine:3.23'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout Alpine ARM without a JavaScript action
+        if: matrix.runner == 'ubuntu-24.04-arm' && matrix.image == 'alpine:3.23'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init .
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git remote add origin https://github.com/${{ github.repository }}.git
+          git fetch --depth=1 origin "$HEAD_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Record Linux libc and linker baseline
+        run: |
+          cat /etc/os-release
+          ldd --version || true
+          cc --version
+          ld --version | head -n 1
+          rustc -vV
+      - name: Test and build the native workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo build --locked --workspace --release
+      - name: Smoke test the installed native commands
+        run: python3 -B tests/platform_smoke.py target/release
+      - name: Build and verify the target distribution
+        run: python3 -B tests/native_distribution.py target/release

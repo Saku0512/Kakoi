@@ -8,7 +8,8 @@ See the [scalar tutorial](tutorial.md), [binary installation](install.md), [cand
 
 ## Install from source
 
-Start at the repository root. On Debian 13, install the following packages as an administrator.
+The v0.1.0 installer below targets GNU/Linux x86-64. Start at the repository
+root. On Debian 13, install the following packages as an administrator.
 
 ```sh
 apt-get update
@@ -34,13 +35,52 @@ The last two commands each print `Saku 0` followed by LF. The linked executable 
 | --- | --- | --- |
 | `PREFIX` | `$HOME/.local` | Install both tools under `bin` and the static runtime under `lib/kakoi`. |
 | `CARGO_TARGET_DIR` | `target` | Workspace build directory. The installer explicitly selects `x86_64-unknown-linux-gnu` and reads the corresponding target subdirectory even with a configured Cargo build target. Use `cargo build --workspace --locked` for a local debug build including the runtime. |
-| `KAKOI_LLVM_BIN` | Search `PATH` for `opt-19` and `llc-19` | Override with a directory containing `opt` and `llc`. Both must report LLVM **19.1.7**. |
-| `CC` | `cc` | Native linker driver executable. Pass a path or command name without extra arguments. |
-| `KAKOI_RUNTIME` | `libkakoi_runtime.a` next to the compiler or under `../lib/kakoi` | Override with the matching static archive from the same build. |
+| `KAKOI_LLVM_BIN` | Search `PATH` for `opt-19`, `opt19` or `opt` and the corresponding `llc` | Override with a directory containing one matching pair. Both must report LLVM **19.1.7**. |
+| `CC` | `cc` on Linux, `clang` on macOS, `clang.exe` on Windows | Native linker driver executable. Pass a path or command name without extra arguments. |
+| `KAKOI_RUNTIME` | Native archive next to the compiler or under `../lib/kakoi` | Override with the matching static archive from the same build: `libkakoi_runtime.a` on Unix, `kakoi_runtime.lib` on Windows. |
 | `KAKOI_TEST_RANKS` | Unset | Supply [zero-based ranks](#single-draws) for testing. Unset it for normal execution. |
 | `TMPDIR` | System temporary directory | Use an executable filesystem for `run`. |
 
 The Rust workspace requires Rust 1.85 or later. Building from source requires access to the locked Cargo dependencies. Use the same installation prefix for the compiler and runtime. The private ABI may change between builds.
+
+### v0.2.0 native portability foundations
+
+The native backend now selects the current host from seven descriptors:
+`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
+`x86_64-apple-darwin`, `aarch64-apple-darwin` and
+`x86_64-pc-windows-msvc`. Each descriptor fixes the LLVM triple and data
+layout, object format and suffix, linker driver and static runtime archive.
+Unsupported hosts fail before LLVM starts. The format validator checks native
+ELF, Mach-O or PE/COFF records before accepting an object or executable.
+
+`KAKOI_LLVM_BIN` may point to a directory with unversioned `opt` and `llc`;
+otherwise the driver searches the platform's versioned command names and
+requires LLVM 19.1.7. macOS uses `clang`; Windows MSVC uses `clang.exe` and
+the `.lib` runtime archive. Link flags for glibc and musl are selected only
+on Linux. The first-party native smoke workflow builds, installs and runs the
+tools and runtime on all seven hosts. The v0.1.0 `scripts/install.sh`, full
+candidate checks and distribution still build the GNU/Linux x86-64 release;
+the platform-specific release packaging and qualification are tracked by
+later v0.2.0 issues.
+
+The [native platform qualification](native-platforms.md) records the seven
+source-build hosts, installed smoke tests and toolchain requirements. Release
+archives and their relocation checks remain tracked separately.
+
+### v0.2.0 function front end
+
+The parser retains typed parameters, optional result types, nested calls and
+bare or value returns in every function. It registers module declarations
+before resolving signature types and names in every body, including uncalled
+functions. Forward references and recursive function names resolve; type
+dependency cycles, duplicate declarations and invalid local scopes are
+diagnosed. The existing parameterless `fn main()` compiler path is unchanged.
+Family declaration heads participate in collision checks, while family values
+remain disabled.
+User function calls, return typing and multi-function execution still report
+`UnsupportedCore` until the subsequent function checking and backend issues
+are implemented. A valid signature is not yet an executable function.
 
 ## Diagnose a native installation
 
@@ -51,7 +91,7 @@ kakoi doctor
 KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
 ```
 
-The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, seed initialization, single draws, a Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, seed initialization, single draws, a Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the native ELF, Mach-O or PE/COFF layout and entry point without running the executable; on Unix it also checks the owner execute bit. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under the system temporary directory and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
 
 ## Optimization levels
 
@@ -68,9 +108,9 @@ kakoic examples/clock.koi -O1 --emit llvm-ir -o clock.ll
 | `kir` | Verified scalar IR before LLVM lowering. All levels give the same dump and require no native tools. |
 | `llvm-ir` | Text after LLVM 19's `default<O0>` through `default<O3>` pipeline. The driver verifies before and after the pipeline, uses `-verify-each` and verifies the serialized module again. |
 | `asm`, `obj` | Position-independent assembly or object from that module, with the same level passed to `llc`. |
-| `exe`, native `run` | Linked x86-64 Linux executable using that object and the selected runtime. |
+| `exe`, native `run` | Linked native executable using that object and the selected runtime. |
 
-Before publishing an artifact, the backend checks for the expected target triple and a definition of `main` in the LLVM text, the `main` label in assembly and a file-backed code section in ELF objects. For both PIE and non-PIE executables, the nonzero entry point must fall within the file-backed part of an executable load segment. These [ELF checks](../crates/llvm/src/elf.rs) catch common link and configuration errors. They do not validate every machine instruction or guarantee that the target has the required dynamic libraries.
+Before publishing an artifact, the backend checks for the native target triple and data layout and a definition of `main` in the LLVM text, the native main label in assembly and a file-backed code section in an ELF, Mach-O or COFF object. ELF executable entries must fall within the file-backed part of an executable load segment; Mach-O and PE entries must fall within native executable code. These [format checks](../crates/llvm/src/artifact.rs) catch common link and configuration errors. They do not validate every machine instruction or guarantee that the target has the required dynamic libraries.
 
 ## Scalar IR contract
 
@@ -118,9 +158,9 @@ kakoic examples/clock.koi --emit exe -o clock
 2. [The checker](../crates/core/src/check.rs) resolves declarations, tracks nominal identity and computes exact payloads for this deterministic subset. In `hour += 1` the addition yields 24. Writing that value to `Hour` applies `wrap` on the inclusive interval from 0 to 23. Remove `=> wrap` to see `ConstraintViolation` on the destination `hour`.
 3. [Typed Kakoi IR](../crates/core/src/ir.rs) uses immutable register definitions. Look for `Add` followed by `Wrap` and finally `print`. The verifier checks register order, operand and result types, arity and integer correction bounds. `--interpret` executes this IR directly.
 4. [The LLVM backend](../crates/llvm/src/lib.rs) emits calls to `koi_v1_add` and `koi_v1_wrap`. The `i64` arguments for these calls are handles into a runtime arena. The integers themselves use arbitrary precision. `opt` verifies the module before `llc` emits position-independent assembly or an object.
-5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs), `-ldl -lpthread -lm` and the system startup files. Each generated program owns one arena on its main thread. A block transfer keeps its arguments and releases other values. Completion clears the arena. Literal data is length-delimited UTF-8, including embedded zero bytes.
+5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs) and the system startup files. On Linux it also passes `-ldl -lpthread -lm`. Each generated program owns one arena on its main thread. A block transfer keeps its arguments and releases other values. Completion clears the arena. Literal data is length-delimited UTF-8, including embedded zero bytes.
 
-Without `-o`, output goes next to the input with the extension replaced by `.kir`, `.ll`, `.s`, `.o` or no extension for executables. `build` and `kakoic` replace the destination by rename only after success. A failed build can leave an earlier output intact. `run` always builds in a fresh private directory and executes only that build.
+Without `-o`, output goes next to the input with the extension replaced by `.kir`, `.ll`, `.s`, the native object suffix (`.o` or `.obj`) or the native executable suffix (none or `.exe`). `build` and `kakoic` replace the destination by rename only after success. A failed build can leave an earlier output intact. `run` always builds in a fresh private directory and executes only that build.
 
 ## Supported source
 
@@ -191,7 +231,7 @@ The first command prints a value from 1 through 6. The next two print `2`, the v
 
 KIR lists each distinct population once. Each executed `draw @populationN` requests a fresh choice in source order, even if its result goes unused. Reading a binding reuses its value. Skipped branches, skipped operands and empty loops consume nothing. The interpreter and linked runtime start a new stream for each execution. Checking, building and emitting KIR never sample.
 
-The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and normalized integer intervals. By default, for a population of size N greater than one, it reads random bytes from `/dev/urandom`, keeps the number of bits needed for N − 1 and retries with fresh bytes if the candidate is at least N. A singleton needs no random bits. A read failure stops execution with `ChoiceUnavailable`.
+The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and normalized integer intervals. By default, for a population of size N greater than one, it reads OS entropy from `/dev/urandom` on Unix or `BCryptGenRandom` on Windows, keeps the number of bits needed for N − 1 and retries with fresh bytes if the candidate is at least N. A singleton needs no random bits. An entropy failure stops execution with `ChoiceUnavailable`.
 
 For tests without `--seed`, set `KAKOI_TEST_RANKS` to a comma-separated sequence of unsigned ASCII decimal ranks. Each draw consumes one entry, including a singleton. An empty variable supplies zero entries. A missing entry raises `ChoiceExhausted`. A malformed field (including an empty field) or a rank outside the current population raises `InvalidRank`. Unused entries have no effect. The test stream never falls back to random bytes. Rust callers can pass `Choices::from_ranks` or `Choices::from_reader` to `Program::interpret_with` to control the stream directly.
 
@@ -440,7 +480,7 @@ Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF pe
 | 5 | File, toolchain, linking or internal error |
 | 6 | `kakoi fmt --check` would change the source |
 
-Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
+Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. On Unix the generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path; Windows reports ordinary write errors.
 
 For programs with draws, the checker allows 4,096 distinct alternatives at a branch join and 4,096 alternatives during Boolean expression evaluation. It shares 1,048,576 units across flow operations, including visits per path, copying and merging frames, set operations and remainder analysis. If the checker reaches a limit, a primary error established by the structural pass or an earlier completed statement still takes precedence. Otherwise it reports `ResourceLimit` without dropping candidates.
 

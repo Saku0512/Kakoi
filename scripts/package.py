@@ -38,7 +38,7 @@ BATTLE_OUTPUT = (
     b"Survived\n"
 )
 REQUIRED = BIN | NOTICES | {RUNTIME} | set(GUIDE_FILES)
-WORKSPACE = {"kakoi-cli", "kakoi-core", "kakoi-runtime", "kakoi-llvm"}
+WORKSPACE = {"kakoi-cli", "kakoi-core", "kakoi-runtime", "kakoi-llvm", "kakoi-platform"}
 
 
 def compiler_version():

@@ -192,6 +192,7 @@ fn reset() {
     DRAWS.set(None);
 }
 
+#[cfg(unix)]
 fn ignore_sigpipe() -> io::Result<()> {
     // SAFETY: init runs on the generated main thread before program output
     // or worker threads. SIG_IGN installs no Rust callback and remains the
@@ -201,6 +202,13 @@ fn ignore_sigpipe() -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+#[cfg(not(unix))]
+fn ignore_sigpipe() -> io::Result<()> {
+    // There is no POSIX SIGPIPE disposition on Windows. Write failures still
+    // flow through output() as ordinary I/O errors.
+    Ok(())
 }
 
 /// Native programs enter through the generated C main, bypassing Rust's

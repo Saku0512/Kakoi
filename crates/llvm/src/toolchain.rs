@@ -1,19 +1,36 @@
 //! Both emission and doctor go through the same component lookups. Keep
 //! lookup lazy so a KIR dump never needs a host compiler or LLVM.
-use super::{Emit, LLVM, Optimization, emit_for_run, run};
+use super::{Emit, LLVM, Optimization, Target, artifact, emit_for_run, run, target::Format};
 use std::{
     env,
     ffi::OsStr,
     fs,
     io::{BufRead, BufReader, Read},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
 
 fn runnable(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    path.metadata().is_ok_and(|m| {
+        if !m.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            m.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(windows)]
+        {
+            path.extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat"))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    })
 }
 
 fn executable(path: &Path) -> Result<PathBuf, String> {
@@ -29,7 +46,7 @@ fn resolve(name: &OsStr) -> Result<PathBuf, String> {
     if path.components().count() > 1 || path.is_absolute() {
         return executable(path);
     }
-    let search = env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+    let search = env::var_os("PATH").unwrap_or_default();
     for dir in env::split_paths(&search) {
         let candidate = dir.join(path);
         if runnable(&candidate) {
@@ -43,33 +60,69 @@ fn resolve(name: &OsStr) -> Result<PathBuf, String> {
 }
 
 pub(super) fn llvm(name: &str) -> Result<PathBuf, String> {
-    let path = match env::var_os("KAKOI_LLVM_BIN") {
-        Some(dir) if dir.is_empty() => return Err("empty KAKOI_LLVM_BIN".into()),
-        Some(dir) => executable(&Path::new(&dir).join(name))?,
-        None => resolve(OsStr::new(&format!("{name}-19")))?,
+    let override_dir = env::var_os("KAKOI_LLVM_BIN");
+    if override_dir.as_ref().is_some_and(|d| d.is_empty()) {
+        return Err("empty KAKOI_LLVM_BIN".into());
+    }
+    let names = if override_dir.is_some() || cfg!(target_os = "macos") || cfg!(windows) {
+        [name.to_owned(), format!("{name}-19"), format!("{name}19")]
+    } else {
+        [format!("{name}-19"), format!("{name}19"), name.to_owned()]
     };
-    let banner = run(Command::new(&path).arg("--version"))?;
-    let version = banner.lines().find_map(|line| {
-        let mut words = line.split_whitespace();
-        words.find(|&word| word == "LLVM")?;
-        (words.next()? == "version").then(|| words.next()).flatten()
-    });
-    if version != Some(LLVM) {
-        return Err(format!(
+    let mut version_error = None;
+    for name in names {
+        let filename = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name
+        };
+        let candidate = match &override_dir {
+            Some(dir) => executable(&Path::new(dir).join(filename)),
+            None => resolve(OsStr::new(&filename)),
+        };
+        let Ok(path) = candidate else {
+            continue;
+        };
+        let banner = run(Command::new(&path).arg("--version")).map_err(|error| {
+            format!("{error}; verify the LLVM tool executable matches the host OS and architecture")
+        })?;
+        let version = banner.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            words.find(|&word| word == "LLVM")?;
+            (words.next()? == "version").then(|| words.next()).flatten()
+        });
+        if version == Some(LLVM) {
+            return Ok(path);
+        }
+        version_error = Some(format!(
             "{} expected LLVM {LLVM}, found {}",
             path.display(),
             version.unwrap_or("unknown version")
         ));
     }
-    Ok(path)
+    Err(version_error.unwrap_or_else(|| match override_dir {
+        Some(dir) => format!(
+            "cannot find LLVM {LLVM} {name} in KAKOI_LLVM_BIN={}",
+            Path::new(&dir).display()
+        ),
+        None => {
+            format!("cannot find LLVM {LLVM} {name} on PATH (tried {name}-19, {name}19 and {name})")
+        }
+    }))
 }
 
 pub(super) fn linker() -> Result<PathBuf, String> {
-    resolve(&env::var_os("CC").unwrap_or_else(|| "cc".into()))
+    let target = Target::host()?;
+    let name = env::var_os("CC").unwrap_or_else(|| target.linker.into());
+    if cfg!(windows) && Path::new(&name).extension().is_none() {
+        resolve(OsStr::new(&format!("{}.exe", name.to_string_lossy())))
+    } else {
+        resolve(&name)
+    }
 }
 
 pub(super) fn runtime() -> Result<PathBuf, String> {
-    let archive = "libkakoi_runtime.a";
+    let archive = Target::host()?.runtime_archive;
     let paths = if let Some(path) = env::var_os("KAKOI_RUNTIME") {
         vec![PathBuf::from(path)]
     } else {
@@ -119,7 +172,18 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
 /// embedded line breaks in file names and tool diagnostics.
 pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<String>> {
     let mut report = Vec::new();
+    let target = match Target::host() {
+        Ok(target) => target,
+        Err(e) => return Err(vec![format!("target: {e}")]),
+    };
     let mut ok = true;
+    let linker_help = match target.format {
+        Format::Elf => {
+            "install gcc and libc development headers or set CC to the C compiler driver"
+        }
+        Format::MachO => "install Xcode Command Line Tools or set CC to clang",
+        Format::Pe => "install LLVM 19 clang and the MSVC toolchain or set CC to clang.exe",
+    };
     for (label, probe, help) in [
         (
             "opt",
@@ -131,15 +195,11 @@ pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<St
             llvm("llc"),
             "install LLVM 19.1.7 or set KAKOI_LLVM_BIN to its bin directory",
         ),
-        (
-            "linker",
-            linker(),
-            "install gcc and libc6-dev or set CC to the C compiler driver",
-        ),
+        ("linker", linker(), linker_help),
         (
             "runtime",
             runtime(),
-            "reinstall with scripts/install.sh or set KAKOI_RUNTIME to the matching libkakoi_runtime.a",
+            "install the matching runtime archive or set KAKOI_RUNTIME to its path",
         ),
     ] {
         match probe {
@@ -172,7 +232,7 @@ pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<St
             Ok(_) => report.push("Native link check passed".into()),
             Err(e) => {
                 ok = false;
-                report.push(format!("Native link check failed: {e}. Check LLVM, CC and libc6-dev, then rebuild the runtime with scripts/install.sh."));
+                report.push(format!("Native link check failed: {e}. Check LLVM, CC and the native linker/runtime, then rebuild the matching runtime archive."));
             }
         }
     }
@@ -182,6 +242,7 @@ pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<St
 /// A successful command can still be a no-op wrapper or a cross compiler.
 /// Check the target and file kind before publishing or executing its output.
 pub(super) fn check_output(path: &Path, kind: Emit) -> Result<(), String> {
+    let target = Target::host()?;
     let metadata = path
         .symlink_metadata()
         .map_err(|e| format!("missing output {}: {e}", path.display()))?;
@@ -189,20 +250,29 @@ pub(super) fn check_output(path: &Path, kind: Emit) -> Result<(), String> {
         return Err(format!("missing or empty output {}", path.display()));
     }
     if matches!(kind, Emit::Obj | Emit::Exe) {
-        let file =
+        let mut file =
             fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        if !super::elf::valid(&file, kind)
-            .map_err(|e| format!("cannot read ELF records for {}: {e}", path.display()))?
+        let format = match target.format {
+            Format::Elf => "ELF",
+            Format::MachO => "Mach-O",
+            Format::Pe => "PE/COFF",
+        };
+        if !artifact::valid(&mut file, metadata.len(), kind, target)
+            .map_err(|e| format!("cannot read {format} records for {}: {e}", path.display()))?
         {
             return Err(format!(
-                "invalid ELF target, layout or entry point in {}",
+                "invalid {format} target, layout or entry point in {}",
                 path.display()
             ));
         }
-        // A newly linked artifact must be executable by its owner.
-        // Group/other execute bits cannot substitute for the owner's bit.
-        if kind == Emit::Exe && metadata.permissions().mode() & 0o100 == 0 {
-            return Err(format!("{} is not executable by its owner", path.display()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A newly linked artifact must be executable by its owner.
+            // Group/other execute bits cannot substitute for the owner's bit.
+            if kind == Emit::Exe && metadata.permissions().mode() & 0o100 == 0 {
+                return Err(format!("{} is not executable by its owner", path.display()));
+            }
         }
     }
     Ok(())
@@ -212,24 +282,33 @@ pub(super) fn check_output(path: &Path, kind: Emit) -> Result<(), String> {
 /// the pinned tools' canonical text for the expected target and entry point
 /// in addition to LLVM's own verifier.
 pub(super) fn check_text(path: &Path, kind: Emit) -> Result<(), String> {
+    let target = Target::host()?;
     let reader = BufReader::new(fs::File::open(path).map_err(|e| e.to_string())?);
-    let triple = format!("target triple = \"{}\"", super::TARGET);
-    let mut target = false;
+    let triple = format!("target triple = \"{}\"", target.triple);
+    let layout = format!("target datalayout = \"{}\"", target.layout);
+    let mut target_triple = false;
+    let mut data_layout = false;
     for line in reader.lines() {
         let line = line.map_err(|e| e.to_string())?;
         if kind == Emit::Asm {
-            if line.starts_with("main:") {
+            if line.starts_with(target.assembly_entry) {
                 return Ok(());
             }
         } else if line == triple {
-            target = true;
-        } else if target && line.starts_with("define ") && line.contains(" i32 @main()") {
+            target_triple = true;
+        } else if line == layout {
+            data_layout = true;
+        } else if target_triple
+            && data_layout
+            && line.starts_with("define ")
+            && line.contains(" i32 @main()")
+        {
             return Ok(());
         }
     }
     Err(format!(
         "expected {} main definition in {}",
-        super::TARGET,
+        target.triple,
         path.display()
     ))
 }
