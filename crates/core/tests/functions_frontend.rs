@@ -59,6 +59,18 @@ fn all_module_names_are_registered_before_resolving_bodies() {
         errors("fn main() {} fn main() {}")[0].code,
         "DuplicateBinding"
     );
+    for source in [
+        "type main = int; fn main() {}",
+        "family main = A | B; fn main() {}",
+    ] {
+        let diagnostics = errors(source);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        assert_eq!(diagnostics[0].code, "DuplicateBinding");
+        assert_eq!(diagnostics[0].related.len(), 1);
+    }
+    let diagnostics = errors("fn main() {} type main = int;");
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code, "DuplicateBinding");
     assert_eq!(errors("family X = A | B;")[0].code, "UnsupportedExtension");
     contains(
         "family X = A | B where true; fn main() {}",

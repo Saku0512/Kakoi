@@ -44,9 +44,9 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
             continue;
         }
         if let Some(&(prior, prior_kind)) = first.get(name) {
-            // The parser already reports repeated main declarations, even
-            // when their signatures are invalid.
-            if !(name == "main" && kind == Kind::Function && prior_kind == Kind::Function) {
+            // The parser reports repeated main functions. A preceding type
+            // or family named main was already diagnosed against file.main.
+            if !(name == "main" && kind == Kind::Function) {
                 errors.push(
                     span.error(
                         DiagnosticCode::DuplicateBinding,
