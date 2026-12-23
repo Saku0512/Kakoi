@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -16,6 +17,22 @@ import native_install as install
 
 
 class DistributionTests(unittest.TestCase):
+    def test_matrix_receipt_matches_host_and_revision(self):
+        self.assertEqual(set(OUTPUTS), set(dist.SYSTEM))
+        self.assertEqual(len(set(OUTPUTS.values())), 7)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "receipt"
+            for target, key in OUTPUTS.items():
+                with mock.patch.dict(os.environ, KAKOI_EXPECT_TARGET=target,
+                                     GITHUB_SHA="a" * 40, GITHUB_OUTPUT=str(output)):
+                    output.write_text("")
+                    for wrong, revision in (("other", "a" * 40), (target, "b" * 40)):
+                        with self.assertRaisesRegex(ValueError, "unexpected"):
+                            record_success({"target": wrong, "revision": revision})
+                    self.assertEqual(output.read_text(), "")
+                    record_success({"target": target, "revision": "a" * 40})
+                    self.assertEqual(output.read_text(), f"{key}={'a' * 40}\n")
+
     def test_all_targets_and_rejection_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "日本語"
@@ -186,6 +203,42 @@ class DistributionTests(unittest.TestCase):
             self.assertFalse(prefix.exists())
 
 
+# Matrix jobs write disjoint keys. A duplicate host cannot fill another slot.
+OUTPUTS = {
+    "x86_64-unknown-linux-gnu": "gnu_x64", "aarch64-unknown-linux-gnu": "gnu_arm",
+    "x86_64-unknown-linux-musl": "musl_x64", "aarch64-unknown-linux-musl": "musl_arm",
+    "x86_64-apple-darwin": "intel", "aarch64-apple-darwin": "apple",
+    "x86_64-pc-windows-msvc": "windows",
+}
+
+
+def record_success(manifest):
+    if "KAKOI_EXPECT_TARGET" in os.environ:
+        target = manifest["target"]
+        revision = manifest["revision"]
+        dist.require(target == os.environ["KAKOI_EXPECT_TARGET"], "unexpected native host")
+        dist.require(revision == os.environ["GITHUB_SHA"], "unexpected source revision")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            print(f"{OUTPUTS[target]}={revision}", file=stream)
+
+
+def reject_foreign(root, place, manifest):
+    path = root / "manifest.json"
+    original = path.read_bytes()
+    target = manifest["target"]
+    arch = "aarch64" if target.startswith("x86_64-") else "x86_64"
+    foreign = arch + "-" + target.split("-", 1)[1]
+    prefix = place / "foreign"
+    try:
+        path.write_bytes(dist.json_bytes({**manifest, "target": foreign}))
+        result = subprocess.run([sys.executable, str(root / "install.py"), "install",
+                                 "--prefix", str(prefix)], cwd=place, capture_output=True, timeout=90)
+        dist.require(result.returncode == 1 and b"invalid distribution manifest" in result.stderr
+                     and not prefix.exists(), f"expected rejection of {foreign}: {result}")
+    finally:
+        path.write_bytes(original)
+
+
 def native_smoke(products):
     target = install.host_target()
     with tempfile.TemporaryDirectory(prefix="Kakoi package test ") as tmp:
@@ -197,6 +250,10 @@ def native_smoke(products):
         name = directory.name
         suffix = ".zip" if target.endswith("windows-msvc") else ".tar.gz"
         archive = directory / (name + suffix)
+        print(json.dumps({"revision": manifest["revision"], "target": target,
+                          "archive": archive.name, "sha256": install.digest(archive),
+                          "reproduce": "python3 -B tests/native_distribution.py target/release"}),
+              flush=True)
         dist.archive_contents(archive, name, target)
         root = place / "extract" / name
         if os.name == "nt":
@@ -211,31 +268,25 @@ def native_smoke(products):
             subprocess.run(["tar", "-xzf", str(archive), "--strip-components=1", "-C", str(root)],
                            check=True, timeout=90)
             for binary in ("kakoi", "kakoic"):
-                assert stat.S_IMODE((root / "bin" / binary).stat().st_mode) == 0o755
-        install.verify(root, target)
+                dist.require(stat.S_IMODE((root / "bin" / binary).stat().st_mode) == 0o755,
+                             f"incorrect executable permissions: {binary}")
+        dist.require(install.verify(root, target) == manifest, "extracted manifest changed")
+        reject_foreign(root, place, manifest)
         prefix = place / "installed Unicode 日本語"
         subprocess.run([sys.executable, str(root / "install.py"), "install", "--prefix", str(prefix)],
                        cwd=place, check=True, timeout=90)
-        exe = ".exe" if target.endswith("windows-msvc") else ""
-        driver = prefix / "bin" / ("kakoi" + exe)
-        environment = os.environ.copy()
-        environment.pop("KAKOI_RUNTIME", None)
-        environment.pop("KAKOI_TEST_RANKS", None)
-        def run(*arguments):
-            result = subprocess.run([str(driver), *map(str, arguments)], cwd=place,
-                                    env=environment, capture_output=True, timeout=90)
-            if result.returncode != 0:
-                raise RuntimeError(f"{arguments}: {result.stdout!r} {result.stderr!r}")
-            return result.stdout
-        assert f"| {target} |" in run("--version").decode()
-        assert b"Native link check passed" in run("doctor")
-        source = prefix / "examples" / "clock.koi"
-        run("check", source)
-        assert run("run", source, "-O2") == b"Saku 0\n"
-        assert run("run", source, "--interpret") == b"Saku 0\n"
+        shutil.rmtree(root.parent)
+        dist.require(install.verify(prefix, target) == manifest, "installed manifest changed")
+        fixture = place / "installed_archive.py"
+        shutil.copyfile(Path(__file__).with_name(fixture.name), fixture)
+        work = place / "空 directory"
+        work.mkdir()
+        subprocess.run([sys.executable, "-I", str(fixture), str(prefix), target],
+                       cwd=work, check=True, timeout=600)
         subprocess.run([sys.executable, str(prefix / "install.py"), "uninstall", "--prefix", str(prefix)],
                        cwd=place, check=True, timeout=90)
-        assert not prefix.exists() and manifest["target"] == target
+        dist.require(not prefix.exists(), "uninstall left a package behind")
+    record_success(manifest)
     print(f"Verified native archive, metadata and installation for {target}")
 
 
