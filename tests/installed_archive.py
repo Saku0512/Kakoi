@@ -15,6 +15,15 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
+def check_diagnostic(diagnostic, source):
+    record = json.loads(diagnostic.stderr.decode("utf-8"))
+    require(not diagnostic.stdout and diagnostic.stderr.endswith(b"\n")
+            and diagnostic.stderr.count(b"\n") == 1 and isinstance(record, dict)
+            and record.get("version") == 1 and record.get("severity") == "error"
+            and record.get("code") == "ConstraintViolation" and record.get("file") == str(source),
+            diagnostic)
+
+
 def exercise(prefix, target):
     suffix = ".exe" if os.name == "nt" else ""
     driver = prefix / "bin" / ("kakoi" + suffix)
@@ -45,7 +54,7 @@ def exercise(prefix, target):
     for src in (clock, battle, failure):
         run(driver, "check", src)
     diagnostic = run(driver, "check", invalid, "--diagnostic-format=json", status=1)
-    require(not diagnostic.stdout and b'"code":"ConstraintViolation"' in diagnostic.stderr, diagnostic)
+    check_diagnostic(diagnostic, invalid)
     replay = (b"Turn 1 damage 4 HP 21\nTurn 2 damage 6 HP 15\nTurn 3 damage 5 HP 10\n"
               b"Turn 4 damage 2 HP 8\nTurn 5 damage 1 HP 7\nSurvived\n")
     for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):

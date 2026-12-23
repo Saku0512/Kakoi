@@ -11,12 +11,30 @@ import tempfile
 import unittest
 from unittest import mock
 
+import installed_archive
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist as dist
 import native_install as install
 
 
 class DistributionTests(unittest.TestCase):
+    def test_installed_diagnostic_requires_one_json_record_for_the_source(self):
+        source = Path("範囲 error.koi")
+        record = {"version": 1, "severity": "error", "code": "ConstraintViolation", "file": str(source)}
+        data = json.dumps(record).encode() + b"\n"
+        result = subprocess.CompletedProcess([], 1, b"", data)
+        installed_archive.check_diagnostic(result, source)
+        for bad in (b'{"code":"ConstraintViolation"', data * 2, data.rstrip(),
+                    json.dumps(dict(record, file="other.koi")).encode() + b"\n"):
+            with self.assertRaises((ValueError, RuntimeError)):
+                installed_archive.check_diagnostic(subprocess.CompletedProcess([], 1, b"", bad), source)
+
+    def test_replay_records_actual_product_directory(self):
+        for directory in ("target/release", "target/x86_64-unknown-linux-gnu/release", "new dir/日本語"):
+            self.assertEqual(replay_command(dist.ROOT / directory),
+                             [sys.executable, "-B", "tests/native_distribution.py", str(Path(directory))])
+
     def test_matrix_receipt_matches_host_and_revision(self):
         self.assertEqual(set(OUTPUTS), set(dist.SYSTEM))
         self.assertEqual(len(set(OUTPUTS.values())), 7)
@@ -239,6 +257,11 @@ def reject_foreign(root, place, manifest):
         path.write_bytes(original)
 
 
+def replay_command(products):
+    directory = products.relative_to(dist.ROOT) if products.is_relative_to(dist.ROOT) else products
+    return [sys.executable, "-B", "tests/native_distribution.py", str(directory)]
+
+
 def native_smoke(products):
     target = install.host_target()
     with tempfile.TemporaryDirectory(prefix="Kakoi package test ") as tmp:
@@ -252,7 +275,7 @@ def native_smoke(products):
         archive = directory / (name + suffix)
         print(json.dumps({"revision": manifest["revision"], "target": target,
                           "archive": archive.name, "sha256": install.digest(archive),
-                          "reproduce": "python3 -B tests/native_distribution.py target/release"}),
+                          "reproduce": replay_command(products)}),
               flush=True)
         dist.archive_contents(archive, name, target)
         root = place / "extract" / name

@@ -94,6 +94,7 @@ jobs:
           cargo test --locked --workspace
           cargo build --locked --workspace --release
         id: build
+        shell: bash
       - name: Smoke test the installed native commands
         id: smoke
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release

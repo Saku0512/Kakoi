@@ -260,6 +260,32 @@ class Workflows(unittest.TestCase):
             with self.subTest(result=result, revision=revision):
                 self.assertEqual(run.returncode == 0, ok)
 
+    def test_desktop_build_stops_on_failed_workspace_tests(self):
+        jobs = policy.read(ROOT / ".github/workflows/portability.yml")["jobs"]
+        build = next(s for s in jobs["apple_windows"]["steps"] if s.get("id") == "build")
+        self.assertEqual(build["shell"], "bash")
+        command = 'cargo() { echo "$1"; [ "$1" != test ]; }\n' + build["run"]
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", command], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"fmt\ntest\n")
+
+    def test_install_example_stops_before_running_a_stale_version(self):
+        guide = (ROOT / "docs/native-platforms.md").read_text("utf-8").split("## 日本語")[1]
+        snippet = guide.split("```sh\n")[1].split("```")[0]
+        expected = ('prefix="$HOME/kakoi-test"\npython3 install.py install --prefix "$prefix" &&\n'
+                    '  "$prefix/bin/kakoi" doctor &&\n'
+                    '  "$prefix/bin/kakoi" run "$prefix/examples/battle.koi" --seed 2026 -O3\n')
+        self.assertEqual(snippet, expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "kakoi-test/bin/kakoi"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("#!/bin/sh\necho stale\n")
+            stale.chmod(0o755)
+            result = subprocess.run(["sh", "-c", "python3() { return 1; }\n" + expected],
+                                    env={"HOME": tmp}, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+
     def test_seven_native_results_are_required_for_one_revision(self):
         jobs = policy.read(ROOT / ".github/workflows/portability.yml")["jobs"]
         step = jobs["complete"]["steps"][0]

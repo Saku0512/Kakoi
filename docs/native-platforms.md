@@ -114,9 +114,9 @@ Unix では展開先で、Windows では展開先の PowerShell で実行して�
 
 ```sh
 prefix="$HOME/kakoi-test"
-python3 install.py install --prefix "$prefix"
-"$prefix/bin/kakoi" doctor
-"$prefix/bin/kakoi" run "$prefix/examples/battle.koi" --seed 2026 -O3
+python3 install.py install --prefix "$prefix" &&
+  "$prefix/bin/kakoi" doctor &&
+  "$prefix/bin/kakoi" run "$prefix/examples/battle.koi" --seed 2026 -O3
 ```
 
 ```powershell
@@ -124,6 +124,7 @@ $prefix = Join-Path $HOME 'kakoi-test'
 python install.py install --prefix $prefix
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & "$prefix/bin/kakoi.exe" doctor
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & "$prefix/bin/kakoi.exe" run "$prefix/examples/battle.koi" --seed 2026 -O3
 ```
 
