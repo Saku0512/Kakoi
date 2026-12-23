@@ -12,7 +12,9 @@ use std::{
 
 fn runnable(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| {
-        if !m.is_file() { return false; }
+        if !m.is_file() {
+            return false;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -20,10 +22,14 @@ fn runnable(path: &Path) -> bool {
         }
         #[cfg(windows)]
         {
-            path.extension().and_then(OsStr::to_str).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat"))
+            path.extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat"))
         }
         #[cfg(not(any(unix, windows)))]
-        { false }
+        {
+            false
+        }
     })
 }
 
@@ -65,24 +71,41 @@ pub(super) fn llvm(name: &str) -> Result<PathBuf, String> {
     };
     let mut version_error = None;
     for name in names {
-        let filename = if cfg!(windows) { format!("{name}.exe") } else { name };
+        let filename = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name
+        };
         let candidate = match &override_dir {
             Some(dir) => executable(&Path::new(dir).join(filename)),
             None => resolve(OsStr::new(&filename)),
         };
-        let Ok(path) = candidate else { continue; };
+        let Ok(path) = candidate else {
+            continue;
+        };
         let banner = run(Command::new(&path).arg("--version"))?;
         let version = banner.lines().find_map(|line| {
             let mut words = line.split_whitespace();
             words.find(|&word| word == "LLVM")?;
             (words.next()? == "version").then(|| words.next()).flatten()
         });
-        if version == Some(LLVM) { return Ok(path); }
-        version_error = Some(format!("{} expected LLVM {LLVM}, found {}", path.display(), version.unwrap_or("unknown version")));
+        if version == Some(LLVM) {
+            return Ok(path);
+        }
+        version_error = Some(format!(
+            "{} expected LLVM {LLVM}, found {}",
+            path.display(),
+            version.unwrap_or("unknown version")
+        ));
     }
     Err(version_error.unwrap_or_else(|| match override_dir {
-        Some(dir) => format!("cannot find LLVM {LLVM} {name} in KAKOI_LLVM_BIN={}", Path::new(&dir).display()),
-        None => format!("cannot find LLVM {LLVM} {name} on PATH (tried {name}-19, {name}19 and {name})"),
+        Some(dir) => format!(
+            "cannot find LLVM {LLVM} {name} in KAKOI_LLVM_BIN={}",
+            Path::new(&dir).display()
+        ),
+        None => {
+            format!("cannot find LLVM {LLVM} {name} on PATH (tried {name}-19, {name}19 and {name})")
+        }
     }))
 }
 
@@ -153,7 +176,9 @@ pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<St
     };
     let mut ok = true;
     let linker_help = match target.format {
-        Format::Elf => "install gcc and libc development headers or set CC to the C compiler driver",
+        Format::Elf => {
+            "install gcc and libc development headers or set CC to the C compiler driver"
+        }
         Format::MachO => "install Xcode Command Line Tools or set CC to clang",
         Format::Pe => "install LLVM 19 clang and the MSVC toolchain or set CC to clang.exe",
     };
@@ -168,11 +193,7 @@ pub fn doctor(dir: Result<&Path, &std::io::Error>) -> Result<Vec<String>, Vec<St
             llvm("llc"),
             "install LLVM 19.1.7 or set KAKOI_LLVM_BIN to its bin directory",
         ),
-        (
-            "linker",
-            linker(),
-            linker_help,
-        ),
+        ("linker", linker(), linker_help),
         (
             "runtime",
             runtime(),
@@ -229,7 +250,11 @@ pub(super) fn check_output(path: &Path, kind: Emit) -> Result<(), String> {
     if matches!(kind, Emit::Obj | Emit::Exe) {
         let mut file =
             fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let format = match target.format { Format::Elf => "ELF", Format::MachO => "Mach-O", Format::Pe => "PE/COFF" };
+        let format = match target.format {
+            Format::Elf => "ELF",
+            Format::MachO => "Mach-O",
+            Format::Pe => "PE/COFF",
+        };
         if !artifact::valid(&mut file, metadata.len(), kind, target)
             .map_err(|e| format!("cannot read {format} records for {}: {e}", path.display()))?
         {
@@ -241,11 +266,11 @@ pub(super) fn check_output(path: &Path, kind: Emit) -> Result<(), String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-        // A newly linked artifact must be executable by its owner.
-        // Group/other execute bits cannot substitute for the owner's bit.
-        if kind == Emit::Exe && metadata.permissions().mode() & 0o100 == 0 {
-            return Err(format!("{} is not executable by its owner", path.display()));
-        }
+            // A newly linked artifact must be executable by its owner.
+            // Group/other execute bits cannot substitute for the owner's bit.
+            if kind == Emit::Exe && metadata.permissions().mode() & 0o100 == 0 {
+                return Err(format!("{} is not executable by its owner", path.display()));
+            }
         }
     }
     Ok(())
@@ -271,7 +296,11 @@ pub(super) fn check_text(path: &Path, kind: Emit) -> Result<(), String> {
             target_triple = true;
         } else if line == layout {
             data_layout = true;
-        } else if target_triple && data_layout && line.starts_with("define ") && line.contains(" i32 @main()") {
+        } else if target_triple
+            && data_layout
+            && line.starts_with("define ")
+            && line.contains(" i32 @main()")
+        {
             return Ok(());
         }
     }

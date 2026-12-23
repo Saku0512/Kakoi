@@ -6,9 +6,12 @@ use crate::{
     ir::{Type, Value},
 };
 use num_bigint::Sign;
-use std::{io::{self, Read}, sync::Arc};
 #[cfg(unix)]
 use std::fs::File;
+use std::{
+    io::{self, Read},
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Population {
@@ -153,7 +156,10 @@ impl Read for OsEntropy {
         #[cfg(not(any(unix, windows)))]
         {
             let _ = buf;
-            Err(io::Error::new(io::ErrorKind::Unsupported, "OS entropy is unavailable"))
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "OS entropy is unavailable",
+            ))
         }
     }
 }

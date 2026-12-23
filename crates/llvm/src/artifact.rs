@@ -1,12 +1,19 @@
 //! Bounds-checked readers for native object and executable formats.
-use super::{Emit, target::{Format, Target}};
+use super::{
+    Emit,
+    target::{Format, Target},
+};
 use std::io::{self, Read, Seek, SeekFrom};
 
 pub(super) fn fits(len: u64, offset: u64, size: u64) -> bool {
     offset <= len && size <= len - offset
 }
 
-pub(super) fn read_at<R: Read + Seek>(reader: &mut R, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+pub(super) fn read_at<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+    bytes: &mut [u8],
+) -> io::Result<()> {
     reader.seek(SeekFrom::Start(offset))?;
     reader.read_exact(bytes)
 }
@@ -54,7 +61,15 @@ mod tests {
         let mut bytes = vec![0; if object { 193 } else { 121 }];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         set16(&mut bytes, 16, if object { 1 } else { 2 });
-        set16(&mut bytes, 18, if arch == super::super::target::Arch::X86_64 { 62 } else { 183 });
+        set16(
+            &mut bytes,
+            18,
+            if arch == super::super::target::Arch::X86_64 {
+                62
+            } else {
+                183
+            },
+        );
         set32(&mut bytes, 20, 1);
         set16(&mut bytes, 52, 64);
         if object {
@@ -84,7 +99,15 @@ mod tests {
         let object = kind == Emit::Obj;
         let mut bytes = vec![0; if object { 185 } else { 129 }];
         set32(&mut bytes, 0, 0xfeed_facf);
-        set32(&mut bytes, 4, if arch == super::super::target::Arch::X86_64 { 0x0100_0007 } else { 0x0100_000c });
+        set32(
+            &mut bytes,
+            4,
+            if arch == super::super::target::Arch::X86_64 {
+                0x0100_0007
+            } else {
+                0x0100_000c
+            },
+        );
         set32(&mut bytes, 12, if object { 1 } else { 2 });
         set32(&mut bytes, 16, if object { 1 } else { 2 });
         set32(&mut bytes, 20, if object { 152 } else { 96 });
@@ -109,7 +132,9 @@ mod tests {
     fn pe(kind: Emit) -> Vec<u8> {
         let object = kind == Emit::Obj;
         let mut bytes = vec![0; if object { 61 } else { 153 }];
-        let coff = if object { 0 } else {
+        let coff = if object {
+            0
+        } else {
             bytes[..2].copy_from_slice(b"MZ");
             set32(&mut bytes, 60, 64);
             bytes[64..68].copy_from_slice(b"PE\0\0");
@@ -129,7 +154,11 @@ mod tests {
         set32(&mut bytes, section + 12, 0x1000);
         set32(&mut bytes, section + 16, 1);
         set32(&mut bytes, section + 20, raw);
-        set32(&mut bytes, section + 36, if object { 0x20 } else { 0x2000_0020 });
+        set32(
+            &mut bytes,
+            section + 36,
+            if object { 0x20 } else { 0x2000_0020 },
+        );
         bytes
     }
 
@@ -147,15 +176,36 @@ mod tests {
                     Format::Pe => pe(kind),
                 };
                 assert!(accepts(&bytes, kind, target), "{} {kind:?}", target.triple);
-                assert!(!accepts(&bytes, if kind == Emit::Obj { Emit::Exe } else { Emit::Obj }, target));
+                assert!(!accepts(
+                    &bytes,
+                    if kind == Emit::Obj {
+                        Emit::Exe
+                    } else {
+                        Emit::Obj
+                    },
+                    target
+                ));
                 assert!(!accepts(&bytes[..bytes.len() - 1], kind, target));
                 let mut wrong = bytes.clone();
-                let machine = match target.format { Format::Elf => 18, Format::MachO => 4, Format::Pe if kind == Emit::Obj => 0, Format::Pe => 68 };
+                let machine = match target.format {
+                    Format::Elf => 18,
+                    Format::MachO => 4,
+                    Format::Pe if kind == Emit::Obj => 0,
+                    Format::Pe => 68,
+                };
                 wrong[machine] ^= 1;
                 assert!(!accepts(&wrong, kind, target));
             }
         }
-        assert!(!accepts(&elf(super::super::target::Arch::X86_64, Emit::Obj), Emit::Obj, Target::ALL[1]));
-        assert!(!accepts(&macho(super::super::target::Arch::X86_64, Emit::Exe), Emit::Exe, Target::ALL[5]));
+        assert!(!accepts(
+            &elf(super::super::target::Arch::X86_64, Emit::Obj),
+            Emit::Obj,
+            Target::ALL[1]
+        ));
+        assert!(!accepts(
+            &macho(super::super::target::Arch::X86_64, Emit::Exe),
+            Emit::Exe,
+            Target::ALL[5]
+        ));
     }
 }

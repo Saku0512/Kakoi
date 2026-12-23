@@ -15,9 +15,9 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+pub use target::Target;
 pub use toolchain::doctor;
 use toolchain::{linker, llvm, runtime};
-pub use target::Target;
 
 pub const LLVM: &str = "19.1.7";
 
@@ -293,7 +293,14 @@ fn emit_artifact(
     seed: Option<u64>,
 ) -> Result<PathBuf, String> {
     let target = Target::host()?;
-    let result = dir.join(format!("output{}", if kind == Emit::Exe && !target.executable_extension.is_empty() { ".exe" } else { "" }));
+    let result = dir.join(format!(
+        "output{}",
+        if kind == Emit::Exe && !target.executable_extension.is_empty() {
+            ".exe"
+        } else {
+            ""
+        }
+    ));
     if kind == Emit::Kir {
         ir.verify()?;
         fs::write(&result, ir.to_string()).map_err(|e| e.to_string())?;
@@ -323,7 +330,10 @@ fn emit_artifact(
     let (flag, filename) = if kind == Emit::Asm {
         ("-filetype=asm", "module.s".to_owned())
     } else {
-        ("-filetype=obj", format!("module.{}", target.object_extension))
+        (
+            "-filetype=obj",
+            format!("module.{}", target.object_extension),
+        )
     };
     let obj = dir.join(filename);
     run(Command::new(llvm("llc")?)

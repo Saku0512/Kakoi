@@ -27,20 +27,54 @@ pub struct Target {
     pub linker: &'static str,
 }
 
-const X86_ELF: &str = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
-const ARM_ELF: &str = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
-const X86_MACHO: &str = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+const X86_ELF: &str =
+    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+const ARM_ELF: &str =
+    "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32";
+const X86_MACHO: &str =
+    "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
 const ARM_MACHO: &str = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32";
-const X86_PE: &str = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+const X86_PE: &str =
+    "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
 
 impl Target {
     pub const ALL: [Self; 7] = [
-        Self::new("x86_64-unknown-linux-gnu", X86_ELF, Format::Elf, Arch::X86_64),
-        Self::new("aarch64-unknown-linux-gnu", ARM_ELF, Format::Elf, Arch::Aarch64),
-        Self::new("x86_64-unknown-linux-musl", X86_ELF, Format::Elf, Arch::X86_64),
-        Self::new("aarch64-unknown-linux-musl", ARM_ELF, Format::Elf, Arch::Aarch64),
-        Self::new("x86_64-apple-darwin", X86_MACHO, Format::MachO, Arch::X86_64),
-        Self::new("aarch64-apple-darwin", ARM_MACHO, Format::MachO, Arch::Aarch64),
+        Self::new(
+            "x86_64-unknown-linux-gnu",
+            X86_ELF,
+            Format::Elf,
+            Arch::X86_64,
+        ),
+        Self::new(
+            "aarch64-unknown-linux-gnu",
+            ARM_ELF,
+            Format::Elf,
+            Arch::Aarch64,
+        ),
+        Self::new(
+            "x86_64-unknown-linux-musl",
+            X86_ELF,
+            Format::Elf,
+            Arch::X86_64,
+        ),
+        Self::new(
+            "aarch64-unknown-linux-musl",
+            ARM_ELF,
+            Format::Elf,
+            Arch::Aarch64,
+        ),
+        Self::new(
+            "x86_64-apple-darwin",
+            X86_MACHO,
+            Format::MachO,
+            Arch::X86_64,
+        ),
+        Self::new(
+            "aarch64-apple-darwin",
+            ARM_MACHO,
+            Format::MachO,
+            Arch::Aarch64,
+        ),
         Self::new("x86_64-pc-windows-msvc", X86_PE, Format::Pe, Arch::X86_64),
     ];
 
@@ -122,9 +156,11 @@ mod tests {
             ("linux", "i686", "gnu"),
             ("freebsd", "x86_64", ""),
         ] {
-            assert!(Target::from_parts(os, arch, abi)
-                .unwrap_err()
-                .contains("unsupported native host"));
+            assert!(
+                Target::from_parts(os, arch, abi)
+                    .unwrap_err()
+                    .contains("unsupported native host")
+            );
         }
     }
 }

@@ -1,19 +1,34 @@
 //! Mach-O 64-bit little-endian structure checks for native Apple output.
-use super::{Emit, artifact::{fits, read_at, u32_at, u64_at}, target::Arch};
+use super::{
+    Emit,
+    artifact::{fits, read_at, u32_at, u64_at},
+    target::Arch,
+};
 use std::io::{self, Read, Seek};
 
 pub(super) fn valid<R: Read + Seek>(
-    file: &mut R, len: u64, kind: Emit, arch: Arch,
+    file: &mut R,
+    len: u64,
+    kind: Emit,
+    arch: Arch,
 ) -> io::Result<bool> {
-    if len < 32 { return Ok(false); }
+    if len < 32 {
+        return Ok(false);
+    }
     let mut h = [0; 32];
     read_at(file, 0, &mut h)?;
-    let cpu = match arch { Arch::X86_64 => 0x0100_0007, Arch::Aarch64 => 0x0100_000c };
+    let cpu = match arch {
+        Arch::X86_64 => 0x0100_0007,
+        Arch::Aarch64 => 0x0100_000c,
+    };
     let filetype = if kind == Emit::Obj { 1 } else { 2 };
     let ncmds = u32_at(&h, 16);
     let commands = u64::from(u32_at(&h, 20));
-    if u32_at(&h, 0) != 0xfeed_facf || u32_at(&h, 4) != cpu
-        || u32_at(&h, 12) != filetype || ncmds == 0 || !fits(len, 32, commands)
+    if u32_at(&h, 0) != 0xfeed_facf
+        || u32_at(&h, 4) != cpu
+        || u32_at(&h, 12) != filetype
+        || ncmds == 0
+        || !fits(len, 32, commands)
     {
         return Ok(false);
     }
@@ -23,14 +38,21 @@ pub(super) fn valid<R: Read + Seek>(
     let mut entry = None;
     let mut executable = Vec::new();
     for _ in 0..ncmds {
-        if !fits(end, offset, 8) { return Ok(false); }
+        if !fits(end, offset, 8) {
+            return Ok(false);
+        }
         let mut prefix = [0; 8];
         read_at(file, offset, &mut prefix)?;
         let command = u32_at(&prefix, 0);
         let size = u64::from(u32_at(&prefix, 4));
-        if size < 8 || !fits(end, offset, size) { return Ok(false); }
-        if command == 0x19 { // LC_SEGMENT_64
-            if size < 72 { return Ok(false); }
+        if size < 8 || !fits(end, offset, size) {
+            return Ok(false);
+        }
+        if command == 0x19 {
+            // LC_SEGMENT_64
+            if size < 72 {
+                return Ok(false);
+            }
             let mut segment = [0; 72];
             read_at(file, offset, &mut segment)?;
             let fileoff = u64_at(&segment, 40);
@@ -51,19 +73,32 @@ pub(super) fn valid<R: Read + Seek>(
                     // Zero-fill sections occupy memory but have no file bytes.
                     let section_type = u32_at(&section, 64) & 0xff;
                     let zero_fill = matches!(section_type, 1 | 0xc | 0x12);
-                    if !zero_fill && !fits(len, data, size) { return Ok(false); }
+                    if !zero_fill && !fits(len, data, size) {
+                        return Ok(false);
+                    }
                     code |= !zero_fill && section[..16].starts_with(b"__text\0") && size != 0;
                 }
             }
-        } else if command == 0x8000_0028 { // LC_MAIN
-            if size < 24 { return Ok(false); }
+        } else if command == 0x8000_0028 {
+            // LC_MAIN
+            if size < 24 {
+                return Ok(false);
+            }
             let mut main = [0; 24];
             read_at(file, offset, &mut main)?;
             entry = Some(u64_at(&main, 8));
         }
         offset += size;
     }
-    if offset != end { return Ok(false); }
-    if kind == Emit::Obj { return Ok(code); }
-    Ok(entry.is_some_and(|at| executable.iter().any(|&(start, size)| at >= start && at - start < size)))
+    if offset != end {
+        return Ok(false);
+    }
+    if kind == Emit::Obj {
+        return Ok(code);
+    }
+    Ok(entry.is_some_and(|at| {
+        executable
+            .iter()
+            .any(|&(start, size)| at >= start && at - start < size)
+    }))
 }

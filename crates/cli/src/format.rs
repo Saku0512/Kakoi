@@ -91,7 +91,9 @@ fn replace(file: &Path, original: &[u8], text: &str) -> io::Result<()> {
     }
     let before = kakoi_platform::snapshot(file)?;
     if before.links != 1 {
-        return Err(io::Error::other("expected a writable regular file with a single link"));
+        return Err(io::Error::other(
+            "expected a writable regular file with a single link",
+        ));
     }
     // Check write access without truncation. Stage in the same directory so
     // a failed write or rename leaves the original source intact.
@@ -114,9 +116,7 @@ fn replace(file: &Path, original: &[u8], text: &str) -> io::Result<()> {
     staged.set_permissions(meta.permissions())?;
     staged.sync_all()?;
     let now = file.symlink_metadata()?;
-    if !now.is_file() || kakoi_platform::snapshot(file)? != before
-        || fs::read(file)? != original
-    {
+    if !now.is_file() || kakoi_platform::snapshot(file)? != before || fs::read(file)? != original {
         return Err(io::Error::other("file changed while formatting"));
     }
     fs::rename(path, file)

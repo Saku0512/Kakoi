@@ -29,7 +29,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install llvm --version=19.1.7 -y --no-progress
+          choco install llvm --version=19.1.7 -y --no-progress --allow-downgrade
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
           'KAKOI_LLVM_BIN=C:\Program Files\LLVM\bin' >> $env:GITHUB_ENV
@@ -39,7 +39,7 @@ jobs:
           cargo test --locked --workspace
           cargo build --locked --workspace --release
       - name: Smoke test the installed native commands
-        run: python3 -B tests/platform_smoke.py target/release
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
 
   linux:
     strategy:
@@ -63,9 +63,19 @@ jobs:
       - name: Install checkout tools on Alpine
         if: matrix.image == 'alpine:3.23'
         run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: matrix.runner != 'ubuntu-24.04-arm' || matrix.image != 'alpine:3.23'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout Alpine ARM without a JavaScript action
+        if: matrix.runner == 'ubuntu-24.04-arm' && matrix.image == 'alpine:3.23'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init .
+          git remote add origin https://github.com/${{ github.repository }}.git
+          git fetch --depth=1 origin "$HEAD_SHA"
+          git checkout --detach FETCH_HEAD
       - name: Test and build the native workspace
         run: |
           cargo fmt --all -- --check

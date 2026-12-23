@@ -1,17 +1,29 @@
 //! Structural checks for the ELF64 subset produced by llc and the host
 //! linker. Read fixed-size records only, without loading the runtime or
 //! executing the product. All offsets and sizes from the file are untrusted.
-use super::{Emit, artifact::{read_at, u16_at, u32_at, u64_at}, target::Arch};
+use super::{
+    Emit,
+    artifact::{read_at, u16_at, u32_at, u64_at},
+    target::Arch,
+};
 use std::io::{self, Read, Seek};
 
 pub(super) fn valid<R: Read + Seek>(
-    file: &mut R, len: u64, kind: Emit, arch: Arch,
+    file: &mut R,
+    len: u64,
+    kind: Emit,
+    arch: Arch,
 ) -> io::Result<bool> {
     let fits = |offset, size| super::artifact::fits(len, offset, size);
-    if len < 64 { return Ok(false); }
+    if len < 64 {
+        return Ok(false);
+    }
     let mut h = [0; 64];
     read_at(file, 0, &mut h)?;
-    let machine = match arch { Arch::X86_64 => 62, Arch::Aarch64 => 183 };
+    let machine = match arch {
+        Arch::X86_64 => 62,
+        Arch::Aarch64 => 183,
+    };
     // ELF64, little-endian, current version, native machine.
     if !h.starts_with(b"\x7fELF\x02\x01\x01")
         || u16_at(&h, 18) != machine

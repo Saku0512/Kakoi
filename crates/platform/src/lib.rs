@@ -90,12 +90,8 @@ mod windows {
 
     #[link(name = "bcrypt")]
     unsafe extern "system" {
-        fn BCryptGenRandom(
-            algorithm: *mut c_void,
-            output: *mut u8,
-            length: u32,
-            flags: u32,
-        ) -> i32;
+        fn BCryptGenRandom(algorithm: *mut c_void, output: *mut u8, length: u32, flags: u32)
+        -> i32;
     }
 
     pub(super) fn snapshot(path: &Path) -> io::Result<FileSnapshot> {
@@ -129,7 +125,12 @@ mod windows {
             // SAFETY: the slice provides exactly length writable bytes and no
             // provider handle is required with SYSTEM_PREFERRED_RNG (0x2).
             let status = unsafe {
-                BCryptGenRandom(std::ptr::null_mut(), chunk.as_mut_ptr(), chunk.len() as u32, 0x2)
+                BCryptGenRandom(
+                    std::ptr::null_mut(),
+                    chunk.as_mut_ptr(),
+                    chunk.len() as u32,
+                    0x2,
+                )
             };
             if status < 0 {
                 return Err(io::Error::other(format!(
@@ -149,7 +150,9 @@ mod tests {
     #[test]
     fn hard_links_have_the_same_identity() {
         let root = (0..256)
-            .map(|i| std::env::temp_dir().join(format!("kakoi-platform-{}-{i}", std::process::id())))
+            .map(|i| {
+                std::env::temp_dir().join(format!("kakoi-platform-{}-{i}", std::process::id()))
+            })
             .find(|path| match fs::create_dir(path) {
                 Ok(()) => true,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
