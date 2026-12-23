@@ -634,8 +634,13 @@ impl<'a> Returns<'a, '_> {
             .destinations
             .insert(name.1, (name, domain.clone()));
         let Some(&id) = self.closed.get(&span) else {
-            if actual.is_some_and(|actual| !domain.guaranteed_by(actual)) {
-                self.scalar.proof_sites.insert(name.1);
+            if let Some(actual) = actual {
+                if !record(
+                    self.errors,
+                    domain.guaranteed_by(actual, name.1, &mut self.scalar.budget),
+                )? {
+                    self.scalar.proof_sites.insert(name.1);
+                }
             }
             return Some(None);
         };
@@ -934,7 +939,17 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
-                                if !expected.guaranteed_by(&result) {
+                                if matches!(
+                                    record(
+                                        self.errors,
+                                        expected.guaranteed_by(
+                                            &result,
+                                            name.1,
+                                            &mut self.scalar.budget,
+                                        ),
+                                    ),
+                                    Some(false)
+                                ) {
                                     self.scalar.proof_sites.insert(name.1);
                                 }
                                 self.scalar.destinations.insert(name.1, (*name, expected));

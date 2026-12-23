@@ -11,22 +11,32 @@ pub(super) struct Domain<'a> {
 impl Domain<'_> {
     // A signature or local annotation is a valid source of evidence only if
     // every value it admits also satisfies this strict destination.
-    pub(super) fn guaranteed_by(&self, actual: &Self) -> bool {
+    pub(super) fn guaranteed_by(
+        &self,
+        actual: &Self,
+        at: Span,
+        budget: &mut Budget,
+    ) -> Result<bool> {
         if self.ty != actual.ty || actual.name.is_some() && actual.name != self.name {
-            return false;
+            return Ok(false);
         }
         if self.correction.is_some() {
-            return true;
+            return Ok(true);
         }
         match self.ty {
-            Type::Int | Type::Char => self.bounds.as_ref().is_none_or(|target| {
-                actual.bounds.as_ref().is_some_and(|source| {
-                    let outside = source.difference(target);
-                    !outside.inverted() && outside.minimum().is_none()
-                })
-            }),
-            Type::String => actual.text.implies(&self.text),
-            Type::Bool => true,
+            Type::Int | Type::Char => {
+                let Some(target) = &self.bounds else {
+                    return Ok(true);
+                };
+                let Some(source) = &actual.bounds else {
+                    return Ok(false);
+                };
+                budget.charge_domain(source.cost().saturating_add(target.cost()), at)?;
+                let outside = source.difference(target);
+                Ok(!outside.inverted() && outside.minimum().is_none())
+            }
+            Type::String => actual.text.implies(&self.text, at, budget),
+            Type::Bool => Ok(true),
         }
     }
 }

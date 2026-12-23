@@ -84,6 +84,34 @@ fn strict_call_and_return_boundaries() {
 }
 
 #[test]
+fn repeated_function_boundary_proofs_share_the_domain_budget() {
+    let points = (0..300)
+        .map(|n| (n * 2).to_string())
+        .collect::<Vec<_>>()
+        .join("|");
+    let functions = (0..1200)
+        .map(|n| format!("fn f{n}(x:Sparse)->Sparse{{return x;}}"))
+        .collect::<String>();
+    let source = format!("type Sparse=int[{points}];fn main(){{}}{functions}");
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.code == "ResourceLimit"),
+        "{errors:?}"
+    );
+
+    let prefix = "x".repeat(1024);
+    let functions = (0..4400)
+        .map(|n| format!("fn g{n}(x:Label)->Label{{return x;}}"))
+        .collect::<String>();
+    let source = format!("type Label=string[prefix:\"{prefix}\"];fn main(){{}}{functions}");
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.code == "ResourceLimit"),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn a_call_result_never_inherits_its_last_argument_fact() {
     for source in [
         "fn f(x:int[0..1])->int{return 99;}fn main(){let y:int[0..1]=f(0);print(y);}",
