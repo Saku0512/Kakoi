@@ -828,14 +828,17 @@ impl<'a> Returns<'a, '_> {
                         }),
                         Annotation::Unsupported => None,
                     };
-                    let written = declared.as_ref().zip(actual).and_then(|(expected, actual)| {
-                        self.require(name.1, expected, &actual);
-                        if Self::compatible(expected, &actual) {
-                            self.write(*name, expected, value.span)
-                        } else {
-                            None
-                        }
-                    });
+                    let written = declared
+                        .as_ref()
+                        .zip(actual)
+                        .and_then(|(expected, actual)| {
+                            self.require(name.1, expected, &actual);
+                            if Self::compatible(expected, &actual) {
+                                self.write(*name, expected, value.span)
+                            } else {
+                                None
+                            }
+                        });
                     let constant = written.flatten().filter(|_| !*mutable);
                     self.bind(*name, declared.filter(|_| written.is_some()), constant);
                 }
