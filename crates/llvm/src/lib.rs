@@ -364,7 +364,15 @@ fn emit_artifact(
     if target.format == target::Format::Elf {
         link.args(["-ldl", "-lpthread", "-lm"]);
     }
-    run(link.arg("-o").arg(&result))?;
+    let linked = link.arg("-o").arg(&result).output().map_err(|e| e.to_string())?;
+    if !linked.status.success() {
+        return Err(format!(
+            "native link failed ({}): stdout: {}\nstderr: {}",
+            linked.status,
+            String::from_utf8_lossy(&linked.stdout),
+            String::from_utf8_lossy(&linked.stderr)
+        ));
+    }
     toolchain::check_output(&result, Emit::Exe)?;
     Ok(result)
 }
