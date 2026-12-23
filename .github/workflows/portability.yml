@@ -74,6 +74,7 @@ jobs:
         run: |
           git init .
           git remote add origin https://github.com/${{ github.repository }}.git
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git fetch --depth=1 origin "$HEAD_SHA"
           git checkout --detach FETCH_HEAD
       - name: Test and build the native workspace
