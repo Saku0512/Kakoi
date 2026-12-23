@@ -64,6 +64,10 @@ candidate checks and distribution still build the GNU/Linux x86-64 release;
 the platform-specific release packaging and qualification are tracked by
 later v0.2.0 issues.
 
+The [native platform qualification](native-platforms.md) records the seven
+source-build hosts, installed smoke tests and toolchain requirements. Release
+archives and their relocation checks remain tracked separately.
+
 ### v0.2.0 function front end
 
 The parser retains typed parameters, optional result types, nested calls and

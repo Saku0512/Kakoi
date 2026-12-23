@@ -1,6 +1,7 @@
 """Exercise an installed compiler and runtime on the actual native host."""
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,71 @@ def run(*argv, cwd, env, expected=0):
     result = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=90)
     assert result.returncode == expected, (argv, result.returncode, result.stdout, result.stderr)
     return result
+
+
+def same_execution(driver, source, *, cwd, env, expected, seed=None):
+    common = ("--seed", seed) if seed is not None else ()
+    reference = run(driver, "run", source, "--interpret", *common,
+                    cwd=cwd, env=env, expected=expected)
+    for level in range(4):
+        actual = run(driver, "run", source, f"-O{level}", *common,
+                     cwd=cwd, env=env, expected=expected)
+        assert (actual.stdout, actual.stderr) == (reference.stdout, reference.stderr), (
+            source, level, reference, actual)
+    return reference
+
+
+def required_components(driver, place, env):
+    invalid = place / "missing tools"
+    broken = {**env, "KAKOI_LLVM_BIN": str(invalid), "CC": str(invalid / "cc"),
+              "KAKOI_RUNTIME": str(invalid / ARCHIVE)}
+    report = run(driver, "doctor", cwd=place, env=broken, expected=5).stderr
+    for text in (b"opt:", b"llc:", b"linker:", b"runtime:", b"To fix"):
+        assert text in report, (text, report)
+    if os.name == "nt":
+        assert b"MSVC toolchain" in report, report
+
+    # A named, executable LLVM tool can still belong to another host. The
+    # process launch error must explain how to select matching host tools.
+    foreign = place / "foreign llvm"
+    foreign.mkdir()
+    for name in ("opt", "llc"):
+        tool = foreign / (name + (".exe" if os.name == "nt" else ""))
+        tool.write_bytes(b"\x7fELF\x02\x01\x01" + b"\x00" * 57)
+        if os.name != "nt":
+            tool.chmod(0o755)
+    report = run(driver, "doctor", cwd=place,
+                 env={**env, "KAKOI_LLVM_BIN": str(foreign)}, expected=5).stderr
+    assert b"host OS and architecture" in report, report
+
+
+def no_glibc_dependency(driver, executable, archive, *, cwd, env):
+    version = run(driver, "--version", cwd=cwd, env=env).stdout.decode()
+    if sys.platform != "linux" or "musl" not in version:
+        return
+    for path in (driver, executable, archive):
+        dynamic = run("readelf", "-d", path, cwd=cwd, env=env).stdout
+        versions = run("readelf", "--version-info", path, cwd=cwd, env=env).stdout
+        assert b"libc.so.6" not in dynamic, (path, dynamic)
+        # A version named GLIBC_2.0 can be provided by libgcc_s itself on
+        # Alpine ARM64. Only a version requirement owned by libc.so.6 is a
+        # glibc runtime dependency.
+        assert b"File: libc.so.6" not in versions, (path, versions)
+        if path != archive:
+            headers = run("readelf", "-l", path, cwd=cwd, env=env).stdout
+            assert b"ld-linux" not in headers, (path, headers)
+
+
+def deployment_baseline(driver, executable, *, cwd, env):
+    if sys.platform != "darwin":
+        return
+    for path in (driver, executable):
+        build = run("xcrun", "vtool", "-show-build", path, cwd=cwd, env=env).stdout
+        assert b"sdk" in build and (
+            b"cmd LC_BUILD_VERSION" in build and b" minos " in build
+            or b"cmd LC_VERSION_MIN_MACOSX" in build and b" version " in build
+        ), (path, build)
+        print(f"Mach-O deployment {path.name}: {build.decode().strip()}", flush=True)
 
 
 def main():
@@ -34,15 +100,19 @@ def main():
         env.pop("KAKOI_TEST_RANKS", None)
         driver = binary / ("kakoi" + SUFFIX)
         compiler = binary / ("kakoic" + SUFFIX)
+        version = run(driver, "--version", cwd=place, env=env).stdout.decode().strip()
+        print(f"Native qualification: {version}; host={platform.platform()}; "
+              f"libc={platform.libc_ver()}; python={platform.python_version()}", flush=True)
         src = place / "時計 with spaces.koi"
         src.write_bytes((ROOT / "examples" / "clock.koi").read_bytes())
         assert b"Native link check passed" in run(driver, "doctor", cwd=place, env=env).stdout
         assert run(driver, "check", src, cwd=place, env=env).returncode == 0
-        assert run(driver, "run", src, "--interpret", cwd=place, env=env).stdout == b"Saku 0\n"
-        assert run(driver, "run", src, cwd=place, env=env).stdout == b"Saku 0\n"
+        assert same_execution(driver, src, cwd=place, env=env, expected=0).stdout == b"Saku 0\n"
         run(driver, "build", src, cwd=place, env=env)
         output = src.with_suffix(SUFFIX)
         assert run(output, cwd=place, env=env).stdout == b"Saku 0\n"
+        no_glibc_dependency(driver, output, library / ARCHIVE, cwd=place, env=env)
+        deployment_baseline(driver, output, cwd=place, env=env)
         run(compiler, src, "--emit", "obj", cwd=place, env=env)
         assert src.with_suffix(".obj" if os.name == "nt" else ".o").is_file()
 
@@ -57,6 +127,32 @@ def main():
         assert run(driver, "run", draw, "--seed", "0", "--interpret", cwd=place, env=env).stdout == b"true\n"
         env.pop("KAKOI_TEST_RANKS")
         assert run(driver, "run", draw, cwd=place, env=env).stdout in (b"true\n", b"false\n")
+
+        battle = place / "戦闘 with spaces.koi"
+        battle.write_bytes((ROOT / "examples" / "battle.koi").read_bytes())
+        assert run(driver, "check", battle, cwd=place, env=env).returncode == 0
+        replay = same_execution(driver, battle, cwd=place, env=env, expected=0, seed="2026")
+        assert replay.stdout == (b"Turn 1 damage 4 HP 21\nTurn 2 damage 6 HP 15\n"
+                                 b"Turn 3 damage 5 HP 10\nTurn 4 damage 2 HP 8\n"
+                                 b"Turn 5 damage 1 HP 7\nSurvived\n")
+
+        failure = place / "失敗 with spaces.koi"
+        failure.write_text('fn main(){print(?int[0..255]);print("partial",6/?int[0..1],?bool);}',
+                           encoding="utf-8")
+        failed = same_execution(driver, failure, cwd=place, env=env, expected=1, seed="1")
+        assert failed.stdout == b"193\n" and b"ZeroDivisor" in failed.stderr
+
+        invalid = place / "無効 with spaces.koi"
+        invalid.write_text("fn main(){let x:int[0..1]=2;}", encoding="utf-8")
+        check = run(driver, "check", invalid, "--diagnostic-format=json",
+                    cwd=place, env=env, expected=1)
+        assert b'"code":"ConstraintViolation"' in check.stderr, check.stderr
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            result = run(driver, "run", invalid, mode, "--diagnostic-format=json",
+                         cwd=place, env=env, expected=1)
+            assert (result.stdout, result.stderr) == (check.stdout, check.stderr), mode
+
+        required_components(driver, place, env)
 
         original = src.read_bytes()
         run(driver, "build", src, "-o", src, cwd=place, env=env, expected=5)

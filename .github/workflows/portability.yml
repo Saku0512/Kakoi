@@ -53,6 +53,33 @@ jobs:
           $bin = Join-Path $llvmRoot 'bin'
           $bin >> $env:GITHUB_PATH
           "KAKOI_LLVM_BIN=$bin" >> $env:GITHUB_ENV
+      - name: Record Apple SDK and linker baseline
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-unset}"
+          xcrun --show-sdk-version
+          xcrun --find clang
+          xcrun --find ld
+          xcrun ld -v
+          clang --version
+          rustc -vV
+      - name: Record Windows SDK and linker baseline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c ver
+          rustc -vV
+          clang.exe --version
+          $probe = Join-Path $env:RUNNER_TEMP 'kakoi-link-baseline.exe'
+          clang.exe '-###' -x c - -o $probe 2>&1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsRoot) { throw 'MSVC installation not found' }
+          Get-ChildItem (Join-Path $vsRoot 'VC\Tools\MSVC') -Directory | Select-Object -ExpandProperty Name
+          Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib') -Directory | Select-Object -ExpandProperty Name
       - name: Test and build the native workspace
         run: |
           cargo fmt --all -- --check
@@ -82,7 +109,7 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git python3 cargo rustc rustfmt gcc libc6-dev llvm-19
       - name: Install checkout tools on Alpine
         if: matrix.image == 'alpine:3.23'
-        run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19
+        run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19 binutils
       - if: matrix.runner != 'ubuntu-24.04-arm' || matrix.image != 'alpine:3.23'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +124,13 @@ jobs:
           git remote add origin https://github.com/${{ github.repository }}.git
           git fetch --depth=1 origin "$HEAD_SHA"
           git checkout --detach FETCH_HEAD
+      - name: Record Linux libc and linker baseline
+        run: |
+          cat /etc/os-release
+          ldd --version || true
+          cc --version
+          ld --version | head -n 1
+          rustc -vV
       - name: Test and build the native workspace
         run: |
           cargo fmt --all -- --check
