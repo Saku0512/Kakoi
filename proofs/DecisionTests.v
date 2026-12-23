@@ -316,6 +316,9 @@ Proof. vm_compute. reflexivity. Qed.
 Example non_boolean_guard_span :
   primaryAt "fn main(){if(1){print(1);}}" = Some ("WrongType",(13,14)).
 Proof. vm_compute. reflexivity. Qed.
+Example else_if_non_boolean_guard_span :
+  primaryAt "fn main(){if(false){}else if(1){print(1);}}" = Some ("WrongType",(29,30)).
+Proof. vm_compute. reflexivity. Qed.
 Example unbounded_draw_span :
   primaryAt "fn main(){print(?int);}" = Some ("InvalidDomain",(16,17)).
 Proof. vm_compute. reflexivity. Qed.
