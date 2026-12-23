@@ -103,12 +103,14 @@ def verify(root, target):
 
 
 def check_destination(prefix):
-    prefix = prefix.expanduser().absolute()
+    requested = prefix.expanduser().absolute()
+    if requested.is_symlink():
+        raise ValueError(f"symlink in installation path: {requested}")
+    # macOS /var -> /private/var is a normal system path. Resolve existing
+    # parents to one explicit destination without following a linked prefix.
+    prefix = requested.resolve(strict=False)
     if prefix == Path(prefix.anchor):
         raise ValueError("refusing to install at the filesystem root")
-    for path in (prefix, *prefix.parents):
-        if path.is_symlink():
-            raise ValueError(f"symlink in installation path: {path}")
     return prefix
 
 

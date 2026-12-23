@@ -106,6 +106,18 @@ def cargo_inventory(target):
 
 
 def notices(target, rust_version, rows):
+    reviewed = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    section = reviewed.partition("## Common MIT permission text\n")[2].partition("\n## Unicode data")[0]
+    mit = section.partition("````text\n")[2].partition("\n````")[0]
+    unicode = reviewed.partition("## Unicode data used by unicode-width\n")[2].partition(
+        "\n## compiler_builtins")[0]
+    require(mit.startswith("Permission is hereby granted") and "THE SOFTWARE IS PROVIDED" in mit,
+            "missing reviewed MIT redistribution terms")
+    included_unicode = [row for row in rows if row["name"] == "unicode-width"]
+    require(not included_unicode or
+            (len(included_unicode) == 1 and included_unicode[0]["version"] == "0.2.3" and
+             "UNICODE LICENSE V3" in unicode and "Unicode 18.0.0" in unicode),
+            "review Unicode redistribution terms for the selected version")
     lines = ["# Native Kakoi distribution notices", "", f"Target: `{target}`.",
              f"Rust standard library bundled in the static runtime: `{rust_version}`.",
              "Kakoi's own MIT license is in LICENSE. This file lists the locked Cargo",
@@ -125,6 +137,9 @@ def notices(target, rust_version, rows):
               "the Rust standard library as a single component.", "",
               "LLVM, linkers, SDKs, C libraries and other system components are external",
               "and are listed in the target dependency metadata; they are not bundled.", ""]
+    lines += ["## Reviewed MIT permission text", "", "````text", mit, "````", ""]
+    if included_unicode:
+        lines += ["## Unicode data used by unicode-width", unicode.strip(), ""]
     return "\n".join(lines).encode("utf-8")
 
 
@@ -160,6 +175,12 @@ def payload(products, version, target, revision, rust_version, rows):
 
 def archive_name(version, target, revision):
     return f"kakoi-{version}+g{revision[:12]}-{target}"
+
+
+def accepted_rust_hosts(target):
+    alpine = {"x86_64-unknown-linux-musl": "x86_64-alpine-linux-musl",
+              "aarch64-unknown-linux-musl": "aarch64-alpine-linux-musl"}
+    return {target, alpine.get(target)} - {None}
 
 
 def archive_bytes(name, target, files):
@@ -291,10 +312,11 @@ def verify(directory, expected_target=None):
             "notice does not match archive")
     info = json.loads((directory / (name + ".dependencies.json")).read_bytes())
     require(set(info) == {"schema", "name", "version", "target", "revision", "archive_sha256",
-                          "notices_sha256", "sbom_sha256", "rust_version", "system", "cargo"} and
+                          "notices_sha256", "sbom_sha256", "rust_version", "rust_host", "system", "cargo"} and
             info["schema"] == 1 and info["name"] == name and
             info["version"] == manifest["version"] and info["target"] == target and
             info["revision"] == manifest["revision"] and
+            info["rust_host"] in accepted_rust_hosts(target) and
             info["archive_sha256"] == sha(data) and
             info["notices_sha256"] == sha(files["NOTICES.md"]) and
             info["system"] == dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])) and
@@ -321,11 +343,15 @@ def build(output, products):
     rows, versions = cargo_inventory(target)
     require(len(versions) == 1, "inconsistent workspace versions")
     version = versions.pop()
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision = subprocess.check_output(
+        ["git", "-c", f"safe.directory={ROOT}", "rev-parse", "HEAD"],
+        cwd=ROOT, text=True).strip()
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid source revision")
     rust_version = subprocess.check_output(["rustc", "--version"], text=True).split()[1]
     rust_host = subprocess.check_output(["rustc", "-vV"], text=True)
-    require(f"host: {target}\n" in rust_host, "non-native Rust toolchain")
+    actual_host = next((line.removeprefix("host: ") for line in rust_host.splitlines()
+                        if line.startswith("host: ")), "")
+    require(actual_host in accepted_rust_hosts(target), "non-native Rust toolchain")
     name = archive_name(version, target, revision)
     files = payload(products, version, target, revision, rust_version, rows)
     data = archive_bytes(name, target, files)
@@ -345,7 +371,7 @@ def build(output, products):
              "revision": revision,
              "archive_sha256": sha(data), "notices_sha256": sha(files["NOTICES.md"]),
              "sbom_sha256": sha(sbom_data),
-             "rust_version": rust_version,
+             "rust_version": rust_version, "rust_host": actual_host,
              "system": dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])), "cargo": rows}))
         (stage / (name + ".sbom.spdx.json")).write_bytes(sbom_data)
         verify(stage, target)

@@ -26,6 +26,9 @@ class DistributionTests(unittest.TestCase):
             rows = [{"name": name, "version": "1.0.0", "license": "MIT",
                      "copyright": "Copyright fixture", "source_sha256": "a" * 64, "scope": scope}
                     for name, scope in (("ordinary", "normal"), ("build-helper", "build-only"))]
+            rows.append({"name": "unicode-width", "version": "0.2.3", "license": "MIT OR Apache-2.0",
+                         "copyright": "Copyright fixture", "source_sha256": "b" * 64,
+                         "scope": "normal"})
             with (mock.patch.object(dist, "cargo_inventory", side_effect=lambda _: (rows, {"0.1.0"})),
                   mock.patch.object(dist, "banner")):
                 for target in dist.SYSTEM:
@@ -39,9 +42,17 @@ class DistributionTests(unittest.TestCase):
                         directory = dist.build(root / "packages", products)
                         self.assertIn("0.1.0+g" + "a" * 12, directory.name)
                         self.assertEqual(dist.verify(directory, target)["target"], target)
+                        self.assertIn(target, dist.accepted_rust_hosts(target))
+                        if "-linux-musl" in target:
+                            self.assertIn(target.replace("-unknown-", "-alpine-"),
+                                          dist.accepted_rust_hosts(target))
                         document = json.loads((directory / (directory.name + ".sbom.spdx.json")).read_bytes())
                         self.assertEqual({p["name"] for p in document["packages"]},
-                                         {directory.name, "rust-std", "ordinary", "build-helper"} | dist.WORKSPACE)
+                                         {directory.name, "rust-std", "ordinary", "build-helper",
+                                          "unicode-width"} | dist.WORKSPACE)
+                        notice = (directory / (directory.name + ".NOTICES.md")).read_text("utf-8")
+                        self.assertIn("UNICODE LICENSE V3", notice)
+                        self.assertIn("Permission is hereby granted", notice)
                         self.assertIn("HAS_PREREQUISITE",
                                       {r["relationshipType"] for r in document["relationships"]})
                         self.assertEqual(len([r for r in document["relationships"]
@@ -127,6 +138,14 @@ class DistributionTests(unittest.TestCase):
             (prefix / "LICENSE").write_bytes(root.joinpath("LICENSE").read_bytes())
             install.uninstall(prefix)
             self.assertFalse(prefix.exists())
+            if os.name != "nt":
+                alias = Path(tmp) / "linked parent"
+                alias.symlink_to(Path(tmp), target_is_directory=True)
+                install.install(root, alias / "via alias")
+                self.assertTrue((Path(tmp) / "via alias" / "manifest.json").is_file())
+                with self.assertRaisesRegex(ValueError, "symlink in installation path"):
+                    install.uninstall(alias)
+                install.uninstall(alias / "via alias")
 
 
 def native_smoke(products):
