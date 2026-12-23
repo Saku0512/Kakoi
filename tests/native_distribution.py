@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,10 @@ class DistributionTests(unittest.TestCase):
             for filename in ("kakoi", "kakoic", "libkakoi_runtime.a",
                              "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
                 (products / filename).write_bytes(b"fixture-" + filename.encode())
-            with (mock.patch.object(dist, "cargo_inventory", side_effect=lambda _: ([], {"0.1.0"})),
+            rows = [{"name": name, "version": "1.0.0", "license": "MIT",
+                     "copyright": "Copyright fixture", "source_sha256": "a" * 64, "scope": scope}
+                    for name, scope in (("ordinary", "normal"), ("build-helper", "build-only"))]
+            with (mock.patch.object(dist, "cargo_inventory", side_effect=lambda _: (rows, {"0.1.0"})),
                   mock.patch.object(dist, "banner")):
                 for target in dist.SYSTEM:
                     def rustc(args, **_kwargs):
@@ -35,6 +39,13 @@ class DistributionTests(unittest.TestCase):
                         directory = dist.build(root / "packages", products)
                         self.assertIn("0.1.0+g" + "a" * 12, directory.name)
                         self.assertEqual(dist.verify(directory, target)["target"], target)
+                        document = json.loads((directory / (directory.name + ".sbom.spdx.json")).read_bytes())
+                        self.assertEqual({p["name"] for p in document["packages"]},
+                                         {directory.name, "rust-std", "ordinary", "build-helper"} | dist.WORKSPACE)
+                        self.assertIn("HAS_PREREQUISITE",
+                                      {r["relationshipType"] for r in document["relationships"]})
+                        self.assertEqual(len([r for r in document["relationships"]
+                                              if r["relationshipType"] == "GENERATED_FROM"]), 3)
                         archive = next(p for p in directory.iterdir() if p.suffix in (".zip", ".gz"))
                         extracted = root / "extract" / directory.name
                         for path, data in dist.archive_contents(archive, directory.name, target).items():
@@ -128,14 +139,23 @@ def native_smoke(products):
         manifest = dist.verify(directory, target)
         name = directory.name
         suffix = ".zip" if target.endswith("windows-msvc") else ".tar.gz"
-        files = dist.archive_contents(directory / (name + suffix), name, target)
+        archive = directory / (name + suffix)
+        dist.archive_contents(archive, name, target)
         root = place / "extract" / name
-        for path, data in files.items():
-            destination = root / path
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
-            if os.name != "nt":
-                destination.chmod(0o755 if path.startswith("bin/") or path == "install.py" else 0o644)
+        if os.name == "nt":
+            root.parent.mkdir(parents=True)
+            escaped_archive = str(archive).replace("'", "''")
+            escaped_parent = str(root.parent).replace("'", "''")
+            command = (f"Expand-Archive -LiteralPath '{escaped_archive}' "
+                       f"-DestinationPath '{escaped_parent}' -ErrorAction Stop")
+            subprocess.run(["pwsh", "-NoProfile", "-Command", command], check=True, timeout=90)
+        else:
+            root.mkdir(parents=True)
+            subprocess.run(["tar", "-xzf", str(archive), "--strip-components=1", "-C", str(root)],
+                           check=True, timeout=90)
+            for binary in ("kakoi", "kakoic"):
+                assert stat.S_IMODE((root / "bin" / binary).stat().st_mode) == 0o755
+        install.verify(root, target)
         prefix = place / "installed Unicode 日本語"
         subprocess.run([sys.executable, str(root / "install.py"), "install", "--prefix", str(prefix)],
                        cwd=place, check=True, timeout=90)

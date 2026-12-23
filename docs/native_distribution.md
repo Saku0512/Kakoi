@@ -14,7 +14,7 @@ Choose the archive matching the machine. The installer requires Python 3.11+; Ka
 | `aarch64-apple-darwin` | LLVM 19 `opt`, `llc` | Xcode Command Line Tools clang and macOS SDK | macOS libSystem; build deployment baseline applies |
 | `x86_64-pc-windows-msvc` | LLVM 19 `opt.exe`, `llc.exe` | LLVM 19 `clang.exe`, MSVC toolchain and Windows SDK | Windows libraries and Universal CRT/MSVC runtime |
 
-Set `KAKOI_LLVM_BIN` to the LLVM `bin` directory if the tools are not on `PATH`; set `CC` when the native C linker is not found. `kakoi doctor` verifies the tools and native link. The `dependencies.json` alongside **each** archive records that target's external requirements and its locked Cargo license inventory. The paired SPDX 2.3 SBOM and notices identify the same archive SHA-256 and target. Neither LLVM nor the SDK/linker/system libraries are bundled.
+Set `KAKOI_LLVM_BIN` to the LLVM `bin` directory if the tools are not on `PATH`; set `CC` when the native C linker is not found. `kakoi doctor` verifies the tools and native link. The `dependencies.json` alongside **each** archive records that target's external requirements, locked Cargo license inventory, archive SHA-256, notice SHA-256 and SBOM SHA-256. The SPDX 2.3 SBOM records the archive and file hashes. The notice names the target, and its bytes are checked against `dependencies.json`. Neither LLVM nor the SDK/linker/system libraries are bundled.
 
 ## Linux and macOS
 

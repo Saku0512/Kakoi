@@ -58,15 +58,21 @@ def cargo_inventory(target):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target],
         cwd=ROOT))
-    active = set()
-    for line in subprocess.check_output(
-            ["cargo", "tree", "--locked", "--workspace", "--target", target,
-             "--edges", "normal,build", "--prefix", "none", "--no-dedupe", "--format", "{p}|{l}"],
-            cwd=ROOT, text=True).splitlines():
-        if line:
-            identity, license_id = line.rsplit("|", 1)
-            name, version, *_ = identity.split()
-            active.add((name, version.removeprefix("v"), license_id))
+    def graph(edges):
+        entries = set()
+        for line in subprocess.check_output(
+                ["cargo", "tree", "--locked", "--workspace", "--target", target,
+                 "--edges", edges, "--prefix", "none", "--no-dedupe", "--format", "{p}|{l}"],
+                cwd=ROOT, text=True).splitlines():
+            if line:
+                identity, license_id = line.rsplit("|", 1)
+                name, version, *_ = identity.split()
+                entries.add((name, version.removeprefix("v"), license_id))
+        return entries
+
+    active = graph("normal,build")
+    normal = graph("normal")
+    require(normal <= active, "normal dependencies are absent from the build graph")
     known = {(p["name"], p["version"]): p for p in metadata["packages"]}
     lock = {(p["name"], p["version"]): p for p in
             tomllib.loads((ROOT / "Cargo.lock").read_text("utf-8"))["package"]}
@@ -94,7 +100,8 @@ def cargo_inventory(target):
                 re.fullmatch(r"[0-9a-f]{64}", locked.get("checksum", "")),
                 f"review external Cargo dependency and notice: {name} {version}")
         rows.append({"name": name, "version": version, "license": license_id,
-                     "copyright": notice[1], "source_sha256": locked["checksum"]})
+                     "copyright": notice[1], "source_sha256": locked["checksum"],
+                     "scope": "normal" if (name, version, license_id) in normal else "build-only"})
     return rows, {known[(n, v)]["version"] for n, v, _ in active if n in WORKSPACE}
 
 
@@ -104,10 +111,11 @@ def notices(target, rust_version, rows):
              "Kakoi's own MIT license is in LICENSE. This file lists the locked Cargo",
              "normal and build dependencies selected for this target; build-only crates",
              "are listed as well and are not necessarily linked into the executable.", "",
-             "| Package | Version | Declared license | Copyright notice |",
-             "| --- | --- | --- | --- |"]
+             "| Package | Version | Scope | Declared license | Copyright notice |",
+             "| --- | --- | --- | --- | --- |"]
     for row in rows:
-        lines.append(f"| `{row['name']}` | `{row['version']}` | `{row['license']}` | {row['copyright']} |")
+        lines.append(f"| `{row['name']}` | `{row['version']}` | `{row['scope']}` | "
+                     f"`{row['license']}` | {row['copyright']} |")
     lines += ["", "The corresponding crate archives and their license files are at",
               "`https://crates.io/crates/NAME/VERSION`. Rust standard library and",
               "compiler-builtins license and copyright information for the recorded",
@@ -220,6 +228,14 @@ def sbom(name, target, version, rust_version, data, files, rows):
                          "copyrightText": row["copyright"].replace("<br>", "\n"),
                          "checksums": [{"algorithm": "SHA256", "checksumValue": row["source_sha256"]}]})
         relationships.append({"spdxElementId": "SPDXRef-Distribution",
+                              "relationshipType": "DEPENDS_ON" if row["scope"] == "normal" else "HAS_PREREQUISITE",
+                              "relatedSpdxElement": sid})
+    for component in sorted(WORKSPACE):
+        sid = "SPDXRef-Workspace-" + component
+        packages.append({"SPDXID": sid, "name": component, "versionInfo": version,
+                         "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                         "licenseDeclared": "MIT", "copyrightText": "Copyright (c) 2026 Saku0512"})
+        relationships.append({"spdxElementId": "SPDXRef-Distribution",
                               "relationshipType": "DEPENDS_ON", "relatedSpdxElement": sid})
     records = []
     for index, (path, contents) in enumerate(sorted(files.items())):
@@ -229,7 +245,12 @@ def sbom(name, target, version, rust_version, data, files, rows):
                         "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"})
         relationships.append({"spdxElementId": "SPDXRef-Distribution",
                               "relationshipType": "CONTAINS", "relatedSpdxElement": sid})
+        if path in ("bin/kakoi", "bin/kakoic", "bin/kakoi.exe", "bin/kakoic.exe"):
+            relationships.append({"spdxElementId": sid, "relationshipType": "GENERATED_FROM",
+                                  "relatedSpdxElement": "SPDXRef-Workspace-kakoi-cli"})
         if path.startswith("lib/kakoi/"):
+            relationships.append({"spdxElementId": sid, "relationshipType": "GENERATED_FROM",
+                                  "relatedSpdxElement": "SPDXRef-Workspace-kakoi-runtime"})
             relationships.append({"spdxElementId": sid, "relationshipType": "STATIC_LINK",
                                   "relatedSpdxElement": "SPDXRef-Rust-std"})
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0",
@@ -279,7 +300,8 @@ def verify(directory, expected_target=None):
             info["system"] == dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])) and
             isinstance(info["cargo"], list) and
             len(info["cargo"]) == len({(r["name"], r["version"]) for r in info["cargo"]}) and
-            all(set(row) == {"name", "version", "license", "copyright", "source_sha256"}
+            all(set(row) == {"name", "version", "license", "copyright", "source_sha256", "scope"}
+                and row["scope"] in ("normal", "build-only")
                 for row in info["cargo"]), "invalid target dependency inventory")
     require(files["NOTICES.md"] == notices(target, info["rust_version"], info["cargo"]),
             "unverified dependency/license notice")
