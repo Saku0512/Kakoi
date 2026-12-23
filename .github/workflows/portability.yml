@@ -29,10 +29,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install llvm --version=19.1.7 -y --no-progress --allow-downgrade
+          $asset = 'clang+llvm-19.1.7-x86_64-pc-windows-msvc.tar.xz'
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          $llvmRoot = Join-Path $env:RUNNER_TEMP 'llvm-19.1.7'
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/$asset"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne 'b4557b4f012161f56a2f5d9e877ab9635cafd7a08f7affe14829bd60c9d357f0') { throw 'LLVM archive checksum mismatch' }
+          New-Item -ItemType Directory -Path $llvmRoot -Force | Out-Null
+          tar -xf $archive -C $llvmRoot --strip-components=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          'C:\Program Files\LLVM\bin' >> $env:GITHUB_PATH
-          'KAKOI_LLVM_BIN=C:\Program Files\LLVM\bin' >> $env:GITHUB_ENV
+          $bin = Join-Path $llvmRoot 'bin'
+          $bin >> $env:GITHUB_PATH
+          "KAKOI_LLVM_BIN=$bin" >> $env:GITHUB_ENV
       - name: Test and build the native workspace
         run: |
           cargo fmt --all -- --check
