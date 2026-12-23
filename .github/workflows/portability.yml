@@ -53,6 +53,24 @@ jobs:
           $bin = Join-Path $llvmRoot 'bin'
           $bin >> $env:GITHUB_PATH
           "KAKOI_LLVM_BIN=$bin" >> $env:GITHUB_ENV
+      - name: Record Apple SDK and linker baseline
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --show-sdk-version
+          xcrun --find clang
+          clang --version
+          rustc -vV
+      - name: Record Windows SDK and linker baseline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c ver
+          rustc -vV
+          clang.exe --version
+          Get-Command link.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          Write-Output "VisualStudioVersion=$env:VisualStudioVersion"
       - name: Test and build the native workspace
         run: |
           cargo fmt --all -- --check
@@ -82,7 +100,7 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git python3 cargo rustc rustfmt gcc libc6-dev llvm-19
       - name: Install checkout tools on Alpine
         if: matrix.image == 'alpine:3.23'
-        run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19
+        run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19 binutils
       - if: matrix.runner != 'ubuntu-24.04-arm' || matrix.image != 'alpine:3.23'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +115,12 @@ jobs:
           git remote add origin https://github.com/${{ github.repository }}.git
           git fetch --depth=1 origin "$HEAD_SHA"
           git checkout --detach FETCH_HEAD
+      - name: Record Linux libc and linker baseline
+        run: |
+          cat /etc/os-release
+          ldd --version || true
+          cc --version
+          rustc -vV
       - name: Test and build the native workspace
         run: |
           cargo fmt --all -- --check
