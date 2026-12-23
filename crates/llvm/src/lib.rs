@@ -364,7 +364,11 @@ fn emit_artifact(
     if target.format == target::Format::Elf {
         link.args(["-ldl", "-lpthread", "-lm"]);
     }
-    let linked = link.arg("-o").arg(&result).output().map_err(|e| e.to_string())?;
+    let linked = link
+        .arg("-o")
+        .arg(&result)
+        .output()
+        .map_err(|e| e.to_string())?;
     if !linked.status.success() {
         return Err(format!(
             "native link failed ({}): stdout: {}\nstderr: {}",
