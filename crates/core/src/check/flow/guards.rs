@@ -1,0 +1,297 @@
+//! Split feasible outcomes without joining the other live bindings.
+//! Only a direct read can narrow the stored value. A second draw and the
+//! inverse of a computed expression never receive a guard witness.
+use super::*;
+
+fn binding<'a>(e: &Expr<'a>) -> Option<&'a str> {
+    match e.node {
+        Node::Read(name) => Some(name.0),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Test<'a> {
+    yes: bool,
+    no: bool,
+    update: Option<(&'a str, Option<Fact>, Option<Fact>)>,
+}
+
+impl<'a> Test<'a> {
+    fn known(value: bool) -> Self {
+        Self {
+            yes: value,
+            no: !value,
+            update: None,
+        }
+    }
+    fn restrict(key: Option<&'a str>, input: &IntegerSet, target: &IntegerSet) -> Self {
+        let yes = input.intersection(target);
+        let no = input.difference(target);
+        Self {
+            yes: yes.minimum().is_some(),
+            no: no.minimum().is_some(),
+            update: key.map(|k| {
+                (
+                    k,
+                    Some(Fact::Int(Arc::new(yes))),
+                    Some(Fact::Int(Arc::new(no))),
+                )
+            }),
+        }
+    }
+    fn boolean(key: Option<&'a str>, when_true: bool, when_false: bool) -> Self {
+        Self {
+            yes: when_true || when_false,
+            no: !when_true || !when_false,
+            update: key.map(|k| {
+                (
+                    k,
+                    Fact::truth(when_true, when_false),
+                    Fact::truth(!when_true, !when_false),
+                )
+            }),
+        }
+    }
+}
+
+impl<'a> Flow<'_, 'a> {
+    // Keep surviving frames, including the refinements made by
+    // short-circuiting. A Boolean value stays paired with its witnesses.
+    pub(super) fn boolean_values(&mut self, e: &Expr<'a>, paths: &mut Paths<'a>) -> Result<Values> {
+        let (mut yes, no, unknown) = self.split(e, std::mem::take(paths))?;
+        if yes.len() + no.len() + unknown.len() > MAX_PATHS {
+            return Err(e.span.error(
+                DiagnosticCode::ResourceLimit,
+                "Boolean evaluation exceeded 4096 alternatives",
+            ));
+        }
+        let mut result = vec![Some(Fact::Exact(Value::Bool(true))); yes.len()];
+        result.resize(yes.len() + no.len(), Some(Fact::Exact(Value::Bool(false))));
+        result.resize(result.len() + unknown.len(), None);
+        yes.extend(no);
+        yes.extend(unknown);
+        *paths = yes;
+        Ok(result)
+    }
+
+    // A failed prerequisite is neither true nor false. Preserve that
+    // alternative for independent diagnostics without selecting an arm.
+    pub(super) fn split(
+        &mut self,
+        e: &Expr<'a>,
+        paths: Paths<'a>,
+    ) -> Result<(Paths<'a>, Paths<'a>, Paths<'a>)> {
+        self.pending = e.span.0;
+        let result = if self.c.invalid_exprs.contains(&e.span) || self.invalid.contains(&e.span) {
+            self.cost(e.span, paths.iter().map(Path::cost).sum())?;
+            self.outcomes(e, paths.clone())?;
+            (vec![], vec![], paths)
+        } else {
+            self.outcomes(e, paths)?
+        };
+        self.pending = e.span.1;
+        Ok(result)
+    }
+
+    fn outcomes(
+        &mut self,
+        e: &Expr<'a>,
+        mut paths: Paths<'a>,
+    ) -> Result<(Paths<'a>, Paths<'a>, Paths<'a>)> {
+        self.cost(e.span, paths.len())?;
+        let tests: Vec<Test> = match &e.node {
+            Node::Logic {
+                and,
+                terms,
+                operators,
+            } => {
+                let outer = self.suspended;
+                let mut done = vec![];
+                let mut unknown = vec![];
+                for term in terms {
+                    if paths.is_empty() {
+                        break;
+                    }
+                    let (yes, no, failed) = self.split(term, paths)?;
+                    self.suspend(&failed);
+                    self.suspend(if *and { &no } else { &yes });
+                    unknown.extend(failed);
+                    if *and {
+                        done.extend(no);
+                        paths = yes;
+                    } else {
+                        done.extend(yes);
+                        paths = no;
+                    }
+                    if done.len() + paths.len() + unknown.len() > MAX_PATHS {
+                        return Err(e.span.error(
+                            DiagnosticCode::ResourceLimit,
+                            "short-circuit evaluation exceeded 4096 alternatives",
+                        ));
+                    }
+                }
+                self.suspended = outer;
+                if operators.iter().any(|op| self.invalid.contains(op)) {
+                    unknown.extend(paths);
+                    unknown.extend(done);
+                    return Ok((vec![], vec![], unknown));
+                }
+                return Ok(if *and {
+                    (paths, done, unknown)
+                } else {
+                    (done, paths, unknown)
+                });
+            }
+            Node::Apply(Op::Not, _, args) => {
+                let (yes, no, unknown) = self.split(&args[0], paths)?;
+                return Ok((no, yes, unknown));
+            }
+            Node::Membership(at, lhs, ty) => {
+                let values = self.expr(lhs, &mut paths)?;
+                let Some(domain) = self.c.domain(ty) else {
+                    return Ok((vec![], vec![], paths));
+                };
+                values
+                    .into_iter()
+                    .map(|fact| {
+                        Ok(match fact {
+                            Some(Fact::Int(set)) if domain.ty == Type::Int => {
+                                if let Some(target) = &domain.bounds {
+                                    self.cost(*at, set.cost() + target.cost())?;
+                                    Test::restrict(binding(lhs), &set, target)
+                                } else {
+                                    Test::known(true)
+                                }
+                            }
+                            Some(Fact::Exact(Value::Char(c))) if domain.ty == Type::Char => {
+                                Test::known(
+                                    domain
+                                        .bounds
+                                        .as_ref()
+                                        .is_none_or(|s| s.contains(&scalar_rank(c))),
+                                )
+                            }
+                            Some(Fact::Exact(Value::String(s))) if domain.ty == Type::String => {
+                                match domain.text.check(
+                                    &s,
+                                    domain.name,
+                                    "in",
+                                    *at,
+                                    &mut self.c.budget,
+                                ) {
+                                    Err(e) if e.code == "ResourceLimit" => return Err(e),
+                                    result => Test::known(result.is_ok()),
+                                }
+                            }
+                            Some(Fact::Exact(Value::Bool(_)) | Fact::Either)
+                                if domain.ty == Type::Bool =>
+                            {
+                                Test::known(true)
+                            }
+                            _ => Test::default(),
+                        })
+                    })
+                    .collect::<Result<_>>()?
+            }
+            Node::Apply(op, at, args)
+                if matches!(op, Op::Eq | Op::Ne | Op::Gt | Op::Ge | Op::Lt | Op::Le) =>
+            {
+                let (left, right) = self.operands(args, &mut paths)?;
+                // Even equal base types cannot justify a branch when the
+                // nominal comparison itself failed structural checking.
+                if self.invalid.contains(at) {
+                    return Ok((vec![], vec![], paths));
+                }
+                left.into_iter()
+                    .zip(right)
+                    .map(|(l, r)| {
+                        let compare = |a: &Value, b: &Value| match op.eval(&[a, b]) {
+                            Ok(Value::Bool(v)) => v,
+                            _ => false,
+                        };
+                        Ok(match (l, r) {
+                            (Some(Fact::Int(a)), Some(Fact::Int(b))) => {
+                                self.cost(*at, a.cost() + b.cost())?;
+                                let (yes, no) = numbers::comparison(*op, &a, &b);
+                                if yes && no {
+                                    for (i, x, y) in [(0, &a, &b), (1, &b, &a)] {
+                                        if let Some(key) = binding(&args[i]) {
+                                            let k = y.minimum().unwrap();
+                                            if self.c.constants.contains(&args[1 - i].span)
+                                                && y.maximum().as_ref() == Some(k)
+                                            {
+                                                let range = numbers::restriction(x, *op, k, i == 1);
+                                                return Ok(Test::restrict(Some(key), x, &range));
+                                            }
+                                        }
+                                    }
+                                }
+                                Test {
+                                    yes,
+                                    no,
+                                    update: None,
+                                }
+                            }
+                            (Some(Fact::Exact(a)), Some(Fact::Exact(b))) if a.ty() == b.ty() => {
+                                Test::known(compare(&a, &b))
+                            }
+                            (Some(Fact::Either), Some(Fact::Either)) => {
+                                Test::boolean(None, true, false)
+                            }
+                            (Some(Fact::Either), Some(Fact::Exact(b @ Value::Bool(_)))) => {
+                                Test::boolean(
+                                    binding(&args[0])
+                                        .filter(|_| self.c.constants.contains(&args[1].span)),
+                                    compare(&Value::Bool(true), &b),
+                                    compare(&Value::Bool(false), &b),
+                                )
+                            }
+                            (Some(Fact::Exact(a @ Value::Bool(_))), Some(Fact::Either)) => {
+                                Test::boolean(
+                                    binding(&args[1])
+                                        .filter(|_| self.c.constants.contains(&args[0].span)),
+                                    compare(&a, &Value::Bool(true)),
+                                    compare(&a, &Value::Bool(false)),
+                                )
+                            }
+                            _ => Test::default(),
+                        })
+                    })
+                    .collect::<Result<_>>()?
+            }
+            _ => self
+                .expr(e, &mut paths)?
+                .into_iter()
+                .map(|fact| match fact {
+                    Some(Fact::Exact(Value::Bool(b))) => Test::known(b),
+                    Some(Fact::Either) => Test::boolean(binding(e), true, false),
+                    _ => Test::default(),
+                })
+                .collect(),
+        };
+        let (mut yes, mut no, mut unknown) = (vec![], vec![], vec![]);
+        for (mut path, test) in paths.into_iter().zip(tests) {
+            if path.stopped {
+                continue;
+            }
+            if test.yes && test.no {
+                self.cost(e.span, path.cost())?;
+                let mut other = path.clone();
+                if let Some((key, a, b)) = test.update {
+                    path.assign(key, a);
+                    other.assign(key, b);
+                }
+                yes.push(path);
+                no.push(other);
+            } else if test.yes {
+                yes.push(path);
+            } else if test.no {
+                no.push(path);
+            } else {
+                unknown.push(path);
+            }
+        }
+        Ok((yes, no, unknown))
+    }
+}

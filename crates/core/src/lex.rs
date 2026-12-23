@@ -1,9 +1,13 @@
-use crate::{Result, Span};
+use crate::{DiagnosticCode, Result, Span};
+mod pattern;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Word,
     Integer,
+    Float,
+    Char(char),
+    Pattern,
     Text(String),
     Symbol,
     Trivia,
@@ -20,7 +24,12 @@ fn quoted(s: &str, start: usize) -> Result<(usize, String)> {
     let mut chars = s[start..].char_indices();
     let quote = chars.next().unwrap().1;
     let mut value = String::new();
-    let bad = |end| Span(start, end).error("InvalidToken", "malformed quoted literal or escape");
+    let bad = |end| {
+        Span(start, end).error(
+            DiagnosticCode::InvalidToken,
+            "malformed quoted literal or escape",
+        )
+    };
     while let Some((offset, c)) = chars.next() {
         let end = start + offset + c.len_utf8();
         if c == quote {
@@ -40,13 +49,23 @@ fn quoted(s: &str, start: usize) -> Result<(usize, String)> {
                     if chars.next().map(|(_, c)| c) != Some('{') {
                         return Err(bad(s.len() - chars.as_str().len()));
                     }
-                    let hex = chars.as_str();
-                    let count = hex.bytes().take_while(u8::is_ascii_hexdigit).count();
-                    if !(1..=6).contains(&count) || hex.as_bytes().get(count) != Some(&b'}') {
-                        return Err(bad(s.len() - hex.len() + count));
+                    // Include the first offending scalar in the byte span, even
+                    // for a non-ASCII digit. Stop at the seventh hex digit.
+                    let mut n = 0;
+                    let mut digits = 0;
+                    loop {
+                        let Some((_, ch)) = chars.next() else {
+                            return Err(bad(s.len()));
+                        };
+                        if ch == '}' && digits > 0 {
+                            break;
+                        }
+                        let Some(digit) = ch.to_digit(16).filter(|_| digits < 6) else {
+                            return Err(bad(s.len() - chars.as_str().len()));
+                        };
+                        n = n * 16 + digit;
+                        digits += 1;
                     }
-                    chars.nth(count);
-                    let n = u32::from_str_radix(&hex[..count], 16).unwrap();
                     char::from_u32(n).ok_or_else(|| bad(s.len() - chars.as_str().len()))?
                 }
                 _ => return Err(bad(s.len() - chars.as_str().len())),
@@ -59,12 +78,25 @@ fn quoted(s: &str, start: usize) -> Result<(usize, String)> {
 
 /// Retain separators for source tooling. All positions refer to original bytes.
 pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
-    let s = std::str::from_utf8(bytes).map_err(|e| {
+    scan_text(decode(bytes)?)
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|e| {
         let i = e.valid_up_to();
         Span(i, e.error_len().map_or(bytes.len(), |n| i + n))
-            .error("InvalidEncoding", "expected UTF-8")
-    })?;
+            .error(DiagnosticCode::InvalidEncoding, "expected UTF-8")
+    })
+}
+
+pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
+    let bytes = s.as_bytes();
     let mut tokens = Vec::new();
+    // Only an immediate constraint key introduces a pattern. Track nested
+    // delimiters so a parameter or record field called pattern stays an ID.
+    let mut delimiters = Vec::new();
+    let mut recent = ["", "", ""];
+    let mut angles = 0usize;
     let mut i = 0;
     while i < s.len() {
         let start = i;
@@ -84,23 +116,30 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
                 i += 2;
                 Kind::Trivia
             }
+            b'/' if delimiters.last() == Some(&"[")
+                && matches!(recent, ["[" | ",", "pattern", ":"]) =>
+            {
+                i = pattern::end(s, i)?;
+                Kind::Pattern
+            }
             b'/' if rest.starts_with("//") => {
                 i += rest.find(['\r', '\n']).unwrap_or(rest.len());
                 Kind::Trivia
             }
             b'/' if rest.starts_with("/*") => {
                 i += 4 + rest[2..].find("*/").ok_or_else(|| {
-                    Span(i, s.len()).error("InvalidToken", "unterminated comment")
+                    Span(i, s.len()).error(DiagnosticCode::InvalidToken, "unterminated comment")
                 })?;
                 Kind::Trivia
             }
             b'\'' | b'"' => {
                 let (end, value) = quoted(s, i)?;
-                if bytes[i] == b'\'' {
-                    return Err(Span(i, end).gap("char"));
-                }
                 i = end;
-                Kind::Text(value)
+                if bytes[start] == b'\'' {
+                    Kind::Char(value.chars().next().expect("one validated scalar"))
+                } else {
+                    Kind::Text(value)
+                }
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 i += rest
@@ -112,13 +151,16 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
             b'0'..=b'9' => {
                 i += rest.bytes().take_while(u8::is_ascii_digit).count();
                 if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
-                    return Err(Span(
-                        start,
-                        i + 1 + s[i + 1..].bytes().take_while(u8::is_ascii_digit).count(),
-                    )
-                    .gap("float"));
+                    i += 1 + s[i + 1..].bytes().take_while(u8::is_ascii_digit).count();
+                    Kind::Float
+                } else {
+                    Kind::Integer
                 }
-                Kind::Integer
+            }
+            b'>' if angles > 0 => {
+                angles -= 1;
+                i += 1;
+                Kind::Symbol
             }
             _ => {
                 if let Some(op) = [
@@ -128,28 +170,29 @@ pub fn scan(bytes: &[u8]) -> Result<Vec<Token<'_>>> {
                 .find(|op| rest.starts_with(op))
                 {
                     i += op.len();
-                    if matches!(op, "&&" | "||") {
-                        return Err(Span(start, i).gap("short-circuit logic"));
-                    }
                 } else if b"[](){}:;,=+-*/%!<>.|&\\?@".contains(&bytes[i]) {
                     i += 1;
-                    if bytes[start] == b'@' {
-                        return Err(
-                            Span(start, i).error("UnsupportedExtension", "attributes are disabled")
-                        );
-                    }
-                    if bytes[start] == b'?' {
-                        return Err(Span(start, i).gap("draws"));
-                    }
                 } else {
                     return Err(Span(i, i + rest.chars().next().unwrap().len_utf8())
-                        .error("InvalidToken", "unexpected character"));
+                        .error(DiagnosticCode::InvalidToken, "unexpected character"));
                 }
                 Kind::Symbol
             }
         };
+        let raw = &s[start..i];
+        if kind != Kind::Trivia {
+            match raw {
+                "[" | "(" | "{" => delimiters.push(raw),
+                "]" | ")" | "}" => {
+                    delimiters.pop();
+                }
+                "<" if recent[2] == "array" => angles += 1,
+                _ => {}
+            }
+            recent = [recent[1], recent[2], raw];
+        }
         tokens.push(Token {
-            raw: &s[start..i],
+            raw,
             kind,
             span: Span(start, i),
         });

@@ -46,6 +46,8 @@ The checker produces a resolved module. [Language.v](../proofs/Language.v) compi
 
 ## Reproduce the proofs
 
+The [shared Rust and Coq check](release.md#shared-checker-evidence) compares the primary diagnostic on byte-identical inputs. It records known differences separately.
+
 Use Coq 8.20.1 with its standard library, Python 3.9 or later, a POSIX shell and awk. From the repository root run
 
 ```sh
@@ -720,7 +722,7 @@ When a joined continuation lacks evidence, `onAlternatives` can check the remain
 
 - [DraftDecisions.v](../proofs/DraftDecisions.v) defines sequential visits with a normal, returned or failed state. [DecisionBridge.v](../proofs/DecisionBridge.v) proves that binary subdivision has the same result for every step function, including early termination. It also proves the closed sum of a single integer interval equals the sum obtained by selecting each rank. The emitter retains operational reads and writes. `parameter_credits_exact` relates the input check to the declared inequalities on the estimated body cost. Correctness of every symbolic summary, cost estimate and environment update remains a separate obligation.
 - [Located.v](../proofs/Located.v) proves that erasing coordinates recovers the ordinary scanner and that scalar widths sum to the length of a well-formed UTF-8 encoding. These results do not identify the correct primary construct for every error.
-- [DraftOrder.v](../proofs/DraftOrder.v) defines lexicographic precedence and proves uniqueness of the minimum key. [CheckingLaws.v](../proofs/CheckingLaws.v) proves that selection yields exactly that key over the supplied diagnostics. Keys compare phase, byte start, byte end, outer-to-inner ranks and code. This theorem requires a candidate list. It does not prove that the producer finds every independent error, recovers every prerequisite or always assigns the right phase or span.
+- [DraftOrder.v](../proofs/DraftOrder.v) defines lexicographic precedence and proves uniqueness of the minimum key. [CheckingLaws.v](../proofs/CheckingLaws.v) proves that selection yields exactly that key over the supplied diagnostics. `selected_key_exact` covers body candidates after successful registration. `registration_key_exact` covers a nonempty list of declaration failures when registration fails. Keys compare phase, byte start, byte end, outer-to-inner ranks and code. This theorem requires a candidate list. It does not prove that the producer finds every independent error, recovers every prerequisite or always assigns the right phase or span.
 - [ModelReport.v](../proofs/ModelReport.v) gives a first-failure witness for the path list of a closed model, including zero divisors from integer draws. A preceding unavailable result suppresses the note. Files containing an attribute marker receive no path note. Arbitrary captures, user-defined calls and local budgets require a more general trace correspondence.
 - [CheckingLaws.v](../proofs/CheckingLaws.v) relates successful executable checks to `sourceDerivation`, successful fragments to declaration and body checks without the entry requirement, and negative executable outcomes after admission to `rejectedAt` and the diagnostic projection. `any_ready_safe` transfers safety and execution agreement. Both judgments still share elaboration operations with the checker.
 

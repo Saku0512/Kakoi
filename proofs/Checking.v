@@ -3,6 +3,7 @@
 From Coq Require Import List String Bool ZArith Arith.
 Require Import Kakoi Literals Lexing Runtime Values Scanning Escapes Located ModuleCheck Schema Verdicts
   SourceTypes Declarations Modules Permissions Diagnostics SourceLaws FailureLaws.
+Require Recognition Grammar.
 Import ListNotations.
 Open Scope string_scope.
 Open Scope list_scope.
@@ -67,6 +68,18 @@ Definition lastBrace ts :=
   match blockTokens (seek (marked "{") ts) with
   | Some (_,suffix) => skipn (List.length ts - S (List.length suffix)) ts
   | _ => [] end.
+Fixpoint declarationStart x ts :=
+  match ts with
+  | [] => []
+  | t::r => match t,r with
+    | Name "type",Name y::_ | Name "family",Name y::_ | Name "fn",Name y::_ =>
+        if String.eqb x y then r else declarationStart x r
+    | _,_ => declarationStart x r end end.
+Fixpoint siteAt matches remaining ts :=
+  match ts with
+  | [] | Mark ";"::_ => []
+  | t::r => if matches t && Nat.eqb (untilSemicolon r) remaining
+            then ts else siteAt matches remaining r end.
 Fixpoint follow path ts : tokens :=
   match path with
   | [] => ts
@@ -74,10 +87,19 @@ Fixpoint follow path ts : tokens :=
     let next := match c with
     | FunctionSite x => bodyStart (functionStart x ts)
     | StatementSite i => atStatement (Nat.pred i) ts
-    | LocalSite x | NameSite x | CallSite x | FieldSite x => seek (named x) ts
-    | OperatorSite x => seek (marked x) ts
+    | LocalSite x => let here := seek (named x) ts in
+        match r with [] => here | _ => tl here end
+    | NameSite x | CallSite x | FieldSite x => seek (named x) ts
+    | NameAt x n | CallAt x n => match siteAt (named x) n ts with
+        | [] => seek (named x) ts | p => p end
+    | OperatorSite x n _ => match siteAt (marked x) n ts with
+        | [] => seek (marked x) ts | p => p end
+    | ClauseSite x offset _ => skipn (2 + offset) (declarationStart x ts)
+    | GuardSite => tl (seek (marked "(") ts)
     | LoopSite | ThenSite => bodyStart ts
-    | ElseSite => bodyStart (seek (named "else") ts)
+    | ElseSite => match r with
+      | GuardSite::_ | ElseSite::_ => tl (seek (named "else") ts)
+      | _ => bodyStart (seek (named "else") ts) end
     | OddsSite => seek (named "odds") ts
     | _ => ts end in follow r next end.
 (* Locate the read that crosses a declared limit in a straight-line
@@ -176,26 +198,67 @@ Fixpoint aliasLoop n ds start x :=
       | "type",[Name y;Mark ";"] => String.eqb start y || aliasLoop k ds start y
       | _,_ => false end
     | None => false end end.
-Definition registrationIssue ts fallback :=
+(* A declaration pass may stop before there is a procedure environment.
+   Keep resolved types for forward references and locate the failed clause
+   on its original declaration rather than blaming a dependent use. *)
+Definition clauseError x why offset count :=
+  Issue why [ClauseSite x offset count] "" None None.
+Definition typeFailure (decls:list (string*sourceDecl)) resolved a :=
+  let x := spelling a in
+  match tag a,rhs a with
+  | "type",Name y::r =>
+    if absent resolved x then
+      match typeOf resolved y with
+      | None => if absent decls y && negb (existsb (String.eqb y) ["array";"struct";"enum"])
+                then Some (clauseError x UnknownType 0 1) else None
+      | Some d =>
+        match readType resolved (rhs a) with
+        | Some (u,Mark "=>"::Name policy::tail) =>
+            if existsb (String.eqb policy) ["wrap";"clamp";"bounce"] then
+              match builtIn u policy with
+              | None => Some (clauseError x InvalidPolicy
+                            (List.length (rhs a) - S (List.length tail)) 1)
+              | Some _ => None end
+            else None
+        | None => match r with
+          | Mark "["::body => let? rest := balancedEnd 0 body in
+            Some (clauseError x BadDeclaration 1 (List.length r - List.length rest))
+          | _ => None end
+        | _ => None end end
+    else None
+  | _,_ => None end.
+Fixpoint partialTypes fuel defs fns ds :=
+  match fuel with
+  | 0 => ds
+  | S k => let more := pass ds defs fns in
+    if Nat.eqb (List.length ds) (List.length more) then ds else partialTypes k defs fns more end.
+(* Retain the first definition of each name for diagnostic recovery.
+   No recovered environment ever participates in successful checking. *)
+Fixpoint registered n (acc:list (string*sourceDecl)) ts :=
+  match n,ts with
+  | S k,Name kw::Name x::Mark _::r =>
+      match splitDecl (String.eqb kw "fn") 0 r with
+      | Some (body,tail) =>
+          let id := if String.eqb x "main" then 0 else S (List.length acc) in
+          let next := if absent acc x then (x,Raw id kw x body)::acc else acc in
+          registered k next tail
+      | None => rev acc end
+  | _,_ => rev acc end.
+Definition registrationFailures ts :=
   let n := S (List.length ts) in
-  match repeatedName n [] ts with
-  | Some (x,_) => Issue DuplicateBinding [NameSite x] "" None None
-  | None =>
-    match separate n [] ts with
-    | None => fallback
-    | Some ds =>
-      match find (fun p => aliasLoop (List.length ds) ds (fst p) (fst p)) ds with
-      | Some (x,_) => Issue DependencyCycle [NameSite x] "" None None
-      | None => fallback end end end.
-Fixpoint declarationStart x ts :=
-  match ts with
-  | [] => []
-  | t::r => match t,r with
-    | Name "type",Name y::_ | Name "family",Name y::_ | Name "fn",Name y::_ =>
-        if String.eqb x y then r else declarationStart x r
-    | _,_ => declarationStart x r end end.
+  let decls := registered n [] ts in
+  let '(fns,defs) := partition (fun d => String.eqb (tag d) "fn") (map snd decls) in
+  let resolved := partialTypes (List.length defs) defs fns [] in
+  let duplicates := match repeatedName n [] ts with
+    | Some (x,_) => [Issue DuplicateBinding [NameSite x] "" None None]
+    | None => [] end in
+  let cycles := match find (fun p => aliasLoop (List.length decls) decls (fst p) (fst p)) decls with
+    | Some (x,_) => [Issue DependencyCycle [NameSite x] "" None None]
+    | None => [] end in
+  duplicates ++ cycles ++ flat_map (fun a => match typeFailure decls resolved a with
+    | Some d => [d] | None => [] end) defs.
 Definition target ts d :=
-  match cause d,location d with
+  match cause d,sourcePath d with
   | MissingReturn,FunctionSite x::_ => lastBrace (functionStart x ts)
   | InvalidEntry,_ => declarationStart "main" ts
   | DuplicateBinding,[NameSite _] =>
@@ -214,11 +277,41 @@ Definition target ts d :=
       match path with
       | [] => []
       | _ => match rev path with
-        | CallSite _::_ => match seek (marked "::") r with
+        | (CallSite _ | CallAt _ _)::_ => match seek (marked "::") r with
           | [] => r | suffix => skipn (List.length r - S (List.length suffix)) r end
         | _ => r end end
   | _,[] => []
   | _,path => follow path ts end.
+(* Split only at delimiters of the enclosing argument list. Keep original
+   token suffixes so nested calls and comments retain physical byte spans. *)
+Fixpoint argumentEnd depth ts :=
+  match ts with
+  | [] => []
+  | Mark "("::r | Mark "["::r | Mark "{"::r => argumentEnd (S depth) r
+  | Mark ")"::r | Mark "]"::r | Mark "}"::r =>
+      match depth with 0 => ts | S k => argumentEnd k r end
+  | Mark ","::r => match depth with 0 => ts | _ => argumentEnd depth r end
+  | _::r => argumentEnd depth r end.
+Fixpoint argumentAt n ts :=
+  match n with
+  | 0 => ts
+  | S k => match argumentEnd 0 ts with
+    | Mark ","::r => argumentAt k r | _ => [] end end.
+Definition spanOf s ts n :=
+  let start := coordinatesOf s ts in
+  match n with 0 | 1 => start
+  | S k => (fst start,snd (coordinatesOf s (skipn k ts))) end.
+Definition argumentSpan s ts i :=
+  let a := argumentAt (Nat.pred i) (skipn 2 ts) in
+  spanOf s a (List.length a - List.length (argumentEnd 0 a)).
+Definition issueSpan s ts d :=
+  let atSite := target ts d in
+  match rev (sourcePath d),cause d with
+  | ClauseSite _ _ n::_,_ => spanOf s atSite n
+  | PrintSite i::_,_ => argumentSpan s atSite i
+  | (CallSite _ | CallAt _ _)::_,(ConstraintViolation | MissingEvidence | WrongType) =>
+      argumentSpan s atSite 1
+  | _,_ => coordinatesOf s atSite end.
 Inductive outcome :=
 | Ready (fs:list proc)
 | CheckedFragment
@@ -250,7 +343,7 @@ Definition codeIndex (r:reason) (p:nat) :=
   | _ => 0 end.
 Definition diagnosticKey s ts d :=
   let p := priority d in
-  let '(a,b) := coordinatesOf s (target ts d) in
+  let '(a,b) := issueSpan s ts d in
   let ranks := flat_map (fun site => match site with RankSite i => [i] | _ => [] end) (location d) in
   [Z.of_nat p; Z.of_nat a; Z.of_nat b] ++ ranks ++
     [(-1)%Z; Z.of_nat (codeIndex (publicCode (cause d)) p)].
@@ -265,10 +358,12 @@ Definition selectIssue s ts e :=
   | Some (ds,hs) =>
     let more := map (protect ts) (candidates (inputBudget s) ds hs) in
     fold_right (choose (diagnosticKey s ts)) e more
-  | None => registrationIssue ts e end.
+  | None => match registrationFailures ts with
+    | [] => e
+    | first::rest => fold_right (choose (diagnosticKey s ts)) first rest end end.
 Definition report s ts fallback :=
   let d := selectIssue s ts fallback in
-  let span := coordinatesOf s (target ts d) in
+  let span := issueSpan s ts d in
   match cause d with
   | DepthLimit | ResourceLimit => Incomplete ResourceLimit span None None
   | r => Refused (Issue (publicCode r) (location d) (expectedName d)
@@ -288,17 +383,56 @@ Definition classify n m s ts :=
     | Accepted fs => Ready fs | Rejected d => report s ts d end
   | Fragment => match inspectFragment n ts with
     | Accepted _ => CheckedFragment | Rejected d => report s ts d end end.
+(* A failed UTF-8 decode consumes only the valid prefix of the first
+   invalid sequence, including a truncated prefix at end of input. *)
+Definition invalidWidth (bs:list Z) :=
+  match bs with
+  | b::c::tail =>
+    let second := if Z.eqb b 224 then between 160 191 c else
+                  if Z.eqb b 237 then between 128 159 c else
+                  if Z.eqb b 240 then between 144 191 c else
+                  if Z.eqb b 244 then between 128 143 c else cont c in
+    if between 224 244 b && second then
+      match tail with d::_ => if between 240 244 b && cont d then 3 else 2
+                    | [] => 2 end
+    else 1
+  | _ => 1 end.
 Fixpoint badEncoding n pos bs :=
   match n with
   | 0 => (pos,pos)
   | S k => match decodeOne bs with
-    | None => (pos,S pos)
+    | None => (pos,pos + invalidWidth bs)
     | Some (c,r) => badEncoding k (pos+width c) r end end.
+(* The shortest remaining suffix across viable prefixes identifies the
+   first token that cannot extend a parse. Continue past a sequence boundary
+   only at endpoints returned by the same EBNF recognizer as recognizeFile. *)
+Fixpoint remainingPrefix fuel pat (xs:Recognition.input) :=
+  let size := List.length xs in
+  match fuel with
+  | 0 => size
+  | S k =>
+    let ends := fun a => Recognition.recognize Grammar.draft k a xs in
+    let both := fun a b => fold_right Nat.min (remainingPrefix k a xs)
+      (map (remainingPrefix k b) (ends a)) in
+    match pat with
+    | Recognition.Empty => size
+    | Recognition.Terminal t =>
+        match xs with
+        | labels::tail => if in_dec string_dec t labels then List.length tail else size
+        | [] => 0 end
+    | Recognition.Link name => remainingPrefix k (Grammar.draft name) xs
+    | Recognition.Either a b => Nat.min (remainingPrefix k a xs) (remainingPrefix k b xs)
+    | Recognition.Then a b => both a b
+    | Recognition.Many a => both a (Recognition.Many a)
+    end end.
+Definition syntaxSpan n s ts :=
+  let leftOver := remainingPrefix n (Recognition.Link "program") (map terminals ts) in
+  coordinatesOf s (skipn (List.length ts - leftOver) ts).
 Definition check03 m cfg limit s :=
   let n := inputBudget s in
   match recognizeFile n s with
   | None => match scanFile s with
-    | Some _ => Refused (blank SyntaxError) (eof s)
+    | Some ts => Refused (blank SyntaxError) (syntaxSpan n s ts)
     | None => match scalars s with
       | Some cs => Refused (blank InvalidToken) (invalidTokenSpan s cs)
       | None => Refused (blank InvalidEncoding)

@@ -6,9 +6,15 @@ Definition cancellationSource :=
   "fn cancel(x:int[0..9]){let z:int[0..0]=x-x;}fn main(){cancel(3);}".
 Theorem cancellation_diagnostic :
   explain cancellationSource =
-  Some (Issue MissingEvidence [FunctionSite "cancel";StatementSite 1;LocalSite "z"]
+  Some (Issue MissingEvidence [FunctionSite "cancel";StatementSite 1;LocalSite "z";FlowSite]
         "" (Some [(0,0)]%Z) (Some [(-9,9)]%Z)).
 Proof. vm_compute. reflexivity. Qed.
+(* A function input is flow evidence even when it is immutable. The
+   evidence changes the phase without moving the destination span. *)
+Theorem cancellation_phase_and_path :
+  option_map (fun d => (priority d,sourcePath d)) (explain cancellationSource) =
+  Some (7%nat,[FunctionSite "cancel";StatementSite 1;LocalSite "z"]).
+Proof. rewrite cancellation_diagnostic. reflexivity. Qed.
 Theorem checker_profile e :
   decides (facts e 0 9) (interval 0 0) (toDecision (checkFileDetailed cancellationSource))
   <-> e = Intervals.

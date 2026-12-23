@@ -7,6 +7,22 @@ Open Scope list_scope.
 Open Scope nat_scope.
 Set Implicit Arguments.
 Require Export Inline.
+Require Import Permissions.
+Definition mutableRead (env:scopes) a :=
+  existsb (fun p => flowFact (snd p) && (0 <? readsAt (index (snd p)) (tree a))%Z)
+          (List.concat env).
+(* Record the evidence used by the failing check, separately from its
+   source site. An unrelated mutable argument must not change its phase. *)
+Definition withFlow {A} env a (result:diagnosed A) :=
+  match result with
+  | Rejected d => if mutableRead env a then Rejected (pushSite FlowSite d) else result
+  | _ => result end.
+Fixpoint parameterFlow env (ps:fields) xs d :=
+  match ps,xs,location d with
+  | (name,_)::tail,a::more,ParameterSite x::_ =>
+      if String.eqb name x then withFlow env a (@Rejected actuals d)
+      else parameterFlow env tail more d
+  | _,_,_ => Rejected d end.
 Fixpoint parametersFor (ps : fields) xs :=
   match ps,xs with
   | [],[] => Accepted Nil
@@ -14,8 +30,8 @@ Fixpoint parametersFor (ps : fields) xs :=
     let! v := withinSite (ParameterSite name) (checkWrite false t a) in
     let! rest := parametersFor tail more in Accepted (Arg (tree v) rest)
   | _,_ => refusal WrongArity end.
-Definition call ds fs env x args :=
-  withinSite (CallSite x)
+Definition call site ds fs env x args :=
+  withinSite site
   (match local env x with
   | Some _ => refusal BindingConflict
   | None =>
@@ -23,12 +39,14 @@ Definition call ds fs env x args :=
     | [a] => if noVoid a then Accepted (payload a) else refusal WrongType
     | _ => refusal WrongArity end
     else match lookup fs x with
-    | Some h => let! es := parametersFor (formals h) args in
+    | Some h => let! es := match parametersFor (formals h) args with
+      | Accepted es => Accepted es
+      | Rejected d => parameterFlow env (formals h) args d end in
       Accepted (Expr (returns h) false (Invoke (numberOf h) es) None)
     | None => match args with
       | [a] => if String.eqb x "typeof" then demand WrongType (typeofExpr a) else
          if String.eqb x "rational" && integral (label a) then demand WrongType (toRatio a) else
-         let! ty := demand UnknownName (typeOf ds x) in checkWrite true ty a
+         let! ty := demand UnknownName (typeOf ds x) in withFlow env a (checkWrite true ty a)
       | _ => if String.eqb x "typeof" then refusal WrongArity else
           match typeOf ds x with Some _ => refusal WrongArity | None => refusal UnknownName end
       end end end).
@@ -157,17 +175,27 @@ Fixpoint oddsBlock fuel ds (parse:scopes -> reportReader expr) outer frame next 
       if eqTy (kind (label a)) Boolean && pureTerm allowed true (tree a) then
         let! p := demand BadOdds (exactOdds outer (rev bs) (tree a)) in Accepted (constantD (simple Fraction) (Ratio p),rest)
       else refusal BadOdds end end.
+(* Record a position relative to the statement terminator. Sibling
+   recovery may parse a shorter prefix, but retains the same tail. *)
+Fixpoint untilSemicolon (ts:tokens) :=
+  match ts with [] | Mark ";"::_ => 0 | _::r => S (untilSemicolon r) end.
 Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) : reportReader expr := fun ts =>
   let readE := parse env in
   match ts with
   | Mark "("::rest => let! (a,more) := readE 1 rest in
     let! tail := requireMark ")" more in Accepted (a,tail)
   | Mark s::rest =>
-    if String.eqb s "-" || String.eqb s "!" then let! (a,tail) := readE 6 rest in let! r := demand WrongType (unaryExpr (String.eqb s "-") a) in Accepted (r,tail)
-    else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := domainCheck t (drawExpr t) in Accepted (v,tail)
+    if String.eqb s "-" || String.eqb s "!" then let! (a,tail) := readE 6 rest in let! r :=
+      withinSite (OperatorSite s (untilSemicolon rest) (mutableRead env a))
+        (demand InvalidOperation (unaryExpr (String.eqb s "-") a)) in Accepted (r,tail)
+    else if String.eqb s "?" then let! (t,tail) := demand UnknownType (readAtom ds rest) in
+      let! v := withinSite (OperatorSite "?" (untilSemicolon rest) false) (domainCheck t (drawExpr t)) in
+      Accepted (v,tail)
     else aggregate fuel (readE 1) None ts
   | Constant (Int n)::Mark "?"::rest =>
-    let! (t,tail) := demand UnknownType (readAtom ds rest) in let! v := domainCheck t (counted n t) in Accepted (v,tail)
+    let! (t,tail) := demand UnknownType (readAtom ds rest) in
+    let! v := withinSite (OperatorSite "?" (untilSemicolon rest) false) (domainCheck t (counted n t)) in
+    Accepted (v,tail)
   | Name "odds"::Mark "{"::rest =>
     let pure := fun g ts => let! (a,r) := parse g 1 ts in
       let expand := unfoldHelper (List.length fs) ds fs (fun h xs => projectResult (parse h 1 xs)) in
@@ -177,14 +205,17 @@ Definition primary fuel ds fs env (parse : scopes -> nat -> reportReader expr) :
   | Name x::Mark "::"::Name m::rest =>
     let! d := demand UnknownType (typeOf ds x) in let! a := domainCheck d (metaValue d m) in Accepted (a,rest)
   | Name x::Mark "("::rest =>
-    let! (args,tail) := withinSite (CallSite x) (callArgs fuel ds fs x (readE 1) rest) in
-    let! r := call ds fs env x args in Accepted (r,tail)
+    let site := CallAt x (S (untilSemicolon rest)) in
+    let! (args,tail) := withinSite site (callArgs fuel ds fs x (readE 1) rest) in
+    let! r := call site ds fs env x args in Accepted (r,tail)
   | Name "true"::tail => Accepted (constantD boolD (Truth true),tail)
   | Name "false"::tail => Accepted (constantD boolD (Truth false),tail)
   | Name x::tail => match local env x with Some v => Accepted (variable v,tail) | None =>
       match tail with Mark "."::Name y::rest =>
         let! d := demand UnknownName (lookup ds x) in let! a := demand UnknownName (enumValue d y) in Accepted (a,rest)
-      | _ => withinSite (NameSite x) (refusal UnknownName) end end
+      | _ => withinSite (NameAt x (untilSemicolon tail))
+          (refusal (match typeOf ds x, lookup fs x with
+            | None,None => UnknownName | _,_ => InvalidOperation end)) end end
   | Constant v::tail => let! e := demand InvalidExpression (literal v) in Accepted (e,tail)
   | _ => aggregate fuel (readE 1) None ts end.
 (* Guards only change the type of a subsequent read. localType remains the
@@ -201,7 +232,7 @@ Definition restrictLocal (env:scopes) x (f:desc->option desc) :=
     | None => env
     | Some t => map (map (fun p => let v := snd p in
         (fst p,if Nat.eqb (index l) (index v)
-          then Bind (index v) (localType v) (mutable v) (fact v) (Some (narrowed d t))
+          then Bind (index v) (localType v) (mutable v) (fact v) (Some (narrowed d t)) (flowFact v)
           else v))) env end end.
 Definition slice op z (p:Z*Z) :=
   let '(l,h) := p in
@@ -241,8 +272,13 @@ Definition refineGuard ds env (yes:bool) ts :=
     | Some (z,[Mark op;Name x]) => restrictLocal env x (comparisonFact yes true op z)
     | _ => env end end.
 Definition checkedInfix op a b :=
-  let why := match op with Math ar => if zeroDivisor ar b then ZeroDivisor else InvalidOperation
-                       | _ => InvalidOperation end in
+  let why := match merge (label a) (label b) with
+    | None => WrongType
+    | Some _ => if eqTy (kind (label (payload a))) (kind (label (payload b))) then
+      match op with
+      | Math ar => if zeroDivisor ar b then ZeroDivisor else InvalidOperation
+      | _ => InvalidOperation end
+      else InvalidOperation end in
   demand why (infix op a b).
 Definition rawCandidate fuel ds (parse:reportReader expr) ts :=
   let! r := demand InvalidExpression (literalEnd ts) in
@@ -278,7 +314,11 @@ Fixpoint readExpression fuel ds fs env minP ts : diagnosed (expr*tokens)%type :=
           let next := match op with Both => refineGuard ds env true test
             | Either => refineGuard ds env false test | _ => env end in
           let! (rhs,suffix) := parse next (S p) more in
-          let! b := withinSite (OperatorSite s) (checkedInfix op a rhs) in loop m b suffix
+          match checkedInfix op a rhs with
+          | Accepted b => loop m b suffix
+          | Rejected d => Rejected (pushSite
+              (OperatorSite s (untilSemicolon more) (mutableRead env a || mutableRead env rhs)) d)
+          end
           else Accepted (a,xs)
         | _ => Accepted (a,xs) end
       | _,_ => Accepted (a,xs) end in

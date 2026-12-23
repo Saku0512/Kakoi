@@ -1,0 +1,647 @@
+use kakoi_core::{
+    Span,
+    integer_set::IntegerSet,
+    ir::{Inst, Op, Program, Step, Type, Value},
+    sampling::Population,
+};
+use kakoi_llvm::{Emit, Optimization, emit, emit_with, lower};
+use std::{env, fs, io::ErrorKind, path::PathBuf};
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        // PIDs can be reused after an interrupted run. Only clean up a
+        // directory this call successfully created.
+        let base = env::temp_dir();
+        for index in 0_u64.. {
+            let path = base.join(format!("kakoi-{label}-{}-{index}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create {}: {e}", path.display()),
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn repeated_temp_names_preserve_existing_contents() {
+    let first = TestDir::new("overlap");
+    let marker = first.0.join("keep");
+    fs::write(&marker, b"prior run").unwrap();
+    let other = TestDir::new("overlap");
+    assert_ne!(first.0, other.0);
+    let path = other.0.clone();
+    drop(other);
+    assert!(!path.exists());
+    assert_eq!(fs::read(marker).unwrap(), b"prior run");
+}
+
+fn int(n: i32) -> Step {
+    Step {
+        span: Span(0, 1),
+        ty: Some(Type::Int),
+        inst: Inst::Const(Value::Int(n.into())),
+    }
+}
+
+fn apply(op: Op, regs: &[usize]) -> Step {
+    Step {
+        span: Span(0, 1),
+        ty: Some(Type::Int),
+        inst: Inst::Apply(op, regs.to_vec()),
+    }
+}
+
+fn print(regs: &[usize]) -> Step {
+    Step {
+        span: Span(0, 1),
+        ty: None,
+        inst: Inst::Print(regs.to_vec()),
+    }
+}
+
+#[test]
+fn equal_populations_share_data_but_each_draw_is_a_call() {
+    let ir = kakoi_core::check(
+        b"fn main(){let x=?int[3|2..4];let y=?int[2..4];let z=?int[7];print(x,x,?bool);}",
+    )
+    .unwrap();
+    let llvm = lower(&ir).unwrap();
+    assert_eq!(
+        llvm.matches("declare i64 @koi_v1_draw(ptr, i64)").count(),
+        1
+    );
+    assert_eq!(llvm.matches("call i64 @koi_v1_draw(").count(), 4);
+    assert_eq!(
+        llvm.lines()
+            .filter(|s| s.starts_with("@population"))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn malformed_ir_cannot_write_a_prefix_or_create_any_artifact() {
+    let scratch = TestDir::new("invalid-ir");
+    let dir = &scratch.0;
+    // Every case begins with an observable print. Its result is register 2.
+    let prefix = || vec![int(1), int(0), print(&[0])];
+    let bad = [
+        Step {
+            span: Span(9, 3),
+            ..int(2)
+        },
+        Step {
+            span: Span(1, 1),
+            ..int(2)
+        },
+        Step {
+            span: Span(1, usize::MAX),
+            ..int(2)
+        },
+        Step { ty: None, ..int(2) },
+        Step {
+            ty: Some(Type::Bool),
+            ..int(2)
+        },
+        Step {
+            ty: Some(Type::Int),
+            ..print(&[])
+        },
+        Step {
+            inst: Inst::Draw(Population::Bool),
+            ..int(0)
+        },
+        Step {
+            inst: Inst::Draw(Population::Int(IntegerSet::default().into())),
+            ..int(0)
+        },
+        Step {
+            inst: Inst::Draw(Population::Int(IntegerSet::all().into())),
+            ..int(0)
+        },
+        Step {
+            ty: None,
+            ..apply(Op::Neg, &[0])
+        },
+        apply(Op::Eq, &[1, 1]),
+        apply(Op::Not, &[1]),
+        apply(Op::Neg, &[]),
+        apply(Op::Mul, &[0]),
+        apply(Op::Sub, &[1, 1, 1]),
+        apply(Op::Add, &[0, 2]),
+        apply(Op::Div, &[3, 0]),
+        apply(Op::ScalarCount, &[0]),
+        apply(Op::ByteCount, &[0]),
+        apply(Op::ScalarRank, &[1]),
+        apply(Op::Between, &[0, 1]),
+        apply(Op::Either, &[0, 1]),
+        print(&[2]),
+        print(&[3]),
+        print(&[4]),
+        print(&[usize::MAX]),
+    ];
+    let mut cases: Vec<_> = bad
+        .into_iter()
+        .map(|step| {
+            let mut v = prefix();
+            v.push(step);
+            Program(v)
+        })
+        .collect();
+    for op in [Op::Wrap, Op::Clamp, Op::Bounce] {
+        // Invalid arity, reversed endpoints, or computed bounds.
+        for args in [
+            &[0, 0][..],
+            &[1, 0, 0, 1],
+            &[0, 0, 1],
+            &[0, 3, 0],
+            &[0, 1, 3],
+        ] {
+            let mut v = prefix();
+            v.extend([apply(Op::Add, &[1, 1]), apply(op, args)]);
+            cases.push(Program(v));
+        }
+    }
+    for op in [Op::Add, Op::Eq, Op::Lt, Op::Wrap, Op::Clamp, Op::Bounce] {
+        let mut v = prefix();
+        v.push(Step {
+            span: Span(0, 1),
+            ty: Some(Type::Bool),
+            inst: Inst::Const(Value::Bool(true)),
+        });
+        let args = if matches!(op, Op::Wrap | Op::Clamp | Op::Bounce) {
+            vec![3, 1, 0]
+        } else {
+            vec![3, 0]
+        };
+        let ty = if matches!(op, Op::Eq | Op::Lt) {
+            Type::Bool
+        } else {
+            Type::Int
+        };
+        v.push(Step {
+            ty: Some(ty),
+            ..apply(op, &args)
+        });
+        cases.push(Program(v));
+    }
+    for op in [Op::StartsWith, Op::EndsWith, Op::Both] {
+        let mut v = prefix();
+        v.push(Step {
+            ty: Some(Type::Bool),
+            ..apply(op, &[0, 1])
+        });
+        cases.push(Program(v));
+    }
+    for ir in cases {
+        assert!(ir.verify().is_err(), "{ir}");
+        let mut output = Vec::new();
+        assert!(ir.interpret(&mut output).is_err());
+        assert!(output.is_empty());
+        assert!(lower(&ir).is_err());
+        for kind in [Emit::Kir, Emit::Llvm, Emit::Asm, Emit::Obj, Emit::Exe] {
+            assert!(emit(&ir, kind, dir).is_err());
+            for level in [Optimization::O1, Optimization::O2, Optimization::O3] {
+                assert!(emit_with(&ir, kind, dir, level).is_err());
+            }
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+        }
+    }
+}
+
+#[test]
+fn structural_validity_does_not_imply_successful_arithmetic() {
+    for op in [Op::Div, Op::Rem] {
+        let ir = Program(vec![
+            int(1),
+            int(0),
+            print(&[0]),
+            apply(op, &[0, 1]),
+            print(&[3]),
+        ]);
+        ir.verify().unwrap();
+        lower(&ir).unwrap();
+        let mut out = std::io::BufWriter::new(Vec::new());
+        assert_eq!(
+            ir.interpret(&mut out).unwrap_err().to_string(),
+            "ZeroDivisor"
+        );
+        assert_eq!(out.get_ref(), b"1\n");
+    }
+}
+
+#[test]
+fn failed_flush_precedes_arithmetic_but_never_structural_errors() {
+    use std::io::{self, ErrorKind, Write};
+    struct FlushError;
+    impl Write for FlushError {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+    }
+    let mut ir = Program(vec![int(1), int(0), print(&[0]), apply(Op::Div, &[0, 1])]);
+    assert_eq!(
+        ir.interpret(FlushError).unwrap_err().kind(),
+        ErrorKind::BrokenPipe
+    );
+    ir.0.push(print(&[2]));
+    assert_eq!(
+        ir.interpret(FlushError).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn empty_program_reused_registers_and_singletons_are_valid() {
+    for (ir, expected) in [
+        (Program::default(), ""),
+        (
+            Program(vec![
+                int(-2),
+                int(8),
+                print(&[]),
+                apply(Op::Wrap, &[1, 0, 0]),
+                print(&[3, 3, 1]),
+            ]),
+            "\n-2 -2 8\n",
+        ),
+    ] {
+        ir.verify().unwrap();
+        lower(&ir).unwrap();
+        let mut out = vec![];
+        ir.interpret(&mut out).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn source_boundaries_are_checked_before_detaching_ir() {
+    let ir = |span| Program(vec![Step { span, ..int(0) }]);
+    ir(Span(0, 3)).verify_source("海").unwrap();
+    for span in [Span(0, 2), Span(1, 3), Span(0, 4)] {
+        assert!(ir(span).verify_source("海").is_err());
+    }
+}
+
+/// Normal source checking rejects these programs before native lowering.
+/// Exercise real linked code after scripts/check.sh installs the runtime.
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn linked_arithmetic_failures_preserve_prior_output_at_every_level() {
+    for op in [Op::Div, Op::Rem] {
+        let ir = Program(vec![
+            int(1),
+            int(0),
+            print(&[0]),
+            apply(op, &[0, 1]),
+            print(&[1]),
+        ]);
+        let mut expected = Vec::new();
+        let error = ir.interpret(&mut expected).unwrap_err();
+        assert_eq!(expected, b"1\n");
+        assert_eq!(error.to_string(), "ZeroDivisor");
+        for level in [
+            Optimization::O0,
+            Optimization::O1,
+            Optimization::O2,
+            Optimization::O3,
+        ] {
+            let scratch = TestDir::new("native-ir");
+            let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+            let actual = std::process::Command::new(exe).output().unwrap();
+            assert_eq!(
+                actual.status.code(),
+                Some(1),
+                "{op:?} {level:?}: {actual:?}"
+            );
+            assert_eq!(actual.stdout, expected, "{op:?} {level:?}");
+            assert_eq!(
+                actual.stderr, b"Kakoi runtime error: ZeroDivisor\n",
+                "{op:?} {level:?}"
+            );
+        }
+    }
+}
+
+mod blocks {
+    use super::*;
+    use kakoi_core::ir::Edge;
+
+    fn unit(inst: Inst) -> Step {
+        Step {
+            span: Span(0, 1),
+            ty: None,
+            inst,
+        }
+    }
+    fn param() -> Step {
+        Step {
+            inst: Inst::Param,
+            ..int(0)
+        }
+    }
+    fn edge(target: usize, args: &[usize]) -> Edge {
+        Edge {
+            target,
+            args: args.to_vec(),
+        }
+    }
+    fn flag(b: bool) -> Step {
+        Step {
+            span: Span(0, 1),
+            ty: Some(Type::Bool),
+            inst: Inst::Const(Value::Bool(b)),
+        }
+    }
+
+    fn sum() -> Program {
+        use Inst::*;
+        Program(vec![
+            // bb0: i = sum = 0
+            unit(Block),
+            int(0),
+            unit(Jump(edge(3, &[1, 1]))),
+            // bb3(i, sum): continue while i < 129
+            unit(Block),
+            param(),
+            param(),
+            int(129),
+            Step {
+                ty: Some(Type::Bool),
+                ..apply(Op::Lt, &[4, 6])
+            },
+            unit(Branch(7, edge(9, &[4, 5]), edge(16, &[5]))),
+            // bb9: (next, sum + next)
+            unit(Block),
+            param(),
+            param(),
+            int(1),
+            apply(Op::Add, &[10, 12]),
+            apply(Op::Add, &[11, 13]),
+            unit(Jump(edge(3, &[13, 14]))),
+            // bb16
+            unit(Block),
+            param(),
+            print(&[17]),
+            unit(Exit),
+        ])
+    }
+
+    fn swap(b: bool) -> Program {
+        use Inst::*;
+        Program(vec![
+            unit(Block),
+            flag(b),
+            int(10),
+            int(20),
+            unit(Branch(1, edge(5, &[3, 2]), edge(5, &[2, 3]))),
+            unit(Block),
+            param(),
+            param(),
+            print(&[6, 7]),
+            unit(Exit),
+        ])
+    }
+
+    fn skipped_failure() -> Program {
+        use Inst::*;
+        Program(vec![
+            unit(Block),
+            flag(false),
+            unit(Branch(1, edge(3, &[]), edge(8, &[]))),
+            unit(Block),
+            int(1),
+            int(0),
+            apply(Op::Div, &[4, 5]),
+            unit(Exit),
+            unit(Block),
+            int(42),
+            print(&[9]),
+            unit(Exit),
+        ])
+    }
+
+    #[test]
+    fn verifier_runs_before_effects_even_on_untaken_edges() {
+        let dir = TestDir::new("bad-edge");
+        use Inst::*;
+        let bad = Program(vec![
+            unit(Block),
+            print(&[]),
+            flag(false),
+            unit(Branch(2, edge(usize::MAX, &[]), edge(4, &[]))),
+            unit(Block),
+            unit(Exit),
+        ]);
+        let mut bad_loop = sum();
+        bad_loop.0[15] = unit(Jump(edge(3, &[4, 14])));
+        let invalid_operand = Program(vec![
+            unit(Block),
+            print(&[]),
+            flag(false),
+            unit(Branch(2, edge(4, &[]), edge(7, &[]))),
+            unit(Block),
+            print(&[2]),
+            unit(Exit),
+            unit(Block),
+            unit(Exit),
+        ]);
+        for ir in [bad, bad_loop, invalid_operand] {
+            let mut out = vec![];
+            assert!(ir.interpret(&mut out).is_err());
+            assert!(out.is_empty());
+            assert!(lower(&ir).is_err());
+            for kind in [Emit::Kir, Emit::Llvm, Emit::Asm, Emit::Obj, Emit::Exe] {
+                assert!(emit(&ir, kind, &dir.0).is_err());
+                assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+            }
+        }
+    }
+
+    fn diamond(selected: bool) -> Program {
+        use Inst::*;
+        let text = |s: &str| Step {
+            span: Span(0, 1),
+            ty: Some(Type::String),
+            inst: Const(Value::String(s.into())),
+        };
+        Program(vec![
+            unit(Block),
+            flag(selected),
+            unit(Branch(1, edge(3, &[]), edge(6, &[]))),
+            unit(Block),
+            text("海\0"),
+            unit(Jump(edge(9, &[4]))),
+            unit(Block),
+            text("else"),
+            unit(Jump(edge(9, &[7]))),
+            unit(Block),
+            Step {
+                ty: Some(Type::String),
+                ..unit(Param)
+            },
+            print(&[10]),
+            unit(Exit),
+        ])
+    }
+
+    fn self_loop() -> Program {
+        use Inst::*;
+        let boolean = |inst| Step {
+            ty: Some(Type::Bool),
+            ..unit(inst)
+        };
+        Program(vec![
+            unit(Block),
+            int(1),
+            int(2),
+            int(5001),
+            flag(true),
+            unit(Jump(edge(6, &[1, 2, 3, 4]))),
+            // Swap the first two parameters and toggle the last one.
+            unit(Block),
+            param(),
+            param(),
+            param(),
+            boolean(Param),
+            int(1),
+            apply(Op::Sub, &[9, 11]),
+            int(0),
+            boolean(Apply(Op::Gt, vec![12, 13])),
+            boolean(Apply(Op::Not, vec![10])),
+            unit(Branch(
+                14,
+                edge(6, &[8, 7, 12, 15]),
+                edge(17, &[8, 7, 15, 15]),
+            )),
+            unit(Block),
+            param(),
+            param(),
+            boolean(Param),
+            boolean(Param),
+            print(&[18, 19, 20, 21]),
+            unit(Exit),
+        ])
+    }
+
+    fn cases() -> [(Program, &'static str); 8] {
+        [
+            (sum(), "8385\n"),
+            (traced_conditions(), "1\n3\n91\n6\n7\n8\n9\ntrue true\n"),
+            (self_loop(), "2 1 false false\n"),
+            (diamond(true), "海\0\n"),
+            (diamond(false), "else\n"),
+            (swap(true), "20 10\n"),
+            (swap(false), "10 20\n"),
+            (skipped_failure(), "42\n"),
+        ]
+    }
+
+    #[test]
+    fn interpreter_and_exit_cleanup() {
+        for (ir, want) in cases() {
+            let mut out = Vec::new();
+            ir.interpret(&mut out).unwrap();
+            assert_eq!(out, want.as_bytes());
+            let llvm = lower(&ir).unwrap();
+            assert_eq!(llvm.matches("call void @koi_v1_init()").count(), 1);
+            let exits = ir.0.iter().filter(|s| matches!(s.inst, Inst::Exit)).count();
+            assert_eq!(
+                llvm.matches("call void @koi_v1_finish()\n  ret i32 0")
+                    .count(),
+                exits
+            );
+        }
+    }
+    #[test]
+    #[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+    fn native_branches_joins_and_back_edges_at_every_level() {
+        for (ir, want) in cases() {
+            let mut expected = Vec::new();
+            ir.interpret(&mut expected).unwrap();
+            assert_eq!(expected, want.as_bytes());
+            for level in [
+                Optimization::O0,
+                Optimization::O1,
+                Optimization::O2,
+                Optimization::O3,
+            ] {
+                let dir = TestDir::new("native-blocks");
+                let exe = emit_with(&ir, Emit::Exe, &dir.0, level).unwrap();
+                let result = std::process::Command::new(exe).output().unwrap();
+                assert!(result.status.success(), "{level:?}: {result:?}");
+                assert_eq!(result.stdout, expected);
+                assert!(result.stderr.is_empty());
+            }
+        }
+    }
+}
+
+// Each comparison has a distinct left operand. Trace its evaluation using
+// ordinary KIR prints so duplication, reordering and skipped work are visible
+// in both engines without adding user-visible effects to the language.
+fn traced_conditions() -> Program {
+    let src = br#"fn main(){
+        if(1==0 && 2==2){print(90);}
+        else if(3==3 || 4==4){print(91);}
+        else if(5==5){print(92);}
+        let x=6==6 && 7==7;
+        print(x,8==0 || 9==9);
+    }"#;
+    let ir = kakoi_core::check(src).unwrap();
+    let mut extra = 0;
+    let ids: Vec<_> =
+        ir.0.iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if matches!(s.inst, Inst::Apply(Op::Eq, _)) {
+                    extra += 1;
+                }
+                i + extra
+            })
+            .collect();
+    let mut steps = vec![];
+    let remap = |e: &mut kakoi_core::ir::Edge| {
+        e.target = ids[e.target];
+        for i in &mut e.args {
+            *i = ids[*i];
+        }
+    };
+    for mut step in ir.0 {
+        match &mut step.inst {
+            Inst::Apply(_, args) | Inst::Print(args) => {
+                for i in args {
+                    *i = ids[*i];
+                }
+            }
+            Inst::Branch(cond, yes, no) => {
+                *cond = ids[*cond];
+                remap(yes);
+                remap(no);
+            }
+            Inst::Jump(e) => remap(e),
+            _ => {}
+        }
+        if let Inst::Apply(Op::Eq, args) = &step.inst {
+            steps.push(Step {
+                span: step.span,
+                ..print(&[args[0]])
+            });
+        }
+        steps.push(step);
+    }
+    Program(steps)
+}

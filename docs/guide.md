@@ -1,0 +1,107 @@
+# From midnight to a guarded bonus
+
+[日本語](guide.ja.md) · [Compiler v0.1.0 compatibility](compatibility.md)
+
+Use the installed `kakoi` from this build. Start in the repository root or the directory you extracted from the Linux archive. In a POSIX shell, enter each command without the leading `$` prompt. For the final session, paste the whole input through the closing `KOI`. Run the two failing checks separately if your shell stops on errors.
+
+## 1. What gets stored at midnight?
+
+In [clock.koi](../examples/clock.koi), `hour` starts at 23. Adding 1 gives 24. The write applies the `wrap` policy on `Hour`, so the next read sees 0.
+
+```console
+$ kakoi run examples/clock.koi --interpret
+Saku 0
+```
+
+Check the layout without editing the file. A clean file gives no output and exits with 0. Exit 6 means formatting would change it. Omit `--check` to save the changes.
+
+```console
+$ kakoi fmt --check examples/clock.koi
+```
+
+## 2. Roll once, then replay
+
+[die.koi](../examples/die.koi) uses `?Die` to draw one value from `int[1..6]`. The seed fixes the choice stream for this build. The interpreter and native executable consume the same first choice.
+
+```console
+$ kakoi run examples/die.koi --seed 2026 --interpret
+4
+```
+
+```console
+$ kakoi run examples/die.koi --seed 2026 -O3
+4
+```
+
+## 3. Check a file identifier
+
+[identifier.koi](../examples/identifier.koi) requires the prefix `id-`, suffix `.koi`, exactly eight Unicode scalar values and 8–10 UTF-8 bytes. The seven ASCII characters take seven bytes. Adding 海 takes the total to ten. Replacing it with 🐚 takes it to eleven. Membership with `in` lets you ask whether the second name fits before storing it.
+
+```console
+$ kakoi run examples/identifier.koi --interpret
+id-海.koi false
+```
+
+The [rejected version](../examples/rejected/identifier.koi) assigns the longer spelling to `file`. Both checks below deliberately exit with 1 and write to stderr. The byte range points to the destination in the source. The value 11 measures the **string**, including its prefix and suffix.
+
+```console
+$ kakoi check examples/rejected/identifier.koi
+examples/rejected/identifier.koi:4:9: ConstraintViolation [bytes 96..100]: 'file' requires FileId[bytes: 8..10], got 11
+  |     let file: FileId = "id-🐚.koi";
+  |         ^^^^
+```
+
+```console
+$ kakoi check examples/rejected/identifier.koi --lang ja
+examples/rejected/identifier.koi:4:9: エラー ConstraintViolation [バイト 96..100]: 「file」の制約 FileId[bytes: 8..10] を満たしません。検査した文字列の UTF-8 バイト数は 11 です。
+  |     let file: FileId = "id-🐚.koi";
+  |         ^^^^
+  = ヒント: 代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。
+```
+
+Use the code to look up a working example offline. To fix this file, change the initializer to `"id-海.koi"`.
+
+```console
+$ kakoi explain ConstraintViolation
+ConstraintViolation
+The value or all possible candidates violate a constraint. Check the destination constraints and supply an admitted value. If the domain is empty, revise its bounds.
+Example: fn main(){let hour:int[0..23]=23;print(hour);}
+```
+
+## 4. Why can a roll become a bonus?
+
+[guard.koi](../examples/guard.koi) prints `Bonus::min`, `Bonus::max` and `Bonus::size`. The set `int[2 | 4..5]` contains 2, 4 and 5. The gap at 3 explains the size. Only the true arm of `if (roll in Bonus)` can store the roll in a `Bonus`. Using a fresh draw there would lose that guarantee.
+
+```console
+$ kakoi run examples/guard.koi --seed 2026 --interpret
+2 5 3
+bonus 4 10 7
+```
+
+With 4, `9 + base(bonus)` gives 13. On 0 through 10, `clamp` stops at 10 and `bounce` reflects the excess of 3 back to 7. With seed 0 the die rolls 6, so neither conversion runs.
+
+```console
+$ kakoi run examples/guard.koi --seed 0 -O2
+2 5 3
+ordinary 6
+```
+
+## 5. Try the same rule interactively
+
+Keep the type and the variable between entries. Declarations and assignments are silent. Only the two expressions print a result. `:reset` clears the session.
+
+```console
+$ kakoi repl <<'KOI'
+type Position = int[0..10] => bounce;
+var p = Position(9)
+p += 4
+p
+p in int[4..7]
+:reset
+:quit
+KOI
+7
+true
+```
+
+The [battle](../examples/battle.koi) combines loops and draws in one `fn main()`. Separate user functions, aggregates, counted draws and extensions remain outside compiler v0.1.0.

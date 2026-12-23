@@ -1,0 +1,7 @@
+fn main() {
+    var total = 0;
+    for (i in int[1..129]) {
+        total += i;
+    }
+    print(total);
+}

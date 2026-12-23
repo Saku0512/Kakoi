@@ -4,7 +4,7 @@
 
 # Kakoi
 
-English · [日本語](README.ja.md) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md)
+English · [日本語](README.ja.md) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
 
 Kakoi is a statically typed programming language. A type defines which values it accepts and what happens when a result falls outside its bounds.
 
@@ -33,17 +33,59 @@ The Rust compiler targets x86-64 Linux with glibc. Install Rust 1.85 or later, L
 ```sh
 sh scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
+kakoi doctor
 kakoi check examples/clock.koi
 kakoi build examples/clock.koi -o clock
 ./clock
 kakoi run examples/clock.koi
 ```
 
+`kakoi doctor` checks the native toolchain and links a test program. Native builds and runs support [optimization levels](docs/compiler.md#optimization-levels) from `-O0` to `-O3`.
+
 Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi --interpret` to run the same program through the IR interpreter. The [compiler guide](docs/compiler.md#follow-a-write-through-the-compiler) explains how to inspect the typed IR, LLVM IR, assembly and object file.
+
+## From a die to a guarded bonus
+
+Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit and use a membership test to make a write safe. The [compatibility matrix](docs/compatibility.md) covers compiler v0.1.0 targeting language v0.3.0. Extensions are disabled. The only supported target is Linux x86-64 with glibc.
+
+## Try the constraints
+
+The [tutorial](docs/tutorial.md) explains how one edit fixes each rejected example. The files in the last column deliberately fail with exit status 1.
+
+| Topic | Runnable | Expected rejection |
+| --- | --- | --- |
+| Wrap in both directions | [wrap.koi](examples/scalars/wrap.koi) | [`InvalidPolicy`](examples/scalars/rejected/wrap.koi) |
+| Strict range | [strict.koi](examples/scalars/strict.koi) | [`ConstraintViolation`](examples/scalars/rejected/strict.koi) |
+| Named conversion with `base` | [nominal.koi](examples/scalars/nominal.koi) | [`WrongType`](examples/scalars/rejected/nominal.koi) |
+| Integers beyond 64 bits | [big-int.koi](examples/scalars/big-int.koi) | [`ZeroDivisor`](examples/scalars/rejected/big-int.koi) |
+| Unicode scalar length | [unicode.koi](examples/scalars/unicode.koi) | [`ConstraintViolation`](examples/scalars/rejected/unicode.koi) |
+
+```sh
+kakoi run examples/scalars/wrap.koi --interpret
+kakoi run examples/scalars/wrap.koi -O3
+kakoi check examples/scalars/rejected/strict.koi
+```
+
+Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Scalar programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and scalar membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including UTF-8 byte limits and exact prefix and suffix checks. [Finite integer loops](docs/compiler.md#finite-integer-loops) visit each distinct value in ascending order. Run `kakoi run examples/sum.koi` to print `8385`. User-defined functions beyond `main`, aggregates and counted draws remain unsupported.
+
+`kakoi check` can [check guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) for single integer and Boolean draws. It considers all possible values. Both engines support [single draws](docs/compiler.md#single-draws). Run `kakoi run examples/die.koi` to roll a six-sided die. To select the fourth distinct value from a set with a gap, run `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret`. It prints `2`.
+
+Use [`kakoi fmt --check examples/clock.koi`](docs/compiler.md#format-a-program) to check formatting without editing the file. Omit `--check` to format in place. In [`kakoi repl`](docs/compiler.md#interactive-sessions), enter `var h = 23;`, `h += 1;` and `h` on separate lines to print `24`. Use `:reset` to start over or `:quit` to leave.
+
+## Replay a five-turn battle
+
+The [battle demo](examples/battle.koi) starts with 25 HP and draws damage from 1 through 8 on each active turn. Run it with the same seed in both engines.
+
+```sh
+kakoi run examples/battle.koi --seed 2026 --interpret
+kakoi run examples/battle.koi --seed 2026 -O3
+```
+
+Both runs end with 7 HP and print `Survived`. See the [full transcript and replay rules](docs/compiler.md#replay-a-five-turn-battle). This demo uses one `main` function. The specification's `attack` example below uses a separate function.
 
 ## Check the example in Coq
 
-Coq checks the exact UTF-8 source of [the program above](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
+Coq checks the exact UTF-8 source of [the clock program](proofs/SpecProgram.v) and the [five-turn attack example](proofs/Attack.v) in the specification. The first finishes with the values `"Saku"` and `0` in one output event. The attack program is type safe for every entropy stream. With five maximum rolls, HP falls to 60, 20, 0, 0 and 0.
 
 Run `sh proofs/check.sh` with Coq 8.20.1 and Python 3.9 or later. To include a file in the [supported subset](docs/type-safety.md#checking-function-modules), run `sh proofs/check.sh path/to/program.koi`.
 
@@ -55,13 +97,19 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 ## Project status
 
-[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. The compiler has its own release cycle and has no published version yet.
+[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases) and the [Linux installation guide](docs/install.md).
 
-The [0.1.0-dev compiler](docs/compiler.md#supported-source) runs the clock above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the five-turn attack program in v0.5.0 and a stable toolchain in v1.0.0.
+The [0.1.0 compiler](docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the specification's five-turn example with a separate `attack` function in v0.5.0 and a stable toolchain in v1.0.0.
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 
-English is the default language for the project. A [Japanese README](README.ja.md) is available. Japanese compiler diagnostics are planned.
+English is the default language for the project. A [Japanese README](README.ja.md) is available. Use [`kakoi check FILE --lang ja`](docs/compiler.md#explain-a-code-or-check-in-japanese) for Japanese diagnostics and `kakoi explain CODE` for an offline English explanation with an example. JSON diagnostics stay in English.
+
+## Contributing and licensing
+
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+The [MIT license](LICENSE) covers all original Kakoi work, including code, proofs, documentation, examples, the logo and the mascot. Third-party materials retain their own terms.
 
 <p align="center">
   <img src="assets/mascot.png" width="200" height="200" alt="Kakoi’s hermit crab mascot">

@@ -1,16 +1,18 @@
 //! The only crate that invokes LLVM. Use text IR and pinned command-line
 //! tools to avoid passing pointers or LLVM-owned resources across Rust FFI.
 #![forbid(unsafe_code)]
-use kakoi_core::ir::{Inst, Op, Program, Type};
+mod elf;
+mod toolchain;
+use kakoi_core::ir::{Edge, Inst, Op, Program, Type, Value};
 use std::{
-    collections::BTreeSet,
-    env,
-    ffi::OsStr,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+pub use toolchain::doctor;
+use toolchain::{linker, llvm, runtime};
 
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const LLVM: &str = "19.1.7";
@@ -32,44 +34,143 @@ fn symbol(op: Op) -> &'static str {
         Gt => "gt",
         Ge => "ge",
         Wrap => "wrap",
+        Clamp => "clamp",
+        Bounce => "bounce",
+        ScalarRank => "scalar_rank",
+        ByteCount => "byte_count",
+        StartsWith => "starts_with",
+        EndsWith => "ends_with",
+        Both => "both",
+        ScalarCount => "scalar_count",
+        Between => "between",
+        Either => "either",
     }
 }
 
+fn transfer(body: &mut String, edge: &Edge) {
+    for reg in &edge.args {
+        writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+    }
+    body.push_str("  call void @koi_v1_enter()\n");
+    writeln!(body, "  br label %bb{}", edge.target).unwrap();
+}
+
+const FINISH: &str = "  call void @koi_v1_finish()\n  ret i32 0\n";
+
+// Binary populations and UTF-8 literals are both length-delimited. Include
+// one extra byte so even an empty payload has a valid non-null address.
+fn global_bytes(header: &mut String, name: &str, id: usize, bytes: &[u8]) {
+    write!(
+        header,
+        "@{name}{id} = private unnamed_addr constant [{} x i8] c\"",
+        bytes.len() + 1
+    )
+    .unwrap();
+    for b in bytes {
+        write!(header, "\\{b:02X}").unwrap();
+    }
+    header.push_str("\\00\"\n");
+}
+
 pub fn lower(ir: &Program) -> Result<String, String> {
+    lower_with_seed(ir, None)
+}
+
+fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     ir.verify()?;
     let mut header = format!(
         "target triple = \"{TARGET}\"\n\
+        declare void @koi_v1_init()\n\
         declare i64 @koi_v1_literal(ptr, i64, i8 zeroext)\n\
         declare void @koi_v1_print(i64, i8 zeroext)\n\
         declare void @koi_v1_line()\n\
         declare void @koi_v1_finish()\n"
     );
-    let mut body = String::from("\ndefine i32 @main() {\nentry:\n");
+    let mut body = String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
+    if let Some(seed) = seed {
+        header.push_str("declare void @koi_v1_seed(i64)\n");
+        writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
+    }
+    if ir.has_blocks() {
+        header.push_str("declare zeroext i8 @koi_v1_condition(i64)\ndeclare void @koi_v1_stage(i64)\ndeclare void @koi_v1_enter()\n");
+        body.push_str("  br label %bb0\n");
+    }
+    let mut param = 0;
     let mut declared = BTreeSet::new();
+    let globals = ir.draw_globals();
+    let mut populations = BTreeMap::new();
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
         match &step.inst {
+            Inst::Block => {
+                param = 0;
+                writeln!(body, "bb{id}:").unwrap();
+            }
+            Inst::Param => {
+                // koi_v1_enter assigns consecutive handles to the selected
+                // edge's arguments. No predecessor handles survive the edge.
+                writeln!(body, "  %r{id} = add i64 0, {param}").unwrap();
+                param += 1;
+            }
+            Inst::Jump(edge) => transfer(&mut body, edge),
+            Inst::Branch(cond, yes, no) => {
+                writeln!(
+                    body,
+                    "  %flag{id} = call zeroext i8 @koi_v1_condition(i64 %r{cond})"
+                )
+                .unwrap();
+                writeln!(body, "  %test{id} = icmp ne i8 %flag{id}, 0").unwrap();
+                writeln!(body, "  br i1 %test{id}, label %yes{id}, label %no{id}").unwrap();
+                // Distinct edge blocks also handle two different transfers
+                // from the same branch into the very same join.
+                writeln!(body, "yes{id}:").unwrap();
+                transfer(&mut body, yes);
+                writeln!(body, "no{id}:").unwrap();
+                transfer(&mut body, no);
+            }
+            Inst::Exit => body.push_str(FINISH),
+            Inst::Const(Value::Char(c)) => {
+                if declared.insert("char") {
+                    header.push_str("declare i64 @koi_v1_char(i32)\n");
+                }
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_char(i32 {})",
+                    u32::from(*c)
+                )
+                .unwrap();
+            }
             Inst::Const(v) => {
                 let text = v.to_string();
                 let kind = match v.ty() {
                     Type::Int => 0,
                     Type::Bool => 1,
                     Type::String => 2,
+                    Type::Char => unreachable!("handled above"),
                 };
-                write!(
-                    header,
-                    "@lit{id} = private unnamed_addr constant [{} x i8] c\"",
-                    text.len() + 1
-                )
-                .unwrap();
-                for b in text.bytes() {
-                    write!(header, "\\{b:02X}").unwrap()
-                }
-                header.push_str("\\00\"\n");
+                global_bytes(&mut header, "lit", id, text.as_bytes());
                 writeln!(
                     body,
                     "  %r{id} = call i64 @koi_v1_literal(ptr @lit{id}, i64 {}, i8 zeroext {kind})",
                     text.len()
+                )
+                .unwrap();
+            }
+            Inst::Draw(population) => {
+                // Share only the immutable data. Every evaluation must call
+                // the runtime, even for an unused result or a singleton.
+                if populations.is_empty() {
+                    header.push_str("declare i64 @koi_v1_draw(ptr, i64)\n");
+                }
+                let global = globals[&id];
+                let len = *populations.entry(global).or_insert_with(|| {
+                    let bytes = population.encode();
+                    global_bytes(&mut header, "population", global, &bytes);
+                    bytes.len()
+                });
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_draw(ptr @population{global}, i64 {len})"
                 )
                 .unwrap();
             }
@@ -103,7 +204,10 @@ pub fn lower(ir: &Program) -> Result<String, String> {
             }
         }
     }
-    body.push_str("  call void @koi_v1_finish()\n  ret i32 0\n}\n");
+    if !ir.has_blocks() {
+        body.push_str(FINISH);
+    }
+    body.push_str("}\n");
     Ok(header + &body)
 }
 
@@ -119,40 +223,6 @@ fn run(cmd: &mut Command) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
-fn llvm(name: &str) -> Result<Command, String> {
-    let tool = match env::var_os("KAKOI_LLVM_BIN") {
-        Some(dir) => PathBuf::from(dir).join(name),
-        None => PathBuf::from(format!("{name}-19")),
-    };
-    let version = run(Command::new(&tool).arg("--version"))?;
-    if !version
-        .lines()
-        .any(|l| l.contains("LLVM version") && l.split_whitespace().any(|word| word == LLVM))
-    {
-        return Err(format!(
-            "{}: expected LLVM {LLVM}, found {}",
-            tool.display(),
-            version.lines().next().unwrap_or("unknown")
-        ));
-    }
-    Ok(Command::new(tool))
-}
-
-fn runtime() -> Result<PathBuf, String> {
-    let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let bin = exe.parent().ok_or("cannot locate compiler directory")?;
-    let archive = "libkakoi_runtime.a";
-    let paths = match env::var_os("KAKOI_RUNTIME") {
-        Some(p) => vec![PathBuf::from(p)],
-        None => vec![bin.join(archive), bin.join("../lib/kakoi").join(archive)],
-    };
-    paths
-        .into_iter()
-        .find(|p| p.is_file())
-        .and_then(|p| p.canonicalize().ok())
-        .ok_or("missing Kakoi runtime archive, build the workspace or set KAKOI_RUNTIME".into())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Emit {
     Kir,
@@ -162,40 +232,117 @@ pub enum Emit {
     Exe,
 }
 
-/// All intermediate files live in the caller's private scratch directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Optimization {
+    #[default]
+    O0,
+    O1,
+    O2,
+    O3,
+}
+
+impl Optimization {
+    fn level(self) -> &'static str {
+        match self {
+            Self::O0 => "O0",
+            Self::O1 => "O1",
+            Self::O2 => "O2",
+            Self::O3 => "O3",
+        }
+    }
+}
+
+/// Preserve the unoptimized API for callers that do not select a level.
 pub fn emit(ir: &Program, kind: Emit, dir: &Path) -> Result<PathBuf, String> {
-    ir.verify()?;
+    emit_with(ir, kind, dir, Optimization::default())
+}
+
+/// All intermediate files live in the caller's private scratch directory.
+pub fn emit_with(
+    ir: &Program,
+    kind: Emit,
+    dir: &Path,
+    optimization: Optimization,
+) -> Result<PathBuf, String> {
+    emit_artifact(ir, kind, dir, optimization, None)
+}
+
+/// Only the temporary executable used by `run` can carry a replay seed.
+/// The call is in the entry block, before any loop or draw.
+pub fn emit_for_run(
+    ir: &Program,
+    dir: &Path,
+    optimization: Optimization,
+    seed: Option<u64>,
+) -> Result<PathBuf, String> {
+    emit_artifact(ir, Emit::Exe, dir, optimization, seed)
+}
+
+fn emit_artifact(
+    ir: &Program,
+    kind: Emit,
+    dir: &Path,
+    optimization: Optimization,
+    seed: Option<u64>,
+) -> Result<PathBuf, String> {
     let result = dir.join("output");
     if kind == Emit::Kir {
+        ir.verify()?;
         fs::write(&result, ir.to_string()).map_err(|e| e.to_string())?;
         return Ok(result);
     }
+    // lower verifies the entire KIR before creating even the first file.
+    let raw = dir.join("input.ll");
+    fs::write(&raw, lower_with_seed(ir, seed)?).map_err(|e| e.to_string())?;
     let module = dir.join("module.ll");
-    fs::write(&module, lower(ir)?).map_err(|e| e.to_string())?;
-    run(llvm("opt")?
+    let opt = llvm("opt")?;
+    let level = optimization.level();
+    // A stable input basename keeps private build paths out of ModuleID
+    // and source_filename, even when dumping at different destinations.
+    run(Command::new(&opt)
+        .current_dir(dir)
+        .arg(format!("-passes=verify,default<{level}>,verify"))
+        .args(["-verify-each", "-S", "-o", "module.ll", "input.ll"]))?;
+    toolchain::check_output(&module, Emit::Llvm)?;
+    // Verify the serialized artifact that llc or the caller will consume.
+    run(Command::new(opt)
         .args(["-passes=verify", "-disable-output"])
         .arg(&module))?;
+    toolchain::check_text(&module, Emit::Llvm)?;
     if kind == Emit::Llvm {
         return Ok(module);
     }
-    let obj = dir.join("module.o");
-    let flag = if kind == Emit::Asm {
-        "-filetype=asm"
+    let (flag, filename) = if kind == Emit::Asm {
+        ("-filetype=asm", "module.s")
     } else {
-        "-filetype=obj"
+        ("-filetype=obj", "module.o")
     };
-    run(llvm("llc")?
-        .args([flag, "-relocation-model=pic", "-O0", "-o"])
+    let obj = dir.join(filename);
+    run(Command::new(llvm("llc")?)
+        .args([flag, "-relocation-model=pic"])
+        .arg(format!("-{level}"))
+        .arg("-o")
         .arg(&obj)
         .arg(&module))?;
+    toolchain::check_output(
+        &obj,
+        if kind == Emit::Asm {
+            Emit::Asm
+        } else {
+            Emit::Obj
+        },
+    )?;
+    if kind == Emit::Asm {
+        toolchain::check_text(&obj, kind)?;
+    }
     if kind != Emit::Exe {
         return Ok(obj);
     }
-    let cc = env::var_os("CC").unwrap_or_else(|| OsStr::new("cc").to_owned());
-    run(Command::new(cc)
+    run(Command::new(linker()?)
         .arg(obj)
         .arg(runtime()?)
         .args(["-ldl", "-lpthread", "-lm", "-o"])
         .arg(&result))?;
+    toolchain::check_output(&result, Emit::Exe)?;
     Ok(result)
 }

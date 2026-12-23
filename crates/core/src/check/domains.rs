@@ -1,0 +1,455 @@
+//! Resolve scalar annotations and named set declarations before lowering.
+use super::*;
+#[derive(Clone)]
+pub(super) struct Domain<'a> {
+    pub(super) ty: Type,
+    pub(super) name: Option<&'a str>,
+    pub(super) text: text::TextRules,
+    pub(super) bounds: Option<Arc<IntegerSet>>,
+    pub(super) correction: Option<Correction>,
+}
+// None reserves a declared name whose prerequisites failed. It must not
+// produce another UnknownType or expose an incomplete domain to a user.
+pub(super) type Types<'a> = HashMap<&'a str, Option<Domain<'a>>>;
+pub(super) fn resolve<'a>(
+    types: &Types<'a>,
+    Name(name, span): Name<'a>,
+) -> Result<Option<Domain<'a>>> {
+    let ty = match name {
+        "void" => {
+            return Err(span.error(
+                DiagnosticCode::InvalidDeclaration,
+                "void is not a value type",
+            ));
+        }
+        "int" => Type::Int,
+        "bool" => Type::Bool,
+        "string" => Type::String,
+        "char" => Type::Char,
+        _ => {
+            return types.get(name).cloned().ok_or_else(|| {
+                span.error(
+                    DiagnosticCode::UnknownType,
+                    format!("unknown type '{name}'"),
+                )
+            });
+        }
+    };
+    Ok(Some(Domain {
+        ty,
+        name: None,
+        bounds: None,
+        correction: None,
+        text: Default::default(),
+    }))
+}
+
+// Account for work over interval boundaries, never over individual values.
+// Aliases share immutable sets, including when scopes fork.
+pub(super) struct Budget {
+    remaining: usize,
+    pub(super) exhausted: Option<Span>,
+}
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            remaining: 1_048_576,
+            exhausted: None,
+        }
+    }
+}
+impl Budget {
+    pub(super) fn charge_domain(&mut self, n: usize, at: Span) -> Result<()> {
+        self.remaining = self.remaining.checked_sub(n).ok_or_else(|| {
+            self.exhausted.get_or_insert(at);
+            at.limit()
+        })?;
+        Ok(())
+    }
+}
+
+fn atom<'a>(
+    types: &Types<'a>,
+    name: Name<'a>,
+    constraint: Option<&Constraint>,
+    budget: &mut Budget,
+) -> Result<Option<Domain<'a>>> {
+    let Some(mut d) = resolve(types, name)? else {
+        return Ok(None);
+    };
+    let (span, ranges) = match constraint {
+        None => return Ok(Some(d)),
+        Some(Constraint::Invalid(at, reason)) => {
+            return Err(at.error(DiagnosticCode::InvalidDeclaration, *reason));
+        }
+        Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
+            return Err(at.gap("extended range"));
+        }
+        Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char) => {
+            return Err(at.error(
+                DiagnosticCode::InvalidDeclaration,
+                "alternatives must match the base type",
+            ));
+        }
+        Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
+        Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
+            d.text.refine(rules, *span, budget)?;
+            return Ok(Some(d));
+        }
+        Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
+        Some(
+            Constraint::Bounds { span, .. }
+            | Constraint::Text(span, _)
+            | Constraint::Extended { span, .. },
+        ) => {
+            return Err(span.error(
+                DiagnosticCode::InvalidDeclaration,
+                "constraint does not apply to this type",
+            ));
+        }
+    };
+    let set = IntegerSet::from_intervals(ranges.clone());
+    d.bounds = Some(Arc::new(if let Some(parent) = d.bounds {
+        budget.charge_domain(parent.cost() + set.cost(), span)?;
+        parent.intersection(&set)
+    } else {
+        set
+    }));
+    d.correction = None;
+    Ok(Some(d))
+}
+
+fn combine<'a>(
+    a: Domain<'a>,
+    b: Domain<'a>,
+    op: SetOp,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Domain<'a>> {
+    if a.ty != b.ty {
+        return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
+    }
+    if a.ty != Type::Int {
+        return Err(at.gap("non-integer set operation"));
+    }
+    let all = IntegerSet::all();
+    let left = a.bounds.as_deref().unwrap_or(&all);
+    let right = b.bounds.as_deref().unwrap_or(&all);
+    budget.charge_domain(left.cost() + right.cost(), at)?;
+    let set = match op {
+        SetOp::Union => left.union(right),
+        SetOp::Intersection => left.intersection(right),
+        SetOp::Difference => left.difference(right),
+    };
+    Ok(Domain {
+        ty: Type::Int,
+        name: None,
+        correction: None,
+        text: Default::default(),
+        bounds: Some(Arc::new(set)),
+    })
+}
+
+pub(super) fn domain<'a>(
+    types: &Types<'a>,
+    expr: &TypeExpr<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) -> Option<Domain<'a>> {
+    let mut stack = Vec::new();
+    for part in &expr.0 {
+        if budget.exhausted.is_some() {
+            return None;
+        }
+        let value = match part {
+            TypePart::Atom(name, c) => {
+                record(errors, atom(types, *name, c.as_ref(), budget)).flatten()
+            }
+            TypePart::Combine(op, at) => {
+                let b = stack.pop().unwrap();
+                let a: Option<Domain> = stack.pop().unwrap();
+                a.zip(b)
+                    .and_then(|(a, b)| record(errors, combine(a, b, *op, *at, budget)))
+            }
+        };
+        stack.push(value);
+    }
+    stack.pop().unwrap()
+}
+
+fn declared<'a>(
+    types: &Types<'a>,
+    d: &Decl<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) -> Option<Domain<'a>> {
+    let mut ty = domain(types, &d.ty, errors, budget)?;
+    ty.name = Some(d.name.0);
+    ty.correction = d.correction.map(|(kind, _)| kind);
+    if let Some((kind, span)) = d.correction {
+        if ty.ty != Type::Int || !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous) {
+            let policy = match kind {
+                Correction::Wrap => "wrap",
+                Correction::Clamp => "clamp",
+                Correction::Bounce => "bounce",
+            };
+            errors.push(span.error(
+                DiagnosticCode::InvalidPolicy,
+                format!("{policy} requires a nonempty closed integer interval"),
+            ));
+            return None;
+        }
+    }
+    Some(ty)
+}
+
+pub(super) fn declarations<'a>(
+    file: &File<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) -> Types<'a> {
+    let mut index: HashMap<&str, &Decl> = HashMap::new();
+    let mut types = Types::new();
+    for decl in &file.decls {
+        let Name(name, span) = decl.name;
+        if let Some(first) = index.get(name) {
+            errors.push(
+                span.error(
+                    DiagnosticCode::DuplicateBinding,
+                    format!("duplicate '{name}'"),
+                )
+                .related(first.name.1, "first declaration"),
+            );
+            types.insert(name, None);
+            continue;
+        }
+        index.insert(name, decl);
+        if name == "print" {
+            errors.push(span.error(DiagnosticCode::DuplicateBinding, "cannot declare 'print'"));
+            types.insert(name, None);
+        }
+        if name == "main" {
+            errors.push(match file.main {
+                Some(main) => {
+                    let (first, second) = if main.0 > span.0 {
+                        (span, main)
+                    } else {
+                        (main, span)
+                    };
+                    second
+                        .error(DiagnosticCode::DuplicateBinding, "duplicate main")
+                        .related(first, "first declaration")
+                }
+                None => span.error(DiagnosticCode::InvalidEntry, "main must be a function"),
+            });
+            types.insert(name, None);
+        }
+    }
+    if file.main.is_none() && !index.contains_key("main") {
+        errors.push(
+            file.end
+                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
+        );
+    }
+
+    // Multiple operands turn alias chains into a directed graph. Iterative
+    // Kosaraju traversal keeps long forward-reference chains off the stack.
+    let count = file.decls.len();
+    let ids: HashMap<_, _> = file
+        .decls
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| !types.contains_key(d.name.0))
+        .map(|(i, d)| (d.name.0, i))
+        .collect();
+    let mut edges = vec![vec![]; count];
+    let mut reverse = vec![vec![]; count];
+    for (i, d) in file.decls.iter().enumerate() {
+        if !ids.contains_key(d.name.0) {
+            continue;
+        }
+        for part in &d.ty.0 {
+            if let TypePart::Atom(name, _) = part {
+                if let Some(&j) = ids.get(name.0) {
+                    edges[i].push(j);
+                    reverse[j].push(i);
+                }
+            }
+        }
+    }
+    let mut order = vec![];
+    let mut seen = vec![false; count];
+    for start in 0..count {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut stack = vec![(start, 0)];
+        while let Some((i, next)) = stack.pop() {
+            if let Some(&j) = edges[i].get(next) {
+                stack.push((i, next + 1));
+                if !seen[j] {
+                    seen[j] = true;
+                    stack.push((j, 0));
+                }
+            } else {
+                order.push(i);
+            }
+        }
+    }
+    seen.fill(false);
+    for &start in order.iter().rev() {
+        if seen[start] {
+            continue;
+        }
+        let mut members = vec![];
+        let mut stack = vec![start];
+        seen[start] = true;
+        while let Some(i) = stack.pop() {
+            members.push(i);
+            for &j in &reverse[i] {
+                if !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        if members.len() == 1 && !edges[start].contains(&start) {
+            continue;
+        }
+        members.sort_unstable();
+        let first = file.decls[members[0]].name;
+        let names = members
+            .iter()
+            .map(|&i| file.decls[i].name.0)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut error = first.1.error(
+            DiagnosticCode::DependencyCycle,
+            format!("type cycle involving {names}"),
+        );
+        for i in members {
+            let name = file.decls[i].name;
+            types.insert(name.0, None);
+            if name.0 != first.0 {
+                error = error.related(name.1, "cycle member");
+            }
+        }
+        errors.push(error);
+    }
+    // Validate independent operands in cycles and duplicate declarations too.
+    // Never publish their results or turn a failed dependency into UnknownType.
+    // Stable partition preserves dependency order among the remaining declarations.
+    order.sort_by_key(|&i| types.contains_key(file.decls[i].name.0));
+    for (position, &i) in order.iter().enumerate() {
+        let d = &file.decls[i];
+        let ty = declared(&types, d, errors, budget);
+        if let Some(span) = budget.exhausted {
+            // Forward references change traversal order. Pending declarations
+            // and the entry body may still have earlier phase-four failures.
+            let pending = order[position + 1..]
+                .iter()
+                .map(|&j| file.decls[j].name.1.1);
+            let frontier = pending
+                .chain(file.main.map(|s| s.1))
+                .fold(span.0, usize::min);
+            stop_at_limit(errors, span, frontier);
+            break;
+        }
+        types.entry(d.name.0).or_insert(ty);
+    }
+    types
+}
+
+impl<'a> Checker<'a> {
+    pub(super) fn metadata(
+        &mut self,
+        name: Name<'a>,
+        member: Name<'a>,
+        span: Span,
+    ) -> Option<Candidate<'a>> {
+        let d = record(&mut self.errors, resolve(&self.types, name))??;
+        if d.ty != Type::Int {
+            return self.unsupported(member.1, "non-integer metadata");
+        }
+        let set = d.bounds.as_deref();
+        if member.0 == "size" {
+            if let Some(set) = set {
+                record(
+                    &mut self.errors,
+                    self.budget.charge_domain(set.cost(), member.1),
+                )?;
+            }
+        }
+        let value = set.and_then(|set| match member.0 {
+            "size" => set.cardinality(),
+            "min" => set.minimum().cloned(),
+            "max" => set.maximum(),
+            _ => unreachable!(),
+        });
+        let Some(n) = value else {
+            self.errors.push(member.1.error(
+                DiagnosticCode::InvalidDomain,
+                format!("{} has no {} for this domain", name.0, member.0),
+            ));
+            return None;
+        };
+        let result = self.constant(span, Value::Int(n));
+        Some(Candidate {
+            id: record(&mut self.errors, result)?,
+            name: if member.0 == "size" { None } else { d.name },
+            knowledge: Knowledge::Constant,
+            pending: false,
+        })
+    }
+
+    pub(super) fn membership(
+        &mut self,
+        at: Span,
+        v: Candidate<'a>,
+        d: Domain<'a>,
+    ) -> Result<Candidate<'a>> {
+        if self.fact(v.id).ty() != d.ty {
+            return Err(at.error(
+                DiagnosticCode::WrongType,
+                "membership requires compatible base types",
+            ));
+        }
+        // Each interval comparison reads the same register. No constructor,
+        // pending write, or corrective policy runs during this observation.
+        let id = if d.ty == Type::String {
+            d.text.membership(self, at, v.id)?
+        } else if let Some(set) = d.bounds {
+            // Each pair emits two constants, a comparison and at most one union.
+            self.budget.charge_domain(2 * set.cost(), at)?;
+            let input = if d.ty == Type::Char {
+                self.apply(at, Op::ScalarRank, vec![v.id])?
+            } else {
+                v.id
+            };
+            let mut combined = None;
+            for (lo, hi) in set.runs() {
+                let lower = self.constant(at, Value::Int(lo.clone()))?;
+                let upper = self.constant(at, Value::Int(hi))?;
+                let test = self.apply(at, Op::Between, vec![input, lower, upper])?;
+                combined = Some(match combined {
+                    None => test,
+                    Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                });
+            }
+            match combined {
+                None => self.constant(at, Value::Bool(set.inverted()))?,
+                Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test])?,
+                Some(test) => test,
+            }
+        } else {
+            self.constant(at, Value::Bool(true))?
+        };
+        Ok(Candidate {
+            id,
+            name: None,
+            knowledge: v.knowledge,
+            pending: false,
+        })
+    }
+}

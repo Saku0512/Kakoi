@@ -1,0 +1,42 @@
+name: Security
+on:
+  workflow_call:
+    outputs:
+      checked_sha:
+        description: Revision that passed workflow and dependency checks
+        value: ${{ jobs.policy.outputs.checked_sha }}
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 21 * * *'
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      checked_sha: ${{ steps.complete.outputs.checked_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check workflow policy and branch retention
+        id: workflows
+        run: |
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          /usr/bin/python3 -B scripts/check_workflows.py
+          /usr/bin/python3 -B tests/security.py -v
+      - name: Check the locked workspace and license controls
+        id: dependencies
+        run: sh scripts/check_dependencies.sh
+      - name: Record the checked revision
+        id: complete
+        if: success() && steps.workflows.outcome == 'success' && steps.dependencies.outcome == 'success'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "checked_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

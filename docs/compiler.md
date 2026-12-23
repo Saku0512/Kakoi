@@ -1,6 +1,10 @@
 # Kakoi native compiler
 
-The **0.1.0-dev** compiler implements the straight-line subset of [Kakoi v0.3.0](language-specification.md). It targets x86-64 Linux with glibc. The [roadmap](../ROADMAP.md#v010) tracks the release checks.
+The **0.1.0** compiler implements a scalar subset of [Kakoi v0.3.0](language-specification.md). It targets x86-64 Linux with glibc. The [roadmap](../ROADMAP.md#v010) tracks the release checks.
+
+Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
+
+See the [scalar tutorial](tutorial.md), [binary installation](install.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 
@@ -8,7 +12,7 @@ Start at the repository root. On Debian 13, install the following packages as an
 
 ```sh
 apt-get update
-apt-get install ca-certificates cargo rustc rustfmt gcc libc6-dev llvm-19 python3
+apt-get install ca-certificates cargo rustc rustfmt gcc libc6-dev llvm-19 python3 python3-jsonschema
 ```
 
 As an ordinary user, build the locked workspace and install it under your home directory.
@@ -17,6 +21,7 @@ As an ordinary user, build the locked workspace and install it under your home d
 sh scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
 kakoi --version
+kakoi doctor
 kakoi check examples/clock.koi
 kakoi build examples/clock.koi -o clock
 ./clock
@@ -28,13 +33,75 @@ The last two commands each print `Saku 0` followed by LF. The linked executable 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `PREFIX` | `$HOME/.local` | Install both tools under `bin` and the static runtime under `lib/kakoi`. |
-| `CARGO_TARGET_DIR` | `target` | Workspace build directory. Use `cargo build --workspace --locked` for a local debug build including the runtime. |
+| `CARGO_TARGET_DIR` | `target` | Workspace build directory. The installer explicitly selects `x86_64-unknown-linux-gnu` and reads the corresponding target subdirectory even with a configured Cargo build target. Use `cargo build --workspace --locked` for a local debug build including the runtime. |
 | `KAKOI_LLVM_BIN` | Search `PATH` for `opt-19` and `llc-19` | Override with a directory containing `opt` and `llc`. Both must report LLVM **19.1.7**. |
 | `CC` | `cc` | Native linker driver executable. Pass a path or command name without extra arguments. |
 | `KAKOI_RUNTIME` | `libkakoi_runtime.a` next to the compiler or under `../lib/kakoi` | Override with the matching static archive from the same build. |
+| `KAKOI_TEST_RANKS` | Unset | Supply [zero-based ranks](#single-draws) for testing. Unset it for normal execution. |
 | `TMPDIR` | System temporary directory | Use an executable filesystem for `run`. |
 
 The Rust workspace requires Rust 1.85 or later. Building from source requires access to the locked Cargo dependencies. Use the same installation prefix for the compiler and runtime. The private ABI may change between builds.
+
+## Diagnose a native installation
+
+Run `kakoi doctor` without a source file. The report includes the compiler build, language edition, enabled extensions, target triple, resolved `opt` and `llc` paths and versions, C linker driver and runtime archive. It uses the [same lookup code](../crates/llvm/src/toolchain.rs) as native emission, including the overrides above. Paths may contain spaces. Quote each path in the shell.
+
+```sh
+kakoi doctor
+KAKOI_LLVM_BIN="/opt/LLVM 19/bin" CC=/usr/bin/cc kakoi doctor
+```
+
+The command checks components individually, then compiles and links a small program that references the scalar runtime operations (including `wrap`, `clamp` and `bounce`), character literals and ranks, scalar and byte counts, prefix and suffix checks, interval comparisons, membership in a union, seed initialization, single draws, a Boolean branch test and block argument transfers. A runtime archive that only provides the scalar operations fails this check. It checks the ELF layout, entry point and owner execute bit without running the executable. If the temporary directory is unavailable, the report still includes each component and the steps to fix the directory. Control characters in paths and tool errors cannot split a component across report lines. The probe uses a private directory under `TMPDIR` and removes it on return. Success prints the report on stdout and exits with 0. Missing or incompatible components and probe failures print the report and repair hints on stderr and exit with 5. An invalid invocation such as `kakoi doctor FILE` exits with 2. A successful link cannot certify that another build of the private runtime has identical semantics.
+
+## Optimization levels
+
+`kakoi build`, native `kakoi run` and `kakoic` accept one of `-O0`, `-O1`, `-O2` or `-O3`. The default is `-O0`. Repeated flags, other levels, a level on `check` or `doctor`, and a level combined with `--interpret` are usage errors (exit 2). Checking and KIR construction always precede native optimization.
+
+```sh
+kakoi build examples/clock.koi -O2 -o clock
+kakoi run examples/clock.koi -O3
+kakoic examples/clock.koi -O1 --emit llvm-ir -o clock.ll
+```
+
+| Output | Stage |
+| --- | --- |
+| `kir` | Verified scalar IR before LLVM lowering. All levels give the same dump and require no native tools. |
+| `llvm-ir` | Text after LLVM 19's `default<O0>` through `default<O3>` pipeline. The driver verifies before and after the pipeline, uses `-verify-each` and verifies the serialized module again. |
+| `asm`, `obj` | Position-independent assembly or object from that module, with the same level passed to `llc`. |
+| `exe`, native `run` | Linked x86-64 Linux executable using that object and the selected runtime. |
+
+Before publishing an artifact, the backend checks for the expected target triple and a definition of `main` in the LLVM text, the `main` label in assembly and a file-backed code section in ELF objects. For both PIE and non-PIE executables, the nonzero entry point must fall within the file-backed part of an executable load segment. These [ELF checks](../crates/llvm/src/elf.rs) catch common link and configuration errors. They do not validate every machine instruction or guarantee that the target has the required dynamic libraries.
+
+## Scalar IR contract
+
+Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a register number. Operands must refer to earlier steps with results. Reuse is legal. No instruction can refer to itself, a later step or a print result. A program may be empty. Each instruction has a nonempty half-open byte span with endpoints representable as offsets in a Rust slice. Spans may overlap, repeat or occur out of order. While the original source is available, `verify_source` also checks its bounds and UTF-8 boundaries. A detached program carries no source text.
+
+| Instruction | Inputs and declared result |
+| --- | --- |
+| `Const` | An integer, Boolean, Unicode scalar character or UTF-8 string. The declared type must match the payload. Strings retain embedded zero bytes. |
+| `Draw` | A finite nonempty integer population or both Booleans. The result type must match the population. Each evaluation requests one fresh choice. |
+| `Apply Neg`, `Apply Not` | Exactly one integer or one Boolean, respectively. Return the same scalar type. |
+| `Apply Add/Sub/Mul/Div/Rem` | Exactly two integers. Return an arbitrary-precision integer. Division truncates toward zero. |
+| `Apply Eq/Ne/Lt/Le/Gt/Ge` | Exactly two values of the same scalar type. Return a Boolean. |
+| `Apply Wrap`, `Apply Clamp`, `Apply Bounce` | Three integers in candidate, lower, upper order. Both endpoints must be integer constants with lower ≤ upper. A singleton is valid. Return an integer. |
+| `Apply ScalarRank` | One character. Return its zero-based index in Unicode scalar order as an integer. |
+| `Apply ScalarCount`, `Apply ByteCount` | One string. Return the number of Unicode scalars or UTF-8 bytes, respectively. |
+| `Apply StartsWith`, `Apply EndsWith` | Two strings, candidate first. Return a Boolean. |
+| `Apply Between` | Three integers in candidate, lower, upper order. Return whether the candidate is in the closed interval. |
+| `Apply Both`, `Apply Either` | Two Booleans. Combine pure constraint checks by conjunction or disjunction. |
+| `Print` | Zero or more scalar values, in order. No declared result. End each line with LF. |
+
+Both execution paths verify the whole structure before writing output or emitting files. Structural verification does not evaluate arithmetic. The source checker rejects closed zero divisors and reachable operations whose divisor is known to be zero across all incoming alternatives. A divisor that can be zero for some draws can still reach execution. Division or remainder by zero stops interpretation with `ZeroDivisor` or terminates the linked process with status 1 and a runtime diagnostic. Both paths flush earlier prints before reporting the arithmetic failure. A failed flush takes precedence over the arithmetic diagnostic.
+
+### Control-flow blocks
+
+The internal [KIR](../crates/core/src/ir.rs) also accepts a block form. A leading `Block` selects this form. Programs without control instructions retain their flat numbering, dump and implicit exit. In block form each label is the step index of its `Block`. Every marker, parameter and terminator has the same source span requirements as scalar instructions.
+
+- Block zero is the unique entry and takes no arguments. Other blocks start with zero or more typed `Param` steps. Only parameters and earlier value-producing instructions **in the same block** can supply operands. Even a dominating value from a predecessor must be passed explicitly.
+- End each block with exactly one `Jump`, Boolean `Branch` or `Exit`. Edges name non-entry blocks and carry positional arguments matching the target parameters in count and type. All blocks and at least one exit must be reachable from entry. This structural condition does not prove termination.
+- At a join or loop header, only the selected edge supplies values. Transfer all arguments simultaneously, including repeated or reordered ones. The interpreter replaces the local registers. Native code tests the Boolean payload, stages values in a second buffer and recycles the old arena on transfer. A normal exit clears both buffers and flushes output.
+
+The [core tests](../crates/core/tests/blocks.rs) cover malformed graphs and byte spans. The [backend tests](../crates/llvm/tests/boundaries.rs) compare hand-built KIR with linked programs at every optimization level, including a cyclic sum of 1 through 129 and a 5,001-iteration self-loop that swaps parameters and repeats an argument. Run `sh scripts/check.sh` to include the native tests with the matching runtime.
 
 ## Follow a write through the compiler
 
@@ -49,9 +116,9 @@ kakoic examples/clock.koi --emit exe -o clock
 
 1. [The scanner](../crates/core/src/lex.rs) validates UTF-8 and retains the original byte spans and separators. [The parser](../crates/core/src/parse.rs) builds expressions using the language precedence rules.
 2. [The checker](../crates/core/src/check.rs) resolves declarations, tracks nominal identity and computes exact payloads for this deterministic subset. In `hour += 1` the addition yields 24. Writing that value to `Hour` applies `wrap` on the inclusive interval from 0 to 23. Remove `=> wrap` to see `ConstraintViolation` on the destination `hour`.
-3. [Typed Kakoi IR](../crates/core/src/ir.rs) uses immutable register definitions. Look for `Add` followed by `Wrap` and finally `print`. The verifier checks register order, operand and result types, arity and wrap bounds. `--interpret` executes this IR directly.
+3. [Typed Kakoi IR](../crates/core/src/ir.rs) uses immutable register definitions. Look for `Add` followed by `Wrap` and finally `print`. The verifier checks register order, operand and result types, arity and integer correction bounds. `--interpret` executes this IR directly.
 4. [The LLVM backend](../crates/llvm/src/lib.rs) emits calls to `koi_v1_add` and `koi_v1_wrap`. The `i64` arguments for these calls are handles into a runtime arena. The integers themselves use arbitrary precision. `opt` verifies the module before `llc` emits position-independent assembly or an object.
-5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs), `-ldl -lpthread -lm` and the system startup files. Each generated program owns one arena on its main thread. Values live through the straight-line program and are cleared on completion. Literal data is length-delimited UTF-8, including embedded zero bytes.
+5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs), `-ldl -lpthread -lm` and the system startup files. Each generated program owns one arena on its main thread. A block transfer keeps its arguments and releases other values. Completion clears the arena. Literal data is length-delimited UTF-8, including embedded zero bytes.
 
 Without `-o`, output goes next to the input with the extension replaced by `.kir`, `.ll`, `.s`, `.o` or no extension for executables. `build` and `kakoic` replace the destination by rename only after success. A failed build can leave an earlier output intact. `run` always builds in a fresh private directory and executes only that build.
 
@@ -59,11 +126,305 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 
 - One `fn main()` with an optional `-> void` and top-level `type` declarations, including forward references.
 - Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, `base` and `print`.
-- `int`, `bool` and `string`, integer points and closed intervals, `string[len: n]` and `string[len: lo..hi]` measured in Unicode scalar values.
-- Distinct nominal types, strict writes, direct refinements and `=> wrap` on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
+- `int`, `bool`, `char` and `string`. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, prefixes and suffixes.
+- Distinct nominal types, strict writes, direct refinements and [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies) on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
+- [Single draws](#single-draws) from finite nonempty integer sets and Boolean types.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
-User-defined functions, control flow, short-circuit logic, other scalar families, aggregates, sampling, additional policies and extensions are outside this milestone. A recognized implementation gap stops checking. Diagnostics are fail-fast. Full ordering of multiple independent errors is scheduled for [v0.6.0](../ROADMAP.md#v060).
+The [scope checker](../crates/core/src/check.rs) resolves names inside parsed `if` arms and `for` bodies. Each arm gets its own frame. The immutable loop variable shares its body frame. An initializer sees the previous binding, and a second declaration in the same frame is an error. The nearest value binding wins on reads and writes. Type annotations, membership domains, draws and metadata such as `T::size` use the module type namespace. On scope exit, inner bindings disappear and writes through unshadowed outer bindings remain in their original slots.
+
+### Conditions and short-circuit evaluation
+
+```text
+fn main() {
+    var divisor = 0;
+    var answer = 0;
+    if (divisor != 0 && 12 / divisor > 1) {
+        answer = 1;
+    } else if (divisor == 0) {
+        answer = 2;
+    }
+    print(answer, divisor == 0 || 12 / divisor == 1);
+}
+```
+
+This prints `2 true`. Tests run once in source order until an arm is selected. A missing final `else` leaves the incoming values unchanged when all tests fail. Comparisons bind more tightly than `&&`, which binds more tightly than `||`. Both operands must be Boolean and their nominal identities must be compatible. A skipped operand still contributes its type. Structural errors and closed constant errors such as `false && (1 / 0 == 0)` are diagnosed even on skipped paths.
+
+[Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. For deterministic scalar programs the checker determines the exact outgoing values. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments.
+
+Explicit returns, user-defined functions beyond `main`, other scalar families, aggregates, counted draws, additional policies and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+
+### Guarded writes and correlated branches
+
+`kakoi check` and `kakoi_core::validate` can check a single draw from a finite nonempty integer set or a Boolean type, including named types. They use the entire set of possible values. No sample is taken. For example, save the following as `port.koi` and run `kakoi check port.koi`.
+
+```text
+type Port = int[1..65535];
+
+fn main() {
+    let x = ?int[0..70000];
+    if (x in Port) {
+        let port: Port = x;
+        print(port);
+    } else {
+        let other: int[0 | 65536..70000] = x;
+        print(other);
+    }
+}
+```
+
+The true branch intersects the candidates with `Port`. The false branch removes those values. Comparing a binding with a constant on either side also narrows its candidates. A mutable read or draw with a single possible value is still a flow fact. It cannot serve as that constant. Storing the Boolean result of a guard preserves its association with the tested binding until that binding changes. The right operand of `&&` sees the true outcome of the left operand, and the right operand of `||` sees its false outcome. An assignment replaces the previous facts. Each new draw starts from its own domain.
+
+The [flow checker](../crates/core/src/check/flow.rs) keeps combinations of values together at a join. If two branches assign either `(1, 1)` or `(2, 2)` to `x` and `y`, then `x - y` fits `int[0]` on both paths. Within one path arithmetic uses operand intervals independently, even in `x - x`. A direct copy retains holes in an integer set. A strict destination must admit every successful candidate at that occurrence. Disjoint domains produce `ConstraintViolation`. Partial overlap produces `MissingEvidence`, as in an unguarded write of the example's `x` to `Port`.
+
+### Single draws
+
+Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. With the default source of randomness, both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. Counted draws and weighted sampling remain outside this subset.
+
+```sh
+kakoi run examples/die.koi
+KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret
+KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi -O3
+```
+
+The first command prints a value from 1 through 6. The next two print `2`, the value at zero-based rank 3 in `-4, -3, -2, 2, 3, 4`. Boolean ranks 0 and 1 select `false` and `true`.
+
+KIR lists each distinct population once. Each executed `draw @populationN` requests a fresh choice in source order, even if its result goes unused. Reading a binding reuses its value. Skipped branches, skipped operands and empty loops consume nothing. The interpreter and linked runtime start a new stream for each execution. Checking, building and emitting KIR never sample.
+
+The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and normalized integer intervals. By default, for a population of size N greater than one, it reads random bytes from `/dev/urandom`, keeps the number of bits needed for N − 1 and retries with fresh bytes if the candidate is at least N. A singleton needs no random bits. A read failure stops execution with `ChoiceUnavailable`.
+
+For tests without `--seed`, set `KAKOI_TEST_RANKS` to a comma-separated sequence of unsigned ASCII decimal ranks. Each draw consumes one entry, including a singleton. An empty variable supplies zero entries. A missing entry raises `ChoiceExhausted`. A malformed field (including an empty field) or a rank outside the current population raises `InvalidRank`. Unused entries have no effect. The test stream never falls back to random bytes. Rust callers can pass `Choices::from_ranks` or `Choices::from_reader` to `Program::interpret_with` to control the stream directly.
+
+Both engines flush earlier output on a runtime failure, omit the failing print and stop. The CLI exits with status 1 and reports `Kakoi runtime error` followed by the reason. With JSON diagnostics, `kakoi run` uses the version 1 `DriverError` record. Output failures take precedence.
+
+### Replay a five-turn battle
+
+Run [battle.koi](../examples/battle.koi) from the repository or the extracted archive with its matching compiler. Both commands print the same lines.
+
+```sh
+kakoi run examples/battle.koi --seed 2026 --interpret
+kakoi run examples/battle.koi --seed 2026 -O3
+```
+
+```text
+Turn 1 damage 4 HP 21
+Turn 2 damage 6 HP 15
+Turn 3 damage 5 HP 10
+Turn 4 damage 2 HP 8
+Turn 5 damage 1 HP 7
+Survived
+```
+
+The loop visits turns 1 through 5. While HP is positive, `?Damage` draws one value from 1 through 8. `Damage` and `HP` are distinct nominal types. `base(hit)` exposes the integer for subtraction. Writing the result back to `hp` clamps it to 0 through 25. The printed damage is the original roll, even when the last hit exceeds the remaining HP.
+
+To force four maximum hits, run `KAKOI_TEST_RANKS=7,7,7,7 kakoi run examples/battle.koi --interpret`. HP falls to 17, 9, 1 and 0. Every remaining turn prints its number and `KO` without consuming another choice. At the end the program prints `Defeated` if HP is zero, otherwise `Survived`.
+
+#### Seed contract
+
+- Use `kakoi run FILE --seed N` or `kakoi run --seed N FILE`. Supply one separate argument containing ASCII decimal digits from `0` through `18446744073709551615`. Leading zeros are allowed. Signs, whitespace, separators, hexadecimal, `--seed=N`, missing values, repeats and use on other commands give a usage error (exit 2) before file access. Choose either `--interpret` or one optimization level. Native execution defaults to `-O0`.
+- With the same compiler version, matching runtime and unchanged program, the same seed reproduces the sequence of choices, output and program failures across both engines and all four optimization levels. It takes precedence over `KAKOI_TEST_RANKS`. Without either setting the program uses system randomness. Pure expressions and skipped paths leave the stream unchanged. Checking still covers all possible candidates.
+- Each run starts a fresh SplitMix64 stream from the unsigned seed. Each step increments the state by `0x9e3779b97f4a7c15` modulo 2⁶⁴ before mixing. The [implementation](../crates/core/src/sampling.rs) emits each word least significant byte first, preserving unused bytes between requests. The sampler reads each candidate as big-endian, masks excess high bits and retries rejected candidates. A singleton consumes no bytes.
+- The interpreter uses `Choices::from_seed`. Native `run` initializes the same stream once in the temporary executable. The seed does not affect ordinary builds. Replay is for repeatable experiments. A fixed seed determines one sequence. Even across all seeds, a population larger than 2⁶⁴ has values that cannot occur on the first draw. There is no cross-version guarantee or recorded choice trace. General trace replay is planned for [v0.5.0](../ROADMAP.md#v050).
+
+### Finite integer loops
+
+Run [sum.koi](../examples/sum.koi) with `kakoi run examples/sum.koi` or add `--interpret`. Both print `8385`.
+
+```kakoi
+fn main() {
+    var total = 0;
+    for (i in int[1..129]) {
+        total += i;
+    }
+    print(total);
+}
+```
+
+In `for (i in T)`, the immutable binding has type `T`, including any nominal identity. Use `base(i)` to obtain the underlying integer. The loop visits each distinct integer in ascending order. For example, `int[3..5 | -2 | 4..6]` visits −2, 3, 4, 5 and 6. An empty set such as `int[5..3]` leaves the entry state unchanged. Its body still needs to pass structural and closed constant checks. Infinite domains such as `int`, `int[1..]` and unrestricted `string` fail with `InvalidDomain`. A one-sided integer range on a bounded base remains unsupported. When the binder type is known, the checker uses it for structural checks even if enumeration is unavailable.
+
+The [checker](../crates/core/src/check/loops.rs) tracks exact values in enumeration order. Each iteration sees the previous iteration’s writes. Nested loops use the same rule. After the last iteration, the next statement sees the final values. A failed write that depends on the current rank is a phase 7 error at the destination.
+
+Both engines reuse one KIR body. The back edge carries the next integer and the outer variables the body can assign. An unchanged value only travels along edges where it is needed. At a gap the loop jumps to the next interval. The last rank exits directly. Empty bodies and bodies that only print literals or bindings have identical static obligations at every rank. The checker verifies them once even for huge domains. Every print still runs at execution time.
+
+### Integer sets and membership
+
+```text
+type A = int[1..10];
+type B = int[5..15];
+type OnlyA = A \ B;
+type Slots = OnlyA | int[7 | 10..12];
+type Hour = int[0..23] => wrap;
+
+fn main() {
+    print(Slots::size, Slots::min, Slots::max);
+    print(4 in Slots, 5 in Slots, 7 in Slots);
+    print(24 in Hour, Hour(24), "海🌙" in string[len: 2]);
+}
+```
+
+This prints `8 1 12`, `true false true` and `false 0 true` on separate lines. Intersection (`&`) and difference (`\`) have equal precedence and group to the left. Both bind more tightly than union (`|`). Use parentheses to change the grouping. A set operation creates an unnamed strict destination. A declaration gives its result a fresh name and defaults to strict even if an operand wraps. Grouping a single name preserves its identity. A direct refinement keeps that identity and checks the intersection strictly.
+
+The [integer set representation](../crates/core/src/integer_set.rs) merges adjacent ranges and overlaps, discards reversed ranges and preserves holes. It stores boundaries and supports ascending zero-based rank selection without enumerating the domain. `int` denotes every mathematical integer. Subtracting a finite set from it leaves an infinite set whose membership is still decidable.
+
+Integer points and closed endpoints must be integer constants, even in an alternative removed by a later set operation. The checker resolves aliases before checking the literal category.
+
+Metadata uses the type namespace even when a local has the same spelling. `T::size` yields an unnamed integer. `T::min` and `T::max` carry the name of `T`. An empty integer set has size zero. Querying either extremum of an empty set or requesting unavailable metadata on an unbounded integer set reports `InvalidDomain`. Metadata for other base types and open or strided intervals remain outside this subset.
+
+Membership observes its operand once, compares compatible base values across nominal names and returns an unnamed Boolean. The target never corrects the input. A pending arithmetic value is tested directly. For a string, `len` counts Unicode scalar values. The KIR operations `ScalarCount`, `Between` and `Either` share the saved operand or the pure comparisons derived from it. Source `||` continues to short-circuit.
+
+### Characters and strings
+
+```kakoi
+type Kana = char['あ'..'ん' | 'ー'];
+type Source = string[len: 5..20, suffix: ".koi"];
+type Label = Source[prefix: "海", bytes: 7..10];
+
+fn main() {
+    let first: Kana = 'あ';
+    print(first, base(first) < 'ん', 'ー' in Kana);
+    print("海.koi" in Label, "海🌙.koi" in Label);
+    print("ハ" in string[len: 1, bytes: 3]);
+}
+```
+
+The output is `あ true true`, `true false` and `true` on separate lines. The moon adds four UTF-8 bytes, so the second filename occupies eleven bytes.
+
+A single-quoted literal must decode to one Unicode scalar. For example, `'\u{0}'` and `'🌙'` are characters. The type checker keeps characters distinct from integers and strings. Use `base` to remove a nominal name before converting between named character types. Character writes are strict. A reversed range is empty. The scalar after U+D7FF is U+E000. Character set operators between types and character metadata remain outside this subset.
+
+Both `len` and `bytes` accept a nonnegative count or a closed interval with nonnegative integer endpoints. The compiler checks inherited constraints before local ones. Within each list, each name may appear once. Checks follow ASCII order (`bytes`, `len`, `prefix`, `suffix`). Every condition must hold. Prefixes and suffixes match exact stored sequences, including embedded NULs, without normalization or case folding. The empty prefix and suffix match every string. Membership uses the saved operand and pure comparisons, and writes report the first failing condition.
+
+The compiler distinguishes invalid declarations from features outside this subset. A character range with `step`, a character endpoint in a byte count, or a negative count endpoint produces `InvalidDeclaration` (exit 1), including in an unused declaration. A well-formed open character range or a valid strided integer count produces `UnsupportedCore` (exit 3).
+
+### Integer boundary policies
+
+The short forms `=> clamp`, `=> bounce` and `=> wrap` apply in both directions. The checker normalizes the integer set first. A single finite closed interval qualifies, including a singleton. A new named type defaults to strict checking, even when its base has a policy. Strict checking allows gaps and empty sets.
+
+For these three corrections, a supported type that fails the interval requirement produces `InvalidPolicy` at the policy name, even for an unused declaration. Examples include `int`, `int[1|4]`, `int[1..0]`, `bool` and `string`. Types and range forms outside the compiler subset, such as `float[0.0..1.0]` and `int[0..]`, still produce `UnsupportedCore`.
+
+```kakoi
+type Level = int[0..10] => clamp;
+type Position = int[0..10] => bounce;
+type Dial = int[0..10] => wrap;
+
+fn main() {
+    print(Level(13), Position(13), Dial(13));
+    print(Level(-3), Position(-3), Dial(-3));
+    var x: Level = 9;
+    x = x + 4 - 4;
+    print(x);
+    x += 4;
+    x -= 4;
+    print(x);
+}
+```
+
+The first two lines are `10 7 2` and `0 3 8`. A clamp stops at the nearest endpoint. A bounce reflects the remaining distance at each endpoint. A wrap crosses to the opposite endpoint on the next step. All three preserve values already in range. For a singleton they always return its sole value.
+
+The last two lines are `9` and `6`. The first assignment keeps the intermediate sum exact. The two compound assignments finalize separate writes, so the second starts at 10. A constructor also finalizes its argument. Comparisons, membership and `base` can observe a pending value before correction. A policy cannot convert a different nominal type.
+
+For `bounce` with positive interval width `d = upper - lower`, the runtime reduces the offset from the lower endpoint modulo `2*d` and folds the second half of that period back toward the lower endpoint. It uses arbitrary-precision integers and skips whole periods in one operation. The [native tests](../tests/native.py) compare both engines against stepwise reflection at all four optimization levels.
+
+## Format a program
+
+Use `kakoi fmt [--check] [FILE|-]` on one complete program accepted by `kakoi check`. Omit the path or pass `-` to read standard input and write formatted UTF-8 to standard output. Pass a path to update that file in place. Prefix a path beginning with a dash with `./`.
+
+```sh
+printf '%s\n' 'fn main(){print(1+2);}' | kakoi fmt -
+kakoi fmt --check examples/clock.koi
+```
+
+The first command prints the following program. The second succeeds silently.
+
+```kakoi
+fn main() {
+    print(1 + 2);
+}
+```
+
+`--check` never writes source. It returns 0 for an unchanged program and 6 if formatting would change the input. Both results are silent. Invalid input, unsupported features, resource limits and I/O failures retain the [usual exit codes](#results-and-limits). Use `--diagnostic-format=json` for machine-readable errors.
+
+The formatter indents blocks with four spaces and emits LF between lines. It keeps the spelling and order of tokens and comments, including escapes, parentheses and semicolons. It keeps inline comments inline and standalone comments on their own lines. It may remove blank lines around comments. The contents of comments and literals stay unchanged. Before emitting changed text it scans and checks it again, compares the token stream and verifies that a second pass gives the same bytes. It never runs the program or consumes a draw.
+
+File mode accepts regular files and refuses symbolic links. Changing a file requires a writable file with a single hard link and a writable parent directory. The formatter writes and syncs a temporary file in that directory, copies the permission bits, checks the original again and renames the new file over it. An error before replacement leaves the original intact. An unchanged file keeps its inode. A replacement gets a new inode and may change ownership or extended metadata. Avoid concurrent edits. Use standard input for a preview.
+
+## Interactive sessions
+
+Run `kakoi repl` without arguments. Supply declarations, statements and expressions directly. The driver reads lines until an entry is complete. It displays prompts on stderr only when both input and stderr are terminals. Piped input produces just program output and expression results on stdout.
+
+```sh
+kakoi repl <<'KOI'
+type Hour = int[0..23] => wrap;
+var h = Hour(22);
+for (i in int[1..3]) {
+    h += 1;
+}
+h
+let roll = ?int[1..6];
+roll == roll
+KOI
+```
+
+The session prints `1` and `true` on separate lines. Each expression displays its value using the same format as `print`. Declarations and assignments are silent. Put type declarations first within an entry and terminate them with a semicolon. A final top-level expression, binding, assignment or print call can omit its semicolon. Nested statements follow the usual file grammar. Continue an unfinished expression, block or block comment on the next line. Write `} else {` together because a complete entry runs immediately.
+
+The parser, checker and interpreter process one entry at a time. Bindings in the same scope must have different names. A nested block can shadow an outer binding. The session retains types, mutability, constraints and the **concrete values** of successful entries. It checks those declarations again with the new input under the compiler work limits. Earlier initializers, draws and output never run again. A later entry can use the observed result of a draw. A single file must pass checking for all possible draws.
+
+- A rejected entry consumes no draws, produces no program output and leaves the previous bindings intact. Diagnostic locations refer to the current entry.
+- A runtime failure discards every binding and assignment from that entry. Output already written and choices already consumed remain observable. The session continues after either kind of error.
+- Between entries, type `:reset` on its own line to clear types and bindings and start a fresh choice stream. This also restarts any test ranks. Use `:quit` or EOF to finish. EOF during an incomplete entry reports an error.
+- The process returns 0 for a clean session, 1 if any entry failed even before a reset, 2 for invalid options and 5 for a fatal I/O or internal error. The session uses English text diagnostics. It requires no native toolchain.
+
+## Diagnostics
+
+Both tools default to English on stderr. A source diagnostic includes the original path, a one-based line and byte column, a stable code, a zero-based half-open byte span and a reason. For example, checking a file containing `fn main(){var hour:int[0..23]=24;}` produces the following output.
+
+```text
+example.koi:1:15: ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23], got value 24
+  | fn main(){var hour:int[0..23]=24;}
+  |               ^^^^
+```
+
+The underline uses display cells. The excerpt expands tabs to four-cell stops, omits CRLF terminators, replaces invalid UTF-8 and control characters, and clips long lines around the start of the span. An empty span has one caret. These display choices never change byte coordinates. The renderer emits no terminal styling. Text diagnostics replace control characters, Unicode line separators and bidirectional formatting controls in paths and excerpts. JSON retains the supplied Unicode path.
+
+For parsed scalar programs, `kakoi_core::check_all` returns either a verified program or a nonempty list of diagnostics. The existing `check` API returns the same first error. Independent declarations, statements and operands are checked in one invocation. A failed binding reserves its name without supplying a value. A failed assignment cannot supply stale facts to later expressions. A conflicting declaration cannot supply a type or a payload, but its independent checks still run. Duplicate entry bodies have separate scopes. During recovery from an invalid entry signature, parameter names are reserved without assuming any argument values. No rejected program proceeds to interpretation, artifact emission or native execution.
+
+The [primary diagnostic rules](language-specification.md#primary-diagnostic) order failures by phase, byte start, byte end, zero-based loop ranks from outermost to innermost, then code order. A failure on one path leaves other paths free to reach later ranks. For the same code and location, the first failing rank leads the related notes in text and JSON. Distinct details from later failures appear under that same diagnostic. An error involving a mutable read can belong to reachable flow even when the stored number is known. An independent closed error takes precedence. Decoding, scanning, parsing and unsupported syntax may stop checking before semantic diagnostics can be collected.
+
+### Explain a code or check in Japanese
+
+Run these commands from a source checkout. The first command intentionally reports a constraint violation and exits with 1. The second needs only the installed driver.
+
+```sh
+kakoi check examples/scalars/rejected/strict.koi --lang ja
+kakoi explain ConstraintViolation
+```
+
+`kakoi explain CODE` writes an English explanation and a complete, checkable example to stdout. Names are case-sensitive. Use the code alone, without the location or surrounding punctuation. The built-in reference covers the [source diagnostic registry](../crates/core/src/lib.rs), including unsupported features, incomplete checks and internal errors. It also covers `UsageError`, `DriverError` and the runtime reasons `InvalidRank`, `ChoiceExhausted` and `ChoiceUnavailable`. A sample for a tool failure is a small input to retry. It cannot repair a broken installation. No network, source checkout, LLVM or external help reader is needed. Unknown codes and malformed requests exit with 2. An output failure exits with 5.
+
+`kakoi check` accepts one `--lang en` or `--lang ja` after the command, before or after the filename. English is the default regardless of the process locale. Japanese changes the human-readable heading, cause, related notes and hint. It preserves diagnostic order, codes, byte coordinates, source excerpts, underlines and exit status. Redirected diagnostics still use stderr without styling. Checking never forwards a language option to the native tools. The other commands and `kakoic` do not accept it.
+
+Use separate arguments. Unknown languages, missing values, repetitions and `--lang=ja` are usage errors (exit 2). Usage and command help stay in English. The JSON renderer takes precedence over language selection and keeps the original English fields, even when reporting an invalid option.
+
+### JSON diagnostics
+
+Add `--diagnostic-format=json` to a file command. The flag selects JSON even if an earlier argument is invalid. In `kakoi build` and `kakoic`, the argument immediately after `-o` is a literal output path. To pass a source filename starting with `-`, prefix it with `./`, including when the name contains non-UTF-8 bytes.
+
+```sh
+kakoi check example.koi --diagnostic-format=json
+kakoic example.koi --emit kir --diagnostic-format=json
+kakoi run examples/clock.koi --diagnostic-format=json
+```
+
+Schema version 1 uses UTF-8 JSON Lines on stderr, one object terminated by LF per diagnostic, primary first. A successful check writes nothing. Program stdout remains byte-for-byte unchanged. Exit statuses are identical in text and JSON modes. Consumers should check the version, use codes for decisions and ignore unfamiliar fields.
+
+| Field | Version 1 meaning |
+| --- | --- |
+| `version`, `severity` | Integer `1` and string `"error"`. |
+| `code`, `message` | Diagnostic identifier and English explanation. Driver failures use `DriverError` or `UsageError`. |
+| `file` | Path as supplied, with non-UTF-8 bytes replaced, or `null` without a file. |
+| `span` | Object with integer `start` (inclusive) and `end` (exclusive) in original source bytes. Driver errors have `null`. |
+| `phase` | Specification phase from 1 to 7, or `null` for implementation gaps, resource limits and driver failures. |
+| `evidence` | Object with string fields `destination`, `expected` and `actual` for failed writes when available, otherwise `null`. Length checks report Unicode scalar counts for `len` and UTF-8 byte counts for `bytes`. |
+| `related` | Array of same-file notes, each with a `span` and `message`. Empty when no notes apply. |
 
 ## Results and limits
 
@@ -72,13 +433,18 @@ User-defined functions, control flow, short-circuit logic, other scalar families
 | Exit | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Invalid source in the supported subset |
+| 1 | Invalid source in the supported subset or a runtime failure during execution |
 | 2 | Invalid command line |
 | 3 | Unsupported core feature or disabled extension |
 | 4 | Compiler work budget exhausted |
 | 5 | File, toolchain, linking or internal error |
+| 6 | `kakoi fmt --check` would change the source |
 
-Native `run` forwards the program's exit status. A signal termination maps to 5. The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive expression levels, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. These implementation limits never authorize truncation or alter the language's integer type.
+Native `run` forwards the program's exit status. A signal termination maps to 5. A reported stdout write or flush error exits with status 5 in a linked executable, `kakoi run` and `kakoi run --interpret`. Both tools also use 5 when writing `--help` or `--version` fails. Each reports the underlying I/O error on stderr when available. A secondary stderr failure preserves the original status. The generated entry point ignores `SIGPIPE` so writing to a closed pipe reports a broken pipe through this same path.
+
+For programs with draws, the checker allows 4,096 distinct alternatives at a branch join and 4,096 alternatives during Boolean expression evaluation. It shares 1,048,576 units across flow operations, including visits per path, copying and merging frames, set operations and remainder analysis. If the checker reaches a limit, a primary error established by the structural pass or an earlier completed statement still takes precedence. Otherwise it reports `ResourceLimit` without dropping candidates.
+
+The current work budgets are 262,144 tokens including separators, 65,536 decimal digits per literal, 64 recursive levels each for expressions, types and statement blocks, a tree height of 128, 1,048,576 magnitude bits per computed integer and 67,108,864 cumulative integer bits. The cumulative budget includes the cursor and carried integer parameters on each checked rank. For symbolic paths it counts each carried integer’s lower and upper bounds, counting a singleton once. Scope forks allow 1,048,576 copied binding slots. Block lowering allows 1,048,576 units for edges and arguments across all passes, including propagation around cycles. Loop checking allows 65,536 explicit rank transfers and 1,048,576 visits to statements and expressions inside nonempty loops per program. Nested loops share these limits. Summarized and skipped paths do not consume explicit ranks. A definite return stops further iterations during diagnostic recovery. The compiler still checks closed errors and reports explicit returns as unsupported. Exhaustion reports `ResourceLimit` (exit 4) without emitting a partial program. Domain operations share a budget of 1,048,576 units. A set scan costs one unit plus one per boundary and one per complete 64 magnitude bits in each boundary. Combining sets charges both inputs. Membership lowering charges twice the target cost. Character ranges use the same boundary costs. String refinements charge for inherited and new rules. Each rule check costs three units plus one per complete 64 combined endpoint bits for counts, or one unit plus one per eight affix bytes. Set algebra does not charge for each represented integer. Loop checking reuses normalized type expressions across ranks. It charges for scanning the set, plus one unit and one per carried destination for each checked body and interval gap. When the domain budget runs out, checking stops. An earlier name or declaration failure remains primary only if no unvisited declaration or body can precede it. Otherwise the compiler reports a single incomplete check. These implementation limits never authorize truncation or alter the language's integer type.
 
 ## Test
 
@@ -87,3 +453,62 @@ sh scripts/check.sh
 ```
 
 The script checks formatting, runs Rust tests, installs a release build into a temporary prefix and runs [black-box conformance tests](../tests/conformance.py) with Python 3.9 or later. The clock is compared byte for byte with the specification. Fixed expectations and independent Python integer calculations supplement interpreter/native comparisons because both paths share scalar operations. The [Coq verification record](type-safety.md#proof-boundaries) concerns the formal models. The Rust compiler and generated machine code have no corresponding proof yet.
+
+### Reproducible generated checks
+
+The test generators use seed 317 by default. Their `KAKOI_SEED` setting is independent of `kakoi run --seed`. The [front-end suite](../crates/core/tests/properties.rs) runs 256 bounded iterations, each with a generated scalar program, one mutation, a byte string and an independently generated valid program. It checks contiguous token spans, a unique end token, invalid UTF-8 ranges, deterministic diagnostics, KIR verification and execution for accepted programs. The valid program must succeed and match a separate Rust `i128` calculation for arithmetic, wrap and comparison. Separate boundary tests exercise the token, digit, expression-depth and integer budgets. [Backend tests](../crates/llvm/tests/boundaries.rs) check rejection before observable output. After installation, the script explicitly runs the LLVM-dependent test that links hand-built KIR for division and remainder by zero at all four levels.
+
+Five more generators use the same iteration bound. They compare small integer sets and ranks with enumerated values, test guarded writes with all nine input ranks, and check clamp and bounce against independent calculations. Nested loops use sorted distinct points. Lowering a counter's upper bound by mutation checks the first failing pair of ranks. The Unicode generator compares raw UTF-8 with escaped affixes and changes the byte constraint to force rejection. A depth mutation crosses the parser limit. Fixed tests select ranks across a gap of 2⁴⁰⁹⁷ integers without enumerating it and check clamp and bounce at endpoints of ±2⁴⁰⁹⁶.
+
+On failure these five tests report both the original seed and the generator state for a single iteration. Run the failing test with that state as `KAKOI_SEED` and `KAKOI_CASES=1`. For set disagreements the runner also removes redundant intervals while keeping the operation and failure category. For source cases, reduce the printed input by hand and preserve the failing rank or diagnostic before adding the regression. A larger front-end run uses the following command.
+
+```sh
+KAKOI_SEED=20261221 KAKOI_CASES=2000 cargo test --locked -p kakoi-core --test properties
+```
+
+The [installed native suite](../tests/native.py) runs 24 generated arithmetic rows against the interpreter and all four optimization levels. Expected sums, differences and products use Python integers. The quotient uses nonnegative floor division followed by sign restoration, the remainder uses `a - q*b`, and wrap uses the positive interval width. The suite also exercises embedded NULs, print order, failure behavior and temporary-directory cleanup.
+
+For a longer run from the repository root, use the same toolchain as CI.
+
+```sh
+KAKOI_SEED=20261221 KAKOI_CASES=20000 KAKOI_ARITH_CASES=320 sh scripts/check.sh
+```
+
+Use a nonzero unsigned 64-bit seed. Front-end iterations range from 1 to 100,000 and arithmetic rows from 1 to 4,096. Repeat a failing run with the same seed and counts. Preserve the seed, iteration, original bytes and expected result in the test report. Reduce the input while preserving the disagreement, then commit the smallest reproducer and expected behavior as a fixed test. A deterministic case written by hand has no random seed.
+
+| Fixed regression | Seed | Minimal input and required result |
+| --- | --- | --- |
+| Empty instruction span | Hand-written | A single integer constant at `0..0` fails verification before either backend writes anything. |
+| Arithmetic failure | Hand-written | Integer registers 1 and 0 followed by `Div` or `Rem` pass structural verification and stop at `ZeroDivisor`. |
+| Unstable module path | Hand-written | Dump the same clock twice at the default level and explicit `-O0`. The LLVM text must match, with no private build path. |
+| Empty link output | Hand-written | A driver returns success with an empty executable. Both `doctor` and `build` exit with 5 and leave earlier artifacts intact. |
+| Buffered output | Hand-written | Print `1` before `1/0` in KIR. The buffered writer must receive `1` and LF before `ZeroDivisor`. A broken flush must surface its I/O error. |
+| Incomplete module | Hand-written | A target triple alone passes LLVM verification. Reject the missing `main` before publishing any native artifact. |
+| Incomplete code generation | Hand-written | Keep only the first 64 bytes of assembly or an object. Reject the missing entry label or section table and preserve the destination. |
+| Invalid link | Hand-written | Link with `-shared`, use an unmapped entry address, truncate to 64 bytes or remove owner execute permission. Both `doctor` and `build` must exit with 5. |
+| Incomplete diagnostics | Hand-written | Use a file as `TMPDIR` with missing `CC` and runtime paths. Report all three failures. A newline in a driver name must stay within one row. |
+
+### Differential execution
+
+With the installed commands on `PATH`, run the same two suites used by `sh scripts/check.sh`.
+
+```sh
+python3 -B tests/scalar.py
+python3 -B tests/differential.py -v
+```
+
+The [differential suite](../tests/differential.py) checks 216 paths through a three-iteration loop. On each iteration two negative steps skip a Boolean draw and two positive steps each have two possible Boolean outcomes. An independent model computes the UTF-8 output and walks each boundary one unit at a time. Five more streams check output order and failures. Seed 35 forces a zero divisor during the second iteration of the effect test.
+
+The interpreter and each native level from `-O0` through `-O3` must match the same stdout bytes, stderr bytes and exit status. Fixed ranks allow reuse of one binary per program and level. The seed case exercises the driver's temporary executable. The suite requests verified KIR, checks the source byte offset and population of each static draw and requires an exit instruction. It checks the LLVM target, main definition and presence of a draw call before verifying each emitted module with `opt`. A disagreement includes the program, level, tool versions and replay commands.
+
+### Scalar coverage map
+
+[Scalar cases](../tests/scalar_cases.py) pair individual v0.3.0 clauses with literal source bytes. Each case inherits executable mode and an empty extension set. Expected verdicts, ordered diagnostic phases, codes and spans, stdout bytes and termination come from the rules. The first diagnostic is the required primary. Additional records in this map pin the compiler’s recovery behavior for these inputs. For example, the `phase-order` case retains the small program where a later unresolved name outranks an earlier division by zero. The `invalid-range` case records a compiler span error corrected to point at the bracketed clause.
+
+The [expanded cases](../tests/expanded_cases.py) add a positive, negative and boundary case for each of 20 feature groups. Inputs include exact ranks or a seed where execution needs draws. Other cases receive an empty test stream so an unexpected draw fails. Nested diagnostic cases also pin the primary loop rank. The installed inventory has its own digest over the sources, configuration, outcomes and untested entries. Review any change to this inventory before updating `INVENTORY_SHA256`. The [Rust and Coq comparison](release.md#shared-checker-evidence) has a separate inventory and digest.
+
+The original `if` probe now executes. The pattern probe remains outside the implemented core, and `odds` still needs a disabled extension. Counted draws, strided loops and open character ranges are additional unsupported probes. The depth probe reaches a work limit. Declaration fragments are untested in executable mode.
+
+[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 109 passing judgments, five unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
+
+On disagreement, keep the minimal source and original expectation in the map. The report identifies the failing boundary and prints the input bytes. Check the cited clause before classifying the cause as a compiler, runtime, test or specification defect. A change to a versioned expectation requires a reviewed rule change or a documented test correction.

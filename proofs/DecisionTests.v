@@ -270,3 +270,127 @@ Example paired_run : trace
   "fn f(b:bool){var x=0;var y=0;if(b){x=1;y=1;}else{x=2;y=2;}let z:int[0]=x-y;print(x,z);}fn main(){f(true);f(false);}" =
   Some (Some Unit,[[Int 1;Int 0];[Int 2;Int 0]]).
 Proof. vm_compute. reflexivity. Qed.
+
+(* Source locations must survive nested arguments, repeated operators and
+   failed dependencies. These variations are independent of the shared corpus. *)
+Definition primaryAt s :=
+  match check03 Executable core None s with
+  | Refused d span => Some (stableCode (cause d),span)
+  | _ => None end.
+Example constructor_expression_span :
+  primaryAt "type H=int[0..1];fn main(){print(0,H(1 /*hi*/ + 1));}" =
+    Some ("ConstraintViolation",(37,49)).
+Proof. vm_compute. reflexivity. Qed.
+Example observed_expression_span :
+  primaryAt "type H=int[0..1];fn main(){let h=H(1);print(base(h),h + 2);}" =
+    Some ("ConstraintViolation",(52,57)).
+Proof. vm_compute. reflexivity. Qed.
+Example repeated_divisor :
+  primaryAt "fn main(){var x=0;print(1/x,2/0);}" = Some ("ZeroDivisor",(29,30)).
+Proof. vm_compute. reflexivity. Qed.
+Example flow_on_left :
+  primaryAt "fn main(){var x=1;print(x/0,2%0);}" = Some ("ZeroDivisor",(29,30)).
+Proof. vm_compute. reflexivity. Qed.
+Example unbound_initializer :
+  primaryAt "fn main(){let value = value;}" = Some ("UnknownName",(22,27)).
+Proof. vm_compute. reflexivity. Qed.
+Example alias_root :
+  primaryAt "type A=B; type B=NoSuchType; fn main(){}" = Some ("UnknownType",(17,27)).
+Proof. vm_compute. reflexivity. Qed.
+Example declaration_phase_order :
+  primaryAt "type A=int=>wrap;type B=NoSuch;fn main(){}" = Some ("UnknownType",(24,30)).
+Proof. vm_compute. reflexivity. Qed.
+Example invalid_named_range :
+  primaryAt "type Alias=bool; type Flag=Alias[0..1]; fn main(){}" =
+    Some ("InvalidDeclaration",(32,38)).
+Proof. vm_compute. reflexivity. Qed.
+Example type_in_value_position :
+  primaryAt "type Port=int;fn main(){print(Port);}" = Some ("InvalidOperation",(30,34)).
+Proof. vm_compute. reflexivity. Qed.
+Example incompatible_categories :
+  primaryAt "fn main(){print(true+1);}" = Some ("InvalidOperation",(20,21)).
+Proof. vm_compute. reflexivity. Qed.
+Example incompatible_nominals :
+  primaryAt "type M=int;type S=int;fn main(){print(M(1)+S(2));}" = Some ("WrongType",(42,43)).
+Proof. vm_compute. reflexivity. Qed.
+Example non_boolean_guard_span :
+  primaryAt "fn main(){if(1){print(1);}}" = Some ("WrongType",(13,14)).
+Proof. vm_compute. reflexivity. Qed.
+Example else_if_non_boolean_guard_span :
+  primaryAt "fn main(){if(false){}else if(1){print(1);}}" = Some ("WrongType",(29,30)).
+Proof. vm_compute. reflexivity. Qed.
+Example unbounded_draw_span :
+  primaryAt "fn main(){print(?int);}" = Some ("InvalidDomain",(16,17)).
+Proof. vm_compute. reflexivity. Qed.
+Example invalid_escape_after_valid :
+  primaryAt "fn main(){print(""ok\nx\q"");}" = Some ("InvalidToken",(16,24)).
+Proof. vm_compute. reflexivity. Qed.
+Example malformed_utf8_prefixes :
+  invalidWidth [240;144;128;32]%Z = 3 /\ invalidWidth [237;160;128]%Z = 1 /\
+  invalidWidth [224;128;128]%Z = 1 /\ invalidWidth [226;130]%Z = 2.
+Proof. vm_compute. auto. Qed.
+Example repeated_constructor :
+  primaryAt " type H=int[0..1];fn main(){print(H(0), H(1+1));}" =
+    Some ("ConstraintViolation",(42,45)).
+Proof. vm_compute. reflexivity. Qed.
+Example flow_through_alias :
+  primaryAt "fn main(){var x=0;let y=x;print(1/y,2/0);}" = Some ("ZeroDivisor",(37,38)).
+Proof. vm_compute. reflexivity. Qed.
+Example annotated_constructor :
+  primaryAt "type H=int[0..1]; fn main(){let x:H=H(2);}" = Some ("ConstraintViolation",(38,39)).
+Proof. vm_compute. reflexivity. Qed.
+Example repeated_operand :
+  primaryAt "type H=int[0..1];fn main(){print(H(0)+H(2));}" = Some ("ConstraintViolation",(40,41)).
+Proof. vm_compute. reflexivity. Qed.
+Example independent_product :
+  primaryAt "type H=int[0..1];fn main(){print((1/0)+2*true);}" =
+    Some ("InvalidOperation",(40,41)).
+Proof. vm_compute. reflexivity. Qed.
+Example alias_constructor_phase :
+  primaryAt "type H=int[0..1];fn main(){var x=2;let y=x;print(H(y));print(1/0);}" =
+    Some ("ZeroDivisor",(62,63)).
+Proof. vm_compute. reflexivity. Qed.
+Example flow_candidate_span :
+  primaryAt "type H=int[0..1];fn main(){var x=2;print(H(x));}" =
+    Some ("ConstraintViolation",(43,44)).
+Proof. vm_compute. reflexivity. Qed.
+Example flow_assignment_span :
+  primaryAt "type H=int[0..1];fn main(){var x=2;var a:H=0;a=x;}" =
+    Some ("ConstraintViolation",(45,46)).
+Proof. vm_compute. reflexivity. Qed.
+Example annotation_constructor_and_value :
+  primaryAt "type H=int[0..1];fn main(){let a:H=H(H);}" =
+    Some ("InvalidOperation",(37,38)).
+Proof. vm_compute. reflexivity. Qed.
+Example nested_unary_failure :
+  primaryAt "type H=int[0..1];fn main(){print(-(-true));}" =
+    Some ("InvalidOperation",(35,36)).
+Proof. vm_compute. reflexivity. Qed.
+Example transitive_failed_dependency :
+  primaryAt "type H=int[0..1];fn main(){let a=1/0;let b=a;print(b,missing);}" =
+    Some ("UnknownName",(53,60)).
+Proof. vm_compute. reflexivity. Qed.
+Example suppressed_dependency :
+  primaryAt "type H=int[0..1];fn main(){let a=1/0;let b=a;print(b);}" =
+    Some ("ZeroDivisor",(34,35)).
+Proof. vm_compute. reflexivity. Qed.
+Example binary_and_unary_minus :
+  primaryAt "type H=int[0..1];fn main(){print(1/0- -true);}" =
+    Some ("InvalidOperation",(38,39)).
+Proof. vm_compute. reflexivity. Qed.
+Example grammar_first_unexpected_token :
+  primaryAt "fn main(){print(1)}" =
+    Some ("SyntaxError",(18,19)).
+Proof. vm_compute. reflexivity. Qed.
+Example grammar_premature_end :
+  primaryAt "fn main(){print(int" =
+    Some ("SyntaxError",(19,19)).
+Proof. vm_compute. reflexivity. Qed.
+Example cycle_before_unknown :
+  primaryAt "type X=Y;type Y=X;type Z=Bad;fn main(){}" =
+    Some ("DependencyCycle",(5,6)).
+Proof. vm_compute. reflexivity. Qed.
+Example forward_error_before_duplicate :
+  primaryAt "type X=Y;type Y=Bad;type X=Z;fn main(){}" =
+    Some ("UnknownType",(16,19)).
+Proof. vm_compute. reflexivity. Qed.

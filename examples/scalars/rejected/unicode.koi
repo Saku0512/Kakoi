@@ -1,0 +1,5 @@
+fn main() {
+    let label: string[len:2] = "海🐚";
+    let accent: string[len:1] = "e\u{301}";
+    print(label, accent);
+}

@@ -1,14 +1,23 @@
 #!/bin/sh
 # Run from any directory. Keep all generated proof objects in a fresh directory.
 set -eu
-if [ "$#" -gt 1 ]; then
-  echo "Usage: $0 [source.koi]" >&2
+comparison=
+if [ "$#" = 2 ] && [ "$1" = --compare ] && [ -n "$2" ]; then
+  case "$2" in /*) comparison=$2 ;; *) comparison="$PWD/$2" ;; esac
+  if [ -e "$comparison" ] || [ -L "$comparison" ]; then
+    echo "Refusing to overwrite $comparison" >&2
+    exit 2
+  fi
+  set --
+elif [ "$#" -gt 1 ] || [ "${1:-}" = --compare ]; then
+  echo "Usage: $0 [source.koi | --compare REPORT.json]" >&2
   exit 2
 fi
 if [ "$#" = 1 ]; then
   case "$1" in /*) ;; *) set -- "$PWD/$1" ;; esac
 fi
 cd "$(dirname "$0")"
+proofs=$PWD
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 # Compile independent specifications in the empty directory first.
@@ -22,18 +31,41 @@ for file in *.v; do
     *) echo "Coq file is missing from the audit: $file" >&2; exit 1 ;;
   esac
 done
-for unit in $units; do cp "$unit.v" "$scratch"/; done
-python3 source_input.py "$@" > "$scratch/SourceAudit.v"
-units="$units SourceAudit"
+jobs=${KAKOI_PROOF_JOBS:-1}
+case "$jobs" in
+  1|2|3|4) ;;
+  *) echo "KAKOI_PROOF_JOBS must be 1, 2, 3 or 4" >&2; exit 2 ;;
+esac
+# Preserve the serial input-file diagnostic and the default local toolchain.
+if [ "$#" = 1 ]; then jobs=1; fi
 cd "$scratch"
 coqc -v
+if [ "$jobs" != 1 ]; then
+  # Do not expose checker sources to the scheduler during the first phase.
+  for unit in $specs; do cp "$proofs/$unit.v" .; done
+  coqdep *.v > dependencies.mk
+  make -rR -j "$jobs" -f "$proofs/parallel.mk" objects
+fi
+for unit in $units; do
+  if [ ! -f "$unit.v" ]; then cp "$proofs/$unit.v" .; fi
+done
+(cd "$proofs" && python3 -B source_input.py "$@") > SourceAudit.v
+units="$units SourceAudit"
+if [ "$jobs" != 1 ]; then
+  coqdep *.v > dependencies.mk
+  make -rR -j "$jobs" -f "$proofs/parallel.mk" objects
+fi
 : > Audit.v
 for unit in $units; do
-  if ! coqc -q "$unit.v"; then
-    if [ "$unit" = SourceAudit ] && [ "$#" = 1 ]; then
-      printf 'Cannot certify %s. See the diagnostic above.\n' "$1" >&2
+  if [ "$jobs" = 1 ]; then
+    if ! coqc -q "$unit.v"; then
+      if [ "$unit" = SourceAudit ] && [ "$#" = 1 ]; then
+        printf 'Cannot certify %s. See the diagnostic above.\n' "$1" >&2
+      fi
+      exit 1
     fi
-    exit 1
+  else
+    test -s "$unit.vo"
   fi
   echo "Require $unit." >>Audit.v
   # Public results start in column one. These files use one level of modules.
@@ -45,7 +77,11 @@ for unit in $units; do
     }
   ' "$unit.v" >>Audit.v
 done
-coqc -q Audit.v > audit.log
+if [ "$jobs" = 1 ]; then
+  coqc -q Audit.v > audit.log
+else
+  make -rR -j 2 -f "$proofs/parallel.mk" UNITS="$units" assumptions kernel
+fi
 grep -v "^Closed under the global context" audit.log || true
 expected=$(grep -c '^Print Assumptions ' Audit.v)
 actual=$(grep -c '^Closed under the global context' audit.log || true)
@@ -53,6 +89,9 @@ if [ "$expected" != "$actual" ] || grep -q 'Axioms:' audit.log; then
   echo "Unexpected assumptions or unrecognized audit output" >&2
   exit 1
 fi
-coqchk -silent $units
+if [ "$jobs" = 1 ]; then coqchk -silent $units; fi
 echo "Passed $actual assumption checks and coqchk."
 if [ "$#" = 1 ]; then echo "Verified input file: $1"; fi
+if [ -n "$comparison" ]; then
+  python3 -B "$proofs/../tests/compare.py" "$PWD" "$comparison"
+fi

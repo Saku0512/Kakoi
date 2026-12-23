@@ -1,7 +1,12 @@
-//! Each instruction defines its own register. Print has no result.
-//! Nominal checks happen before lowering. Wrap stays explicit in the IR.
-use crate::{BigInt, Span};
+//! A value register is the step index of its definition. In block form
+//! every live-in must be a parameter, including on loop back edges.
+//! Nominal checks happen before lowering. Integer correction stays explicit in the IR.
+use crate::{
+    BigInt, Span,
+    sampling::{Choices, Population},
+};
 use std::{
+    collections::BTreeMap,
     fmt,
     io::{self, Write},
     sync::Arc,
@@ -11,12 +16,14 @@ use std::{
 pub enum Type {
     Int,
     Bool,
+    Char,
     String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
     Int(BigInt),
     Bool(bool),
+    Char(char),
     String(Arc<str>),
 }
 impl Value {
@@ -24,6 +31,7 @@ impl Value {
         match self {
             Self::Int(_) => Type::Int,
             Self::Bool(_) => Type::Bool,
+            Self::Char(_) => Type::Char,
             Self::String(_) => Type::String,
         }
     }
@@ -33,6 +41,7 @@ impl fmt::Display for Value {
         match self {
             Self::Int(n) => n.fmt(f),
             Self::Bool(b) => b.fmt(f),
+            Self::Char(c) => c.fmt(f),
             Self::String(s) => s.fmt(f),
         }
     }
@@ -54,16 +63,49 @@ pub enum Op {
     Gt,
     Ge,
     Wrap,
+    Clamp,
+    Bounce,
+    ScalarRank,
+    ByteCount,
+    StartsWith,
+    EndsWith,
+    Both,
+    ScalarCount,
+    Between,
+    // Union of two pure interval comparisons on one saved candidate.
+    Either,
 }
+// Rust's signed remainder follows the dividend. Periodic corrections
+// need a nonnegative offset from the lower endpoint, even below it.
+fn offset(n: &BigInt, lo: &BigInt, period: &BigInt) -> BigInt {
+    let r = (n - lo) % period;
+    if r < BigInt::ZERO { r + period } else { r }
+}
+
+// Remove the surrogate gap so U+D7FF and U+E000 have adjacent ranks.
+pub(crate) fn scalar_rank(c: char) -> BigInt {
+    let n = u32::from(c);
+    BigInt::from(if n >= 0xe000 { n - 0x800 } else { n })
+}
+
+pub(crate) fn rank_char(rank: &BigInt) -> char {
+    let n = u32::try_from(rank).expect("scalar rank");
+    char::from_u32(if n >= 0xd800 { n + 0x800 } else { n }).expect("scalar endpoint")
+}
+
 impl Op {
     pub fn result(self, args: &[Type]) -> Option<Type> {
         use Op::*;
         use Type::*;
         match (self, args) {
-            (Neg, [Int]) | (Add | Sub | Mul | Div | Rem, [Int, Int]) | (Wrap, [Int, Int, Int]) => {
-                Some(Int)
+            (Neg, [Int])
+            | (Add | Sub | Mul | Div | Rem, [Int, Int])
+            | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
+            (ScalarCount | ByteCount, [String]) | (ScalarRank, [Char]) => Some(Int),
+            (StartsWith | EndsWith, [String, String]) => Some(Bool),
+            (Not, [Bool]) | (Between, [Int, Int, Int]) | (Both | Either, [Bool, Bool]) => {
+                Some(Bool)
             }
-            (Not, [Bool]) => Some(Bool),
             (Eq | Ne | Lt | Le | Gt | Ge, [a, b]) if a == b => Some(Bool),
             _ => None,
         }
@@ -74,6 +116,14 @@ impl Op {
         match (self, args) {
             (Neg, [Int(a)]) => Ok(Int(-a)),
             (Not, [Bool(a)]) => Ok(Bool(!a)),
+            (ScalarRank, [Char(c)]) => Ok(Int(scalar_rank(*c))),
+            (ByteCount, [String(s)]) => Ok(Int(s.len().into())),
+            (StartsWith, [String(s), String(p)]) => Ok(Bool(s.starts_with(p.as_ref()))),
+            (EndsWith, [String(s), String(p)]) => Ok(Bool(s.ends_with(p.as_ref()))),
+            (Both, [Bool(a), Bool(b)]) => Ok(Bool(*a && *b)),
+            (ScalarCount, [String(s)]) => Ok(Int(s.chars().count().into())),
+            (Between, [Int(x), Int(lo), Int(hi)]) => Ok(Bool(lo <= x && x <= hi)),
+            (Either, [Bool(a), Bool(b)]) => Ok(Bool(*a || *b)),
             (Add, [Int(a), Int(b)]) => Ok(Int(a + b)),
             (Sub, [Int(a), Int(b)]) => Ok(Int(a - b)),
             (Mul, [Int(a), Int(b)]) => Ok(Int(a * b)),
@@ -82,8 +132,18 @@ impl Op {
             (Rem, [Int(a), Int(b)]) => Ok(Int(a % b)),
             (Wrap, [Int(n), Int(lo), Int(hi)]) if lo <= hi => {
                 let width = hi - lo + 1u8;
-                let r = (n - lo) % &width;
-                Ok(Int(lo + if r < BigInt::ZERO { r + width } else { r }))
+                Ok(Int(lo + offset(n, lo, &width)))
+            }
+            (Clamp, [Int(n), Int(lo), Int(hi)]) if lo <= hi => Ok(Int(n.clamp(lo, hi).clone())),
+            (Bounce, [Int(n), Int(lo), Int(hi)]) if lo <= hi => {
+                if lo == hi {
+                    return Ok(Int(lo.clone()));
+                }
+                // A round trip visits each endpoint once.
+                let period = (hi - lo) * 2u8;
+                let r = offset(n, lo, &period);
+                let back = period - &r;
+                Ok(Int(lo + r.min(back)))
             }
             (op, [a, b]) if a.ty() == b.ty() => Ok(Bool(match op {
                 Eq => a == b,
@@ -101,8 +161,36 @@ impl Op {
 
 pub type Reg = usize;
 #[derive(Debug)]
+pub struct Edge {
+    /// Step index of the target Block, never the entry.
+    pub target: usize,
+    /// Passed simultaneously, in target parameter order.
+    pub args: Vec<Reg>,
+}
+
+impl fmt::Display for Edge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "bb{}(", self.target)?;
+        for (i, r) in self.args.iter().enumerate() {
+            if i > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "%{r}")?;
+        }
+        write!(f, ")")
+    }
+}
+
+#[derive(Debug)]
 pub enum Inst {
+    Block,
+    Param,
+    Jump(Edge),
+    Branch(Reg, Edge, Edge),
+    Exit,
     Const(Value),
+    /// One fresh choice when control reaches this instruction.
+    Draw(Population),
     Apply(Op, Vec<Reg>),
     Print(Vec<Reg>),
 }
@@ -112,22 +200,176 @@ pub struct Step {
     pub ty: Option<Type>,
     pub inst: Inst,
 }
+/// Distinguish execution failures from writes to the output stream.
+#[derive(Debug)]
+pub struct RuntimeError(&'static str);
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for RuntimeError {}
+
 #[derive(Debug, Default)]
 pub struct Program(pub Vec<Step>);
 impl Program {
-    pub fn verify(&self) -> Result<(), String> {
+    /// Each draw refers to immutable data named after its first use.
+    /// Resolve shared named domains by address before comparing full sets.
+    /// Addresses never enter the dump and all sets live for this traversal.
+    pub fn draw_globals(&self) -> BTreeMap<Reg, Reg> {
+        let mut shared = BTreeMap::new();
+        let mut canonical = BTreeMap::new();
+        let mut globals = BTreeMap::new();
         for (id, step) in self.0.iter().enumerate() {
+            if let Inst::Draw(population) = &step.inst {
+                let key = match population {
+                    Population::Int(set) => Some(Arc::as_ptr(set)),
+                    Population::Bool => None,
+                };
+                let global = *shared
+                    .entry(key)
+                    .or_insert_with(|| *canonical.entry(population).or_insert(id));
+                globals.insert(id, global);
+            }
+        }
+        globals
+    }
+
+    pub fn has_blocks(&self) -> bool {
+        matches!(self.0.first().map(|step| &step.inst), Some(Inst::Block))
+    }
+
+    // The shape pass establishes the boundaries used by both interpreters.
+    // All blocks must be reachable. Cycles are allowed, without requiring
+    // termination, but there must be a path to an explicit exit.
+    fn verify_blocks(&self) -> Result<(), String> {
+        let mut reached = vec![false; self.0.len()];
+        let mut work = vec![0];
+        let mut exit = false;
+        while let Some(start) = work.pop() {
+            if !matches!(self.0.get(start).map(|s| &s.inst), Some(Inst::Block)) {
+                return Err(format!("invalid block target bb{start}"));
+            }
+            if reached[start] {
+                continue;
+            }
+            reached[start] = true;
+            let mut params = start != 0;
+            let mut id = start + 1;
+            loop {
+                let bad = || format!("missing terminator in bb{start}");
+                let step = self.0.get(id).ok_or_else(bad)?;
+                match &step.inst {
+                    Inst::Block => return Err(bad()),
+                    Inst::Param if !params => return Err(format!("misplaced parameter at %{id}")),
+                    Inst::Param => {}
+                    Inst::Jump(e) => {
+                        work.push(e.target);
+                        break;
+                    }
+                    Inst::Branch(_, a, b) => {
+                        work.extend([a.target, b.target]);
+                        break;
+                    }
+                    Inst::Exit => {
+                        exit = true;
+                        break;
+                    }
+                    _ => params = false,
+                }
+                id += 1;
+            }
+            if self
+                .0
+                .get(id + 1)
+                .is_some_and(|s| !matches!(s.inst, Inst::Block))
+            {
+                return Err(format!("instruction after terminator at %{id}"));
+            }
+        }
+        if !exit {
+            return Err("no reachable exit".into());
+        }
+        for (id, step) in self.0.iter().enumerate() {
+            if matches!(step.inst, Inst::Block) && !reached[id] {
+                return Err(format!("unreachable block bb{id}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify the IR contract without evaluating it. Registers are step
+    /// indices, not runtime handles. Spans can overlap or repeat (e.g. wrap).
+    pub fn verify(&self) -> Result<(), String> {
+        let blocks = self.has_blocks();
+        if blocks {
+            self.verify_blocks()?;
+        }
+        let mut block_start = 0;
+        for (id, step) in self.0.iter().enumerate() {
+            if matches!(step.inst, Inst::Block) {
+                block_start = id;
+            }
             let fail = || format!("invalid instruction at %{id}");
-            let inputs = |regs: &[Reg]| {
-                regs.iter()
-                    .map(|&i| self.0[..id].get(i).and_then(|s| s.ty).ok_or_else(fail))
-                    .collect::<Result<Vec<_>, _>>()
+            let Span(start, end) = step.span;
+            if start >= end || end > isize::MAX as usize {
+                return Err(format!("invalid source span at %{id}: {start}..{end}"));
+            }
+            let input = |&reg: &Reg| {
+                // The only way to refer to a predecessor value is to
+                // transfer it into a block parameter on every incoming edge.
+                if reg < block_start {
+                    return Err(format!("non-local operand %{reg} at %{id}"));
+                }
+                self.0[..id]
+                    .get(reg)
+                    .and_then(|s| s.ty)
+                    .ok_or_else(|| format!("invalid operand %{reg} at %{id}"))
+            };
+            let transfer = |e: &Edge| -> Result<(), String> {
+                if e.target == 0 {
+                    return Err(format!("edge to entry at %{id}"));
+                }
+                // verify_blocks has already checked every reachable target.
+                let mut params = self.0[e.target + 1..]
+                    .iter()
+                    .take_while(|s| matches!(s.inst, Inst::Param));
+                for reg in &e.args {
+                    if params.next().and_then(|s| s.ty) != Some(input(reg)?) {
+                        return Err(fail());
+                    }
+                }
+                if params.next().is_some() {
+                    return Err(fail());
+                }
+                Ok(())
             };
             let ty = match &step.inst {
+                Inst::Block | Inst::Exit if blocks => None,
+                Inst::Param if blocks => Some(step.ty.ok_or_else(fail)?),
+                Inst::Jump(e) if blocks => {
+                    transfer(e)?;
+                    None
+                }
+                Inst::Branch(cond, a, b) if blocks => {
+                    if input(cond)? != Type::Bool {
+                        return Err(fail());
+                    }
+                    transfer(a)?;
+                    transfer(b)?;
+                    None
+                }
                 Inst::Const(v) => Some(v.ty()),
+                Inst::Draw(population) if population.valid() => Some(population.ty()),
                 Inst::Apply(op, args) => {
-                    let result = op.result(&inputs(args)?).ok_or_else(fail)?;
-                    if *op == Op::Wrap {
+                    // No scalar operation takes more than three operands.
+                    let mut types = [Type::Int; 3];
+                    let signature = types.get_mut(..args.len()).ok_or_else(fail)?;
+                    for (slot, reg) in signature.iter_mut().zip(args) {
+                        *slot = input(reg)?;
+                    }
+                    let result = op.result(signature).ok_or_else(fail)?;
+                    if matches!(op, Op::Wrap | Op::Clamp | Op::Bounce) {
                         match (&self.0[args[1]].inst, &self.0[args[2]].inst) {
                             (Inst::Const(Value::Int(a)), Inst::Const(Value::Int(b))) if a <= b => {}
                             _ => return Err(fail()),
@@ -136,27 +378,104 @@ impl Program {
                     Some(result)
                 }
                 Inst::Print(args) => {
-                    inputs(args)?;
+                    for reg in args {
+                        input(reg)?;
+                    }
                     None
                 }
+                _ => return Err(fail()),
             };
-            if ty != step.ty || step.span.0 > step.span.1 {
+            if ty != step.ty {
                 return Err(fail());
             }
         }
         Ok(())
     }
-    pub fn interpret(&self, mut out: impl Write) -> io::Result<()> {
-        self.verify().map_err(io::Error::other)?;
+
+    /// Source-relative properties can only be checked while the source exists.
+    pub fn verify_source(&self, source: &str) -> Result<(), String> {
+        self.verify()?;
+        for (id, step) in self.0.iter().enumerate() {
+            let Span(start, end) = step.span;
+            if source.get(start..end).is_none() {
+                return Err(format!(
+                    "invalid UTF-8 source range at %{id}: {start}..{end}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn interpret(&self, out: impl Write) -> io::Result<()> {
+        self.interpret_with(out, &mut Choices::from_env())
+    }
+
+    /// Use the supplied stream in execution order. Verification is independent
+    /// of the stream and completes before the first observable effect.
+    pub fn interpret_with(&self, out: impl Write, choices: &mut Choices) -> io::Result<()> {
+        self.execute(out, choices, None).map(drop)
+    }
+
+    pub(crate) fn execute(
+        &self,
+        mut out: impl Write,
+        choices: &mut Choices,
+        capture: Option<Span>,
+    ) -> io::Result<Vec<Value>> {
+        self.verify()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut regs: Vec<Option<Value>> = Vec::new();
-        for step in &self.0 {
-            let get = |i: &usize| regs[*i].as_ref().unwrap();
+        let mut pc = 0;
+        let mut start = 0;
+        let mut incoming = Vec::new();
+        while let Some(step) = self.0.get(pc) {
+            let get = |i: &usize| regs[*i - start].as_ref().unwrap();
             let result = match &step.inst {
+                Inst::Block => None,
+                Inst::Param => incoming.pop(),
+                Inst::Exit => break,
+                Inst::Jump(_) | Inst::Branch(..) => {
+                    let edge = match &step.inst {
+                        Inst::Jump(e) => e,
+                        Inst::Branch(cond, yes, no) => {
+                            if matches!(get(cond), Value::Bool(true)) {
+                                yes
+                            } else {
+                                no
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    // Stage all arguments before dropping any old value.
+                    // Reverse once so parameters can pop in order, reusing
+                    // the same buffer on every trip around a loop.
+                    debug_assert!(incoming.is_empty());
+                    incoming.extend(edge.args.iter().rev().map(get).cloned());
+                    regs.clear();
+                    start = edge.target;
+                    pc = start;
+                    continue;
+                }
                 Inst::Const(v) => Some(v.clone()),
-                Inst::Apply(op, args) => Some(
-                    op.eval(&args.iter().map(get).collect::<Vec<_>>())
-                        .map_err(io::Error::other)?,
-                ),
+                Inst::Apply(..) | Inst::Draw(_) => {
+                    let value = match &step.inst {
+                        Inst::Apply(op, args) => op.eval(&args.iter().map(get).collect::<Vec<_>>()),
+                        Inst::Draw(population) => choices.draw(population),
+                        _ => unreachable!(),
+                    };
+                    match value {
+                        Ok(value) => Some(value),
+                        Err(code) => {
+                            // Match the runtime's error order for buffered writers.
+                            out.flush()?;
+                            return Err(io::Error::other(RuntimeError(code)));
+                        }
+                    }
+                }
+                Inst::Print(args) if capture == Some(step.span) => {
+                    out.flush()?;
+                    return Ok(args.iter().map(get).cloned().collect());
+                }
                 Inst::Print(args) => {
                     for (i, v) in args.iter().map(get).enumerate() {
                         if i > 0 {
@@ -169,17 +488,58 @@ impl Program {
                 }
             };
             regs.push(result);
+            pc += 1;
         }
-        out.flush()
+        out.flush()?;
+        if capture.is_some() {
+            return Err(io::Error::other("missing session result"));
+        }
+        Ok(Vec::new())
     }
 }
 impl fmt::Display for Program {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let globals = self.draw_globals();
+        for (&site, &first) in &globals {
+            if site == first {
+                match &self.0[first].inst {
+                    Inst::Draw(Population::Int(set)) => {
+                        writeln!(f, "@population{first} = int[{set}]")?
+                    }
+                    Inst::Draw(Population::Bool) => writeln!(f, "@population{first} = bool")?,
+                    _ => unreachable!(),
+                }
+            }
+        }
         for (i, step) in self.0.iter().enumerate() {
             if let Some(ty) = step.ty {
                 write!(f, "%{i}: {ty:?} = ")?
             }
             let args = match &step.inst {
+                Inst::Block => {
+                    write!(f, "bb{i}:")?;
+                    &[][..]
+                }
+                Inst::Param => {
+                    write!(f, "param")?;
+                    &[][..]
+                }
+                Inst::Exit => {
+                    write!(f, "exit")?;
+                    &[][..]
+                }
+                Inst::Jump(e) => {
+                    write!(f, "jump {e}")?;
+                    &[][..]
+                }
+                Inst::Branch(cond, a, b) => {
+                    write!(f, "branch %{cond}, {a}, {b}")?;
+                    &[][..]
+                }
+                Inst::Draw(_) => {
+                    write!(f, "draw @population{}", globals[&i])?;
+                    &[][..]
+                }
                 Inst::Const(v) => {
                     write!(f, "const {v:?}")?;
                     &[][..]

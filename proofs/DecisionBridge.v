@@ -97,10 +97,10 @@ Theorem parameter_credits_exact h b :
 Proof.
   unfold inputsFunded. rewrite forallb_forall. setoid_rewrite credits_exact. reflexivity.
 Qed.
-Theorem read_fact_erasure f x i t m v u :
+Theorem read_fact_erasure f x i t m v u flow :
   (exists r, In r (limits (info t)) /\ Runtime.kind r = ReadLimit) ->
   (0 < fst (costFrom i (emit f (Back 0))))%Z ->
-  afterReads f [[(x,Bind i t m v u)]] = [[(x,Local i t m None)]].
+  afterReads f [[(x,Bind i t m v u flow)]] = [[(x,Local i t m None)]].
 Proof.
   intros [r [I R]] H.
   assert (E:existsb (fun q => match Runtime.kind q with

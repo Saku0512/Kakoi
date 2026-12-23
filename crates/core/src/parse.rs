@@ -1,27 +1,103 @@
+mod declarations;
+mod interactive;
+pub(crate) use interactive::interactive;
+mod types;
 use crate::{
-    BigInt, Diagnostic, Kind, Result, Span, Token,
-    ir::{Op, Value},
+    BigInt, Diagnostic, DiagnosticCode, Kind, Result, Span, Token,
+    ir::{Op, Type, Value},
 };
 
 #[derive(Clone, Copy)]
 pub struct Name<'a>(pub &'a str, pub Span);
-pub struct TypeExpr<'a> {
-    pub base: Name<'a>,
-    pub bounds: Option<(bool, BigInt, BigInt)>, // true for len
+// Postfix order keeps long, left-associative chains flat, including on drop.
+pub struct TypeExpr<'a>(pub Vec<TypePart<'a>>);
+pub enum TypePart<'a> {
+    Atom(Name<'a>, Option<Constraint>),
+    Combine(SetOp, Span),
+}
+pub enum TextRule {
+    Bytes(BigInt, BigInt),
+    Len(BigInt, BigInt),
+    Prefix(std::sync::Arc<str>),
+    Suffix(std::sync::Arc<str>),
+}
+pub enum Constraint {
+    Text(Span, Vec<std::rc::Rc<TextRule>>),
+    Bounds {
+        span: Span,
+        base: Type,
+        ranges: Vec<(BigInt, BigInt)>,
+    },
+    Other(Span),
+    Invalid(Span, &'static str),
+    Extended {
+        span: Span,
+        base: Type,
+        at: Span,
+        unbounded: bool,
+    },
+}
+#[derive(Clone, Copy)]
+pub enum SetOp {
+    Union,
+    Intersection,
+    Difference,
+}
+impl<'a> TypeExpr<'a> {
+    fn atom(name: Name<'a>) -> Self {
+        Self(vec![TypePart::Atom(name, None)])
+    }
+}
+#[derive(Clone, Copy)]
+pub enum Correction {
+    Wrap,
+    Clamp,
+    Bounce,
+}
+impl Correction {
+    pub fn op(self) -> Op {
+        match self {
+            Self::Wrap => Op::Wrap,
+            Self::Clamp => Op::Clamp,
+            Self::Bounce => Op::Bounce,
+        }
+    }
 }
 pub struct Decl<'a> {
     pub name: Name<'a>,
     pub ty: TypeExpr<'a>,
-    pub wrap: Option<Span>,
+    pub correction: Option<(Correction, Span)>,
+}
+pub struct Entry<'a> {
+    pub draw: Option<Span>,
+    pub recovery: bool,
+    pub recover_gaps: bool,
+    pub gap: Option<Diagnostic>,
+    pub type_uses: Vec<Name<'a>>,
+    pub parameters: Vec<Name<'a>>,
+    pub body: Vec<Stmt<'a>>,
 }
 pub struct File<'a> {
+    pub errors: Vec<Diagnostic>,
     pub decls: Vec<Decl<'a>>,
     pub main: Option<Span>,
-    pub body: Vec<Stmt<'a>>,
+    pub entries: Vec<Entry<'a>>,
     pub end: Span,
 }
+pub struct Arm<'a> {
+    pub condition: Option<Expr<'a>>,
+    pub body: Vec<Stmt<'a>>,
+}
+pub enum Annotation<'a> {
+    Inferred,
+    Scalar(TypeExpr<'a>),
+    Unsupported,
+}
 pub enum Stmt<'a> {
-    Bind(bool, Name<'a>, Option<TypeExpr<'a>>, Expr<'a>),
+    If(Span, Vec<Arm<'a>>),
+    For(Span, Name<'a>, Option<TypeExpr<'a>>, Vec<Stmt<'a>>),
+    Return(Span, Option<Expr<'a>>),
+    Bind(bool, Name<'a>, Annotation<'a>, Expr<'a>),
     Set(Name<'a>, Option<(Op, Span)>, Expr<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
 }
@@ -31,15 +107,33 @@ pub struct Expr<'a> {
     pub span: Span,
 }
 pub enum Node<'a> {
+    Draw(Span, TypeExpr<'a>),
     Lit(Value),
+    Unsupported(Span, &'static str, Vec<Expr<'a>>),
+    Metadata(Name<'a>, Name<'a>),
+    Membership(Span, Box<Expr<'a>>, TypeExpr<'a>),
     Read(Name<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
     Apply(Op, Span, Vec<Expr<'a>>),
+    Logic {
+        and: bool,
+        operators: Vec<Span>,
+        terms: Vec<Expr<'a>>,
+    },
 }
 
 struct Parser<'a> {
     tokens: Vec<&'a Token<'a>>,
     pos: usize,
+    // Type references never depend on value frames. Keep even the ones
+    // inside a type expression whose domain cannot yet be represented.
+    type_uses: Vec<Name<'a>>,
+    // Grammar failures propagate immediately. These later-phase diagnostics
+    // must never prevent a syntax check of the remaining tokens.
+    deferred: Option<Diagnostic>,
+    recover_gaps: bool,
+    disabled: Option<Diagnostic>,
+    draw: Option<Span>,
 }
 fn reserved(name: &str) -> bool {
     matches!(
@@ -65,81 +159,87 @@ fn reserved(name: &str) -> bool {
             | "typeof"
             | "int"
             | "bool"
+            | "char"
             | "string"
             | "void"
     ) || other_scalar(name)
 }
-fn other_scalar(name: &str) -> bool {
+pub(super) fn other_scalar(name: &str) -> bool {
     matches!(
         name,
-        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "float" | "rational" | "char"
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "float" | "rational"
     )
 }
 
+impl<'a> Parser<'a> {
+    fn new(tokens: &'a [Token<'a>]) -> Self {
+        Self {
+            tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
+            pos: 0,
+            type_uses: vec![],
+            deferred: None,
+            recover_gaps: false,
+            disabled: None,
+            draw: None,
+        }
+    }
+}
+
 pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
-    let mut p = Parser {
-        tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
-        pos: 0,
-    };
+    let mut p = Parser::new(tokens);
     let mut f = File {
+        errors: vec![],
         decls: vec![],
         main: None,
-        body: vec![],
+        entries: vec![],
         end: tokens.last().unwrap().span,
     };
     while p.peek().kind != Kind::End {
         if p.take("type") {
-            let name = p.name()?;
-            p.expect("=")?;
-            let ty = p.ty()?;
-            let wrap = if p.take("=>") {
-                let policy = p.peek();
-                match policy.raw {
-                    "wrap" => {
-                        p.pos += 1;
-                        Some(policy.span)
-                    }
-                    "strict" => {
-                        p.pos += 1;
-                        None
-                    }
-                    "clamp" | "bounce" | "random" | "respawn" | "{" => {
-                        return Err(policy.span.gap("boundary policy"));
-                    }
-                    "die" | "evolve" => {
-                        return Err(policy
-                            .span
-                            .error("UnsupportedExtension", "extension policy is disabled"));
-                    }
-                    _ => return Err(p.syntax("expected a boundary policy")),
-                }
-            } else {
-                None
-            };
-            p.expect(";")?;
-            f.decls.push(Decl { name, ty, wrap });
+            if let Some(decl) = p.type_decl()? {
+                f.decls.push(decl);
+            }
+        } else if p.peek().raw == "family" {
+            p.family_decl()?;
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
+            let (parameters, returns_void) = p.signature()?;
+            let valid_entry = parameters.is_empty() && returns_void;
+            let primary = name == "main" && f.main.is_none() && valid_entry;
             if name != "main" {
-                return Err(span.gap("user-defined function"));
+                p.defer(span.gap("user-defined function"));
+            } else if let Some(first) = f.main {
+                f.errors.push(
+                    span.error(DiagnosticCode::DuplicateBinding, "duplicate main")
+                        .related(first, "first declaration"),
+                );
+            } else {
+                f.main = Some(span);
+                if !valid_entry {
+                    f.errors.push(span.error(
+                        DiagnosticCode::InvalidEntry,
+                        "expected fn main() with a void result",
+                    ));
+                }
             }
-            if f.main.replace(span).is_some() {
-                return Err(span.error("DuplicateBinding", "duplicate main"));
-            }
-            p.expect("(")?;
-            if !p.take(")") || (p.take("->") && !p.take("void")) {
-                return Err(span.error("InvalidEntry", "expected fn main() with a void result"));
-            }
-            p.expect("{")?;
-            while !p.take("}") {
-                f.body.push(p.stmt()?);
-                p.expect(";")?;
+            let before = p.deferred.is_some();
+            let entry = p.entry_body(parameters, !primary, false)?;
+            if name == "main" && p.deferred.is_none() {
+                f.entries.push(entry);
+            } else if name == "main" && !primary && !before {
+                // Unsupported syntax in a discarded body must not replace
+                // its entry error or reach lowering. Grammar errors still win.
+                p.deferred = None;
             }
         } else {
             return Err(p.syntax("expected type or fn"));
         }
     }
-    Ok(f)
+    // Syntax-only productions never reach type checking or code generation.
+    match p.disabled.or(p.deferred) {
+        Some(diagnostic) => Err(diagnostic),
+        None => Ok(f),
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -154,15 +254,18 @@ impl<'a> Parser<'a> {
         true
     }
     fn syntax(&self, why: &str) -> Diagnostic {
-        let t = self.peek();
-        match t.raw {
-            "odds" | "family" | "typeof" => {
-                t.span.error("UnsupportedExtension", "feature is disabled")
-            }
-            "array" | "struct" | "enum" | "if" | "for" | "return" | "where" | "in" | "[" | "."
-            | "::" | "{" | "|" | "&" | "\\" => t.span.gap(t.raw),
-            _ => t.span.error("SyntaxError", why),
-        }
+        self.peek().span.error(DiagnosticCode::SyntaxError, why)
+    }
+    fn defer(&mut self, diagnostic: Diagnostic) {
+        self.deferred.get_or_insert(diagnostic);
+    }
+    fn extension(&mut self) {
+        self.disable_at(self.peek().span);
+    }
+    fn disable_at(&mut self, span: Span) {
+        self.disabled.get_or_insert_with(|| {
+            span.error(DiagnosticCode::UnsupportedExtension, "feature is disabled")
+        });
     }
     fn expect(&mut self, s: &str) -> Result<()> {
         if self.take(s) {
@@ -190,70 +293,117 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(t.raw.parse().unwrap())
     }
-    fn bound(&mut self) -> Result<BigInt> {
-        if matches!(self.peek().raw, ".." | "true" | "false")
-            || matches!(self.peek().kind, Kind::Text(_))
-        {
-            return Err(self.peek().span.gap("non-integer or open bound"));
-        }
-        let sign = self.take("-");
-        let n = self.number()?;
-        Ok(if sign { -n } else { n })
-    }
-    fn ty(&mut self) -> Result<TypeExpr<'a>> {
-        let t = self.peek();
-        if other_scalar(t.raw) || t.raw == "(" {
-            return Err(t.span.gap(t.raw));
-        }
-        let base = match t.raw {
-            "int" | "bool" | "string" => {
-                self.pos += 1;
-                Name(t.raw, t.span)
-            }
-            "void" => {
-                return Err(t
-                    .span
-                    .error("InvalidDeclaration", "void is not a value type"));
-            }
-            _ => self.name()?,
-        };
-        if self.peek().raw == "(" {
-            return Err(self.peek().span.gap("open range"));
-        }
-        let bounds = if self.take("[") {
-            let len = self.take("len");
-            if len {
-                self.expect(":")?
-            } else if self.peek().kind == Kind::Word {
-                return Err(self.peek().span.gap("other constraints"));
-            }
-            let lo = self.bound()?;
-            let hi = if self.take("..") {
-                if matches!(self.peek().raw, "]" | ")") {
-                    return Err(self.peek().span.gap("open range"));
-                }
-                self.bound()?
-            } else {
-                lo.clone()
-            };
-            if matches!(self.peek().raw, "step" | ")" | "," | "/") {
-                return Err(self.peek().span.gap("extended constraint"));
-            }
-            self.expect("]")?;
-            Some((len, lo, hi))
+    // Files and sessions share recovery rules. Only defer a gap to
+    // lowering when it arose inside this body and independent checks can
+    // still run. An earlier module-level gap stays with the parser.
+    fn entry_body(
+        &mut self,
+        parameters: Vec<Name<'a>>,
+        recovery: bool,
+        interactive: bool,
+    ) -> Result<Entry<'a>> {
+        let before = self.deferred.is_some();
+        self.type_uses.clear();
+        self.recover_gaps = false;
+        self.draw = None;
+        let body = self.body(0, interactive)?;
+        let gap = if !before && self.recover_gaps {
+            self.deferred.take()
         } else {
             None
         };
-        Ok(TypeExpr { base, bounds })
+        Ok(Entry {
+            recovery,
+            draw: self.draw,
+            recover_gaps: self.recover_gaps,
+            gap,
+            type_uses: std::mem::take(&mut self.type_uses),
+            parameters,
+            body,
+        })
     }
+    fn body(&mut self, depth: usize, interactive: bool) -> Result<Vec<Stmt<'a>>> {
+        if depth >= 64 {
+            return Err(self.peek().span.limit());
+        }
+        let mut statements = Vec::new();
+        while if interactive {
+            self.peek().kind != Kind::End
+        } else {
+            !self.take("}")
+        } {
+            let token = self.peek();
+            if self.take("if") {
+                self.recover_gaps = true;
+                // Keep an else-if chain flat. Only brace nesting consumes depth.
+                let mut arms = Vec::new();
+                loop {
+                    self.expect("(")?;
+                    let condition = Some(self.expr(0, 0)?);
+                    self.expect(")")?;
+                    arms.push(Arm {
+                        condition,
+                        body: self.block(depth + 1)?,
+                    });
+                    if !self.take("else") {
+                        break;
+                    }
+                    if !self.take("if") {
+                        arms.push(Arm {
+                            condition: None,
+                            body: self.block(depth + 1)?,
+                        });
+                        break;
+                    }
+                }
+                statements.push(Stmt::If(token.span, arms));
+            } else if self.take("for") {
+                self.recover_gaps = true;
+                self.expect("(")?;
+                let name = self.name()?;
+                self.expect("in")?;
+                let domain = self.ty()?;
+                self.expect(")")?;
+                let body = self.block(depth + 1)?;
+                statements.push(Stmt::For(token.span, name, domain, body));
+            } else {
+                if self.take("return") {
+                    self.defer(token.span.gap("return"));
+                    let result = if self.peek().raw == ";" {
+                        None
+                    } else {
+                        Some(self.expr(0, 0)?)
+                    };
+                    statements.push(Stmt::Return(token.span, result));
+                } else if interactive && self.is_expression() {
+                    // An empty name is never a source identifier. Display an
+                    // expression even when a user binding shadows print.
+                    let expr = self.expr(0, 0)?;
+                    statements.push(Stmt::Call(Name("", expr.span), vec![expr]));
+                } else {
+                    statements.push(self.stmt()?);
+                }
+                if !interactive || self.peek().kind != Kind::End {
+                    self.expect(";")?;
+                }
+            }
+        }
+        Ok(statements)
+    }
+    fn block(&mut self, depth: usize) -> Result<Vec<Stmt<'a>>> {
+        self.expect("{")?;
+        self.body(depth, false)
+    }
+
     fn stmt(&mut self) -> Result<Stmt<'a>> {
         let mutable = self.take("var");
         if mutable || self.take("let") {
             let name = self.name()?;
             let ty = if self.take(":") {
-                Some(self.ty()?)
+                self.ty()?
+                    .map_or(Annotation::Unsupported, Annotation::Scalar)
             } else {
-                None
+                Annotation::Inferred
             };
             self.expect("=")?;
             return Ok(Stmt::Bind(mutable, name, ty, self.expr(0, 0)?));
@@ -278,10 +428,17 @@ impl<'a> Parser<'a> {
     }
     fn callee(&mut self) -> Result<Name<'a>> {
         let t = self.peek();
-        if other_scalar(t.raw) {
-            return Err(t.span.gap(t.raw));
+        if t.raw == "typeof" {
+            self.extension();
+            self.pos += 1;
+            return Ok(Name(t.raw, t.span));
         }
-        if matches!(t.raw, "int" | "bool" | "string" | "base") {
+        if other_scalar(t.raw) {
+            self.defer(t.span.gap(t.raw));
+            self.pos += 1;
+            return Ok(Name(t.raw, t.span));
+        }
+        if matches!(t.raw, "int" | "bool" | "char" | "string" | "base") {
             self.pos += 1;
             Ok(Name(t.raw, t.span))
         } else {
@@ -301,14 +458,119 @@ impl<'a> Parser<'a> {
         }
         Ok(args)
     }
+    // Aggregate and extension syntax is checked, but no values are
+    // constructed. Only parenthesized draws may be followed by selectors.
+    fn aggregate(&mut self, depth: usize) -> Result<Vec<Expr<'a>>> {
+        let mut values = vec![];
+        let record = self.take("{");
+        let close = if record {
+            "}"
+        } else {
+            self.expect("[")?;
+            "]"
+        };
+        if self.take(close) {
+            return Ok(values);
+        }
+        loop {
+            if record {
+                self.name()?;
+                self.expect(":")?;
+            }
+            values.push(self.expr(0, depth + 1)?);
+            if !self.take(",") {
+                break;
+            }
+        }
+        self.expect(close)?;
+        Ok(values)
+    }
+
+    fn odds(&mut self, depth: usize) -> Result<()> {
+        self.extension();
+        self.expect("odds")?;
+        self.expect("{")?;
+        while self.take("let") {
+            self.name()?;
+            if self.take(":") {
+                self.ty()?;
+            }
+            self.expect("=")?;
+            self.expr(0, depth + 1)?;
+            self.expect(";")?;
+        }
+        self.expr(0, depth + 1)?;
+        self.expect("}")
+    }
+
+    // Bound the actual tree as well as parser recursion. Deferred operators
+    // still retain their children for name lookup, including skipped operands.
+    fn expression(&self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
+        let height = match &node {
+            Node::Membership(_, value, _) => 1 + value.height,
+            Node::Call(_, args)
+            | Node::Apply(_, _, args)
+            | Node::Unsupported(_, _, args)
+            | Node::Logic { terms: args, .. } => {
+                1 + args.iter().map(|arg| arg.height).max().unwrap_or(0)
+            }
+            _ => 1,
+        };
+        if height > 128 {
+            return Err(start.limit());
+        }
+        Ok(Expr {
+            height,
+            node,
+            span: Span(start.0, self.tokens[self.pos - 1].span.1),
+        })
+    }
+
     fn expr(&mut self, min: u8, depth: usize) -> Result<Expr<'a>> {
         use Op::*;
         let t = self.peek();
         if depth >= 64 {
             return Err(t.span.limit());
         }
+        let mut draw = false;
         let node = match &t.kind {
-            Kind::Integer => Node::Lit(Value::Int(self.number()?)),
+            Kind::Float => {
+                self.pos += 1;
+                Node::Unsupported(t.span, "float", vec![])
+            }
+            Kind::Char(c) => {
+                self.pos += 1;
+                Node::Lit(Value::Char(*c))
+            }
+            Kind::Integer => {
+                let n = self.number()?;
+                if self.peek().raw == "?" && t.span.1 == self.peek().span.0 {
+                    self.pos += 1;
+                    self.draw_type()?;
+                    draw = true;
+                    Node::Unsupported(t.span, "counted draw", vec![])
+                } else {
+                    Node::Lit(Value::Int(n))
+                }
+            }
+            _ if self.take("?") => {
+                draw = true;
+                match self.single_draw_type()? {
+                    Some(ty) => {
+                        self.draw.get_or_insert(t.span);
+                        self.recover_gaps = true;
+                        Node::Draw(t.span, ty)
+                    }
+                    None => Node::Unsupported(t.span, "draw", vec![]),
+                }
+            }
+            _ if matches!(t.raw, "[" | "{") => {
+                Node::Unsupported(t.span, "aggregate literal", self.aggregate(depth)?)
+            }
+            _ if t.raw == "odds" => {
+                self.odds(depth)?;
+                Node::Unsupported(t.span, "odds", vec![])
+            }
             Kind::Text(s) => {
                 self.pos += 1;
                 Node::Lit(Value::String(s.as_str().into()))
@@ -325,8 +587,28 @@ impl<'a> Parser<'a> {
                 vec![self.expr(4, depth + 1)?],
             ),
             _ => {
-                let name = self.callee()?;
-                if self.take("(") {
+                // The grammar includes void among primitive receivers. Its
+                // use as a value type is rejected by type resolution.
+                let name = if t.raw == "void" && self.tokens[self.pos + 1].raw == "::" {
+                    self.pos += 1;
+                    Name(t.raw, t.span)
+                } else {
+                    self.callee()?
+                };
+                let op = self.peek();
+                if !matches!(name.0, "base" | "typeof") && self.take("::") {
+                    if !matches!(self.peek().raw, "min" | "max" | "size") {
+                        return Err(self.syntax("expected min, max or size"));
+                    }
+                    self.recover_gaps = true;
+                    let member = self.peek();
+                    self.pos += 1;
+                    if other_scalar(name.0) {
+                        Node::Unsupported(op.span, "type metadata", vec![])
+                    } else {
+                        Node::Metadata(name, Name(member.raw, member.span))
+                    }
+                } else if self.take("(") {
                     Node::Call(name, self.args(depth)?)
                 } else if reserved(name.0) {
                     return Err(self.syntax("expected '('"));
@@ -335,22 +617,22 @@ impl<'a> Parser<'a> {
                 }
             }
         };
-        // Nested groups can hide long left-associative spines. Bound the
-        // actual tree as well as parser recursion, including on error paths.
-        let height = match &node {
-            Node::Call(_, args) | Node::Apply(_, _, args) => {
-                1 + args.iter().map(|arg| arg.height).max().unwrap_or(0)
+        let mut left = self.expression(t.span, node)?;
+        if !draw && matches!(self.peek().raw, "[" | ".") {
+            let at = self.peek().span;
+            let mut operands = vec![left];
+            loop {
+                if self.take(".") {
+                    self.name()?;
+                } else if self.take("[") {
+                    operands.push(self.expr(0, depth + 1)?);
+                    self.expect("]")?;
+                } else {
+                    break;
+                }
             }
-            _ => 1,
-        };
-        if height > 128 {
-            return Err(t.span.limit());
+            left = self.expression(t.span, Node::Unsupported(at, "selector", operands))?;
         }
-        let mut left = Expr {
-            height,
-            node,
-            span: Span(t.span.0, self.tokens[self.pos - 1].span.1),
-        };
         let mut comparison = false;
 
         loop {
@@ -388,6 +670,61 @@ impl<'a> Parser<'a> {
                 node: Node::Apply(op, token.span, vec![left, right]),
             }
         }
+        if min <= 1 && !comparison && self.peek().raw == "in" {
+            let span = self.peek().span;
+            self.pos += 1;
+            self.recover_gaps = true;
+            let node = match self.ty()? {
+                Some(ty) => Node::Membership(span, Box::new(left), ty),
+                None => Node::Unsupported(span, "membership", vec![left]),
+            };
+            left = self.expression(t.span, node)?;
+        }
+        if min == 0 && matches!(self.peek().raw, "&&" | "||") {
+            let first = self.conjunction(left, depth)?;
+            let mut terms = vec![first];
+            let mut operators = vec![];
+            while self.peek().raw == "||" {
+                operators.push(self.peek().span);
+                self.pos += 1;
+                let next = self.expr(1, depth + 1)?;
+                terms.push(self.conjunction(next, depth)?);
+            }
+            return self.logic(false, operators, terms);
+        }
         Ok(left)
+    }
+
+    // Each level is a flat, left-to-right chain. Only parentheses and
+    // nested expressions consume parser stack space.
+    fn conjunction(&mut self, first: Expr<'a>, depth: usize) -> Result<Expr<'a>> {
+        let mut terms = vec![first];
+        let mut operators = vec![];
+        while self.peek().raw == "&&" {
+            operators.push(self.peek().span);
+            self.pos += 1;
+            terms.push(self.expr(1, depth + 1)?);
+        }
+        self.logic(true, operators, terms)
+    }
+
+    fn logic(
+        &mut self,
+        and: bool,
+        operators: Vec<Span>,
+        mut terms: Vec<Expr<'a>>,
+    ) -> Result<Expr<'a>> {
+        if operators.is_empty() {
+            return Ok(terms.pop().unwrap());
+        }
+        self.recover_gaps = true;
+        self.expression(
+            terms[0].span,
+            Node::Logic {
+                and,
+                operators,
+                terms,
+            },
+        )
     }
 }

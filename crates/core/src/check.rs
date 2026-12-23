@@ -1,152 +1,159 @@
-use crate::{BigInt, Result, Span, ir::*, parse::*};
-use std::{collections::HashMap, rc::Rc};
+mod blocks;
+mod control;
+mod domains;
+mod flow;
+mod loops;
+mod text;
+use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
+use crate::{integer_set::IntegerSet, sampling::Population};
+use domains::{Budget, Domain, Types, declarations, domain, resolve};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
-#[derive(Clone)]
-struct Domain<'a> {
-    ty: Type,
-    name: Option<&'a str>,
-    bounds: Option<Rc<(BigInt, BigInt)>>,
-    wrap: bool,
+fn record<T>(errors: &mut Vec<Diagnostic>, result: Result<T>) -> Option<T> {
+    result.map_err(|e| errors.push(e)).ok()
 }
-type Types<'a> = HashMap<&'a str, Domain<'a>>;
-fn resolve<'a>(types: &Types<'a>, Name(name, span): Name<'a>) -> Result<Domain<'a>> {
-    let ty = match name {
-        "int" => Type::Int,
-        "bool" => Type::Bool,
-        "string" => Type::String,
-        _ => {
-            return types
-                .get(name)
-                .cloned()
-                .ok_or_else(|| span.error("UnknownType", format!("unknown type '{name}'")));
-        }
-    };
-    Ok(Domain {
-        ty,
-        name: None,
-        bounds: None,
-        wrap: false,
-    })
+// A failed guard can invalidate a payload without changing its declared
+// type. Combining operands preserves the least precise available evidence.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Knowledge {
+    Constant,
+    Flow,
+    TypeOnly,
 }
 
-fn domain<'a>(types: &Types<'a>, expr: &TypeExpr<'a>) -> Result<Domain<'a>> {
-    let mut d = resolve(types, expr.base)?;
-    if let Some((len, lo, hi)) = &expr.bounds {
-        if !matches!((len, d.ty), (true, Type::String) | (false, Type::Int)) {
-            return Err(expr.base.1.error(
-                "InvalidDeclaration",
-                "constraint does not apply to this type",
-            ));
-        }
-        if *len && (lo < &BigInt::ZERO || hi < &BigInt::ZERO) {
-            return Err(expr
-                .base
-                .1
-                .error("InvalidDeclaration", "lengths cannot be negative"));
-        }
-        d.bounds = Some(Rc::new(match d.bounds.as_deref() {
-            None => (lo.clone(), hi.clone()),
-            Some((a, b)) => (a.max(lo).clone(), b.min(hi).clone()),
-        }));
-        d.wrap = false;
-    }
-    Ok(d)
-}
-
-fn declarations<'a>(file: &File<'a>) -> Result<Types<'a>> {
-    let mut index = HashMap::new();
-    for decl in &file.decls {
-        let Name(name, span) = decl.name;
-        if name == "print" || index.insert(name, decl).is_some() {
-            return Err(span.error("DuplicateBinding", format!("cannot declare '{name}'")));
-        }
-        if name == "main" {
-            if let Some(main) = file.main {
-                return Err(if main.0 > span.0 { main } else { span }
-                    .error("DuplicateBinding", "duplicate main"));
-            }
-            return Err(span.error("InvalidEntry", "main must be a function"));
-        }
-    }
-    if file.main.is_none() {
-        return Err(file.end.error("InvalidEntry", "missing fn main()"));
-    }
-    let mut types = Types::new();
-    // Each supported declaration has at most one edge. Resolve chains iteratively.
-    for decl in &file.decls {
-        let mut path: Vec<&Decl> = vec![];
-        let mut visiting = HashMap::new();
-        let mut next = Some(decl);
-        while let Some(d) = next {
-            if types.contains_key(d.name.0) {
-                break;
-            }
-            if let Some(start) = visiting.insert(d.name.0, path.len()) {
-                let cycle = &path[start..];
-                let first = cycle.iter().min_by_key(|d| d.name.1.0).unwrap();
-                let names = cycle
-                    .iter()
-                    .map(|d| d.name.0)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(first
-                    .name
-                    .1
-                    .error("DependencyCycle", format!("type cycle involving {names}")));
-            }
-            path.push(d);
-            next = index.get(d.ty.base.0).copied();
-        }
-        for d in path.into_iter().rev() {
-            let mut ty = domain(&types, &d.ty)?;
-            ty.name = Some(d.name.0);
-            ty.wrap = d.wrap.is_some();
-            if let Some(span) = d.wrap {
-                if ty.ty != Type::Int || !matches!(ty.bounds.as_deref(), Some((lo, hi)) if lo <= hi)
-                {
-                    return Err(span.error(
-                        "InvalidPolicy",
-                        "wrap requires a nonempty closed integer interval",
-                    ));
-                }
-            }
-            types.insert(d.name.0, ty);
-        }
-    }
-    Ok(types)
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate<'a> {
     id: Reg,
     name: Option<&'a str>,
     pending: bool,
+    knowledge: Knowledge,
 }
+#[derive(Clone)]
 struct Local<'a> {
-    mutable: bool,
-    domain: Domain<'a>,
-    value: Candidate<'a>,
+    // None reserves a conflicting or unresolved binding during recovery.
+    // Such a slot shadows outer names but cannot justify a call/write error.
+    mutable: Option<bool>,
+    span: Span,
+    domain: Option<Domain<'a>>,
+    value: Option<Candidate<'a>>,
+}
+// A declaration owns its slot (identified in diagnostics by its source span).
+// Within an arm, writes target the nearest slot. The arm's frame is
+// popped before its outer writes are compared with the incoming scope.
+#[derive(Clone, Default)]
+struct Scopes<'a>(Vec<HashMap<&'a str, Local<'a>>>);
+impl<'a> Scopes<'a> {
+    fn get(&self, name: &str) -> Option<&Local<'a>> {
+        self.0.iter().rev().find_map(|frame| frame.get(name))
+    }
+    fn get_mut(&mut self, name: &str) -> Option<&mut Local<'a>> {
+        self.0
+            .iter_mut()
+            .rev()
+            .find_map(|frame| frame.get_mut(name))
+    }
+    fn current(&mut self) -> &mut HashMap<&'a str, Local<'a>> {
+        self.0.last_mut().expect("entry scope")
+    }
+    fn insert(&mut self, name: &'a str, local: Local<'a>) {
+        self.current().insert(name, local);
+    }
 }
 struct Checker<'a> {
+    // In control flow and domain queries, retain a gap as a fallback while
+    // checking independent obligations. Never emit a partial program.
+    recover_gaps: bool,
+    gap: Option<Diagnostic>,
+    skipped: bool,
+    scope_budget: usize,
+    ranks: usize,
+    // Remaining rank budget at the last visit to each assignment.
+    reached_writes: HashMap<Span, usize>,
+    rank_path: Vec<u32>,
+    symbolic: bool,
+    // Source offsets where the scalar flow pass can raise a phase 7
+    // diagnostic. An incomplete rank may revisit any of these sites.
+    flow_sites: HashSet<usize>,
+    constants: HashSet<Span>,
+    known_guards: HashMap<Span, bool>,
+    empty_loops: HashSet<Span>,
+    invalid_exprs: HashSet<Span>,
+    destinations: HashMap<Span, (Name<'a>, Domain<'a>)>,
+    loop_work: usize,
+    loop_site: Option<Span>,
+    loop_domains: HashMap<usize, Option<Domain<'a>>>,
+    budget: Budget,
+    recovering_entry: bool,
+    errors: Vec<Diagnostic>,
     types: Types<'a>,
-    locals: HashMap<&'a str, Local<'a>>,
+    locals: Scopes<'a>,
     program: Program,
-    // The straight-line subset has no external inputs. Retain exact payloads
-    // for checking, but always emit the actual operations for both backends.
+    // A draw has a type placeholder here. The flow pass owns its payload
+    // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
     bits: u64,
 }
 impl<'a> Checker<'a> {
+    fn new(types: Types<'a>, errors: Vec<Diagnostic>, budget: Budget) -> Self {
+        Self {
+            recover_gaps: false,
+            gap: None,
+            skipped: false,
+            scope_budget: 1_048_576,
+            ranks: 65536,
+            reached_writes: HashMap::new(),
+            rank_path: vec![],
+            symbolic: false,
+            flow_sites: HashSet::new(),
+            constants: HashSet::new(),
+            known_guards: HashMap::new(),
+            empty_loops: HashSet::new(),
+            invalid_exprs: HashSet::new(),
+            destinations: HashMap::new(),
+            loop_work: 1_048_576,
+            loop_site: None,
+            loop_domains: HashMap::new(),
+            budget,
+            recovering_entry: false,
+            errors,
+            types,
+            locals: Scopes::default(),
+            program: Program::default(),
+            facts: vec![],
+            bits: 0,
+        }
+    }
+
     fn fact(&self, id: Reg) -> &Value {
         self.facts[id].as_ref().unwrap()
     }
-    fn push(&mut self, span: Span, inst: Inst, fact: Option<Value>) -> Result<Reg> {
-        if let Some(Value::Int(n)) = &fact {
-            self.bits += n.bits();
-            if n.bits() > 1_048_576 || self.bits > 67_108_864 {
-                return Err(span.limit());
-            }
+    fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
+        if let Some(Value::Int(n)) = fact {
+            self.charge_integer(span, n)?;
         }
+        Ok(())
+    }
+    fn charge_integer(&mut self, span: Span, n: &BigInt) -> Result<()> {
+        self.bits += n.bits();
+        if n.bits() > 1_048_576 || self.bits > 67_108_864 {
+            self.budget.exhausted = Some(span);
+            return Err(span.error(
+                DiagnosticCode::ResourceLimit,
+                if n.bits() > 1_048_576 {
+                    "integer computation exceeded 1048576 magnitude bits"
+                } else {
+                    "integer analysis exceeded 67108864 cumulative bits"
+                },
+            ));
+        }
+        Ok(())
+    }
+    fn push(&mut self, span: Span, inst: Inst, fact: Option<Value>) -> Result<Reg> {
+        self.charge_fact(span, fact.as_ref())?;
         let id = self.facts.len();
         self.program.0.push(Step {
             span,
@@ -164,13 +171,16 @@ impl<'a> Checker<'a> {
         let types = values.iter().map(|v| v.ty()).collect::<Vec<_>>();
         if op.result(&types).is_none() {
             return Err(span.error(
-                "InvalidOperation",
+                DiagnosticCode::InvalidOperation,
                 format!("cannot apply {op:?} to {types:?}"),
             ));
         }
-        let value = op
-            .eval(&values)
-            .map_err(|code| span.error(code, "division or remainder by zero"))?;
+        let value = op.eval(&values).map_err(|code| {
+            span.error(
+                DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
+                "division or remainder by zero",
+            )
+        })?;
         self.push(span, Inst::Apply(op, args), Some(value))
     }
     fn operation(&mut self, op: Op, span: Span, args: &[Candidate<'a>]) -> Result<Candidate<'a>> {
@@ -179,14 +189,44 @@ impl<'a> Checker<'a> {
             if let Some(n) = arg.name {
                 if name.is_some_and(|x| x != n) {
                     return Err(span.error(
-                        "WrongType",
+                        DiagnosticCode::WrongType,
                         format!("incompatible names {} and {n}", name.unwrap()),
                     ));
                 }
                 name = Some(n)
             }
         }
-        let id = self.apply(span, op, args.iter().map(|a| a.id).collect())?;
+        let knowledge = args.iter().map(|a| a.knowledge).max().unwrap();
+        // A variable dividend cannot make a closed nonzero divisor fail
+        // on a later rank. A closed zero can still be a flow error.
+        if self.symbolic
+            && knowledge != Knowledge::Constant
+            && matches!(op, Op::Div | Op::Rem)
+            && !(args[1].knowledge == Knowledge::Constant
+                && matches!(self.fact(args[1].id), Value::Int(n) if n != &BigInt::ZERO))
+        {
+            self.flow_sites.insert(span.0);
+        }
+        let flow = knowledge == Knowledge::Flow;
+        let regs = args.iter().map(|a| a.id).collect::<Vec<_>>();
+        let id = if knowledge == Knowledge::TypeOnly || (self.skipped && flow) {
+            // Only the result type is needed. A placeholder in an unselected
+            // arm or after a failed guard must never justify a payload check.
+            let types = regs.iter().map(|&i| self.fact(i).ty()).collect::<Vec<_>>();
+            let placeholder = match op.result(&types) {
+                Some(Type::Bool) => Value::Bool(false),
+                Some(Type::Int) => Value::Int(BigInt::ZERO),
+                _ => {
+                    return Err(span.error(
+                        DiagnosticCode::InvalidOperation,
+                        format!("cannot apply {op:?} to {types:?}"),
+                    ));
+                }
+            };
+            self.push(span, Inst::Apply(op, regs), Some(placeholder))?
+        } else {
+            self.apply(span, op, regs).map_err(|e| e.in_flow(flow))?
+        };
         if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge) {
             name = None
         }
@@ -194,169 +234,675 @@ impl<'a> Checker<'a> {
             id,
             name,
             pending: name.is_some(),
+            knowledge,
         })
     }
-    fn write(&mut self, span: Span, d: &Domain<'a>, v: Candidate<'a>) -> Result<Candidate<'a>> {
+    fn write(
+        &mut self,
+        Name(dest, span): Name<'a>,
+        d: &Domain<'a>,
+        v: Candidate<'a>,
+    ) -> Result<Candidate<'a>> {
         let mut id = v.id;
-        let value = self.fact(id);
+        let value = self.facts[id].as_ref().unwrap();
         if d.ty != value.ty() || v.name.is_some() && v.name != d.name {
-            return Err(span.error(
-                "WrongType",
-                format!(
-                    "expected {} ({:?}), got {} ({:?})",
-                    d.name.unwrap_or("unnamed"),
-                    d.ty,
-                    v.name.unwrap_or("unnamed"),
-                    value.ty()
-                ),
-            ));
+            let describe = |name: Option<&str>, ty: Type| {
+                let base = match ty {
+                    Type::Int => "int",
+                    Type::Bool => "bool",
+                    Type::String => "string",
+                    Type::Char => "char",
+                };
+                name.map_or_else(|| base.into(), |n| format!("{n} ({base})"))
+            };
+            let expected = describe(d.name, d.ty);
+            let actual = describe(v.name, value.ty());
+            return Err(span
+                .error(
+                    DiagnosticCode::WrongType,
+                    format!("'{dest}' expects {expected}, got {actual}"),
+                )
+                .with_evidence(dest, expected, actual));
         }
-        if let Some((lo, hi)) = d.bounds.as_deref() {
-            let (measure, what) = match value {
-                Value::Int(n) => (n.clone(), "value"),
-                Value::String(s) => (BigInt::from(s.chars().count()), "string length"),
+        if self.symbolic {
+            if v.knowledge != Knowledge::Constant
+                && d.correction.is_none()
+                && (d.bounds.is_some() || !d.text.unrestricted())
+            {
+                self.flow_sites.insert(span.0);
+            }
+            self.destinations
+                .insert(span, (Name(dest, span), d.clone()));
+        }
+        // Type-only inputs still need an executable correction instruction.
+        if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
+            return Ok(Candidate {
+                name: d.name,
+                pending: false,
+                ..v
+            });
+        }
+        let flow = v.knowledge == Knowledge::Flow;
+        if let Value::String(s) = value {
+            if !(self.skipped && flow) {
+                d.text
+                    .check(s, d.name, dest, span, &mut self.budget)
+                    .map_err(|e| e.in_flow(flow))?;
+            }
+        } else if let Some(set) = d.bounds.as_deref() {
+            let (measure, base) = match value {
+                Value::Int(n) => (n.clone(), "int"),
+                Value::Char(c) => (scalar_rank(*c), "char"),
                 _ => unreachable!(),
             };
-            if d.wrap {
-                let a = self.constant(span, Value::Int(lo.clone()))?;
-                let b = self.constant(span, Value::Int(hi.clone()))?;
-                id = self.apply(span, Op::Wrap, vec![id, a, b])?;
-            } else if &measure < lo || &measure > hi {
-                return Err(span.error(
-                    "ConstraintViolation",
-                    format!("{what} {measure} is outside {lo}..{hi}"),
-                ));
+            if let Some(kind) = d.correction {
+                let a = self.constant(span, Value::Int(set.minimum().unwrap().clone()))?;
+                let b = self.constant(span, Value::Int(set.maximum().unwrap()))?;
+                id = self.apply(span, kind.op(), vec![id, a, b])?;
+            } else if !(self.skipped && v.knowledge == Knowledge::Flow || set.contains(&measure)) {
+                self.budget.charge_domain(set.cost(), span)?;
+                let name = d.name.unwrap_or(base);
+                let expected = if !set.inverted() && set.minimum().is_none() {
+                    format!("{name} (empty domain)")
+                } else if d.ty == Type::Char {
+                    let runs = set
+                        .runs()
+                        .map(|(a, b)| format!("{:?}..{:?}", rank_char(a), rank_char(&b)))
+                        .collect::<Vec<_>>();
+                    format!("{name}[{}]", runs.join(" | "))
+                } else {
+                    format!("{name}[{set}]")
+                };
+                let actual = match value {
+                    Value::Char(c) => format!("{c:?}"),
+                    _ => measure.to_string(),
+                };
+                return Err(span
+                    .error(
+                        DiagnosticCode::ConstraintViolation,
+                        format!("'{dest}' requires {expected}, got value {actual}"),
+                    )
+                    .with_evidence(dest, expected, actual)
+                    .in_flow(flow));
             }
         }
         Ok(Candidate {
             id,
             name: d.name,
             pending: false,
+            knowledge: v.knowledge,
         })
     }
-    fn read(&self, Name(name, span): Name<'a>) -> Result<Candidate<'a>> {
-        self.locals
-            .get(name)
-            .map(|l| l.value)
-            .ok_or_else(|| span.error("UnknownName", format!("unknown value '{name}'")))
-    }
-    fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Result<Candidate<'a>> {
-        if self.locals.contains_key(name) || name == "print" {
-            return Err(span.error(
-                "InvalidOperation",
-                format!("'{name}' cannot supply a call result"),
-            ));
-        }
-        if name == "main" {
-            return Err(span.gap("function call"));
-        }
-        let [arg] = args else {
-            return Err(span.error("WrongArity", format!("{name} expects one argument")));
+
+    // A module name can resolve successfully without denoting a local
+    // variable. Never turn an invalid type declaration into an unknown use.
+    fn missing_local(&mut self, Name(name, span): Name<'a>) {
+        let error = match self.types.get(name) {
+            Some(None) => return,
+            Some(Some(_)) => span.error(
+                DiagnosticCode::InvalidOperation,
+                format!("type '{name}' is not a value"),
+            ),
+            None if matches!(name, "print" | "main") => span.error(
+                DiagnosticCode::InvalidOperation,
+                format!("function '{name}' is not a value"),
+            ),
+            None => span.error(
+                DiagnosticCode::UnknownName,
+                format!("unknown value '{name}'"),
+            ),
         };
-        let v = self.expr(arg)?;
-        if name == "base" {
-            return Ok(Candidate {
-                id: v.id,
-                name: None,
-                pending: false,
-            });
-        }
-        let d = resolve(&self.types, Name(name, span))
-            .map_err(|_| span.error("UnknownName", format!("unknown callee '{name}'")))?;
-        self.write(arg.span, &d, v)
+        self.errors.push(error);
     }
-    fn expr(&mut self, e: &Expr<'a>) -> Result<Candidate<'a>> {
-        match &e.node {
-            Node::Lit(v) => Ok(Candidate {
-                id: self.constant(e.span, v.clone())?,
-                name: None,
-                pending: false,
+
+    fn read(&mut self, Name(name, span): Name<'a>) -> Option<Candidate<'a>> {
+        match self.locals.get(name) {
+            Some(local) => local.value.map(|mut v| {
+                if local.mutable == Some(true) {
+                    v.knowledge = v.knowledge.max(Knowledge::Flow);
+                }
+                v
             }),
-            Node::Read(name) => self.read(*name),
-            Node::Call(name, args) => self.call(*name, args),
-            Node::Apply(op, span, args) => {
-                let values = args
-                    .iter()
-                    .map(|arg| self.expr(arg))
-                    .collect::<Result<Vec<_>>>()?;
-                self.operation(*op, *span, &values)
+            None => {
+                self.missing_local(Name(name, span));
+                None
             }
         }
     }
-    fn stmt(&mut self, stmt: Stmt<'a>) -> Result<()> {
-        match stmt {
-            Stmt::Bind(mutable, Name(name, span), annotation, expr) => {
-                if self.locals.contains_key(name) {
-                    return Err(span.error("DuplicateBinding", format!("duplicate '{name}'")));
+
+    // Visit every sibling even when an earlier operand failed. Only combine
+    // values when all prerequisites succeeded.
+    fn operands(&mut self, args: &[Expr<'a>]) -> Vec<Candidate<'a>> {
+        args.iter().filter_map(|e| self.expr(e)).collect()
+    }
+
+    fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Option<Candidate<'a>> {
+        let values = self.operands(args);
+        if let Some(local) = self.locals.get(name) {
+            if local.mutable.is_some() {
+                self.errors.push(span.error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("'{name}' is not callable"),
+                ));
+            }
+            return None;
+        }
+        if name == "print" {
+            self.errors.push(span.error(
+                DiagnosticCode::InvalidOperation,
+                "'print' cannot supply a call result",
+            ));
+            return None;
+        }
+        if other_scalar(name) {
+            return self.unsupported(span, name);
+        }
+        if name == "main" {
+            return self.unsupported(span, "function call");
+        }
+        let target = if name == "base" {
+            None
+        } else {
+            match resolve(&self.types, Name(name, span)) {
+                Ok(Some(d)) => Some(d),
+                Ok(None) => return None,
+                Err(_) => {
+                    self.errors.push(span.error(
+                        DiagnosticCode::UnknownName,
+                        format!("unknown callee '{name}'"),
+                    ));
+                    return None;
                 }
-                let v = self.expr(&expr)?;
-                let domain = match annotation {
-                    Some(ty) => domain(&self.types, &ty)?,
-                    None => match v.name {
-                        Some(n) => self.types[n].clone(),
-                        None => Domain {
-                            ty: self.fact(v.id).ty(),
-                            name: None,
-                            bounds: None,
-                            wrap: false,
-                        },
-                    },
+            }
+        };
+        let [arg] = args else {
+            self.errors.push(span.error(
+                DiagnosticCode::WrongArity,
+                format!("{name} expects one argument, got {}", args.len()),
+            ));
+            return None;
+        };
+        let v = *values.first()?;
+        if let Some(d) = target {
+            let result = self.write(Name(name, arg.span), &d, v);
+            record(&mut self.errors, result)
+        } else {
+            Some(Candidate {
+                id: v.id,
+                name: None,
+                pending: false,
+                knowledge: v.knowledge,
+            })
+        }
+    }
+
+    fn unsupported(&mut self, span: Span, feature: &str) -> Option<Candidate<'a>> {
+        // A duplicate or invalid entry is already rejected. An implementation
+        // gap encountered only during recovery cannot change that verdict.
+        if !self.recovering_entry {
+            if self.recover_gaps {
+                self.gap.get_or_insert_with(|| span.gap(feature));
+            } else {
+                self.errors.push(span.gap(feature));
+            }
+        }
+        None
+    }
+
+    fn expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
+        let result = self.check_expr(e);
+        if self.symbolic {
+            // A singleton flow domain alone cannot certify a constant.
+            match result {
+                Some(v) if v.knowledge == Knowledge::Constant => {
+                    self.constants.insert(e.span);
+                    if let Value::Bool(value) = self.fact(v.id) {
+                        self.known_guards.insert(e.span, *value);
+                    }
+                }
+                None => {
+                    self.invalid_exprs.insert(e.span);
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+    fn check_expr(&mut self, e: &Expr<'a>) -> Option<Candidate<'a>> {
+        if self.budget.exhausted.is_some() {
+            return None;
+        }
+        if !self.loop_step() {
+            return None;
+        }
+        let result = match &e.node {
+            Node::Unsupported(span, feature, operands) => {
+                if self.recover_gaps {
+                    self.operands(operands);
+                }
+                return self.unsupported(*span, feature);
+            }
+            Node::Draw(at, ty) => {
+                let d = self.draw_domain(ty)?;
+                let (population, placeholder) = match d.ty {
+                    Type::Int => {
+                        let set = d.bounds.unwrap_or_else(|| Arc::new(IntegerSet::all()));
+                        if set.minimum().is_none() {
+                            // Preserve type information for independent errors.
+                            self.errors.push(at.error(
+                                DiagnosticCode::InvalidDomain,
+                                "a draw requires a finite nonempty integer domain",
+                            ));
+                        }
+                        (Population::Int(set), Value::Int(BigInt::ZERO))
+                    }
+                    Type::Bool => (Population::Bool, Value::Bool(false)),
+                    _ => return self.unsupported(*at, "non-integer or non-Boolean draw"),
                 };
-                let value = self.write(span, &domain, v)?;
+                self.push(*at, Inst::Draw(population), Some(placeholder))
+                    .map(|id| Candidate {
+                        id,
+                        name: d.name,
+                        knowledge: Knowledge::TypeOnly,
+                        pending: false,
+                    })
+            }
+            Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
+                id,
+                name: None,
+                pending: false,
+                knowledge: Knowledge::Constant,
+            }),
+            Node::Logic {
+                and,
+                operators,
+                terms,
+            } => return self.logic(*and, operators, terms),
+            Node::Metadata(name, member) => return self.metadata(*name, *member, e.span),
+            Node::Membership(at, expr, ty) => {
+                // The target must be resolved even if the observation failed.
+                let candidate = self.expr(expr);
+                let d = self.domain(ty);
+                self.membership(*at, candidate?, d?)
+            }
+            Node::Read(name) => return self.read(*name),
+            Node::Call(name, args) => return self.call(*name, args),
+            Node::Apply(op, span, args) => {
+                let values = self.operands(args);
+                if values.len() != args.len() {
+                    return None;
+                }
+                self.operation(*op, *span, &values)
+            }
+        };
+        record(&mut self.errors, result)
+    }
+
+    fn reserve(&mut self, Name(name, span): Name<'a>) -> bool {
+        if let Some(first) = self.locals.current().get_mut(name) {
+            self.errors.push(
+                span.error(
+                    DiagnosticCode::DuplicateBinding,
+                    format!("duplicate '{name}'"),
+                )
+                .related(first.span, "first binding"),
+            );
+            first.mutable = None;
+            first.domain = None;
+            first.value = None;
+            return false;
+        }
+        true
+    }
+
+    fn block(&mut self, binder: Option<(Name<'a>, Local<'a>)>, body: &[Stmt<'a>]) {
+        self.locals.0.push(HashMap::new());
+        if let Some((name, slot)) = binder {
+            self.locals.insert(name.0, slot);
+        }
+        for stmt in body {
+            if !self.loop_step() {
+                break;
+            }
+            self.stmt(stmt);
+            if self.budget.exhausted.is_some() {
+                break;
+            }
+        }
+        self.locals.0.pop();
+    }
+
+    // A one-sided integer range on all integers or a cofinite base
+    // is provably infinite. Preserve its nominal type for recovery.
+    // Bounded refinements and compound sets still need full resolution.
+    fn draw_domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
+        if let [
+            TypePart::Atom(
+                base,
+                Some(Constraint::Extended {
+                    base: Type::Int,
+                    unbounded: true,
+                    ..
+                }),
+            ),
+        ] = ty.0.as_slice()
+        {
+            if let Ok(Some(d)) = resolve(&self.types, *base) {
+                if d.ty == Type::Int && d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
+                    return Some(d);
+                }
+            }
+        }
+        self.domain(ty)
+    }
+
+    fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
+        if self.loop_site.is_none() && !self.symbolic {
+            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        }
+        // A type expression starts at a unique source atom. Its domain
+        // depends only on module types, never on the current rank. Reuse
+        // normalized inline sets rather than sorting them on each visit.
+        let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
+            unreachable!()
+        };
+        if let Some(d) = self.loop_domains.get(start) {
+            return d.clone();
+        }
+        let before = self.errors.len();
+        let d = domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        // A feature gap cannot end the trace before an independent source
+        // error at a later rank. Keep other diagnostics at their normal phase.
+        if self.errors[before..]
+            .iter()
+            .all(|e| e.code == "UnsupportedCore")
+        {
+            for gap in self.errors.drain(before..) {
+                self.gap.get_or_insert(gap);
+            }
+            self.loop_domains.insert(*start, d.clone());
+        }
+        d
+    }
+
+    fn stmt(&mut self, stmt: &Stmt<'a>) {
+        match stmt {
+            Stmt::If(span, arms) => self.conditional(*span, arms),
+            Stmt::For(span, name, ty, body) => {
+                if let Err(e) = self.integer_loop(*span, *name, ty.as_ref(), body) {
+                    self.errors.push(e);
+                }
+            }
+            Stmt::Return(span, result) => {
+                self.unsupported(*span, "return");
+                if let Some(expr) = result {
+                    self.expr(expr);
+                }
+                self.skipped = true;
+            }
+            Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
+                let before = self.errors.len();
+                let candidate = self.expr(expr);
+                let valid_kind = !matches!(annotation, Annotation::Scalar(_))
+                    && self.recover_gaps
+                    && self.errors.len() == before;
+                let domain = match annotation {
+                    Annotation::Scalar(ty) => self.domain(ty),
+                    Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
+                    Annotation::Unsupported => None,
+                };
+                if !self.reserve(*dest) {
+                    return;
+                }
+                let value = domain.as_ref().zip(candidate).and_then(|(d, v)| {
+                    let result = self.write(*dest, d, v);
+                    record(&mut self.errors, result)
+                });
                 self.locals.insert(
                     name,
                     Local {
-                        mutable,
+                        span: *span,
+                        mutable: (domain.is_some() || valid_kind).then_some(*mutable),
                         domain,
                         value,
                     },
                 );
             }
             Stmt::Set(dest, op, expr) => {
-                let old = self.read(dest)?;
-                let local = &self.locals[dest.0];
-                if !local.mutable {
-                    return Err(dest
-                        .1
-                        .error("NotMutable", format!("'{}' is immutable", dest.0)));
+                if self.loop_site.is_some() && !self.skipped {
+                    self.reached_writes.insert(dest.1, self.ranks);
                 }
-                let d = local.domain.clone();
-                let mut v = self.expr(&expr)?;
-                if let Some((op, span)) = op {
-                    v = self.operation(op, span, &[old, v])?
+                let rhs = self.expr(expr);
+                let Some(local) = self.locals.get_mut(dest.0) else {
+                    self.missing_local(*dest);
+                    return;
+                };
+                if local.mutable == Some(false) {
+                    local.value = None;
+                    self.errors.push(
+                        dest.1
+                            .error(
+                                DiagnosticCode::NotMutable,
+                                format!("'{}' is immutable", dest.0),
+                            )
+                            .related(local.span, "immutable binding"),
+                    );
+                    return;
                 }
-                let value = self.write(dest.1, &d, v)?;
+                let Some(d) = local.domain.clone() else {
+                    return;
+                };
+                let candidate = match op {
+                    Some((op, span)) => self.read(*dest).zip(rhs).and_then(|(old, v)| {
+                        let result = self.operation(*op, *span, &[old, v]);
+                        record(&mut self.errors, result)
+                    }),
+                    None => rhs,
+                };
+                let value = candidate.and_then(|v| {
+                    let result = self.write(*dest, &d, v);
+                    record(&mut self.errors, result)
+                });
                 self.locals.get_mut(dest.0).unwrap().value = value;
             }
-            Stmt::Call(Name("print", span), args) if !self.locals.contains_key("print") => {
+            Stmt::Call(Name(callee, span), args)
+                if callee.is_empty()
+                    || *callee == "print" && self.locals.get("print").is_none() =>
+            {
                 let mut regs = vec![];
                 for e in args {
-                    let mut v = self.expr(&e)?;
+                    let Some(mut v) = self.expr(e) else { continue };
                     if v.pending {
-                        let d = self.types[v.name.unwrap()].clone();
-                        v = self.write(e.span, &d, v)?;
+                        let name = v.name.unwrap();
+                        let d = self.types[name].clone().unwrap();
+                        let result = self.write(Name(name, e.span), &d, v);
+                        let Some(done) = record(&mut self.errors, result) else {
+                            continue;
+                        };
+                        v = done;
                     }
                     regs.push(v.id);
                 }
-                self.push(span, Inst::Print(regs), None)?;
+                if regs.len() == args.len() {
+                    let result = self.push(*span, Inst::Print(regs), None);
+                    record(&mut self.errors, result);
+                }
             }
             Stmt::Call(name, args) => {
-                self.call(name, &args)?;
+                self.call(*name, args);
             }
         }
-        Ok(())
+    }
+
+    fn infer(&self, v: Candidate<'a>) -> Option<Domain<'a>> {
+        match v.name {
+            Some(n) => self.types[n].clone(),
+            None => Some(Domain {
+                ty: self.fact(v.id).ty(),
+                name: None,
+                bounds: None,
+                text: Default::default(),
+                correction: None,
+            }),
+        }
     }
 }
-pub fn lower(file: File) -> Result<Program> {
-    let mut c = Checker {
-        types: declarations(&file)?,
-        locals: HashMap::new(),
-        program: Program::default(),
-        facts: vec![],
-        bits: 0,
-    };
-    for stmt in file.body {
-        c.stmt(stmt)?
+
+// Only a declaration or name error before all unvisited source can already
+// be primary. Otherwise return one incomplete check, never a partial verdict.
+fn stop_at_limit(errors: &mut Vec<Diagnostic>, span: Span, frontier: usize) {
+    errors.retain(|e| e.phase == 4 && e.span.0 < frontier);
+    if errors.is_empty() {
+        errors.push(span.limit());
     }
-    Ok(c.program)
+}
+
+pub fn lower(file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
+    lower_with_exports(file, None)
+}
+
+pub(crate) fn lower_with_exports(
+    mut file: File,
+    exports: Option<&mut Vec<Option<String>>>,
+) -> std::result::Result<Program, Vec<Diagnostic>> {
+    let mut errors = std::mem::take(&mut file.errors);
+    let mut budget = Budget::default();
+    let types = declarations(&file, &mut errors, &mut budget);
+    if budget.exhausted.is_some() {
+        errors.sort_by(|a, b| a.order().cmp(&b.order()));
+        return Err(errors);
+    }
+    let mut c = Checker::new(types, errors, budget);
+    'entries: for entry in file.entries {
+        // Only valid programs contain exactly one parameterless entry.
+        // In recovery, names never leak across duplicate entry bodies.
+        c.recovering_entry = entry.recovery;
+        // The structural pass visits even unreachable source. For a symbolic
+        // entry the alternative pass owns all reachable payload obligations.
+        c.symbolic = entry.draw.is_some() && !entry.recovery;
+        c.skipped = c.symbolic;
+        c.recover_gaps = entry.recover_gaps;
+        if c.recover_gaps {
+            for name in entry.type_uses {
+                record(&mut c.errors, resolve(&c.types, name));
+            }
+        }
+        if !entry.recovery {
+            c.gap = entry.gap;
+        }
+        c.locals.0.clear();
+        c.locals.0.push(HashMap::new());
+        for param in entry.parameters {
+            if c.reserve(param) {
+                c.locals.insert(
+                    param.0,
+                    Local {
+                        span: param.1,
+                        // Even without argument values, scope checking
+                        // knows that a parameter cannot be reassigned.
+                        mutable: Some(false),
+                        domain: None,
+                        value: None,
+                    },
+                );
+            }
+        }
+        for stmt in &entry.body {
+            c.stmt(stmt);
+            if let Some(span) = c.budget.exhausted {
+                stop_at_limit(&mut c.errors, span, span.0);
+                break 'entries;
+            }
+        }
+        if c.symbolic {
+            if let Err(limit) = flow::analyze(&mut c, &entry.body) {
+                c.errors.push(limit);
+                break 'entries;
+            }
+        }
+    }
+    if c.errors.is_empty() {
+        if let Some(error) = c.gap {
+            return Err(vec![error]);
+        }
+        if let Some(exports) = exports {
+            // Feed the final values through ordinary block liveness and
+            // register remapping. The session intercepts this one observation
+            // as typed data before any display formatting.
+            let mut slots: Vec<_> = c.locals.current().values().collect();
+            slots.sort_by_key(|local| local.span.0);
+            let mut regs = Vec::with_capacity(slots.len());
+            for local in slots {
+                let Some(value) = local.value else {
+                    return Err(vec![
+                        local
+                            .span
+                            .error(DiagnosticCode::InternalError, "missing session value"),
+                    ]);
+                };
+                exports.push(value.name.map(str::to_owned));
+                regs.push(value.id);
+            }
+            c.mark(crate::repl::EXPORT, Inst::Print(regs));
+        }
+        return blocks::finish(c.program).map_err(|e| vec![e]);
+    }
+    // A domain can be recognized as unsupported only after resolving its
+    // operands. A phase-zero feature gap must not outrank a source error.
+    if c.errors.iter().any(|e| e.phase != 0) {
+        c.errors.retain(|e| e.code != "UnsupportedCore");
+    }
+    c.errors.sort_by(|a, b| a.order().cmp(&b.order()));
+    let mut seen = HashMap::<_, usize>::new();
+    let mut errors: Vec<Diagnostic> = vec![];
+    let mut details = HashSet::new();
+    for mut d in c.errors {
+        if let Some(&i) = seen.get(&(d.code, d.span)) {
+            let first = &mut errors[i];
+            // A shared diagnostic message need not imply identical
+            // candidate evidence. Keep each detail tied to its own rank.
+            let evidence = d
+                .evidence
+                .take()
+                .filter(|ev| Some(ev) != first.evidence.as_ref());
+            let detail = if let Some(ev) = &evidence {
+                Some(format!(
+                    "'{}' requires {}, got {}",
+                    ev.destination, ev.expected, ev.actual
+                ))
+            } else if d.message != first.message {
+                Some(std::mem::take(&mut d.message))
+            } else {
+                None
+            };
+            if let Some(message) = detail {
+                if let Some(index) = d.note_details.iter().position(|n| !n.ranks.is_empty()) {
+                    d.related[index].message.push_str(&format!(", {message}"));
+                    d.note_details[index].evidence = evidence;
+                } else {
+                    d.push_related(
+                        crate::Related {
+                            span: d.span,
+                            message,
+                        },
+                        crate::NoteDetail {
+                            evidence,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            for (note, info) in d.related.into_iter().zip(d.note_details) {
+                if details.insert((i, note.span, note.message.clone())) {
+                    first.push_related(note, info);
+                }
+            }
+        } else {
+            let i = errors.len();
+            seen.insert((d.code, d.span), i);
+            details.extend(d.related.iter().map(|n| (i, n.span, n.message.clone())));
+            errors.push(d);
+        }
+    }
+    Err(errors)
 }
