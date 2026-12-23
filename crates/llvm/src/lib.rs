@@ -363,6 +363,17 @@ fn emit_artifact(
     link.arg(obj).arg(runtime()?);
     if target.format == target::Format::Elf {
         link.args(["-ldl", "-lpthread", "-lm"]);
+    } else if target.format == target::Format::Pe {
+        link.args([
+            "-ladvapi32",
+            "-lbcrypt",
+            "-ldbghelp",
+            "-lkernel32",
+            "-lntdll",
+            "-lsynchronization",
+            "-luserenv",
+            "-lws2_32",
+        ]);
     }
     let linked = link
         .arg("-o")
