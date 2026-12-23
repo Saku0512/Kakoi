@@ -376,7 +376,7 @@ def build(output, products):
         (stage / (name + ".sbom.spdx.json")).write_bytes(sbom_data)
         verify(stage, target)
         stage.rename(final)
-    print(f"Built and verified {final}")
+    print(f"Built and verified {name}")
     return final
 
 
@@ -393,7 +393,7 @@ def main():
         build(args.directory.resolve(), args.products.resolve())
     else:
         result = verify(args.directory.resolve())
-        print(f"Verified {args.directory}: {result['version']} {result['target']}")
+        print(f"Verified Kakoi {result['version']} ({result['target']})")
 
 
 if __name__ == "__main__":

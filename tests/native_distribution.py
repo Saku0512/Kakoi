@@ -1,4 +1,5 @@
 """Exercise distribution integrity and a native installation outside the checkout."""
+import io
 import json
 import os
 from pathlib import Path
@@ -17,9 +18,11 @@ import native_install as install
 class DistributionTests(unittest.TestCase):
     def test_all_targets_and_rejection_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "日本語"
+            root.mkdir()
             products = root / "products"
             products.mkdir()
+            native_target = install.host_target()
             for filename in ("kakoi", "kakoic", "libkakoi_runtime.a",
                              "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
                 (products / filename).write_bytes(b"fixture-" + filename.encode())
@@ -39,9 +42,16 @@ class DistributionTests(unittest.TestCase):
                     with (self.subTest(target=target),
                           mock.patch.object(install, "host_target", return_value=target),
                           mock.patch.object(dist.subprocess, "check_output", side_effect=rustc)):
-                        directory = dist.build(root / "packages", products)
+                        with (io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stdout,
+                              mock.patch("sys.stdout", stdout)):
+                            directory = dist.build(root / "packages", products)
                         self.assertIn("0.1.0+g" + "a" * 12, directory.name)
                         self.assertEqual(dist.verify(directory, target)["target"], target)
+                        if target == native_target:
+                            subprocess.run([sys.executable, "-B", str(dist.ROOT / "scripts/native_dist.py"),
+                                            "verify", str(directory)],
+                                           env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+                                           check=True, timeout=30)
                         self.assertIn(target, dist.accepted_rust_hosts(target))
                         if "-linux-musl" in target:
                             self.assertIn(target.replace("-unknown-", "-alpine-"),
