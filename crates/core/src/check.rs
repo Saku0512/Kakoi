@@ -775,6 +775,7 @@ pub(crate) fn lower_with_exports(
     exports: Option<&mut Vec<Option<String>>>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    let family_gap = file.family_gap.take();
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
     let types = declarations(&file, &mut errors, &mut budget, &modules.invalid_types);
@@ -836,7 +837,7 @@ pub(crate) fn lower_with_exports(
             }
         }
     }
-    if let Some(gap) = function_gap {
+    for gap in [function_gap, family_gap].into_iter().flatten() {
         c.gap = Some(match c.gap {
             Some(previous) if previous.order() < gap.order() => previous,
             _ => gap,

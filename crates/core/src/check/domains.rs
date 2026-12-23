@@ -218,7 +218,11 @@ pub(super) fn declarations<'a>(
         }
         index.insert(name, decl);
     }
-    if file.main.is_none() && file.functions.is_empty() && !index.contains_key("main") {
+    if file.main.is_none()
+        && file.functions.is_empty()
+        && file.families.is_empty()
+        && !index.contains_key("main")
+    {
         errors.push(
             file.end
                 .error(DiagnosticCode::InvalidEntry, "missing fn main()"),

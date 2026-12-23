@@ -32,7 +32,6 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn family_decl(&mut self) -> Result<super::Name<'a>> {
-        self.extension();
         self.expect("family")?;
         let name = self.name()?;
         self.expect("=")?;

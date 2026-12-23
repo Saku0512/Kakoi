@@ -46,6 +46,10 @@ fn all_module_names_are_registered_before_resolving_bodies() {
         "type X = int; type X = int; fn main() {}",
         "fn print() {} fn main() {}",
         "type print = int; fn main() {}",
+        "family X = A | B; type X = int; fn main() {}",
+        "type X = int; family X = A | B; fn main() {}",
+        "family X = A | B; fn X() {} fn main() {}",
+        "family print = A | B; fn main() {}",
     ] {
         assert_eq!(errors(source)[0].code, "DuplicateBinding", "{source}");
     }
@@ -55,6 +59,7 @@ fn all_module_names_are_registered_before_resolving_bodies() {
         errors("fn main() {} fn main() {}")[0].code,
         "DuplicateBinding"
     );
+    assert_eq!(errors("family X = A | B;")[0].code, "UnsupportedExtension");
 }
 
 #[test]

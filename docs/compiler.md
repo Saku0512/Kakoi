@@ -72,6 +72,8 @@ before resolving signature types and names in every body, including uncalled
 functions. Forward references and recursive function names resolve; type
 dependency cycles, duplicate declarations and invalid local scopes are
 diagnosed. The existing parameterless `fn main()` compiler path is unchanged.
+Family declaration heads participate in collision checks, while family values
+remain disabled.
 User function calls, return typing and multi-function execution still report
 `UnsupportedCore` until the subsequent function checking and backend issues
 are implemented. A valid signature is not yet an executable function.

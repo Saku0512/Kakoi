@@ -98,6 +98,7 @@ pub struct File<'a> {
     pub decls: Vec<Decl<'a>>,
     pub functions: Vec<Function<'a>>,
     pub families: Vec<Name<'a>>,
+    pub family_gap: Option<Diagnostic>,
     pub main: Option<Span>,
     pub entries: Vec<Entry<'a>>,
     pub end: Span,
@@ -210,6 +211,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         decls: vec![],
         functions: vec![],
         families: vec![],
+        family_gap: None,
         main: None,
         entries: vec![],
         end: tokens.last().unwrap().span,
@@ -220,7 +222,11 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 f.decls.push(decl);
             }
         } else if p.peek().raw == "family" {
+            let at = p.peek().span;
             f.families.push(p.family_decl()?);
+            f.family_gap.get_or_insert_with(|| {
+                at.error(DiagnosticCode::UnsupportedExtension, "feature is disabled")
+            });
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
             let before_signature = p.deferred.is_some();

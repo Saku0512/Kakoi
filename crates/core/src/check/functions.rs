@@ -35,7 +35,7 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
     for (Name(name, span), kind) in heads {
         if name == "print" {
             errors.push(span.error(DiagnosticCode::DuplicateBinding, "cannot declare 'print'"));
-            if kind == Kind::Type {
+            if kind != Kind::Function {
                 invalid_types.insert(name);
             }
             if kind == Kind::Function {
@@ -55,7 +55,7 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
                     .related(prior, "first declaration"),
                 );
             }
-            if kind == Kind::Type || prior_kind == Kind::Type {
+            if kind != Kind::Function || prior_kind != Kind::Function {
                 invalid_types.insert(name);
             }
             if kind == Kind::Function || prior_kind == Kind::Function {
@@ -66,12 +66,13 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
         first.insert(name, (span, kind));
         if name == "main" && kind != Kind::Function {
             errors.push(span.error(DiagnosticCode::InvalidEntry, "main must be a function"));
-            if kind == Kind::Type {
-                invalid_types.insert(name);
-            }
+            invalid_types.insert(name);
         }
         if kind == Kind::Function {
             functions.insert(name, Some(span));
+        } else if kind == Kind::Family {
+            // The feature is disabled, but its type-position name is reserved.
+            invalid_types.insert(name);
         }
     }
     Modules {
