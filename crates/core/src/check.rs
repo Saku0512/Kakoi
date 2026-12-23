@@ -816,11 +816,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
     if let Some(at) = budget.exhausted {
         errors.push(at.limit());
     }
-    if errors.iter().any(|e| e.phase != 0) {
-        errors.retain(|e| e.code != "UnsupportedCore");
-    }
-    errors.sort_by(|a, b| a.order().cmp(&b.order()));
-    errors.dedup_by(|a, b| a.code == b.code && a.span == b.span);
+    let errors = ordered_diagnostics(errors);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -934,16 +930,21 @@ pub(crate) fn lower_with_exports(
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
     }
+    Err(ordered_diagnostics(c.errors))
+}
+
+// Both modes retain distinct evidence for later ranks at the same site.
+fn ordered_diagnostics(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
     // A domain can be recognized as unsupported only after resolving its
     // operands. A phase-zero feature gap must not outrank a source error.
-    if c.errors.iter().any(|e| e.phase != 0) {
-        c.errors.retain(|e| e.code != "UnsupportedCore");
+    if diagnostics.iter().any(|e| e.phase != 0) {
+        diagnostics.retain(|e| e.code != "UnsupportedCore");
     }
-    c.errors.sort_by(|a, b| a.order().cmp(&b.order()));
+    diagnostics.sort_by(|a, b| a.order().cmp(&b.order()));
     let mut seen = HashMap::<_, usize>::new();
     let mut errors: Vec<Diagnostic> = vec![];
     let mut details = HashSet::new();
-    for mut d in c.errors {
+    for mut d in diagnostics {
         if let Some(&i) = seen.get(&(d.code, d.span)) {
             let first = &mut errors[i];
             // A shared diagnostic message need not imply identical
@@ -991,5 +992,5 @@ pub(crate) fn lower_with_exports(
             errors.push(d);
         }
     }
-    Err(errors)
+    errors
 }

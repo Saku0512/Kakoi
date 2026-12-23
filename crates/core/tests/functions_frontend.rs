@@ -583,3 +583,20 @@ fn compound_writes_use_reachable_values_and_finalize_each_step() {
         assert_eq!(errors(source)[0].code, "UnsupportedCore", "{source}");
     }
 }
+
+#[test]
+fn declaration_diagnostics_retain_every_failing_rank() {
+    let source = "fn f(){for(i in int[0..2]){let z:int[2]=?int[0..2]+i;}}";
+    let ds = validate_declarations(source.as_bytes()).unwrap_err();
+    assert_eq!(ds, errors(source));
+    assert_eq!(ds.len(), 1);
+    assert_eq!(ds[0].code, "MissingEvidence");
+    assert_eq!(ds[0].related.len(), 3);
+    for i in 0..3 {
+        let (ranks, evidence) = ds[0].related_details(i);
+        assert_eq!(ranks, &[i as u32]);
+        if i > 0 {
+            assert_eq!(evidence.unwrap().actual, format!("int[{i}..{}]", i + 2));
+        }
+    }
+}
