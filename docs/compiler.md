@@ -81,7 +81,9 @@ It checks all function bodies, including uncalled functions, for name resolution
 call arity, nominal types, return types and reachable fallthrough. A valid
 declaration check does not generate code. The checker retains surviving
 branch facts and checks finite loop exits under the compiler work limits.
-A reachable end in a non-void function reports `MissingReturn` (phase 7)
+In void and value-returning bodies, reachable compound assignments apply
+the destination policy on each write. For example, `var x:int[1]=1; x+=1;`
+fails even in an uncalled function. A reachable end in a non-void function reports `MissingReturn` (phase 7)
 on the closing brace. Argument and value-return mismatches point to the
 candidate expression. Ordinary `check`, `build` and `run`
 still require a unique parameterless, void `main`. User function execution and

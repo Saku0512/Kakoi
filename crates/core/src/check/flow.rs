@@ -85,10 +85,10 @@ struct Flow<'c, 'a> {
     closed: HashSet<(Span, &'static str)>,
 }
 
-// Run only when the structural check could not rule out fallthrough.
+// Check reachable writes and report whether any path reaches the end.
 // Reuse the ordinary guard splits, loop ranks and joins. Calls are never
 // executed and an unknown result cannot establish a return.
-pub(super) fn falls_through<'a>(
+pub(super) fn function_body<'a>(
     c: &mut Checker<'a>,
     body: &[Stmt<'a>],
     parameters: &[Parameter<'a>],

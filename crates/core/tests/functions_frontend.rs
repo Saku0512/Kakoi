@@ -550,10 +550,36 @@ fn closed_compound_writes_check_the_destination_in_uncalled_functions() {
         }
     }
     assert!(validate_declarations(b"fn f(){var x:int[1]=1;x+=0;}").is_ok());
-    assert!(
-        validate_declarations(b"type T=int[0..1]=>wrap;fn f(){var x:T=T(1);x+=1;}").is_ok()
-    );
-    assert!(
-        validate_declarations(b"fn f(){var x:int[1]=1;if(?bool){x=1;}x+=0;}").is_ok()
-    );
+    assert!(validate_declarations(b"type T=int[0..1]=>wrap;fn f(){var x:T=T(1);x+=1;}").is_ok());
+    assert!(validate_declarations(b"fn f(){var x:int[1]=1;if(?bool){x=1;}x+=0;}").is_ok());
+}
+
+#[test]
+fn compound_writes_use_reachable_values_and_finalize_each_step() {
+    for source in [
+        "fn f(){var x:int[1]=1; x+=1;}",
+        "fn f()->int{var x:int[1]=1; x+=1; return x;}",
+        "fn f(){var x:int[0..1]=0; x=1; x+=1;}",
+        "fn f(){var x:int[0..1]=0; for(i in int[1..2]){x+=1;}}",
+        "fn f(b:bool){var x:int[0..1]=0; if(b){return;} else {x=1;} x+=1;}",
+    ] {
+        let at = source.find("x+=").unwrap();
+        let ds = validate_declarations(source.as_bytes()).unwrap_err();
+        assert_eq!(errors(source), ds, "{source}");
+        assert_eq!(ds.len(), 1, "{source}: {ds:?}");
+        assert_eq!(ds[0].code, "ConstraintViolation");
+        assert_eq!((ds[0].phase, ds[0].span), (7, Span(at, at + 1)));
+    }
+    let entry = b"fn main(){var x:int[1]=1; x+=1;}";
+    let ds = validate_declarations(entry).unwrap_err();
+    assert_eq!(ds[0].code, "ConstraintViolation");
+    for source in [
+        "type T=int[0..1]=>wrap; fn f(){var x:T=1; x+=1; let z:int[0]=base(x);}",
+        "fn f(){var x:int[1]=1; if(false){x+=1;} for(i in int[1..0]){x+=1;}}",
+        "fn f(){var x:int[1]=1; return; x+=1;}",
+        "fn f(b:bool){var x:int[0..1]=0; if(b){x=1; return;} x+=1;}",
+    ] {
+        assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
+        assert_eq!(errors(source)[0].code, "UnsupportedCore", "{source}");
+    }
 }

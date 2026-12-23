@@ -173,19 +173,21 @@ pub(super) fn validate<'a>(
             nonvoid: signature.nonvoid,
         };
         for (param, ty) in fun.parameters.iter().zip(&signature.parameters) {
-            returns.bind(param.name, ty.clone(), None, false);
+            returns.bind(param.name, ty.clone(), None);
         }
         let exits = returns.statements(&body.body);
         returns.deferred(body, declaration_only);
-        if !exits && signature.result.is_some() && errors.len() == before && body.gap.is_none() {
-            let paths = flow::falls_through(
+        // Even a void body or a guaranteed return can contain reachable
+        // writes. Mutable reads are flow facts, never closed constants.
+        if errors.len() == before && body.gap.is_none() {
+            let paths = flow::function_body(
                 &mut scalar,
                 &body.body,
                 &fun.parameters,
                 &signature.parameters,
             );
             errors.append(&mut scalar.errors);
-            if record(errors, paths) == Some(true) {
+            if record(errors, paths) == Some(true) && !exits && signature.result.is_some() {
                 errors.push(body.end.error(
                     DiagnosticCode::MissingReturn,
                     format!(
@@ -198,6 +200,7 @@ pub(super) fn validate<'a>(
     }
     if declaration_only || gap.is_some() {
         for entry in &file.entries {
+            let before = errors.len();
             let mut scope = Resolver {
                 types,
                 functions: &modules.functions,
@@ -220,10 +223,16 @@ pub(super) fn validate<'a>(
                 nonvoid: false,
             };
             for param in &entry.parameters {
-                returns.bind(*param, None, None, false);
+                returns.bind(*param, None, None);
             }
             returns.statements(&entry.body);
             returns.deferred(entry, declaration_only);
+            // Executable mode checks main in lower_with_exports.
+            if declaration_only && errors.len() == before && entry.gap.is_none() {
+                let paths = flow::function_body(&mut scalar, &entry.body, &[], &[]);
+                errors.append(&mut scalar.errors);
+                record(errors, paths);
+            }
         }
     }
     *budget = scalar.budget;
@@ -379,11 +388,10 @@ impl<'a> Resolver<'a, '_> {
 struct Binding<'a> {
     domain: Domain<'a>,
     constant: Option<Reg>,
-    mutable: bool,
 }
 
-// Check every body without executing calls. Closed values can flow through
-// straight-line bindings, after the destination has finalized them.
+// Check every body without executing calls. Only immutable, closed
+// initializers carry a value, after the destination has finalized it.
 struct Returns<'a, 'b> {
     types: &'b Types<'a>,
     names: &'b HashMap<&'a str, usize>,
@@ -414,23 +422,13 @@ impl<'a> Returns<'a, '_> {
         }
     }
 
-    fn bind(
-        &mut self,
-        name: Name<'a>,
-        domain: Option<Domain<'a>>,
-        constant: Option<Reg>,
-        mutable: bool,
-    ) {
+    fn bind(&mut self, name: Name<'a>, domain: Option<Domain<'a>>, constant: Option<Reg>) {
         self.frames
             .last_mut()
             .unwrap()
             .entry(name.0)
             .and_modify(|slot| *slot = None)
-            .or_insert_with(|| domain.map(|domain| Binding {
-                domain,
-                constant,
-                mutable,
-            }));
+            .or_insert_with(|| domain.map(|domain| Binding { domain, constant }));
     }
 
     fn population(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
@@ -799,50 +797,13 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn block(&mut self, body: &[Stmt<'a>], binder: Option<(Name<'a>, Option<Domain<'a>>)>) -> bool {
-        // Each arm sees the incoming state. A write in one arm cannot make a
-        // closed value available to its siblings or after the join.
-        let incoming = self.frames.clone();
         self.frames.push(HashMap::new());
         if let Some((name, value)) = binder {
-            self.bind(name, value, None, false);
+            self.bind(name, value, None);
         }
         let returns = self.statements(body);
-        self.frames = incoming;
+        self.frames.pop();
         returns
-    }
-
-    fn forget_written(&mut self, bodies: &[&[Stmt<'a>]]) {
-        fn collect<'a>(body: &[Stmt<'a>], names: &mut HashSet<&'a str>) {
-            for stmt in body {
-                match stmt {
-                    Stmt::Set(name, _, _) => {
-                        names.insert(name.0);
-                    }
-                    Stmt::If(_, arms) => {
-                        for arm in arms {
-                            collect(&arm.body, names);
-                        }
-                    }
-                    Stmt::For(_, _, _, inner) => collect(inner, names),
-                    _ => {}
-                }
-            }
-        }
-        let mut names = HashSet::new();
-        for body in bodies {
-            collect(body, &mut names);
-        }
-        for frame in &mut self.frames {
-            for (&name, binding) in frame {
-                if names.contains(name) {
-                    if let Some(binding) = binding {
-                        if binding.mutable {
-                            binding.constant = None;
-                        }
-                    }
-                }
-            }
-        }
     }
 
     fn statements(&mut self, body: &[Stmt<'a>]) -> bool {
@@ -889,23 +850,13 @@ impl<'a> Returns<'a, '_> {
                                 None
                             }
                         });
-                    let constant = written.flatten();
-                    self.bind(
-                        *name,
-                        declared.filter(|_| written.is_some()),
-                        constant,
-                        *mutable,
-                    );
+                    let constant = written.flatten().filter(|_| !*mutable);
+                    self.bind(*name, declared.filter(|_| written.is_some()), constant);
                 }
                 Stmt::Set(name, op, value) => {
                     let actual = self.expr(value);
-                    let previous = self.local(name.0).flatten();
-                    if let (Some(binding), Some(actual)) = (previous, actual) {
-                        if !binding.mutable {
-                            continue;
-                        }
-                        let expected = binding.domain;
-                        let mut next = None;
+                    let expected = self.local(name.0).flatten().map(|b| b.domain);
+                    if let (Some(expected), Some(actual)) = (expected, actual) {
                         if let Some((op, at)) = op {
                             let result = op.result(&[expected.ty, actual.ty]);
                             if result != Some(expected.ty) {
@@ -925,30 +876,13 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
-                                let operands =
-                                    binding.constant.zip(self.closed.get(&value.span).copied());
-                                if let Some((left, right)) = operands {
-                                    if let Some(id) = record(
-                                        self.errors,
-                                        self.scalar.apply(*at, *op, vec![left, right]),
-                                    ) {
-                                        self.remember(name.1, id);
-                                        next = self.write(*name, &expected, name.1).flatten();
-                                    }
-                                } else {
-                                    self.scalar.destinations.insert(name.1, (*name, expected));
-                                }
+                                self.scalar.destinations.insert(name.1, (*name, expected));
                             }
                         } else {
                             self.require(name.1, &expected, &actual);
                             if Self::compatible(&expected, &actual) {
-                                next = self.write(*name, &expected, value.span).flatten();
+                                self.write(*name, &expected, value.span);
                             }
-                        }
-                        if let Some(Some(slot)) =
-                            self.frames.iter_mut().rev().find_map(|f| f.get_mut(name.0))
-                        {
-                            slot.constant = next;
                         }
                     }
                 }
@@ -982,9 +916,6 @@ impl<'a> Returns<'a, '_> {
                         }
                     }
                     returned |= all_return && !remaining;
-                    self.forget_written(
-                        &arms.iter().map(|arm| arm.body.as_slice()).collect::<Vec<_>>(),
-                    );
                 }
                 Stmt::For(at, name, ty, body) => {
                     let d = ty.as_ref().and_then(|ty| self.population(ty));
@@ -1013,7 +944,6 @@ impl<'a> Returns<'a, '_> {
                     });
                     let body_returns = self.block(body, Some((*name, d)));
                     returned |= definitely_nonempty && body_returns;
-                    self.forget_written(&[body.as_slice()]);
                 }
             }
         }
