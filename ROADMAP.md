@@ -2,21 +2,21 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler v0.1.0 is in development. The [current implementation](docs/compiler.md) covers the straight-line baseline, nested conditionals, short-circuit Boolean expressions, integer sets, integer metadata, scalar membership, [integer boundary policies](docs/compiler.md#integer-boundary-policies), [characters and strings](docs/compiler.md#characters-and-strings) and [finite integer loops](docs/compiler.md#finite-integer-loops). Static checking also covers [guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) with single integer or Boolean draws. Both engines execute [single draws](docs/compiler.md#single-draws) in source order. Use [`kakoi run --seed`](docs/compiler.md#replay-a-five-turn-battle) to replay the [five-turn demo](examples/battle.koi). The [expanded scope](https://github.com/Saku0512/Kakoi/issues/19) is required before publication. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.1.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0) is published for x86-64 GNU/Linux. The [current implementation](docs/compiler.md) supports the initial single-function language, including branches, finite integer loops and draws, constrained scalar values, characters and strings, CLI tools and the seeded [five-turn demo](examples/battle.koi). [v0.2.0 tracking issue #91](https://github.com/Saku0512/Kakoi/issues/91) covers reusable functions and seven native targets. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
-Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release should let someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
+Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release lets someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
 
 | Compiler | What users can do | Release demonstration |
 | --- | --- | --- |
 | [v0.1.0](#v010) | Build native programs with branches, loops and finite integer draws | Replay a five-turn battle from a seed |
-| [v0.2.0](#v020) | Write reusable functions, recurse and return early | Sum 129 ranks in a function and return 8,385 |
+| [v0.2.0](#v020) | Write reusable functions and use native distributions on seven Linux, macOS and Windows targets | Sum 129 ranks in a function and run the installed example on each target |
 | [v0.3.0](#v030) | Use fixed widths, rationals, floats and custom corrections | Guard a port number and catch an invalid money correction |
 | [v0.4.0](#v040) | Validate patterns and structured data | Enforce a username policy and validate nested records |
 | [v0.5.0](#v050) | Sample composite domains, weight enums and replay choice traces | Run the specification's five-turn `attack` program |
 | [v0.6.0](#v060) | Check the full core with reproducible diagnostics | Match the core conformance cases across optimization levels |
 | [v0.7.0](#v070) | Limit, move, borrow and expire values | Consume a ticket once across a function boundary |
 | [v0.8.0](#v080) | Compute exact probabilities and evolve typed values | Compare dice models and route `Egg` through `Phoenix` |
-| [v0.9.0](#v090) | Install, format, test and debug projects | Build the same corpus on Linux and Windows |
+| [v0.9.0](#v090) | Format, test and debug full-language projects across supported targets | Rebuild the same corpus from installed distributions |
 | [v1.0.0](#v100) | Rely on a documented compatibility contract | Reproduce the release from a clean checkout and pass the release suite |
 
 These are cumulative targets. A release is ready when its new checks and all earlier checks pass. Dates follow readiness. Each example exercises part of its release. The checklists below set the full acceptance criteria.
@@ -108,30 +108,53 @@ All ten issues are required. S and A indicate priority. The [proof record](docs/
 
 ### Release checks for the expanded compiler
 
-- [ ] Keep the original clock checks green. Sum `int[1..129]` to 8,385, exercise empty and nested loops and verify that skipped branches consume no draws.
-- [ ] Test overlapping and gapped sets, empty extrema, guard invalidation after a write, repeated reflection and multibyte string constraints. Preserve nominal type checks.
-- [ ] Replay the same five-turn HP transcript from a documented seed in the interpreter and native builds at `-O0` through `-O3`. Verify clamping at zero. Keep the full specification example with a user-defined `attack` function in [v0.5.0](#v050).
-- [ ] Test the five new CLI features from the extracted archive. Verify English defaults, Japanese diagnostics and stable machine-readable results.
-- [ ] Verify private reporting, both security policies, dependency checks, Action pins, job permissions and Rust safety contracts. Validate the candidate SBOM and test provenance verification without publishing.
-- [ ] Complete all pre-merge checks and rerun the [release checks](#verification-for-every-release) on the expanded candidate. Record the revision, proof audit, updated fixture counts, package checksums and remaining limits in [#19](https://github.com/Saku0512/Kakoi/issues/19) before opening a PR to `main`.
-- [ ] Confirm Dependabot runs on the default branch once the configuration lands. At approved publication, verify the actual archive and SBOM attestations and record the evidence in the release tracker.
+The seven checks below were completed for the published [v0.1.0 release](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0); qualification and the explicitly waived reporter test are recorded in [#19](https://github.com/Saku0512/Kakoi/issues/19).
+
+- [x] Keep the original clock checks green. Sum `int[1..129]` to 8,385, exercise empty and nested loops and verify that skipped branches consume no draws.
+- [x] Test overlapping and gapped sets, empty extrema, guard invalidation after a write, repeated reflection and multibyte string constraints. Preserve nominal type checks.
+- [x] Replay the same five-turn HP transcript from a documented seed in the interpreter and native builds at `-O0` through `-O3`. Verify clamping at zero. Keep the full specification example with a user-defined `attack` function in [v0.5.0](#v050).
+- [x] Test the five new CLI features from the extracted archive. Verify English defaults, Japanese diagnostics and stable machine-readable results.
+- [x] Verify private reporting, both security policies, dependency checks, Action pins, job permissions and Rust safety contracts. Validate the candidate SBOM and test provenance verification without publishing.
+- [x] Complete all pre-merge checks and rerun the [release checks](#verification-for-every-release) on the expanded candidate. Record the revision, proof audit, updated fixture counts, package checksums and remaining limits in [#19](https://github.com/Saku0512/Kakoi/issues/19) before opening a PR to `main`.
+- [x] Confirm Dependabot runs on the default branch once the configuration lands. At approved publication, verify the actual archive and SBOM attestations and record the evidence in the release tracker.
 
 ## v0.2.0
 
-### Functions, recursion and early returns
+### Functions, recursion, early returns and seven native targets
 
-**Deliverable** · Single-file programs with reusable functions and a declaration-only checking mode.
+[Release tracker #91](https://github.com/Saku0512/Kakoi/issues/91) · Compiler v0.2.0 continues to implement language specification v0.3.0.
 
-- Add function signatures, forward references, recursion, parameter scopes, argument checks, return values and coverage of all reachable exits. Register declarations before checking bodies.
-- Extend the v0.1.0 branch and loop implementation to function bodies. Support early returns through nested control flow without mandatory source unrolling.
-- Lower calls with left-to-right, once-only argument evaluation. Preserve source locations through IR blocks. Add diagnostics for duplicate bindings, unresolved names, bad arity, invalid entry points, type dependency cycles and missing returns.
-- Check declaration fragments without requiring `main`. Reject requests to execute fragments. Exercise uncalled functions and structurally invalid code after a return.
+**Deliverable** · Check and run single-file programs with reusable functions, ordinary recursion and early returns. Check declaration fragments without `main`. Install and run the compiler natively on the following target matrix:
+
+| OS / ABI | Target triples |
+| --- | --- |
+| Linux / glibc | `x86_64-unknown-linux-gnu` (existing), `aarch64-unknown-linux-gnu` |
+| Linux / musl | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` |
+| macOS | `x86_64-apple-darwin`, `aarch64-apple-darwin` |
+| Windows / MSVC | `x86_64-pc-windows-msvc` |
+
+Support means a tested native compiler, runtime and relocatable distribution. Record the tested OS, LLVM 19.1.7, linker and package baselines for each target. Cross compilation, 32-bit hosts and Windows ARM64 are outside this release contract. Signing, notarization and platform warnings must be documented accurately.
+
+**Workstreams (35 issues)**
+
+- [Common target and OS foundations](https://github.com/Saku0512/Kakoi/issues/92): #92–#96. Abstract target selection, LLVM/linker discovery, ELF/Mach-O/PE validation, entropy, process signals and filesystem behavior.
+- [Function syntax and name resolution](https://github.com/Saku0512/Kakoi/issues/97): #97–#100. Register declarations before checking bodies; support forward references, scopes and signature types.
+- [Function static checking](https://github.com/Saku0512/Kakoi/issues/101): #101–#107. Check argument order and arity, returns on all reachable exits, recursion, boundaries, diagnostics and declaration-only fragments.
+- [KIR, interpreter and native execution](https://github.com/Saku0512/Kakoi/issues/108): #108–#113. Verify function calls and returns, preserve call-frame values and match early-return behavior at all optimization levels.
+- [Function tools, conformance and examples](https://github.com/Saku0512/Kakoi/issues/114): #114–#116. Extend formatting, REPL, Coq comparisons and bilingual examples while reporting proof boundaries.
+- [Native Linux, macOS and Windows qualification](https://github.com/Saku0512/Kakoi/issues/117): #117–#120. Verify both Linux ABIs and architectures, both macOS architectures and Windows x86-64 MSVC.
+- [Release matrix and distributions](https://github.com/Saku0512/Kakoi/issues/121): #121–#126. Test installed archives, attach target-specific SBOMs, notices, checksums and attestations, and require the complete set before publication.
+
+Group related issues into multi-issue PRs. Establish shared platform abstractions before independent native implementations, then run the integrated seven-target CI matrix on the candidate. Keep the v0.1.0 clock and battle as regression checks.
 
 **Release checks**
 
 - [ ] Repeat the 8,385 sum in a function. Exercise an empty loop, a singleton and a first-rank return from a huge interval without constructing the remaining ranks.
-- [ ] Compare recursive calls, nested early returns and observable argument order in the IR interpreter and native code.
-- [ ] Accept the same valid fragment in declaration mode and diagnose the missing entry point in executable mode.
+- [ ] Compare recursion, nested early returns, argument order, constrained parameter/result values and seeded draws in the KIR interpreter and native `-O0` through `-O3` builds.
+- [ ] Accept a valid fragment in declaration-only mode and diagnose the missing entry point in executable mode. Check invalid and uncalled function bodies in either mode.
+- [ ] On each of the seven native targets, install the archive outside the source tree and run `check`, interpreted execution, native build/run, command smoke tests, negative diagnostics and seed replay. Include paths with spaces and non-ASCII characters.
+- [ ] Verify each target's archive, checksum, SBOM, license inventory and provenance against the same release revision. Publish only after all required native jobs and artifacts pass.
+- [ ] Publish the exact support/toolchain matrix and known limitations in English and Japanese. Report Coq results separately from Rust/LLVM/runtime evidence.
 
 ## v0.3.0
 
@@ -239,17 +262,17 @@ All ten issues are required. S and A indicate priority. The [proof record](docs/
 
 ### Developer tools, distribution and release rehearsal
 
-**Deliverable** · A toolchain that can be installed, used and upgraded on clean Linux and Windows x86-64 hosts.
+**Deliverable** · A full-language toolchain whose developer tools, diagnostics and upgrade path work on every supported native target.
 
 - Extend `kakoi fmt` and the REPL to the full supported language. Complete `kakoi test`. Preserve comments and literal meaning. Keep test discovery and execution order deterministic. Run tests against public commands as well as library entry points.
 - Complete English and Japanese diagnostic coverage across all tools, including source excerpts and editor-readable output. Map source locations through optimized native builds and supply a debugging guide.
-- Package the driver, compiler and runtime. Publish supported targets, LLVM and linker requirements, checksums, dependency licenses, build instructions and clean uninstall steps. Test paths with spaces and non-ASCII characters.
+- Refine packaging and upgrade instructions for every supported target. Keep the target matrix, LLVM/linker requirements, checksums, dependency licenses, build instructions and clean uninstall steps current.
 - Capture reference measurements for cold builds, checking time, peak memory, executable size and runtime. Include very large intervals, nested conditions, aggregates, exact odds and lifetime-heavy calls. Publish the workload, host and accepted regression thresholds.
 - Freeze the proposed 1.0 command surface and diagnostic schema. Rehearse an upgrade from the previous minor release with migration examples.
 
 **Release checks**
 
-- [ ] Install the packaged artifacts on both target systems and run the complete example suite outside the source checkout.
+- [ ] Install the packaged artifacts on every supported native target and run the complete example suite outside the source checkout.
 - [ ] Formatting twice is byte-identical to formatting once. Rechecking formatted valid programs preserves their behavior. English and Japanese reports agree on codes, locations and exit status.
 - [ ] Rebuild from the published instructions, verify artifact provenance and compare the benchmark results to the recorded thresholds. Document every approved variance.
 
