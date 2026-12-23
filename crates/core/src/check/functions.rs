@@ -65,7 +65,19 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
         }
         first.insert(name, (span, kind));
         if name == "main" && kind != Kind::Function {
-            errors.push(span.error(DiagnosticCode::InvalidEntry, "main must be a function"));
+            errors.push(match file.main {
+                Some(main) => {
+                    let (first, second) = if main.0 > span.0 {
+                        (span, main)
+                    } else {
+                        (main, span)
+                    };
+                    second
+                        .error(DiagnosticCode::DuplicateBinding, "duplicate main")
+                        .related(first, "first declaration")
+                }
+                None => span.error(DiagnosticCode::InvalidEntry, "main must be a function"),
+            });
             invalid_types.insert(name);
         }
         if kind == Kind::Function {
