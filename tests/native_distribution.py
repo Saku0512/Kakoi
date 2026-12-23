@@ -1,0 +1,150 @@
+"""Exercise distribution integrity and a native installation outside the checkout."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import native_dist as dist
+import native_install as install
+
+
+class DistributionTests(unittest.TestCase):
+    def test_all_targets_and_rejection_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            products = root / "products"
+            products.mkdir()
+            for filename in ("kakoi", "kakoic", "libkakoi_runtime.a",
+                             "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
+                (products / filename).write_bytes(b"fixture-" + filename.encode())
+            with (mock.patch.object(dist, "cargo_inventory", side_effect=lambda _: ([], {"0.1.0"})),
+                  mock.patch.object(dist, "banner")):
+                for target in dist.SYSTEM:
+                    def rustc(args, **_kwargs):
+                        return f"host: {target}\n" if "-vV" in args else "rustc 1.99.0 (test)"
+                    with (self.subTest(target=target),
+                          mock.patch.object(install, "host_target", return_value=target),
+                          mock.patch.object(dist.subprocess, "check_output", side_effect=rustc)):
+                        directory = dist.build(root / "packages", products)
+                        self.assertEqual(dist.verify(directory, target)["target"], target)
+                        archive = next(p for p in directory.iterdir() if p.suffix in (".zip", ".gz"))
+                        with mock.patch.object(install, "host_target", return_value="unsupported"):
+                            with self.assertRaisesRegex(ValueError, "missing or extra distribution files"):
+                                install.install(root, root / "wrong host")
+                        extra = directory / "extra"
+                        extra.write_text("unlisted")
+                        with self.assertRaisesRegex(ValueError, "extra distribution metadata"):
+                            dist.verify(directory, target)
+                        extra.unlink()
+                        checksum = directory / (directory.name + ".sha256")
+                        expected = checksum.read_bytes()
+                        checksum.write_bytes(b"0" * 64 + b"  wrong\n")
+                        with self.assertRaisesRegex(ValueError, "SHA-256"):
+                            dist.verify(directory, target)
+                        checksum.write_bytes(expected)
+                        metadata = directory / (directory.name + ".dependencies.json")
+                        original = metadata.read_bytes()
+                        content = json.loads(original)
+                        content["system"]["runtime"] = "wrong host"
+                        metadata.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "dependency inventory"):
+                            dist.verify(directory, target)
+                        metadata.write_bytes(original)
+                        notices = directory / (directory.name + ".NOTICES.md")
+                        notices.write_bytes(b"wrong notice")
+                        with self.assertRaisesRegex(ValueError, "notice does not match"):
+                            dist.verify(directory, target)
+                        notices.write_bytes(dist.archive_contents(archive, directory.name, target)["NOTICES.md"])
+                        sbom = directory / (directory.name + ".sbom.spdx.json")
+                        original = sbom.read_bytes()
+                        content = json.loads(original)
+                        content["packages"][0]["checksums"][0]["checksumValue"] = "0" * 64
+                        sbom.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "SBOM differs"):
+                            dist.verify(directory, target)
+                        sbom.write_bytes(original)
+                        self.assertEqual(dist.verify(directory, target)["target"], target)
+
+    def test_install_refuses_changed_files_and_symlinks(self):
+        target = install.host_target()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "extracted"
+            root.mkdir()
+            files = {}
+            for name in install.expected_files(target):
+                contents = b"test-" + name.encode()
+                files[name] = install.hashlib.sha256(contents).hexdigest()
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(contents)
+            (root / "manifest.json").write_text(json.dumps({"schema": 1, "version": "0.1.0",
+                                                             "target": target, "files": files}))
+            prefix = Path(tmp) / "installed"
+            install.install(root, prefix)
+            self.assertEqual(install.verify(prefix, target)["files"], files)
+            (prefix / "extra").write_bytes(b"foreign")
+            with self.assertRaisesRegex(ValueError, "extra distribution files"):
+                install.uninstall(prefix)
+            (prefix / "extra").unlink()
+            (prefix / "LICENSE").write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "modified distribution file"):
+                install.uninstall(prefix)
+            (prefix / "LICENSE").write_bytes(root.joinpath("LICENSE").read_bytes())
+            install.uninstall(prefix)
+            self.assertFalse(prefix.exists())
+
+
+def native_smoke(products):
+    target = install.host_target()
+    with tempfile.TemporaryDirectory(prefix="Kakoi package test ") as tmp:
+        place = Path(tmp)
+        if dist.ROOT in place.resolve().parents:
+            raise ValueError("package smoke must run outside checkout")
+        directory = dist.build(place / "release", products)
+        manifest = dist.verify(directory, target)
+        name = directory.name
+        suffix = ".zip" if target.endswith("windows-msvc") else ".tar.gz"
+        files = dist.archive_contents(directory / (name + suffix), name, target)
+        root = place / "extract" / name
+        for path, data in files.items():
+            destination = root / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+            if os.name != "nt":
+                destination.chmod(0o755 if path.startswith("bin/") or path == "install.py" else 0o644)
+        prefix = place / "installed Unicode 日本語"
+        install.install(root, prefix)
+        exe = ".exe" if target.endswith("windows-msvc") else ""
+        driver = prefix / "bin" / ("kakoi" + exe)
+        environment = os.environ.copy()
+        environment.pop("KAKOI_RUNTIME", None)
+        environment.pop("KAKOI_TEST_RANKS", None)
+        def run(*arguments):
+            result = subprocess.run([str(driver), *map(str, arguments)], cwd=place,
+                                    env=environment, capture_output=True, timeout=90)
+            if result.returncode != 0:
+                raise RuntimeError(f"{arguments}: {result.stdout!r} {result.stderr!r}")
+            return result.stdout
+        assert f"| {target} |" in run("--version").decode()
+        assert b"Native link check passed" in run("doctor")
+        source = prefix / "examples" / "clock.koi"
+        run("check", source)
+        assert run("run", source, "-O2") == b"Saku 0\n"
+        assert run("run", source, "--interpret") == b"Saku 0\n"
+        install.uninstall(prefix)
+        assert not prefix.exists() and manifest["target"] == target
+    print(f"Verified native archive, metadata and installation for {target}")
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(DistributionTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful():
+        sys.exit(1)
+    if len(sys.argv) > 1:
+        native_smoke(Path(sys.argv[1]).resolve())

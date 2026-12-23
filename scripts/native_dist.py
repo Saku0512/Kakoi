@@ -1,0 +1,343 @@
+"""Build and verify one native Kakoi distribution on its target host.
+
+The output is one directory named for the compiler version and exact Rust
+target triple. Rename of the fully checked directory is the publication step.
+"""
+import argparse
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+import zipfile
+
+import native_install as installer
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = {"kakoi-cli", "kakoi-core", "kakoi-runtime", "kakoi-llvm", "kakoi-platform"}
+SYSTEM = {
+    "x86_64-unknown-linux-gnu": ("LLVM 19 opt/llc", "GCC, binutils, glibc headers",
+                                      "glibc and libgcc; x86-64 Linux"),
+    "aarch64-unknown-linux-gnu": ("LLVM 19 opt/llc", "GCC, binutils, glibc headers",
+                                       "glibc and libgcc; ARM64 Linux"),
+    "x86_64-unknown-linux-musl": ("LLVM 19 opt/llc", "GCC, binutils, musl headers",
+                                       "musl and compiler support libraries; x86-64 Linux"),
+    "aarch64-unknown-linux-musl": ("LLVM 19 opt/llc", "GCC, binutils, musl headers",
+                                        "musl and compiler support libraries; ARM64 Linux"),
+    "x86_64-apple-darwin": ("LLVM 19 opt/llc", "Xcode Command Line Tools clang and macOS SDK",
+                                "macOS libSystem; Intel macOS deployment baseline of the build"),
+    "aarch64-apple-darwin": ("LLVM 19 opt/llc", "Xcode Command Line Tools clang and macOS SDK",
+                                 "macOS libSystem; Apple Silicon deployment baseline of the build"),
+    "x86_64-pc-windows-msvc": ("LLVM 19 opt.exe/llc.exe",
+                                   "LLVM 19 clang.exe, MSVC toolchain and Windows SDK",
+                                   "Windows system libraries and Universal CRT/MSVC runtime"),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def json_bytes(value):
+    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def cargo_inventory(target):
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target],
+        cwd=ROOT))
+    active = set()
+    for line in subprocess.check_output(
+            ["cargo", "tree", "--locked", "--workspace", "--target", target,
+             "--edges", "normal,build", "--prefix", "none", "--no-dedupe", "--format", "{p}|{l}"],
+            cwd=ROOT, text=True).splitlines():
+        if line:
+            identity, license_id = line.rsplit("|", 1)
+            name, version, *_ = identity.split()
+            active.add((name, version.removeprefix("v"), license_id))
+    known = {(p["name"], p["version"]): p for p in metadata["packages"]}
+    lock = {(p["name"], p["version"]): p for p in
+            tomllib.loads((ROOT / "Cargo.lock").read_text("utf-8"))["package"]}
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    table = text.partition("## Cargo dependencies\n")[2].partition("\n## ")[0]
+    notices = {(name, version): (license_id, copyright_text)
+               for name, version, license_id, copyright_text in
+               re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| (.+) \|$", table, re.M)}
+    require(len(notices) >= 1, "missing reviewed Cargo notices")
+    require({name for name, _, _ in active if name in WORKSPACE} == WORKSPACE,
+            "incomplete workspace dependency graph")
+    rows = []
+    for name, version, license_id in sorted(active):
+        p = known.get((name, version))
+        require(p is not None and p["license"] == license_id, f"unresolved Cargo license: {name}")
+        if name in WORKSPACE:
+            require(license_id == "MIT" and p["source"] is None,
+                    f"unexpected workspace package: {name}")
+            continue
+        notice = notices.get((name, version))
+        locked = lock.get((name, version), {})
+        require(notice is not None and notice[0] == license_id and
+                p["source"] == locked.get("source") and
+                (p["source"] or "").startswith("registry+") and
+                re.fullmatch(r"[0-9a-f]{64}", locked.get("checksum", "")),
+                f"review external Cargo dependency and notice: {name} {version}")
+        rows.append({"name": name, "version": version, "license": license_id,
+                     "copyright": notice[1], "source_sha256": locked["checksum"]})
+    return rows, {known[(n, v)]["version"] for n, v, _ in active if n in WORKSPACE}
+
+
+def notices(target, rust_version, rows):
+    lines = ["# Native Kakoi distribution notices", "", f"Target: `{target}`.",
+             f"Rust standard library bundled in the static runtime: `{rust_version}`.",
+             "Kakoi's own MIT license is in LICENSE. This file lists the locked Cargo",
+             "normal and build dependencies selected for this target; build-only crates",
+             "are listed as well and are not necessarily linked into the executable.", "",
+             "| Package | Version | Declared license | Copyright notice |",
+             "| --- | --- | --- | --- |"]
+    for row in rows:
+        lines.append(f"| `{row['name']}` | `{row['version']}` | `{row['license']}` | {row['copyright']} |")
+    lines += ["", "The corresponding crate archives and their license files are at",
+              "`https://crates.io/crates/NAME/VERSION`. Rust standard library and",
+              "compiler-builtins license and copyright information for the recorded",
+              "toolchain version is at `https://github.com/rust-lang/rust/tree/" + rust_version + "`.",
+              "The static runtime may include Rust standard library objects; no exact",
+              "object-level component inventory is asserted. The SPDX document records",
+              "the Rust standard library as a single component.", "",
+              "LLVM, linkers, SDKs, C libraries and other system components are external",
+              "and are listed in the target dependency metadata; they are not bundled.", ""]
+    return "\n".join(lines).encode("utf-8")
+
+
+def banner(binary, name, version, target):
+    line = subprocess.check_output([str(binary), "--version"], text=True).strip()
+    require(line.startswith(f"{name} {version} | ") and f"| {target} |" in line,
+            f"binary version/target mismatch: {line}")
+
+
+def payload(products, version, target, rust_version, rows):
+    suffix = ".exe" if target.endswith("windows-msvc") else ""
+    archive = "kakoi_runtime.lib" if suffix else "libkakoi_runtime.a"
+    paths = {f"bin/kakoi{suffix}": products / ("kakoi" + suffix),
+             f"bin/kakoic{suffix}": products / ("kakoic" + suffix),
+             f"lib/kakoi/{archive}": products / archive,
+             "LICENSE": ROOT / "LICENSE", "INSTALL.md": ROOT / "docs/native_distribution.md",
+             "install.py": ROOT / "scripts/native_install.py",
+             "examples/clock.koi": ROOT / "examples/clock.koi",
+             "examples/battle.koi": ROOT / "examples/battle.koi"}
+    for name, path in paths.items():
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0,
+                f"missing product: {name}")
+    for name in ("kakoi", "kakoic"):
+        banner(products / (name + suffix), name, version, target)
+    files = {name: path.read_bytes() for name, path in paths.items()}
+    files["NOTICES.md"] = notices(target, rust_version, rows)
+    require(set(files) == installer.expected_files(target), "wrong product inventory")
+    files["manifest.json"] = json_bytes({"schema": 1, "version": version, "target": target,
+                                         "files": {name: sha(data) for name, data in sorted(files.items())}})
+    return files
+
+
+def archive_name(version, target):
+    return f"kakoi-{version}-{target}"
+
+
+def archive_bytes(name, target, files):
+    result = io.BytesIO()
+    if target.endswith("windows-msvc"):
+        with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zip_out:
+            for path, data in sorted(files.items()):
+                entry = zipfile.ZipInfo(f"{name}/{path}", (1980, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                zip_out.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    else:
+        with gzip.GzipFile("", "wb", fileobj=result, mtime=0) as zipped:
+            with tarfile.open(fileobj=zipped, mode="w|") as tar_out:
+                for path, data in sorted(files.items()):
+                    entry = tarfile.TarInfo(f"{name}/{path}")
+                    entry.mode = 0o755 if path.startswith("bin/") or path == "install.py" else 0o644
+                    entry.size = len(data)
+                    tar_out.addfile(entry, io.BytesIO(data))
+    return result.getvalue()
+
+
+def archive_contents(archive, name, target):
+    result = {}
+    wanted = installer.expected_files(target) | {"manifest.json"}
+    if target.endswith("windows-msvc"):
+        with zipfile.ZipFile(archive) as zipped:
+            for entry in zipped.infolist():
+                root, slash, path = entry.filename.partition("/")
+                require(root == name and slash and path in wanted and path not in result
+                        and not entry.is_dir() and entry.create_system == 3
+                        and entry.external_attr >> 16 == 0o100644,
+                        f"unexpected ZIP entry: {entry.filename}")
+                result[path] = zipped.read(entry)
+    else:
+        with tarfile.open(archive, "r:gz") as tar_in:
+            for entry in tar_in:
+                root, slash, path = entry.name.partition("/")
+                mode = 0o755 if path.startswith("bin/") or path == "install.py" else 0o644
+                require(root == name and slash and path in wanted and path not in result
+                        and entry.isfile() and entry.mode == mode,
+                        f"unexpected tar entry: {entry.name}")
+                result[path] = tar_in.extractfile(entry).read()
+    require(set(result) == wanted and all(result.values()), "missing or empty archive member")
+    return result
+
+
+def sbom(name, target, version, rust_version, data, files, rows):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    packages = [{"SPDXID": "SPDXRef-Distribution", "name": name, "versionInfo": version,
+                 "downloadLocation": "NOASSERTION", "filesAnalyzed": True,
+                 "licenseDeclared": "NOASSERTION", "copyrightText": "NOASSERTION",
+                 "primaryPackagePurpose": "ARCHIVE", "packageFileName": name + (".zip" if target.endswith("windows-msvc") else ".tar.gz"),
+                 "checksums": [{"algorithm": "SHA256", "checksumValue": sha(data)}]},
+                {"SPDXID": "SPDXRef-Rust-std", "name": "rust-std", "versionInfo": rust_version,
+                 "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                 "licenseDeclared": "MIT OR Apache-2.0", "copyrightText": "NOASSERTION"}]
+    relationships = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
+                      "relatedSpdxElement": "SPDXRef-Distribution"}]
+    for index, row in enumerate(rows):
+        sid = f"SPDXRef-Cargo-{index}"
+        packages.append({"SPDXID": sid, "name": row["name"], "versionInfo": row["version"],
+                         "downloadLocation": f"https://crates.io/crates/{row['name']}/{row['version']}",
+                         "filesAnalyzed": False, "licenseDeclared": row["license"],
+                         "copyrightText": row["copyright"].replace("<br>", "\n"),
+                         "checksums": [{"algorithm": "SHA256", "checksumValue": row["source_sha256"]}]})
+        relationships.append({"spdxElementId": "SPDXRef-Distribution",
+                              "relationshipType": "DEPENDS_ON", "relatedSpdxElement": sid})
+    records = []
+    for index, (path, contents) in enumerate(sorted(files.items())):
+        sid = f"SPDXRef-File-{index}"
+        records.append({"SPDXID": sid, "fileName": "./" + path,
+                        "checksums": [{"algorithm": "SHA256", "checksumValue": sha(contents)}],
+                        "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"})
+        relationships.append({"spdxElementId": "SPDXRef-Distribution",
+                              "relationshipType": "CONTAINS", "relatedSpdxElement": sid})
+        if path.startswith("lib/kakoi/"):
+            relationships.append({"spdxElementId": sid, "relationshipType": "STATIC_LINK",
+                                  "relatedSpdxElement": "SPDXRef-Rust-std"})
+    return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0",
+            "SPDXID": "SPDXRef-DOCUMENT", "name": name,
+            "documentNamespace": f"https://github.com/Saku0512/Kakoi/spdxdocs/{name}-{sha(data)}",
+            "creationInfo": {"created": now, "creators": ["Tool: kakoi-native-dist-1.0"]},
+            "documentDescribes": ["SPDXRef-Distribution"], "packages": packages,
+            "files": records, "relationships": relationships,
+            "comment": f"Exact target {target}; system tools and libraries are described in the paired dependencies.json. "
+                       "Cargo inventory includes target build helpers; exact object-level linkage is not asserted."}
+
+
+def verify(directory, expected_target=None):
+    require(directory.is_dir() and not directory.is_symlink(), "missing package directory")
+    target = expected_target or installer.host_target()
+    require(target in SYSTEM, "unsupported package target")
+    name = directory.name
+    suffix = ".zip" if target.endswith("windows-msvc") else ".tar.gz"
+    required = {name + suffix, name + ".sha256", name + ".sbom.spdx.json",
+                name + ".dependencies.json", name + ".NOTICES.md"}
+    require({p.name for p in directory.iterdir()} == required and
+            all(p.is_file() and not p.is_symlink() for p in directory.iterdir()),
+            "missing or extra distribution metadata")
+    archive = directory / (name + suffix)
+    data = archive.read_bytes()
+    require((directory / (name + ".sha256")).read_text("ascii") == f"{sha(data)}  {archive.name}\n",
+            "archive SHA-256 or name mismatch")
+    files = archive_contents(archive, name, target)
+    manifest = json.loads(files["manifest.json"])
+    require(set(manifest) == {"schema", "target", "version", "files"} and
+            manifest["schema"] == 1 and manifest["target"] == target and
+            name == archive_name(manifest["version"], target) and
+            manifest["files"] == {path: sha(contents) for path, contents in files.items()
+                                  if path != "manifest.json"}, "invalid archive inventory")
+    require((directory / (name + ".NOTICES.md")).read_bytes() == files["NOTICES.md"],
+            "notice does not match archive")
+    info = json.loads((directory / (name + ".dependencies.json")).read_bytes())
+    require(set(info) == {"schema", "name", "version", "target", "archive_sha256",
+                          "notices_sha256", "rust_version", "system", "cargo"} and
+            info["schema"] == 1 and info["name"] == name and
+            info["version"] == manifest["version"] and info["target"] == target and
+            info["archive_sha256"] == sha(data) and
+            info["notices_sha256"] == sha(files["NOTICES.md"]) and
+            info["system"] == dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])) and
+            isinstance(info["cargo"], list) and
+            len(info["cargo"]) == len({(r["name"], r["version"]) for r in info["cargo"]}) and
+            all(set(row) == {"name", "version", "license", "copyright", "source_sha256"}
+                for row in info["cargo"]), "invalid target dependency inventory")
+    require(files["NOTICES.md"] == notices(target, info["rust_version"], info["cargo"]),
+            "unverified dependency/license notice")
+    document = json.loads((directory / (name + ".sbom.spdx.json")).read_bytes())
+    reference = sbom(name, target, manifest["version"], info["rust_version"],
+                     data, files, info["cargo"])
+    reference["creationInfo"] = document.get("creationInfo")
+    require(document == reference, "SBOM differs from exact archive and dependency inventory")
+    return manifest
+
+
+def build(output, products):
+    target = installer.host_target()
+    require(target in SYSTEM, "unsupported target")
+    rows, versions = cargo_inventory(target)
+    require(len(versions) == 1, "inconsistent workspace versions")
+    version = versions.pop()
+    rust_version = subprocess.check_output(["rustc", "--version"], text=True).split()[1]
+    rust_host = subprocess.check_output(["rustc", "-vV"], text=True)
+    require(f"host: {target}\n" in rust_host, "non-native Rust toolchain")
+    name = archive_name(version, target)
+    files = payload(products, version, target, rust_version, rows)
+    data = archive_bytes(name, target, files)
+    output.mkdir(parents=True, exist_ok=True)
+    final = output / name
+    require(not final.exists(), "refusing to overwrite package")
+    with tempfile.TemporaryDirectory(dir=output, prefix=".kakoi-package-") as temp:
+        stage = Path(temp) / name
+        stage.mkdir()
+        ext = ".zip" if target.endswith("windows-msvc") else ".tar.gz"
+        (stage / (name + ext)).write_bytes(data)
+        (stage / (name + ".sha256")).write_text(f"{sha(data)}  {name + ext}\n", encoding="ascii")
+        (stage / (name + ".NOTICES.md")).write_bytes(files["NOTICES.md"])
+        (stage / (name + ".dependencies.json")).write_bytes(json_bytes(
+            {"schema": 1, "name": name, "version": version, "target": target,
+             "archive_sha256": sha(data), "notices_sha256": sha(files["NOTICES.md"]),
+             "rust_version": rust_version,
+             "system": dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])), "cargo": rows}))
+        (stage / (name + ".sbom.spdx.json")).write_bytes(json_bytes(
+            sbom(name, target, version, rust_version, data, files, rows)))
+        verify(stage, target)
+        stage.rename(final)
+    print(f"Built and verified {final}")
+    return final
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    builder = sub.add_parser("build")
+    builder.add_argument("directory", type=Path)
+    builder.add_argument("--products", type=Path, default=ROOT / "target/release")
+    verifier = sub.add_parser("verify")
+    verifier.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    if args.action == "build":
+        build(args.directory.resolve(), args.products.resolve())
+    else:
+        result = verify(args.directory.resolve())
+        print(f"Verified {args.directory}: {result['version']} {result['target']}")
+
+
+if __name__ == "__main__":
+    main()
