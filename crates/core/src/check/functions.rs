@@ -337,7 +337,7 @@ impl<'a> Resolver<'a, '_> {
                         self.frames.pop();
                     }
                 }
-                Stmt::For(at, name, ty, body) => {
+                Stmt::For(_, name, ty, body) => {
                     if let Some(ty) = ty {
                         self.ty(ty);
                     }
@@ -784,7 +784,7 @@ impl<'a> Returns<'a, '_> {
                     }
                     returned |= all_return && !remaining;
                 }
-                Stmt::For(_, name, ty, body) => {
+                Stmt::For(at, name, ty, body) => {
                     let d = ty.as_ref().and_then(|ty| self.ty(ty));
                     if let Some(d) = &d {
                         if d.ty == Type::Int {
