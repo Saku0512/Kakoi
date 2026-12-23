@@ -152,6 +152,10 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             }
             _ => "この型には指定された制約を適用できません。",
         },
+        MissingReturn => "値を返さずに関数の末尾に到達する経路があります。",
+        InvalidOperation if message.starts_with("void function ") => {
+            return format!("関数「{}」は値を返しません。", name());
+        }
         WrongArity => {
             let expected = match message.split_whitespace().nth(2).unwrap_or("?") {
                 "one" => "1",
@@ -166,6 +170,8 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
         }
         NotMutable => return format!("「{}」は変更できません。", name()),
         WrongType => match message {
+            "void function cannot return a value" => "void 関数では値を返せません。",
+            "non-void function must return a value" => "戻り値が必要です。",
             "if condition must be Boolean" => "if の条件には真偽値が必要です。",
             "incompatible set operands" => "集合演算の左右の型が一致しません。",
             "membership requires compatible base types" => {

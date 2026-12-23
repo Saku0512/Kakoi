@@ -85,6 +85,7 @@ pub struct Function<'a> {
     pub body: Option<Entry<'a>>,
 }
 pub struct Entry<'a> {
+    pub end: Span,
     pub draw: Option<Span>,
     pub recovery: bool,
     pub recover_gaps: bool,
@@ -372,7 +373,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let end = if interactive {
+            self.peek().span
+        } else {
+            self.tokens[self.pos - 1].span
+        };
         Ok(Entry {
+            end,
             recovery,
             draw: self.draw,
             recover_gaps: self.recover_gaps,

@@ -79,7 +79,11 @@ remain disabled.
 `kakoi check --declarations FILE` checks a fragment without requiring `main`.
 It checks all function bodies, including uncalled functions, for name resolution,
 call arity, nominal types, return types and reachable fallthrough. A valid
-declaration check does not generate code. Ordinary `check`, `build` and `run`
+declaration check does not generate code. The checker retains surviving
+branch facts and checks finite loop exits under the compiler work limits.
+A reachable end in a non-void function reports `MissingReturn` (phase 7)
+on the closing brace. Argument and value-return mismatches point to the
+candidate expression. Ordinary `check`, `build` and `run`
 still require a unique parameterless, void `main`. User function execution and
 multi-function lowering still report `UnsupportedCore` until the KIR and backend
 issues are implemented. Runtime boundary constraints and effects are also

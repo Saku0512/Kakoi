@@ -81,6 +81,7 @@ source_codes! {
     DependencyCycle => 4, InvalidDeclaration => 4,
     WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5,
     ZeroDivisor => 6, InvalidDomain => 6, ConstraintViolation => 6, MissingEvidence => 6,
+    MissingReturn => 7,
     UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,
 }
 
@@ -179,6 +180,7 @@ impl Diagnostic {
             "UnknownType" | "WrongType" | "ConstraintViolation" => 2,
             "UnknownName" | "InvalidOperation" | "MissingEvidence" => 3,
             "DependencyCycle" | "InvalidPolicy" => 4,
+            "MissingReturn" => 10,
             _ => 5,
         };
         (self.phase, self.span.0, self.span.1, self.ranks(), tie)

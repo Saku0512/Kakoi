@@ -199,36 +199,36 @@ fn declaration_check_validates_every_body_without_an_entry() {
 #[test]
 fn function_returns_are_checked_without_executing_calls() {
     for (source, code, at) in [
-        ("fn f() { return 1; }", "WrongType", "return"),
+        ("fn f() { return 1; }", "WrongType", "1"),
         ("fn f() -> int { return; }", "WrongType", "return"),
-        ("fn f() -> int { return true; }", "WrongType", "return"),
+        ("fn f() -> int { return true; }", "WrongType", "true"),
         (
             "fn f(x: bool) -> int { if (x) { return 1; } }",
-            "InvalidOperation",
-            "fn f",
+            "MissingReturn",
+            "}",
         ),
         (
             "type A = int; type B = int; fn f(x: B) -> A { return x; }",
             "WrongType",
-            "return",
+            "x",
         ),
         (
             "fn f() -> int { for (i in int[1..0]) { return i; } }",
-            "InvalidOperation",
-            "fn f",
+            "MissingReturn",
+            "}",
         ),
         (
             "fn f() -> int { for (i in int) { return i; } }",
-            "InvalidOperation",
-            "fn f",
+            "InvalidDomain",
+            "for",
         ),
     ] {
         let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
-        let start = source.find(at).unwrap() + usize::from(at == "fn f") * 3;
+        let start = source.rfind(at).unwrap();
         assert!(
             diagnostics
                 .iter()
-                .any(|d| d.code == code && d.span.0 == start),
+                .any(|d| d.code == code && d.span == Span(start, start + at.len())),
             "{source}: {diagnostics:?}"
         );
     }
@@ -344,4 +344,103 @@ fn declaration_check_preserves_nominal_identity_through_boolean_and_compound_ope
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
     }
+}
+
+#[test]
+fn return_analysis_uses_only_surviving_paths() {
+    for source in [
+        "fn f(b:bool)->int { if(b){return 1;} if(!b){return 2;} }",
+        "fn f()->int { if(1==1){return 1;} }",
+        "fn f(x:int[1..10])->int { if(x<4){return 1;} if(x>=4){return 2;} }",
+        "fn f()->int { for(i in int[1..999999999999999]){if(i==1){return i;}} }",
+        "fn f()->int { for(i in int[1..3]){if(i==3){return i;}} }",
+    ] {
+        assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
+    }
+    for source in [
+        "fn f(b:bool)->int { if(b){return 1;} if(b){return 2;} }",
+        "fn f()->int { if(false){return 2;} }",
+        "fn f()->int { for(i in int[1..2]){if(i==3){return i;}} }",
+    ] {
+        let at = source.rfind('}').unwrap();
+        for errors in [
+            errors(source),
+            validate_declarations(source.as_bytes()).unwrap_err(),
+        ] {
+            assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+            let d = &errors[0];
+            assert_eq!((d.phase, d.code, d.span), (7, "MissingReturn", Span(at, at + 1)));
+        }
+    }
+}
+
+#[test]
+fn check_calls_in_main_and_keep_each_candidate_span() {
+    let source = "/*海*/ fn f(x:int,y:int){} fn main(){f(true,(false)); f();}";
+    for diagnostics in [
+        errors(source),
+        validate_declarations(source.as_bytes()).unwrap_err(),
+    ] {
+        assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+        for (d, (text, code)) in diagnostics.iter().zip([
+            ("true", "WrongType"),
+            ("(false)", "WrongType"),
+            ("f", "WrongArity"),
+        ]) {
+            let pos = source.rfind(text).unwrap();
+            assert_eq!((d.code, d.span), (code, Span(pos, pos + text.len())));
+        }
+    }
+    for source in [
+        "fn f(){} fn main(){ print(f()); }",
+        "fn f(x:int){} fn main(){ f(true); }",
+        "fn f(x:int){} fn main(){ f(1,2); }",
+    ] {
+        let a = errors(source);
+        let b = validate_declarations(source.as_bytes()).unwrap_err();
+        assert_eq!(a, b, "{source}");
+        assert_eq!(a[0].phase, 5);
+    }
+}
+
+#[test]
+fn conflicts_do_not_publish_signatures_or_local_types() {
+    for source in [
+        "fn f(x:int){} fn f(){} fn g(){f(); print(missing);}",
+        "fn g(x:int,x:bool)->bool {print(missing); return x;}",
+        "fn g()->bool {let x=1; let x=true; print(missing); return x;}",
+    ] {
+        let ds = validate_declarations(source.as_bytes()).unwrap_err();
+        let codes: Vec<_> = ds.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["DuplicateBinding", "UnknownName"], "{source}");
+    }
+}
+
+#[test]
+fn closed_operations_and_domain_errors_match_in_both_modes() {
+    for (source, code) in [
+        ("fn f(){print(?int[1..]);}", "InvalidDomain"),
+        ("fn f(){for(i in int[..1]){}}", "InvalidDomain"),
+        ("type A=int[1..2]; fn f(){print(?A[1..]);}", "UnsupportedCore"),
+        ("fn f(){let x:int[1..2]=3;}", "ConstraintViolation"),
+        ("fn f(){var x:int[1..2]=1; x=3;}", "ConstraintViolation"),
+        ("type T=int[1]; fn f(){T(3);}", "ConstraintViolation"),
+        ("type T=int[0]; fn f(){print(1/T::min);}", "ZeroDivisor"),
+        ("type T=int[0..2]=>wrap; fn f(){print(1/T(3));}", "ZeroDivisor"),
+    ] {
+        for ds in [
+            errors(source),
+            validate_declarations(source.as_bytes()).unwrap_err(),
+        ] {
+            assert_eq!(ds[0].code, code, "{source}: {ds:?}");
+        }
+    }
+    let big = "340282366920938463463374607431768211456";
+    let bad = format!("fn f(){{return; print(1%({big}-{big}));}}");
+    let pos = bad.find('%').unwrap();
+    let ds = validate_declarations(bad.as_bytes()).unwrap_err();
+    assert_eq!(ds[0].code, "ZeroDivisor");
+    assert_eq!(ds[0].span, Span(pos, pos + 1));
+    let good = format!("fn f(){{print(1/({big}-1));}}");
+    assert!(validate_declarations(good.as_bytes()).is_ok());
 }

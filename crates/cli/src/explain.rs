@@ -101,6 +101,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "fn main(){let hour:int[0..23]=23;print(hour);}",
             "代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。",
         ),
+        MissingReturn => (
+            "A non-void function can reach its closing brace. Return a value on every reachable path. A void entry may end without returning a value.",
+            "fn main(){}",
+            "値を返す関数では、末尾に到達するすべての経路に return が必要です。",
+        ),
         MissingEvidence => (
             "The checker cannot prove that every candidate fits. Guard the same value before the write instead of drawing again.",
             "fn main(){let x=?int[0..10];if(x<10){let n:int[0..9]=x;print(n);}}",

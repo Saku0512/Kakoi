@@ -82,6 +82,23 @@ class Tools(unittest.TestCase):
         self.cli("check", "--declarations", "--declarations", self.file, status=2)
         self.cli("run", "--declarations", self.file, status=2)
 
+    def test_return_diagnostic_order_and_byte_offsets(self):
+        source = "/* 海 */ fn f()->int {} fn g()->int {return true;}".encode()
+        self.file.write_bytes(source)
+        expected = [("WrongType", 5, source.index(b"true"), 4),
+                    ("MissingReturn", 7, source.index(b"}"), 1)]
+        for mode in ((), ("--declarations",)):
+            args = ("check", *mode, self.file)
+            raw = self.cli(*args, "--diagnostic-format=json", status=1)[1]
+            records = [json.loads(line) for line in raw.splitlines()]
+            self.assertEqual([(r["code"], r["phase"], r["span"]) for r in records],
+                             [(c, p, {"start": i, "end": i + n}) for c, p, i, n in expected])
+            for lang, label in (("en", "bytes"), ("ja", "バイト")):
+                text = self.cli(*args, "--lang", lang, status=1)[1].decode()
+                positions = [text.index(f"{code} [{label} {i}..{i+n}]")
+                             for code, _, i, n in expected]
+                self.assertLess(*positions)
+
     def test_fmt_examples(self):
         for file in sorted(EXAMPLES.rglob("*.koi")):
             if file.parent.name == "rejected":

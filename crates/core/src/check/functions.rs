@@ -15,7 +15,6 @@ pub(super) struct Modules<'a> {
     pub invalid_types: HashSet<&'a str>,
 }
 
-#[derive(Clone)]
 struct Signature<'a> {
     parameters: Vec<Option<Domain<'a>>>,
     result: Option<Domain<'a>>,
@@ -126,94 +125,105 @@ pub(super) fn validate<'a>(
             ReturnType::Scalar(ty) => domain(types, ty, errors, budget),
             ReturnType::Void | ReturnType::Unsupported => None,
         };
-        names.entry(fun.name.0).or_insert(signatures.len());
+        if modules.functions.get(fun.name.0).is_some_and(Option::is_some) {
+            names.insert(fun.name.0, signatures.len());
+        }
         signatures.push(Signature {
             parameters,
             result,
             nonvoid: matches!(&fun.result, ReturnType::Scalar(_)),
         });
     }
+    // Keep the scalar checker private to this pass. Its temporary registers
+    // represent only closed expressions and never escape as executable KIR.
+    let mut scalar = Checker::new(
+        types.clone(),
+        HashMap::new(),
+        Vec::new(),
+        std::mem::take(budget),
+    );
     for (index, fun) in file.functions.iter().enumerate() {
+        let Some(body) = &fun.body else { continue };
+        gap.get_or_insert_with(|| fun.name.1.gap("user-defined function lowering"));
+        let signature = &signatures[index];
+        let before = errors.len();
         let mut scope = Resolver {
             types,
             functions: &modules.functions,
             errors,
-            budget,
             frames: vec![HashMap::new()],
         };
         for param in &fun.parameters {
             scope.bind(param.name, false);
         }
-        if let Some(body) = &fun.body {
-            gap.get_or_insert_with(|| fun.name.1.gap("user-defined function lowering"));
-            scope.statements(&body.body);
-            let mut returns = Returns {
-                types,
-                names: &names,
-                signatures: &signatures,
-                errors: scope.errors,
-                budget: scope.budget,
-                frames: vec![HashMap::new()],
-                result: signatures[index].result.clone(),
-                nonvoid: signatures[index].nonvoid,
-            };
-            for (param, ty) in fun.parameters.iter().zip(&signatures[index].parameters) {
-                returns.frames[0].entry(param.name.0).or_insert(ty.clone());
-            }
-            if !returns.statements(&body.body) && returns.nonvoid && returns.result.is_some() {
-                returns.errors.push(fun.name.1.error(
-                    DiagnosticCode::InvalidOperation,
-                    format!(
-                        "function '{}' may fall through without a return",
-                        fun.name.0
-                    ),
+        scope.statements(&body.body);
+        let mut returns = Returns {
+            types,
+            names: &names,
+            signatures: &signatures,
+            errors: scope.errors,
+            scalar: &mut scalar,
+            closed: HashMap::new(),
+            frames: vec![HashMap::new()],
+            result: signature.result.clone(),
+            nonvoid: signature.nonvoid,
+        };
+        for (param, ty) in fun.parameters.iter().zip(&signature.parameters) {
+            returns.bind(param.name, ty.clone());
+        }
+        let exits = returns.statements(&body.body);
+        if declaration_only {
+            returns.deferred(body);
+        }
+        if !exits && signature.result.is_some() && errors.len() == before && body.gap.is_none() {
+            let paths = flow::falls_through(
+                &mut scalar,
+                &body.body,
+                &fun.parameters,
+                &signature.parameters,
+            );
+            errors.append(&mut scalar.errors);
+            if record(errors, paths) == Some(true) {
+                errors.push(body.end.error(
+                    DiagnosticCode::MissingReturn,
+                    format!("function '{}' may fall through without a return", fun.name.0),
                 ));
-            }
-            if declaration_only {
-                if let Some(deferred) = &body.gap {
-                    returns.errors.push(
-                        deferred.span.error(
-                            DiagnosticCode::from_name(deferred.code)
-                                .unwrap_or(DiagnosticCode::InternalError),
-                            deferred.message.clone(),
-                        ),
-                    );
-                }
             }
         }
     }
-    if declaration_only {
+    if declaration_only || gap.is_some() {
         for entry in &file.entries {
             let mut scope = Resolver {
                 types,
                 functions: &modules.functions,
                 errors,
-                budget,
                 frames: vec![HashMap::new()],
             };
+            for param in &entry.parameters {
+                scope.bind(*param, false);
+            }
             scope.statements(&entry.body);
             let mut returns = Returns {
                 types,
                 names: &names,
                 signatures: &signatures,
                 errors: scope.errors,
-                budget: scope.budget,
+                scalar: &mut scalar,
+                closed: HashMap::new(),
                 frames: vec![HashMap::new()],
                 result: None,
                 nonvoid: false,
             };
+            for param in &entry.parameters {
+                returns.bind(*param, None);
+            }
             returns.statements(&entry.body);
-            if let Some(deferred) = &entry.gap {
-                returns.errors.push(
-                    deferred.span.error(
-                        DiagnosticCode::from_name(deferred.code)
-                            .unwrap_or(DiagnosticCode::InternalError),
-                        deferred.message.clone(),
-                    ),
-                );
+            if declaration_only {
+                returns.deferred(entry);
             }
         }
     }
+    *budget = scalar.budget;
     gap
 }
 
@@ -221,15 +231,10 @@ struct Resolver<'a, 'b> {
     types: &'b Types<'a>,
     functions: &'b HashMap<&'a str, Option<Span>>,
     errors: &'b mut Vec<Diagnostic>,
-    budget: &'b mut Budget,
     frames: Vec<HashMap<&'a str, (Span, bool)>>,
 }
 
 impl<'a> Resolver<'a, '_> {
-    fn ty(&mut self, ty: &TypeExpr<'a>) {
-        domain(self.types, ty, self.errors, self.budget);
-    }
-
     fn bind(&mut self, Name(name, span): Name<'a>, mutable: bool) {
         let frame = self.frames.last_mut().expect("function scope");
         if let Some(&(first, _)) = frame.get(name) {
@@ -303,14 +308,8 @@ impl<'a> Resolver<'a, '_> {
             Node::Read(name) if self.local(name.0).is_none() => self.missing(*name),
             Node::Read(_) | Node::Lit(_) => {}
             Node::Call(name, args) => self.call(*name, args),
-            Node::Draw(_, ty) => self.ty(ty),
-            Node::Membership(_, value, ty) => {
-                self.expr(value);
-                self.ty(ty);
-            }
-            Node::Metadata(name, _) => {
-                record(self.errors, resolve(self.types, *name));
-            }
+            Node::Draw(..) | Node::Metadata(..) => {}
+            Node::Membership(_, value, _) => self.expr(value),
             Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
@@ -337,10 +336,7 @@ impl<'a> Resolver<'a, '_> {
                         self.frames.pop();
                     }
                 }
-                Stmt::For(_, name, ty, body) => {
-                    if let Some(ty) = ty {
-                        self.ty(ty);
-                    }
+                Stmt::For(_, name, _, body) => {
                     self.frames.push(HashMap::new());
                     self.bind(*name, false);
                     self.statements(body);
@@ -351,11 +347,8 @@ impl<'a> Resolver<'a, '_> {
                         self.expr(value);
                     }
                 }
-                Stmt::Bind(mutable, name, annotation, value) => {
+                Stmt::Bind(mutable, name, _, value) => {
                     self.expr(value);
-                    if let Annotation::Scalar(ty) = annotation {
-                        self.ty(ty);
-                    }
                     self.bind(*name, *mutable);
                 }
                 Stmt::Set(name, _, value) => {
@@ -387,13 +380,38 @@ struct Returns<'a, 'b> {
     names: &'b HashMap<&'a str, usize>,
     signatures: &'b [Signature<'a>],
     errors: &'b mut Vec<Diagnostic>,
-    budget: &'b mut Budget,
+    scalar: &'b mut Checker<'a>,
+    closed: HashMap<Span, Reg>,
     frames: Vec<HashMap<&'a str, Option<Domain<'a>>>>,
     result: Option<Domain<'a>>,
     nonvoid: bool,
 }
 
 impl<'a> Returns<'a, '_> {
+    fn deferred(&mut self, entry: &Entry<'a>) {
+        if let Some(gap) = &entry.gap {
+            self.errors.push(gap.span.error(
+                DiagnosticCode::from_name(gap.code).unwrap_or(DiagnosticCode::InternalError),
+                gap.message.clone(),
+            ));
+        }
+    }
+
+    fn bind(&mut self, name: Name<'a>, domain: Option<Domain<'a>>) {
+        self.frames
+            .last_mut()
+            .unwrap()
+            .entry(name.0)
+            .and_modify(|slot| *slot = None)
+            .or_insert(domain);
+    }
+
+    fn population(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
+        let result = self.scalar.draw_domain(ty);
+        self.errors.append(&mut self.scalar.errors);
+        result
+    }
+
     fn plain(ty: Type) -> Domain<'a> {
         Domain {
             ty,
@@ -405,7 +423,7 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn ty(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        domain(self.types, ty, self.errors, self.budget)
+        domain(self.types, ty, self.errors, &mut self.scalar.budget)
     }
 
     fn local(&self, name: &str) -> Option<Option<Domain<'a>>> {
@@ -431,13 +449,13 @@ impl<'a> Returns<'a, '_> {
         }
     }
 
-    fn call(&mut self, name: Name<'a>, args: &[Expr<'a>], used: bool) -> Option<Domain<'a>> {
+    fn call(&mut self, name: Name<'a>, args: &[Expr<'a>], site: Option<Span>) -> Option<Domain<'a>> {
         let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
         if self.local(name.0).is_some() {
             return None;
         }
         if let Some(&index) = self.names.get(name.0) {
-            let signature = self.signatures[index].clone();
+            let signature = &self.signatures[index];
             let arity_matches = args.len() == signature.parameters.len();
             let mut valid = arity_matches
                 && values.iter().all(Option::is_some)
@@ -453,24 +471,24 @@ impl<'a> Returns<'a, '_> {
                     ),
                 ));
             }
-            for (expected, actual) in signature.parameters.iter().zip(&values) {
+            for (i, (expected, actual)) in signature.parameters.iter().zip(&values).enumerate() {
                 if let (Some(expected), Some(actual)) = (expected, actual) {
                     if !Self::compatible(expected, actual) {
-                        self.require(name.1, expected, actual);
+                        self.require(args[i].span, expected, actual);
                         valid = false;
                     }
                 }
             }
-            if used && !signature.nonvoid {
+            if site.is_some() && !signature.nonvoid {
                 self.errors.push(name.1.error(
                     DiagnosticCode::InvalidOperation,
                     format!("void function '{}' cannot supply a value", name.0),
                 ));
             }
-            return valid.then_some(signature.result).flatten();
+            return valid.then(|| signature.result.clone()).flatten();
         }
         if name.0 == "print" {
-            if used {
+            if site.is_some() {
                 self.errors.push(name.1.error(
                     DiagnosticCode::InvalidOperation,
                     "'print' cannot supply a call result",
@@ -485,6 +503,9 @@ impl<'a> Returns<'a, '_> {
                     format!("base expects one argument, got {}", args.len()),
                 ));
                 return None;
+            }
+            if let (Some(at), Some(&id)) = (site, self.closed.get(&args[0].span)) {
+                self.remember(at, id);
             }
             return values.into_iter().next().flatten().map(|mut value| {
                 value.name = None;
@@ -501,21 +522,60 @@ impl<'a> Returns<'a, '_> {
         }
         if let (Some(expected), Some(Some(actual))) = (&target, values.first()) {
             if !Self::compatible(expected, actual) {
-                self.require(name.1, expected, actual);
+                self.require(args[0].span, expected, actual);
                 return None;
             }
         }
-        target
-            .zip(values.into_iter().next().flatten())
-            .map(|(target, _)| target)
+        let target = target?;
+        values.first()?.as_ref()?;
+        let input = args[0].span;
+        let value = self.write(Name(name.0, input), &target, input)?;
+        if let (Some(site), Some(id)) = (site, value) {
+            self.remember(site, id);
+        }
+        Some(target)
+    }
+
+    fn remember(&mut self, span: Span, id: Reg) {
+        self.closed.insert(span, id);
+        self.scalar.constants.insert(span);
+    }
+
+    // None means a failed write. A successful open expression has no
+    // constant register but still contributes its destination to flow.
+    fn write(
+        &mut self,
+        name: Name<'a>,
+        domain: &Domain<'a>,
+        span: Span,
+    ) -> Option<Option<Reg>> {
+        self.scalar.destinations.insert(name.1, (name, domain.clone()));
+        let Some(&id) = self.closed.get(&span) else {
+            return Some(None);
+        };
+        let value = Candidate {
+            id,
+            name: None, // nominal compatibility was checked by require
+            pending: false,
+            knowledge: Knowledge::Constant,
+        };
+        let result = self.scalar.write(name, domain, value);
+        record(self.errors, result).map(|v| Some(v.id))
     }
 
     fn expr(&mut self, expr: &Expr<'a>) -> Option<Domain<'a>> {
+        if self.scalar.budget.exhausted.is_some() {
+            return None;
+        }
         match &expr.node {
-            Node::Lit(value) => Some(Self::plain(value.ty())),
+            Node::Lit(value) => {
+                let id = record(self.errors, self.scalar.constant(expr.span, value.clone()))?;
+                self.remember(expr.span, id);
+                Some(Self::plain(value.ty()))
+            }
             Node::Read(name) => self.local(name.0).flatten(),
             Node::Draw(at, ty) => {
-                let d = self.ty(ty)?;
+                let d = self.population(ty)?;
                 match d.ty {
                     Type::Bool => Some(d),
                     Type::Int => {
@@ -544,7 +604,7 @@ impl<'a> Returns<'a, '_> {
                 let set = d.bounds.as_deref();
                 if member.0 == "size" {
                     if let Some(set) = set {
-                        record(self.errors, self.budget.charge_domain(set.cost(), member.1))?;
+                        record(self.errors, self.scalar.budget.charge_domain(set.cost(), member.1))?;
                     }
                 }
                 let value = set.and_then(|set| match member.0 {
@@ -560,6 +620,9 @@ impl<'a> Returns<'a, '_> {
                     ));
                     return None;
                 }
+                let constant = self.scalar.constant(expr.span, Value::Int(value?));
+                let id = record(self.errors, constant)?;
+                self.remember(expr.span, id);
                 let mut result = Self::plain(Type::Int);
                 if member.0 != "size" {
                     result.name = d.name;
@@ -591,7 +654,7 @@ impl<'a> Returns<'a, '_> {
                 self.errors.push(at.gap(feature));
                 None
             }
-            Node::Call(name, args) => self.call(*name, args, true),
+            Node::Call(name, args) => self.call(*name, args, Some(expr.span)),
             Node::Apply(op, at, args) => {
                 let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
                 if values.iter().any(Option::is_none) {
@@ -606,17 +669,6 @@ impl<'a> Returns<'a, '_> {
                     ));
                     return None;
                 };
-                if matches!(op, Op::Div | Op::Rem)
-                    && args
-                        .get(1)
-                        .and_then(Self::closed_int)
-                        .is_some_and(|n| n == BigInt::ZERO)
-                {
-                    self.errors.push(
-                        at.error(DiagnosticCode::ZeroDivisor, "division or remainder by zero"),
-                    );
-                    return None;
-                }
                 let name = values.iter().filter_map(|v| v.name).next();
                 if values
                     .iter()
@@ -627,6 +679,23 @@ impl<'a> Returns<'a, '_> {
                         DiagnosticCode::WrongType,
                         "operands have incompatible nominal types",
                     ));
+                    return None;
+                }
+                if let Some(regs) = args
+                    .iter()
+                    .map(|arg| self.closed.get(&arg.span).copied())
+                    .collect::<Option<Vec<_>>>()
+                {
+                    let id = record(self.errors, self.scalar.apply(*at, *op, regs))?;
+                    self.remember(expr.span, id);
+                } else if matches!(op, Op::Div | Op::Rem)
+                    && self.closed.get(&args[1].span).is_some_and(|&id| {
+                        matches!(self.scalar.fact(id), Value::Int(n) if n == &BigInt::ZERO)
+                    })
+                {
+                    self.errors.push(
+                        at.error(DiagnosticCode::ZeroDivisor, "division or remainder by zero"),
+                    );
                     return None;
                 }
                 let mut value = Self::plain(result);
@@ -682,27 +751,6 @@ impl<'a> Returns<'a, '_> {
         }
     }
 
-    // Bounded evaluation of pure integer operands diagnoses closed zero
-    // divisors. It never executes a call, consumes a draw or expands a loop.
-    fn closed_int(expr: &Expr<'a>) -> Option<BigInt> {
-        match &expr.node {
-            Node::Lit(Value::Int(n)) if n.bits() <= 128 => Some(n.clone()),
-            Node::Apply(op, _, args) if args.len() <= 2 => {
-                let values = args
-                    .iter()
-                    .map(Self::closed_int)
-                    .collect::<Option<Vec<_>>>()?;
-                let owned = values.into_iter().map(Value::Int).collect::<Vec<_>>();
-                let refs = owned.iter().collect::<Vec<_>>();
-                match op.eval(&refs).ok()? {
-                    Value::Int(n) if n.bits() <= 128 => Some(n),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
     fn block(&mut self, body: &[Stmt<'a>], binder: Option<(Name<'a>, Option<Domain<'a>>)>) -> bool {
         self.frames.push(HashMap::new());
         if let Some((name, value)) = binder {
@@ -720,7 +768,7 @@ impl<'a> Returns<'a, '_> {
                 Stmt::Return(at, value) => {
                     let actual = value.as_ref().and_then(|value| self.expr(value));
                     match (self.nonvoid, value, self.result.clone()) {
-                        (false, Some(_), _) => self.errors.push(at.error(
+                        (false, Some(value), _) => self.errors.push(value.span.error(
                             DiagnosticCode::WrongType,
                             "void function cannot return a value",
                         )),
@@ -728,9 +776,9 @@ impl<'a> Returns<'a, '_> {
                             DiagnosticCode::WrongType,
                             "non-void function must return a value",
                         )),
-                        (true, Some(_), Some(expected)) => {
+                        (true, Some(value), Some(expected)) => {
                             if let Some(actual) = actual {
-                                self.require(*at, &expected, &actual);
+                                self.require(value.span, &expected, &actual);
                             }
                         }
                         _ => {}
@@ -744,18 +792,15 @@ impl<'a> Returns<'a, '_> {
                         Annotation::Inferred => actual.clone(),
                         Annotation::Unsupported => None,
                     };
-                    let compatible = match (&declared, &actual) {
+                    let valid = match (&declared, &actual) {
                         (Some(expected), Some(actual)) => {
                             self.require(name.1, expected, actual);
                             Self::compatible(expected, actual)
+                                && self.write(*name, expected, value.span).is_some()
                         }
                         _ => false,
                     };
-                    self.frames
-                        .last_mut()
-                        .unwrap()
-                        .entry(name.0)
-                        .or_insert(if compatible { declared } else { None });
+                    self.bind(*name, declared.filter(|_| valid));
                 }
                 Stmt::Set(name, op, value) => {
                     let actual = self.expr(value);
@@ -780,14 +825,18 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
+                                self.scalar.destinations.insert(name.1, (*name, expected));
                             }
                         } else {
                             self.require(name.1, &expected, &actual);
+                            if Self::compatible(&expected, &actual) {
+                                self.write(*name, &expected, value.span);
+                            }
                         }
                     }
                 }
                 Stmt::Call(name, args) => {
-                    self.call(*name, args, false);
+                    self.call(*name, args, None);
                 }
                 Stmt::If(_, arms) => {
                     let mut all_return = true;
@@ -818,7 +867,7 @@ impl<'a> Returns<'a, '_> {
                     returned |= all_return && !remaining;
                 }
                 Stmt::For(at, name, ty, body) => {
-                    let d = ty.as_ref().and_then(|ty| self.ty(ty));
+                    let d = ty.as_ref().and_then(|ty| self.population(ty));
                     if let Some(d) = &d {
                         if d.ty == Type::Int {
                             if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
