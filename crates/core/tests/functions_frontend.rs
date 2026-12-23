@@ -285,3 +285,27 @@ fn declaration_check_rejects_unsupported_and_closed_errors_in_uncalled_bodies() 
         );
     }
 }
+
+#[test]
+fn declaration_check_preserves_metadata_names_and_checks_domain_eligibility() {
+    for (source, code) in [
+        ("type T=int[1..2]; fn f()->int { return T::min; }", "WrongType"),
+        ("type T=int[1..2]; fn f()->int { return T::max; }", "WrongType"),
+        ("type E=int[1..0]; fn f() { print(E::min); }", "InvalidDomain"),
+        ("fn f() { print(int::size); }", "InvalidDomain"),
+        ("type C=char; fn f() { print(C::size); }", "UnsupportedCore"),
+        ("fn f() { let x=?int; }", "InvalidDomain"),
+        ("fn f() { let x=?int[1..0]; }", "InvalidDomain"),
+        ("fn f() { for (i in int) { print(i); } }", "InvalidDomain"),
+    ] {
+        let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
+        assert!(diagnostics.iter().any(|d| d.code == code), "{source}: {diagnostics:?}");
+    }
+    for source in [
+        "type T=int[1..2]; fn f()->T { return T::min; }",
+        "type T=int[1..2]; fn f()->int { return T::size; }",
+        "fn f() { let x=?bool; for (i in int[1..0]) { print(i); } }",
+    ] {
+        assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
+    }
+}

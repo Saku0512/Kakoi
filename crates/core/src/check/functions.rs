@@ -171,11 +171,13 @@ pub(super) fn validate<'a>(
             }
             if declaration_only {
                 if let Some(deferred) = &body.gap {
-                    returns.errors.push(deferred.span.error(
-                        DiagnosticCode::from_name(deferred.code)
-                            .unwrap_or(DiagnosticCode::InternalError),
-                        deferred.message.clone(),
-                    ));
+                    returns.errors.push(
+                        deferred.span.error(
+                            DiagnosticCode::from_name(deferred.code)
+                                .unwrap_or(DiagnosticCode::InternalError),
+                            deferred.message.clone(),
+                        ),
+                    );
                 }
             }
         }
@@ -202,11 +204,13 @@ pub(super) fn validate<'a>(
             };
             returns.statements(&entry.body);
             if let Some(deferred) = &entry.gap {
-                returns.errors.push(deferred.span.error(
-                    DiagnosticCode::from_name(deferred.code)
-                        .unwrap_or(DiagnosticCode::InternalError),
-                    deferred.message.clone(),
-                ));
+                returns.errors.push(
+                    deferred.span.error(
+                        DiagnosticCode::from_name(deferred.code)
+                            .unwrap_or(DiagnosticCode::InternalError),
+                        deferred.message.clone(),
+                    ),
+                );
             }
         }
     }
@@ -333,7 +337,7 @@ impl<'a> Resolver<'a, '_> {
                         self.frames.pop();
                     }
                 }
-                Stmt::For(_, name, ty, body) => {
+                Stmt::For(at, name, ty, body) => {
                     if let Some(ty) = ty {
                         self.ty(ty);
                     }
@@ -510,11 +514,58 @@ impl<'a> Returns<'a, '_> {
         match &expr.node {
             Node::Lit(value) => Some(Self::plain(value.ty())),
             Node::Read(name) => self.local(name.0).flatten(),
-            Node::Draw(_, ty) => self.ty(ty),
-            Node::Metadata(name, _) => resolve(self.types, *name)
-                .ok()
-                .flatten()
-                .map(|_| Self::plain(Type::Int)),
+            Node::Draw(at, ty) => {
+                let d = self.ty(ty)?;
+                match d.ty {
+                    Type::Bool => Some(d),
+                    Type::Int => {
+                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_some() {
+                            Some(d)
+                        } else {
+                            self.errors.push(at.error(
+                                DiagnosticCode::InvalidDomain,
+                                "a draw requires a finite nonempty integer domain",
+                            ));
+                            None
+                        }
+                    }
+                    _ => {
+                        self.errors.push(at.gap("non-integer or non-Boolean draw"));
+                        None
+                    }
+                }
+            }
+            Node::Metadata(name, member) => {
+                let d = record(self.errors, resolve(self.types, *name))??;
+                if d.ty != Type::Int {
+                    self.errors.push(member.1.gap("non-integer metadata"));
+                    return None;
+                }
+                let set = d.bounds.as_deref();
+                if member.0 == "size" {
+                    if let Some(set) = set {
+                        record(self.errors, self.budget.charge_domain(set.cost(), member.1))?;
+                    }
+                }
+                let value = set.and_then(|set| match member.0 {
+                    "size" => set.cardinality(),
+                    "min" => set.minimum().cloned(),
+                    "max" => set.maximum(),
+                    _ => unreachable!(),
+                });
+                if value.is_none() {
+                    self.errors.push(member.1.error(
+                        DiagnosticCode::InvalidDomain,
+                        format!("{} has no {} for this domain", name.0, member.0),
+                    ));
+                    return None;
+                }
+                let mut result = Self::plain(Type::Int);
+                if member.0 != "size" {
+                    result.name = d.name;
+                }
+                Some(result)
+            }
             Node::Membership(at, value, ty) => {
                 let actual = self.expr(value);
                 let expected = self.ty(ty);
@@ -616,7 +667,10 @@ impl<'a> Returns<'a, '_> {
         match &expr.node {
             Node::Lit(Value::Int(n)) if n.bits() <= 128 => Some(n.clone()),
             Node::Apply(op, _, args) if args.len() <= 2 => {
-                let values = args.iter().map(Self::closed_int).collect::<Option<Vec<_>>>()?;
+                let values = args
+                    .iter()
+                    .map(Self::closed_int)
+                    .collect::<Option<Vec<_>>>()?;
                 let owned = values.into_iter().map(Value::Int).collect::<Vec<_>>();
                 let refs = owned.iter().collect::<Vec<_>>();
                 match op.eval(&refs).ok()? {
@@ -732,6 +786,23 @@ impl<'a> Returns<'a, '_> {
                 }
                 Stmt::For(_, name, ty, body) => {
                     let d = ty.as_ref().and_then(|ty| self.ty(ty));
+                    if let Some(d) = &d {
+                        if d.ty == Type::Int {
+                            if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
+                                self.errors.push(at.error(
+                                    DiagnosticCode::InvalidDomain,
+                                    "iteration requires a finite integer domain",
+                                ));
+                            }
+                        } else if d.ty == Type::String && d.text.unrestricted() {
+                            self.errors.push(at.error(
+                                DiagnosticCode::InvalidDomain,
+                                "the unrestricted string domain is infinite",
+                            ));
+                        } else {
+                            self.errors.push(at.gap("non-integer iteration"));
+                        }
+                    }
                     let definitely_nonempty = d.as_ref().is_some_and(|d| {
                         d.ty == Type::Int
                             && d.bounds
