@@ -1,7 +1,8 @@
 //! Parse type syntax before deciding whether this compiler can lower it.
 //! A syntactically valid type can still make a main signature invalid.
 use super::{
-    Constraint, Kind, Name, Parser, SetOp, TextRule, Type, TypeExpr, TypePart, other_scalar,
+    Constraint, Kind, Name, Parameter, Parser, ReturnType, SetOp, TextRule, Type, TypeExpr,
+    TypePart, other_scalar,
 };
 use crate::{BigInt, Diagnostic, Result, Span, ir::scalar_rank};
 use std::{collections::BTreeMap, rc::Rc};
@@ -56,21 +57,42 @@ enum ParsedConstraint {
 impl<'a> Parser<'a> {
     /// Consume the signature and opening brace before checking the function
     /// name. Preserve parameter names for recovery in an invalid entry.
-    pub(super) fn signature(&mut self) -> Result<(Vec<Name<'a>>, bool)> {
+    pub(super) fn signature(&mut self) -> Result<(Vec<Parameter<'a>>, ReturnType<'a>)> {
         self.expect("(")?;
         let mut parameters = vec![];
         if !self.take(")") {
             loop {
-                parameters.push(self.field(0)?);
+                let name = self.name()?;
+                self.expect(":")?;
+                let ty = match self.type_expr(0)? {
+                    Form::Scalar(ty) => Some(ty),
+                    Form::Void(at) => Some(TypeExpr::atom(Name("void", at))),
+                    Form::Unsupported(gap) => {
+                        self.defer(gap);
+                        None
+                    }
+                };
+                parameters.push(Parameter { name, ty });
                 if !self.take(",") {
                     break;
                 }
             }
             self.expect(")")?;
         }
-        let returns_void = !self.take("->") || matches!(self.type_expr(0)?, Form::Void(_));
+        let result = if self.take("->") {
+            match self.type_expr(0)? {
+                Form::Scalar(ty) => ReturnType::Scalar(ty),
+                Form::Void(_) => ReturnType::Void,
+                Form::Unsupported(gap) => {
+                    self.defer(gap);
+                    ReturnType::Unsupported
+                }
+            }
+        } else {
+            ReturnType::Void
+        };
         self.expect("{")?;
-        Ok((parameters, returns_void))
+        Ok((parameters, result))
     }
 
     fn field(&mut self, depth: usize) -> Result<Name<'a>> {

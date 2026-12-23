@@ -1,0 +1,94 @@
+use kakoi_core::{Diagnostic, Span, check_all};
+
+fn errors(source: &str) -> Vec<Diagnostic> {
+    check_all(source.as_bytes()).unwrap_err()
+}
+
+fn contains(source: &str, code: &str, needle: &str) {
+    let start = source.find(needle).unwrap();
+    assert!(
+        errors(source)
+            .iter()
+            .any(|d| d.code == code && d.span == Span(start, start + needle.len())),
+        "{source}"
+    );
+}
+
+#[test]
+fn syntax_errors_point_at_the_first_unusable_token() {
+    for (source, token) in [
+        ("fn f(x int) {} fn main() {}", "int"),
+        ("fn f(x: int,) {} fn main() {}", ")"),
+        ("fn f() -> { return; } fn main() {}", "{"),
+        ("fn f() { return 1 } fn main() {}", "}"),
+        ("fn f() { if (true) { return } } fn main() {}", "}"),
+    ] {
+        contains(source, "SyntaxError", token);
+    }
+    assert!(check_all(b"fn main() { print(1); }").is_ok());
+}
+
+#[test]
+fn all_module_names_are_registered_before_resolving_bodies() {
+    let valid = "fn first(x: Later) -> Later { return second(x); } fn second(y: Later) -> Later { return first(y); } type Later = int; fn main() {}";
+    let result = errors(valid);
+    assert_eq!(result.len(), 1, "{result:?}");
+    assert_eq!(result[0].code, "UnsupportedCore"); // Lowering follows in #108–#113.
+
+    let invalid = "fn unused() { print(missing); } fn main() {}";
+    contains(invalid, "UnknownName", "missing");
+    let dead = "fn unused() { return; print(missing); } fn main() {}";
+    contains(dead, "UnknownName", "missing");
+    for source in [
+        "type X = int; fn X() {} fn main() {}",
+        "fn X() {} type X = int; fn main() {}",
+        "fn X() {} fn X() {} fn main() {}",
+        "type X = int; type X = int; fn main() {}",
+        "fn print() {} fn main() {}",
+        "type print = int; fn main() {}",
+    ] {
+        assert_eq!(errors(source)[0].code, "DuplicateBinding", "{source}");
+    }
+    contains("fn main(x: int) {}", "InvalidEntry", "main");
+    contains("fn main() -> int {}", "InvalidEntry", "main");
+    assert_eq!(errors("fn main() {} fn main() {}")[0].code, "DuplicateBinding");
+}
+
+#[test]
+fn parameter_loop_and_local_scopes_resolve_without_module_fallback() {
+    let duplicate = "fn f(x: int) { let x = 1; } fn main() {}";
+    let later = duplicate.rfind("x =").unwrap();
+    assert!(errors(duplicate).iter().any(|d| d.code == "DuplicateBinding" && d.span == Span(later, later + 1)));
+    let nested = "fn f(x: int) { if (true) { let x = 1; print(x); } for (i in int[1..2]) { print(i); } print(x); } fn main() {}";
+    assert!(errors(nested).iter().all(|d| d.code == "UnsupportedCore"));
+    let loop_duplicate = "fn f() { for (i in int[1..2]) { let i = 1; } } fn main() {}";
+    let later = loop_duplicate.rfind("i =").unwrap();
+    assert!(errors(loop_duplicate).iter().any(|d| d.code == "DuplicateBinding" && d.span == Span(later, later + 1)));
+    let noncallable = "fn f() { let f = 1; f(); } fn main() {}";
+    // The later occurrence is the call site, not the binding.
+    let call = noncallable.rfind("f();").unwrap();
+    assert!(errors(noncallable).iter().any(|d| d.code == "InvalidOperation" && d.span == Span(call, call + 1)));
+    let shadowed_type = "type T = int; fn f(T: int) { T(1); } fn main() {}";
+    let call = shadowed_type.rfind("T(1)").unwrap();
+    assert!(errors(shadowed_type).iter().any(|d| d.code == "InvalidOperation" && d.span == Span(call, call + 1)));
+    let param = "fn f(x: int) { x = 1; } fn main() {}";
+    assert!(errors(param).iter().any(|d| d.code == "NotMutable" && d.related.iter().any(|n| n.span == Span(5, 6))));
+    let initializer = "fn f() { let x = x; } fn main() {}";
+    assert!(errors(initializer).iter().any(|d| d.code == "UnknownName"));
+}
+
+#[test]
+fn signature_types_use_forward_graph_and_report_cycles_and_invalid_positions() {
+    let forward = "fn f(x: B) -> A { return x; } type A = B; type B = int; fn main() {}";
+    assert!(errors(forward).iter().all(|d| d.code == "UnsupportedCore"));
+    let direct = "type A = A; fn f(x: A) {} fn main() {}";
+    let cycle = errors(direct);
+    assert!(cycle.iter().any(|d| d.code == "DependencyCycle" && d.message.contains("A")));
+    let mutual = "type A = B; type B = A; fn f(x: A) -> B { return x; } fn main() {}";
+    let cycle = errors(mutual);
+    assert!(cycle.iter().any(|d| d.code == "DependencyCycle" && d.message.contains("A") && d.message.contains("B") && !d.related.is_empty()));
+    contains("fn f(x: Missing) {} fn main() {}", "UnknownType", "Missing");
+    contains("fn f() -> Missing {} fn main() {}", "UnknownType", "Missing");
+    contains("fn f(x: void) {} fn main() {}", "InvalidDeclaration", "void");
+    contains("fn f() -> void[0] {} fn main() {}", "InvalidDeclaration", "void");
+}

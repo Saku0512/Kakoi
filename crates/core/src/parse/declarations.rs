@@ -31,10 +31,10 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    pub(super) fn family_decl(&mut self) -> Result<()> {
+    pub(super) fn family_decl(&mut self) -> Result<super::Name<'a>> {
         self.extension();
         self.expect("family")?;
-        self.name()?;
+        let name = self.name()?;
         self.expect("=")?;
         self.name()?;
         self.expect("|")?;
@@ -44,7 +44,8 @@ impl<'a> Parser<'a> {
         }
         self.predicate()?;
         self.attributes()?;
-        self.expect(";")
+        self.expect(";")?;
+        Ok(name)
     }
 
     fn predicate(&mut self) -> Result<()> {
