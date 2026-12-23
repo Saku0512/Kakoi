@@ -1,0 +1,6 @@
+type FileId = string[len: 8, bytes: 8..10, prefix: "id-", suffix: ".koi"];
+
+fn main() {
+    let file: FileId = "id-🐚.koi";
+    print(file, "id-🐚.koi" in FileId);
+}

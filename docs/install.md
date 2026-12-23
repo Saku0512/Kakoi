@@ -48,6 +48,8 @@ unset KAKOI_RUNTIME KAKOI_TEST_RANKS
 export PATH="$prefix/bin:$PATH"
 ```
 
+To follow the packaged examples, change to the extracted directory with `cd "$prefix"`. Open `docs/guide.md` for English or `docs/guide.ja.md` for Japanese. The guides include two checks that deliberately exit with 1. The bundled `docs/compatibility.md` lists supported features, diagnostic formats, work limits and exit codes. Compiler v0.1.0 targets a subset of language v0.3.0 with extensions disabled.
+
 Keep `bin` and `lib/kakoi` together. The archive includes LICENSE for original Kakoi work and THIRD_PARTY_NOTICES.md for its dependencies. If needed, point `KAKOI_LLVM_BIN` at a directory containing `opt` and `llc`, and set `CC` to a C compiler executable.
 
 To upgrade, verify and unpack a fresh version into its own directory. Switch the PATH entry after doctor and both examples succeed. Restore the previous PATH to roll back. To uninstall, remove the PATH entry from your shell profile and delete only that version's directory under `$HOME/.local/opt`. Existing linked programs do not need that directory.

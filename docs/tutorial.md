@@ -2,6 +2,8 @@
 
 Use the [source installation](compiler.md#install-from-source) and run the commands from the repository root. Start with the [clock](../examples/clock.koi). Its last line of output is `Saku 0` because writing 24 to an `Hour` wraps it to 0.
 
+For the next steps, follow the [guided examples](guide.md) or [日本語版](guide.ja.md) through a die roll, a constrained file identifier and a guarded write.
+
 ## Compare the two execution paths
 
 ```sh
@@ -99,4 +101,4 @@ The compiler has [work limits](compiler.md#results-and-limits) on very large com
 
 ## Scope
 
-These files exercise the straight-line scalar subset of language v0.3.0. The compiler also supports nested conditionals, short-circuit logic, [finite integer loops](compiler.md#finite-integer-loops) and [single integer and Boolean draws](compiler.md#single-draws). User-defined functions beyond `main`, aggregates, pattern constraints, counted draws and extensions remain unsupported. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source) and [conformance tests](../tests/conformance.py).
+These five pairs isolate scalar writes and expressions in language v0.3.0. The compiler also supports nested conditionals, short-circuit logic, [finite integer loops](compiler.md#finite-integer-loops) and [single integer and Boolean draws](compiler.md#single-draws). User-defined functions beyond `main`, aggregates, pattern constraints, counted draws and extensions remain unsupported. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source) and [conformance tests](../tests/conformance.py).

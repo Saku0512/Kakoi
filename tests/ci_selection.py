@@ -18,6 +18,8 @@ class Selection(unittest.TestCase):
         for mode, files in [
             ("docs", {"ROADMAP.md", "docs/benchmarks.md"}),
             ("native", {"README.ja.md", "docs/tutorial.md", "docs/install.md"}),
+            ("native", {"docs/guide.md", "docs/guide.ja.md", "docs/compatibility.md"}),
+            ("full", {"scripts/walkthrough.py"}),
             ("native", {"ROADMAP.md", "crates/core/src/lib.rs", "Cargo.lock"}),
             ("full", {"docs/language-specification.md", "README.md"}),
             ("full", {"proofs/Grammar.v", "crates/core/src/lib.rs"}),

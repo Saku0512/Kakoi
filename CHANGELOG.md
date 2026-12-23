@@ -10,7 +10,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 
 ### Compiler and runtime
 
-- Check straight-line programs with `fn main()`, named types, initialized bindings, reassignment, scalar expressions and `print`. Support integer intervals, strict writes, explicit `wrap`, `base` conversion and Unicode scalar length constraints.
+- Check scalar programs with `fn main()`, named types, initialized bindings, reassignment, scalar expressions and `print`. Support integer intervals, strict writes, explicit `wrap`, `base` conversion and Unicode scalar length constraints.
 - Use arbitrary-precision integers, division toward zero and length-delimited UTF-8 strings. Preserve embedded NUL bytes and output order.
 - Run `kakoi check`, `build`, `run`, `run --interpret` and `doctor`. Emit KIR, LLVM IR, assembly, objects or executables with `kakoic`. Native optimization levels range from `-O0` (default) through `-O3`.
 - Format checked programs with [`kakoi fmt`](docs/compiler.md#format-a-program). The non-writing `--check` mode returns 6 when the layout would change.
@@ -32,6 +32,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 
 - Expand the [executable coverage map](docs/compiler.md#scalar-coverage-map) and [generated checks](docs/compiler.md#reproducible-generated-checks). Compare [control flow, boundary policies and draw effects](docs/compiler.md#differential-execution) with independent expected results across both engines.
 - Target Linux x86-64 with glibc. A [source build](docs/compiler.md#install-from-source) requires Rust 1.85 or newer and Cargo. Native compilation uses LLVM 19.1.7 and a system C linker driver. Debian 13 is the tested baseline.
+- Ship [English](docs/guide.md) and [Japanese](docs/guide.ja.md) walkthroughs, their runnable and rejected inputs, and a [compatibility matrix](docs/compatibility.md). Verify the transcripts again after relocating the archive.
 - Provide a [tutorial](docs/tutorial.md), [benchmarks](docs/benchmarks.md), a relocatable archive with the matching runtime and [candidate checks](docs/release.md) with checksums and per-revision evidence.
 - Test the installed tools, generated arithmetic, malformed IR, checked examples, native optimization levels and shared Rust/Coq inputs. Coq 8.20.1 and Python are used for verification. Linked programs need neither.
 

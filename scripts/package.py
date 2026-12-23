@@ -12,6 +12,8 @@ import subprocess
 import tarfile
 import tempfile
 
+import walkthrough
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
 BIN = {"bin/kakoi", "bin/kakoic"}
@@ -25,8 +27,7 @@ NOTICE_SHA256 = {
 NOTICES = set(NOTICE_SHA256)
 GUIDE_FILES = {
     "INSTALL.md": "docs/install.md",
-    "examples/clock.koi": "examples/clock.koi",
-    "examples/battle.koi": "examples/battle.koi",
+    **{name: name for name in walkthrough.FILES},
 }
 BATTLE_OUTPUT = (
     b"Turn 1 damage 4 HP 21\n"
@@ -169,6 +170,9 @@ def smoke(path, version):
                 raise RuntimeError(f"{cmd} failed: {p!r}")
             return p.stdout
 
+        walkthrough.verify(prefix, env)
+        print(f"Verified both guides, {len(walkthrough.COMMANDS)} transcripts "
+              "and English/Japanese JSON parity in the relocated archive")
         source = prefix / "examples/clock.koi"
         for name in ("kakoi", "kakoic"):
             banner = run(name, "--version", expected=None).decode()
