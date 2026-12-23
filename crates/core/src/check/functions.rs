@@ -176,9 +176,7 @@ pub(super) fn validate<'a>(
             returns.bind(param.name, ty.clone(), None);
         }
         let exits = returns.statements(&body.body);
-        if declaration_only {
-            returns.deferred(body);
-        }
+        returns.deferred(body, declaration_only);
         if !exits && signature.result.is_some() && errors.len() == before && body.gap.is_none() {
             let paths = flow::falls_through(
                 &mut scalar,
@@ -225,9 +223,7 @@ pub(super) fn validate<'a>(
                 returns.bind(*param, None, None);
             }
             returns.statements(&entry.body);
-            if declaration_only {
-                returns.deferred(entry);
-            }
+            returns.deferred(entry, declaration_only);
         }
     }
     *budget = scalar.budget;
@@ -400,7 +396,15 @@ struct Returns<'a, 'b> {
 }
 
 impl<'a> Returns<'a, '_> {
-    fn deferred(&mut self, entry: &Entry<'a>) {
+    fn deferred(&mut self, entry: &Entry<'a>, declaration_only: bool) {
+        if entry.recover_gaps {
+            for &name in &entry.type_uses {
+                record(self.errors, resolve(self.types, name));
+            }
+        }
+        if !declaration_only {
+            return;
+        }
         if let Some(gap) = &entry.gap {
             self.errors.push(gap.span.error(
                 DiagnosticCode::from_name(gap.code).unwrap_or(DiagnosticCode::InternalError),
@@ -799,19 +803,17 @@ impl<'a> Returns<'a, '_> {
             match stmt {
                 Stmt::Return(at, value) => {
                     let actual = value.as_ref().and_then(|value| self.expr(value));
-                    match (self.nonvoid, value, self.result.clone()) {
-                        (false, Some(value), _) => self.errors.push(value.span.error(
+                    match (self.nonvoid, value, self.result.clone(), actual) {
+                        (false, Some(value), _, Some(_)) => self.errors.push(value.span.error(
                             DiagnosticCode::WrongType,
                             "void function cannot return a value",
                         )),
-                        (true, None, _) => self.errors.push(at.error(
+                        (true, None, _, _) => self.errors.push(at.error(
                             DiagnosticCode::WrongType,
                             "non-void function must return a value",
                         )),
-                        (true, Some(value), Some(expected)) => {
-                            if let Some(actual) = actual {
-                                self.require(value.span, &expected, &actual);
-                            }
+                        (true, Some(value), Some(expected), Some(actual)) => {
+                            self.require(value.span, &expected, &actual);
                         }
                         _ => {}
                     }

@@ -667,13 +667,13 @@ impl<'a> Checker<'a> {
             Stmt::Return(span, result) => {
                 self.unsupported(*span, "return");
                 if let Some(expr) = result {
-                    if !self.recovering_entry && self.functions.contains_key("main") {
+                    let entry = !self.recovering_entry && self.functions.contains_key("main");
+                    if self.expr(expr).is_some() && entry {
                         self.errors.push(expr.span.error(
                             DiagnosticCode::WrongType,
                             "void function cannot return a value",
                         ));
                     }
-                    self.expr(expr);
                 }
                 self.skipped = true;
             }

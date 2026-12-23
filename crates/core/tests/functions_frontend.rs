@@ -510,3 +510,23 @@ fn immutable_facts_and_inferred_writes_observe_lexical_scope() {
         assert_eq!(errors(source)[0].code, "UnsupportedCore", "{source}");
     }
 }
+
+#[test]
+fn recovery_keeps_independent_names_without_dependent_returns() {
+    for (source, code) in [
+        ("fn main(){if(true){return lost;}}", "UnknownName"),
+        ("fn f(){} fn main(){return lost;}", "UnknownName"),
+        ("fn f(){return lost;}", "UnknownName"),
+        ("fn f(){for(i in array<lost>){}}", "UnknownType"),
+        ("fn main(){for(i in array<lost>){}}", "UnknownType"),
+    ] {
+        let start = source.find("lost").unwrap();
+        for ds in [
+            errors(source),
+            validate_declarations(source.as_bytes()).unwrap_err(),
+        ] {
+            assert_eq!(ds.len(), 1, "{source}: {ds:?}");
+            assert_eq!((ds[0].code, ds[0].span), (code, Span(start, start + 4)));
+        }
+    }
+}
