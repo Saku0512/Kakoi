@@ -20,6 +20,22 @@ import native_install as install
 
 
 class DistributionTests(unittest.TestCase):
+    def test_function_text_requires_exactly_one_primary_diagnostic(self):
+        for source, label, prefix in (("関数 fragment.koi", "バイト", "エラー "), ("<repl>", "bytes", "")):
+            header = f"{source}:1:6: {prefix}WrongArity [{label} 5..7]: bad call\n"
+            details = "  | id()\n  | ^^\n  = hint\n"
+
+            def check(stderr):
+                result = subprocess.CompletedProcess([], 1, b"", stderr.encode("utf-8"))
+                installed_archive.check_arity_text(result, source, label, 5, 7)
+
+            check(header + details)
+            other = header.replace("WrongArity", "WrongType")
+            for bad in (header + details + other, other + "  | " + header,
+                        header.replace("5..7", "3..5"), header.replace(source, "other.koi")):
+                with self.subTest(source=source, stderr=bad), self.assertRaises(RuntimeError):
+                    check(bad)
+
     def test_installed_diagnostic_requires_one_json_record_for_the_source(self):
         source = Path("範囲 error.koi")
         record = {"version": 1, "severity": "error", "code": "ConstraintViolation", "file": str(source)}
