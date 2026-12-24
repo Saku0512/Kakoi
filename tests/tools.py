@@ -59,6 +59,140 @@ class Tools(unittest.TestCase):
         self.assertEqual(before, self.file.stat().st_ino)
         self.assertEqual(list(self.root.iterdir()), [self.file])
 
+    def test_declaration_check_mode_and_diagnostic_span(self):
+        fragment = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x); }".encode()
+        self.file.write_bytes(fragment)
+        self.cli("check", "--declarations", self.file)
+        for command in (("check",), ("build",), ("run", "--interpret")):
+            self.assertIn(b"InvalidEntry", self.cli(*command, self.file, status=1)[1])
+
+        bad = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x, true); }".encode()
+        self.file.write_bytes(bad)
+        expected = bad.index(b"f(x, true)")
+        flag = "--diagnostic-format=json"
+        for mode in ((), ("--declarations",)):
+            raw = self.cli("check", *mode, self.file, flag, status=1)[1]
+            found = [json.loads(line) for line in raw.splitlines()]
+            self.assertTrue(any(d["code"] == "WrongArity" and
+                                d["span"] == {"start": expected, "end": expected + 1}
+                                for d in found), found)
+        japanese = self.cli("check", "--declarations", self.file,
+                            "--lang", "ja", status=1)[1].decode()
+        self.assertIn("引数は 1 個必要", japanese)
+        self.cli("check", "--declarations", "--declarations", self.file, status=2)
+        self.cli("run", "--declarations", self.file, status=2)
+
+    def test_return_diagnostic_order_and_byte_offsets(self):
+        source = "/* 海 */ fn f()->int {} fn g()->int {return true;}".encode()
+        self.file.write_bytes(source)
+        expected = [("WrongType", 5, source.index(b"true"), 4),
+                    ("MissingReturn", 7, source.index(b"}"), 1)]
+        for mode in ((), ("--declarations",)):
+            args = ("check", *mode, self.file)
+            raw = self.cli(*args, "--diagnostic-format=json", status=1)[1]
+            records = [json.loads(line) for line in raw.splitlines()]
+            self.assertEqual([(r["code"], r["phase"], r["span"]) for r in records],
+                             [(c, p, {"start": i, "end": i + n}) for c, p, i, n in expected])
+            for lang, label in (("en", "bytes"), ("ja", "バイト")):
+                text = self.cli(*args, "--lang", lang, status=1)[1].decode()
+                positions = [text.index(f"{code} [{label} {i}..{i+n}]")
+                             for code, _, i, n in expected]
+                self.assertLess(*positions)
+
+    def test_function_layout_and_modes(self):
+        fragment = (b"/* head */fn neg(x:int)->int{return -x;} // tail\n"
+                    b"fn twice(y:int)->int{return(neg(neg(y)));}")
+        for flags, raw in [(["--declarations"], fragment),
+                           ([], fragment + b"fn main(){print(twice(9));}")]:
+            pretty = self.cli("fmt", *flags, data=raw)[0]
+            self.assertIn(b"fn neg(x: int) -> int {\n    return -x;\n}  // tail", pretty)
+            self.assertIn(b"/* head */", pretty)
+            self.assertIn(b"return (neg(neg(y)));", pretty)
+            self.assertEqual(self.cli("fmt", *flags, data=pretty)[0], pretty)
+            self.cli("fmt", *flags, "--check", data=pretty)
+            for source in (raw, pretty):
+                self.file.write_bytes(source)
+                self.cli("check", *flags, self.file)
+                if not flags:
+                    self.assertEqual(self.cli("run", self.file, "--interpret")[0], b"9\n")
+        self.cli("fmt", "--declarations", "--declarations", status=2)
+
+    def test_function_fragment_diagnostics(self):
+        prefix = "/* 海 */ ".encode()
+        for code, src, token in [
+                ("WrongArity", b"fn id(x:int)->int{return id();}", b"id()"),
+                ("WrongType", b"fn bad()->int{return true;}", b"true"),
+                ("MissingReturn", b"fn bad()->int{}", b"}")]:
+            raw = prefix + src
+            self.file.write_bytes(raw)
+            i = raw.index(token)
+            j = i + len(token.split(b"(")[0])
+            for flags in ([], ["--declarations"]):
+                records = []
+                for lang, label in (("en", "bytes"), ("ja", "バイト")):
+                    args = ["check", *flags, self.file, "--lang", lang]
+                    text = self.cli(*args, status=1)[1].decode()
+                    self.assertIn(f"{code} [{label} {i}..{j}]", text)
+                    records.append(self.cli(*args, "--diagnostic-format=json", status=1)[1])
+                self.assertEqual(records[0], records[1])
+                error = json.loads(records[0])
+                self.assertEqual((error["code"], error["span"]), (code, {"start": i, "end": j}))
+            self.assertEqual(self.cli("fmt", "--declarations", self.file,
+                                      "--diagnostic-format=json", status=1)[1], records[0])
+            self.assertEqual(self.file.read_bytes(), raw)
+            out, err = self.cli("repl", data=b"let n=3\n" + raw + b"\nn\n", status=1)
+            self.assertEqual(out, b"3\n")
+            self.assertIn(f"{code} [bytes {i}..{j}]".encode(), err)
+
+    def test_session_implicit_return_without_bindings(self):
+        script = b"fn twice(n:int)->int{return n+n;}\ntwice(21)\n"
+        self.assertEqual(self.cli("repl", data=script), (b"42\n", b""))
+
+    def test_session_functions(self):
+        script = b"""var n=9
+type Hour=int[0..23]=>wrap; fn next(x:Hour)->Hour{
+    return x+1;
+}
+let h=next(23)
+fn show(y:int){print(y);}
+show(n)
+fn odd(x:int)->bool{if(x==0){return false;}return even(x-1);} fn even(x:int)->bool{return !odd(x);}
+odd(3)
+if(even(4)){n=7;}
+n
+next(h)
+fn flip()->bool{return ?bool;}
+let first=flip()
+first
+flip()
+first
+"""
+        out, _ = self.cli("repl", data=script, ranks="1,0")
+        self.assertEqual(out, b"9\ntrue\n7\n1\ntrue\nfalse\ntrue\n")
+
+    def test_session_function_rejection_and_rollback(self):
+        script = b"""let saved=5
+fn read()->int{return saved;}
+fn id(x:int)->int{return x;}
+fn id(x:int)->int{return x+1;}
+fn main(){}
+id(2)
+var x=3
+x=8; if(true){return;}
+x
+fn fail()->int{return 1/?int[0..1];} x=4; fail()
+x
+fail()
+:reset
+id(4)
+"""
+        out, err = self.cli("repl", data=script, ranks="0", status=1)
+        self.assertEqual(out, b"2\n3\n3\n")
+        for msg in (b"unknown value 'saved'", b"earlier entry", b"implicit main",
+                    b"UnsupportedCore", b"ZeroDivisor", b"unknown callee 'fail'",
+                    b"unknown callee 'id'"):
+            self.assertIn(msg, err)
+
     def test_fmt_examples(self):
         for file in sorted(EXAMPLES.rglob("*.koi")):
             if file.parent.name == "rejected":

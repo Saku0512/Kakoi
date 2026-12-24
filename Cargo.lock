@@ -16,31 +16,37 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kakoi-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kakoi-core",
  "kakoi-llvm",
+ "kakoi-platform",
  "serde_json",
  "unicode-width",
 ]
 
 [[package]]
 name = "kakoi-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "kakoi-platform",
  "num-bigint",
 ]
 
 [[package]]
 name = "kakoi-llvm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kakoi-core",
 ]
 
 [[package]]
+name = "kakoi-platform"
+version = "0.2.0"
+
+[[package]]
 name = "kakoi-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kakoi-core",
  "libc",
@@ -60,9 +66,9 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "num-bigint"
-version = "0.4.8"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",

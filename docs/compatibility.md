@@ -1,20 +1,24 @@
-# Kakoi compiler v0.1.0 compatibility
+# Kakoi compiler v0.2.0 candidate compatibility
 
 [Run the examples](guide.md) · [日本語で試す](guide.ja.md)
 
-The compiler targets **language edition v0.3.0** with extensions disabled. Its own version is **v0.1.0**. Check both with `kakoi --version`. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
+The compiler targets **language edition v0.3.0** with extensions disabled. Its own candidate version is **v0.2.0**. Check both with `kakoi --version`. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
 
-| Area | Available in compiler v0.1.0 | Outside this release |
+| Area | Available in compiler v0.2.0 candidate | Outside this release |
 | --- | --- | --- |
-| Program | One executable `fn main()`, type declarations, `let`, `var`, assignment, nested scopes and `print` | Declaration-only checking, additional functions, recursion and explicit returns |
+| Program | Executable `fn main()`, scalar functions with forward calls, recursion and early returns, declaration-only checking, type declarations, `let`, `var`, assignment, nested scopes and `print` | Aggregates, counted draws and extensions |
 | Control flow | `if` chains, short-circuit Boolean operators and ascending iteration over distinct members of finite integer sets | Iteration over other types |
 | Values | Arbitrary-precision `int`, `bool`, Unicode scalar `char`, UTF-8 `string`, nominal identities and `base` | Fixed-width integers, floating point and aggregates |
 | Sets | Integer union, intersection and difference, finite cardinality and available integer extrema, scalar membership, closed integer and character ranges | Open or strided ranges, non-integer metadata |
 | Writes | Strict constraints and bidirectional `wrap`, `clamp` or `bounce` on a single finite, nonempty integer interval | Custom and direction-specific policies |
 | Text | Scalar count, byte count, exact prefix and suffix, no normalization | Pattern matching and string indexing |
 | Sampling | One value per draw from a finite nonempty integer set or a Boolean type, seeded replay in both engines | Counted draws, recorded traces, weighted sampling and probability queries |
-| Tools | Check, explain, format, interactive scalar entries, interpreter, native build and run, toolchain diagnostics | Stable internal Rust API, KIR format or runtime ABI |
-| Platform | Linux x86-64 with glibc, tested on Debian 13 with glibc 2.41 | Other targets, including Windows, macOS, Linux ARM64 and musl |
+| Tools | Check, explain, format including declaration fragments, interactive scalar entries and function definitions, interpreter, native build and run, toolchain diagnostics | Stable internal Rust API, KIR format or runtime ABI |
+| Platform | Seven native targets: Linux x86-64 and ARM64 with glibc or musl, macOS x86-64 and ARM64, Windows x86-64 with MSVC | Cross-compilation, 32-bit, Windows ARM64 and MinGW |
+
+## Release identity
+
+The v0.2.0 candidate adds functions and seven native targets to the published v0.1.0 baseline. The target matrix is in the source repository at `docs/native-platforms.md`. Calls use a 256-frame limit including the entry. Use the guides above for examples. The workspace and native archive manifests identify this candidate as 0.2.0; its source revision distinguishes individual builds. The published v0.1.0 guide remains in the source repository at `docs/install-v0.1.0.md` for existing installations.
 
 ## Installation and replay
 

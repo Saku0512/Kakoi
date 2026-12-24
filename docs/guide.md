@@ -1,8 +1,8 @@
 # From midnight to a guarded bonus
 
-[日本語](guide.ja.md) · [Compiler v0.1.0 compatibility](compatibility.md)
+[日本語](guide.ja.md) · [Compiler v0.2.0 candidate compatibility](compatibility.md)
 
-Use the installed `kakoi` from this build. Start in the repository root or the directory you extracted from the Linux archive. In a POSIX shell, enter each command without the leading `$` prompt. For the final session, paste the whole input through the closing `KOI`. Run the two failing checks separately if your shell stops on errors.
+Use the installed `kakoi` from this build. Start in the repository root or the directory you extracted from the Linux archive. In a POSIX shell, enter each command without the leading `$` prompt. For each session, paste the whole input through the closing `KOI`. Run the two failing checks separately if your shell stops on errors.
 
 ## 1. What gets stored at midnight?
 
@@ -105,3 +105,42 @@ true
 ```
 
 The [battle](../examples/battle.koi) combines loops and draws in one `fn main()`. Separate user functions, aggregates, counted draws and extensions remain outside compiler v0.1.0.
+
+## 6. Follow a return through a loop
+
+Use a v0.2.0 candidate build for this section. Its workspace version is 0.2.0; use the revision to identify the exact build. In [sum.koi](../examples/sum.koi), `main` prints the result of a call to `sum()`. It adds every integer from 1 through 129 exactly once.
+
+```console
+$ kakoi run examples/sum.koi --interpret
+8385
+```
+
+[functions.koi](../examples/functions.koi) prints four results. The recursive factorial of 5 is 120. The search returns 23 at row 2, column 3, leaving both loops. The next function returns 7 on the first iteration of a huge interval. The last skips an empty range and returns the sole member of a singleton.
+
+```console
+$ kakoi run examples/functions.koi -O3
+120 23 7 42
+```
+
+In the third result, `digitOrZero(first())` passes 7 to a function that accepts any integer and promises a digit. The test `n in int[0..9]` establishes that promise for `return n`. The other path returns 0. Replacing the test with `n >= 0` would admit 10, so even an uncalled definition fails with `MissingEvidence`. A guard on a fresh call does not narrow its argument.
+
+Arguments are evaluated once, left to right. Parameter and result constraints apply at their respective boundaries. Every reachable exit of a value function must return a value. The interpreter and native runtime allow 256 active frames including `main`. Another call fails with `RecursionLimit`.
+
+Use `kakoi check --declarations FILE` to check every body, even without `main`. It produces no executable. Use `kakoi fmt --declarations --check FILE` to check the layout of that fragment. Ordinary checking, building and running require a parameterless, void `main`.
+
+```console
+$ kakoi check --declarations examples/functions.koi
+```
+
+The REPL retains successful declarations. Define mutually recursive functions in one submission and pass local values as arguments. A function cannot capture the caller's locals.
+
+```console
+$ kakoi repl <<'KOI'
+fn twice(x:int)->int{return x+x;}
+twice(21)
+:quit
+KOI
+42
+```
+
+The shared Coq comparison checks selected verdicts and primary diagnostic byte ranges. Installed tests compare program output and controlled draws. These tests provide no general proof of the Rust compiler, LLVM lowering, runtime or generated binaries.

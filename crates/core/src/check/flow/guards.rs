@@ -26,20 +26,31 @@ impl<'a> Test<'a> {
         }
     }
     fn restrict(key: Option<&'a str>, input: &IntegerSet, target: &IntegerSet) -> Self {
+        Self::partition(key, input, target, Fact::Int)
+    }
+
+    fn partition(
+        key: Option<&'a str>,
+        input: &IntegerSet,
+        target: &IntegerSet,
+        make: fn(Arc<IntegerSet>) -> Fact,
+    ) -> Self {
         let yes = input.intersection(target);
         let no = input.difference(target);
         Self {
-            yes: yes.minimum().is_some(),
-            no: no.minimum().is_some(),
-            update: key.map(|k| {
-                (
-                    k,
-                    Some(Fact::Int(Arc::new(yes))),
-                    Some(Fact::Int(Arc::new(no))),
-                )
-            }),
+            yes: nonempty(&yes),
+            no: nonempty(&no),
+            update: key.map(|k| (k, Some(make(Arc::new(yes))), Some(make(Arc::new(no))))),
         }
     }
+    fn both() -> Self {
+        Self {
+            yes: true,
+            no: true,
+            update: None,
+        }
+    }
+
     fn boolean(key: Option<&'a str>, when_true: bool, when_false: bool) -> Self {
         Self {
             yes: when_true || when_false,
@@ -56,6 +67,82 @@ impl<'a> Test<'a> {
 }
 
 impl<'a> Flow<'_, 'a> {
+    // A cofinite operand reaches arbitrarily far in both directions.
+    // Equality can still exclude a constant or pin a direct read to it.
+    fn open_comparison(
+        &self,
+        args: &[Expr<'a>],
+        op: Op,
+        a: &IntegerSet,
+        b: &IntegerSet,
+    ) -> Test<'a> {
+        if !matches!(op, Op::Eq | Op::Ne) {
+            return Test::both();
+        }
+        if !nonempty(&a.intersection(b)) {
+            return Test::known(op == Op::Ne);
+        }
+        for (i, input, other) in [(0, a, b), (1, b, a)] {
+            if other.contiguous()
+                && other.minimum() == other.maximum().as_ref()
+                && self.c.constants.contains(&args[1 - i].span)
+            {
+                let key = binding(&args[i]);
+                return if op == Op::Eq {
+                    Test::restrict(key, input, other)
+                } else {
+                    Test::restrict(key, input, &IntegerSet::all().difference(other))
+                };
+            }
+        }
+        Test::both()
+    }
+
+    fn text_test(
+        &mut self,
+        args: &[Expr<'a>],
+        i: usize,
+        op: Op,
+        at: Span,
+        sites: TextSites,
+        value: Value,
+    ) -> Result<Test<'a>> {
+        let Value::String(s) = &value else {
+            return Ok(Test::both());
+        };
+        if !matches!(op, Op::Eq | Op::Ne) || !self.c.constants.contains(&args[1 - i].span) {
+            return Ok(Test::both());
+        }
+        self.cost(at, sites.len())?;
+        for (site, positive) in sites.iter() {
+            let check = self.witnesses[site].check(s, None, "==", at, &mut self.c.budget);
+            let matches = match check {
+                Err(e) if e.code == "ResourceLimit" => return Err(e),
+                result => result.is_ok(),
+            };
+            if matches != *positive {
+                return Ok(Test::known(op == Op::Ne));
+            }
+        }
+        let Some(key) = binding(&args[i]) else {
+            return Ok(Test::both());
+        };
+        self.witnesses
+            .entry(at.0)
+            .or_insert_with(|| text::TextRules::literal(s));
+        let mut other = sites;
+        Arc::make_mut(&mut other).push((at.0, false));
+        let mut yes = Some(Fact::Exact(value));
+        let mut no = Some(Fact::Text(other));
+        if op == Op::Ne {
+            std::mem::swap(&mut yes, &mut no);
+        }
+        Ok(Test {
+            update: Some((key, yes, no)),
+            ..Test::both()
+        })
+    }
+
     // Keep surviving frames, including the refinements made by
     // short-circuiting. A Boolean value stays paired with its witnesses.
     pub(super) fn boolean_values(&mut self, e: &Expr<'a>, paths: &mut Paths<'a>) -> Result<Values> {
@@ -164,6 +251,45 @@ impl<'a> Flow<'_, 'a> {
                                     Test::known(true)
                                 }
                             }
+                            Some(Fact::Char(set)) if domain.ty == Type::Char => {
+                                if let Some(target) = &domain.bounds {
+                                    self.cost(*at, set.cost() + target.cost())?;
+                                    Test::partition(binding(lhs), &set, target, Fact::Char)
+                                } else {
+                                    Test::known(true)
+                                }
+                            }
+                            Some(Fact::Text(previous)) if domain.ty == Type::String => {
+                                let mut rules = self.text_rules(&previous, *at)?;
+                                let budget = &mut self.c.budget;
+                                if rules.disjoint(&domain.text, *at, budget)? {
+                                    return Ok(Test::known(false));
+                                }
+                                if rules.implies(&domain.text, *at, budget)? {
+                                    return Ok(Test::known(true));
+                                }
+                                rules.include(&domain.text, *at, budget)?;
+                                for (site, positive) in previous.iter() {
+                                    let excluded = &self.witnesses[site];
+                                    if !positive && rules.implies(excluded, *at, budget)? {
+                                        return Ok(Test::known(false));
+                                    }
+                                }
+                                let mut test = Test::both();
+                                if let Some(key) = binding(lhs) {
+                                    self.remember_text(*at, &domain);
+                                    let mut yes = previous.as_ref().clone();
+                                    let mut no = previous;
+                                    yes.push((at.0, true));
+                                    Arc::make_mut(&mut no).push((at.0, false));
+                                    test.update = Some((
+                                        key,
+                                        Some(Fact::Text(Arc::new(yes))),
+                                        Some(Fact::Text(no)),
+                                    ));
+                                }
+                                test
+                            }
                             Some(Fact::Exact(Value::Char(c))) if domain.ty == Type::Char => {
                                 Test::known(
                                     domain
@@ -210,9 +336,22 @@ impl<'a> Flow<'_, 'a> {
                             Ok(Value::Bool(v)) => v,
                             _ => false,
                         };
-                        Ok(match (l, r) {
-                            (Some(Fact::Int(a)), Some(Fact::Int(b))) => {
+                        let ranked = |fact| match fact {
+                            Some(Fact::Exact(Value::Char(c))) => {
+                                let k = scalar_rank(c);
+                                Some(Fact::Char(Arc::new(numbers::interval(k.clone(), k))))
+                            }
+                            other => other,
+                        };
+                        let chars = matches!(l, Some(Fact::Char(_) | Fact::Exact(Value::Char(_))));
+                        let make = if chars { Fact::Char } else { Fact::Int };
+                        Ok(match (ranked(l), ranked(r)) {
+                            (Some(Fact::Int(a)), Some(Fact::Int(b)))
+                            | (Some(Fact::Char(a)), Some(Fact::Char(b))) => {
                                 self.cost(*at, a.cost() + b.cost())?;
+                                if a.inverted() || b.inverted() {
+                                    return Ok(self.open_comparison(args, *op, &a, &b));
+                                }
                                 let (yes, no) = numbers::comparison(*op, &a, &b);
                                 if yes && no {
                                     for (i, x, y) in [(0, &a, &b), (1, &b, &a)] {
@@ -222,7 +361,12 @@ impl<'a> Flow<'_, 'a> {
                                                 && y.maximum().as_ref() == Some(k)
                                             {
                                                 let range = numbers::restriction(x, *op, k, i == 1);
-                                                return Ok(Test::restrict(Some(key), x, &range));
+                                                return Ok(Test::partition(
+                                                    Some(key),
+                                                    x,
+                                                    &range,
+                                                    make,
+                                                ));
                                             }
                                         }
                                     }
@@ -236,9 +380,14 @@ impl<'a> Flow<'_, 'a> {
                             (Some(Fact::Exact(a)), Some(Fact::Exact(b))) if a.ty() == b.ty() => {
                                 Test::known(compare(&a, &b))
                             }
-                            (Some(Fact::Either), Some(Fact::Either)) => {
-                                Test::boolean(None, true, false)
+                            (Some(Fact::Text(sites)), Some(Fact::Exact(v @ Value::String(_)))) => {
+                                self.text_test(args, 0, *op, *at, sites, v)?
                             }
+                            (Some(Fact::Exact(v @ Value::String(_))), Some(Fact::Text(sites))) => {
+                                self.text_test(args, 1, *op, *at, sites, v)?
+                            }
+                            (Some(Fact::Text(_)), Some(Fact::Text(_)))
+                            | (Some(Fact::Either), Some(Fact::Either)) => Test::both(),
                             (Some(Fact::Either), Some(Fact::Exact(b @ Value::Bool(_)))) => {
                                 Test::boolean(
                                     binding(&args[0])

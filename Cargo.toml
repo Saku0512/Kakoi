@@ -3,7 +3,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -11,4 +11,4 @@ license = "MIT"
 [workspace.dependencies]
 kakoi-core = { path = "crates/core" }
 kakoi-llvm = { path = "crates/llvm" }
-num-bigint = "0.4"
+num-bigint = "0.5"

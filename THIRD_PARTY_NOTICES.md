@@ -12,7 +12,7 @@ The following inventory covers the active normal and build dependencies of the l
 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
 | `libc` | `0.2.192` | `MIT OR Apache-2.0` | Copyright (c) The Rust Project Developers |
 | `memchr` | `2.8.4` | `Unlicense OR MIT` | Copyright (c) 2015 Andrew Gallant |
-| `num-bigint` | `0.4.8` | `MIT OR Apache-2.0` | Copyright (c) 2014 The Rust Project Developers<br>Copyright 2013-2014 The Rust Project Developers |
+| `num-bigint` | `0.5.1` | `MIT OR Apache-2.0` | Copyright (c) 2014 The Rust Project Developers<br>Copyright 2013-2014 The Rust Project Developers |
 | `num-integer` | `0.1.47` | `MIT OR Apache-2.0` | Copyright (c) 2014 The Rust Project Developers<br>Copyright 2013-2014 The Rust Project Developers |
 | `num-traits` | `0.2.19` | `MIT OR Apache-2.0` | Copyright (c) 2014 The Rust Project Developers<br>Copyright 2013-2014 The Rust Project Developers |
 | `serde_core` | `1.0.230` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |

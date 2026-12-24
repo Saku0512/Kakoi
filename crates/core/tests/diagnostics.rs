@@ -217,11 +217,9 @@ fn signatures_require_a_complete_parameter_list_and_result() {
             reject(&sig[..t.span.1], "SyntaxError", "");
         }
     }
-    reject(
-        "fn helper(a:int) -> bool {return true;}",
-        "UnsupportedCore",
-        "helper",
-    );
+    let fragment = "fn helper(a:int) -> bool {return true;}";
+    assert!(kakoi_core::validate_declarations(fragment.as_bytes()).is_ok());
+    reject(fragment, "InvalidEntry", "");
 }
 
 #[test]
@@ -279,7 +277,6 @@ fn well_formed_features_still_stop_before_lowering() {
         "fn main(){let p={left:1,right:2};}",
         "type T=int[1];fn main(){print((?T)[1],2?int[1..3]);}",
         "fn main(){for(i in bool){print(i);}}",
-        "fn helper(x:int)->int{return x;}fn main(){}",
         "type T=int where { value > 0 } {underflow => 1; overflow => wrap;};",
         "type T=int => respawn(1);",
         "type T=int[1..3] => random;",
@@ -291,6 +288,7 @@ fn well_formed_features_still_stop_before_lowering() {
             "{src}"
         )
     }
+    assert!(check(b"fn helper(x:int)->int{return x;}fn main(){}").is_ok());
     for src in [
         "type T=int @expires(10s) @writes(2);",
         "family Living = A | B | C;",

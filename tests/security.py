@@ -75,12 +75,12 @@ class SecurityDocs(unittest.TestCase):
             sections.append(parts)
             self.assertIn("v" + self.version, parts[0])
             self.assertIn("Saku0512", parts[2])
-            for value in ("candidate.json", "revision", "compiler", "target", self.version, package.TARGET):
+            for value in ("candidate.json", "revision", "compiler", "target", "0.1.0", package.TARGET):
                 self.assertIn(f"`{value}`", parts[6])
             rows = re.findall(r"^\| ([^|]+) \| .+ \|$", parts[3], re.M)
             self.assertEqual(rows[2:], expected)
             for target in ("docs/type-safety.md#proof-boundaries", "docs/KNOWN_LIMITS.md",
-                           "docs/install.md", "docs/release.md#shared-checker-evidence"):
+                           "docs/install-v0.1.0.md", "docs/release.md#shared-checker-evidence"):
                 self.assertIn(f"]({target})", page)
         for title, en, ja in zip(headings[0], *sections):
             with self.subTest(section=title):
@@ -95,7 +95,7 @@ class SecurityDocs(unittest.TestCase):
                        "Provenance and SBOM OK"):
             self.assertIn(marker, blocks[0][1])
         with tempfile.TemporaryDirectory(prefix="Kakoi verification ") as tmp:
-            name = package.basename(self.version) + ".tar.gz"
+            name = package.basename("0.1.0") + ".tar.gz"
             self.assertRegex(name, r"^kakoi-[a-zA-Z0-9_.+-]+\Z")
             archive = Path(tmp) / name
             sidecar = archive.with_suffix(".sha256")
@@ -170,13 +170,13 @@ class Workflows(unittest.TestCase):
     def test_native_and_release_paths_have_sbom_validator(self):
         compiler = policy.read(ROOT / ".github/workflows/compiler.yml")
         for steps in (compiler["jobs"]["linux"]["steps"],
-                      self.candidate["jobs"]["verify"]["steps"],
+                      self.candidate["jobs"]["evidence"]["steps"],
                       self.candidate["jobs"]["publish"]["steps"]):
             installs = [s.get("run", "") for s in steps if s.get("name", "").startswith("Install")]
             self.assertTrue(any("python3-jsonschema" in command for command in installs))
 
     def test_candidate_evidence_staging_keeps_all_metadata_without_archive(self):
-        steps = self.candidate["jobs"]["verify"]["steps"]
+        steps = self.candidate["jobs"]["evidence"]["steps"]
         stage = next(s for s in steps if s.get("name") == "Stage candidate evidence")
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp, "candidate")
@@ -228,7 +228,7 @@ class Workflows(unittest.TestCase):
                 new.unlink()
             config = root / ".github/dependabot.yml"
             for old, new in [("cargo", "github-actions"), ("directory: /", "directory: /crates"),
-                             ("weekly", "monthly"), ("release/v0.1.0", "main")]:
+                             ("weekly", "monthly"), ("release/v0.2.0", "main")]:
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)
@@ -237,7 +237,7 @@ class Workflows(unittest.TestCase):
         for file, job, index in [
             ("compiler", "linux", None), ("candidate", "verify", None),
             ("security", "policy", None), ("security", "policy", 1),
-            ("security", "policy", 2), ("candidate", "verify", 0),
+            ("security", "policy", 2), ("candidate", "evidence", 0),
         ]:
             for key, value in [("continue-on-error", "true"), ("if", "false")]:
                 doc = policy.read(ROOT / f".github/workflows/{file}.yml")
@@ -249,7 +249,7 @@ class Workflows(unittest.TestCase):
                     policy.workflow(file + ".yml", doc)
 
     def test_policy_result_belongs_to_this_revision(self):
-        gate = self.candidate["jobs"]["verify"]["steps"][0]
+        gate = self.candidate["jobs"]["evidence"]["steps"][0]
         for result, revision, ok in [
             ("success", "a" * 40, True), ("skipped", "a" * 40, False),
             ("cancelled", "a" * 40, False), ("failure", "a" * 40, False),
@@ -259,6 +259,119 @@ class Workflows(unittest.TestCase):
             run = subprocess.run(["sh", "-ec", gate["run"]], env=env, capture_output=True)
             with self.subTest(result=result, revision=revision):
                 self.assertEqual(run.returncode == 0, ok)
+
+    def test_desktop_build_stops_on_failed_workspace_tests(self):
+        jobs = policy.read(ROOT / ".github/workflows/portability.yml")["jobs"]
+        build = next(s for s in jobs["apple_windows"]["steps"] if s.get("id") == "build")
+        self.assertEqual(build["shell"], "bash")
+        command = 'cargo() { echo "$1"; [ "$1" != test ]; }\n' + build["run"]
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", command], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"fmt\ntest\n")
+
+    def test_install_example_stops_before_running_a_stale_version(self):
+        guide = (ROOT / "docs/native-platforms.md").read_text("utf-8").split("## 日本語")[1]
+        snippet = guide.split("```sh\n")[1].split("```")[0]
+        expected = ('prefix="$HOME/kakoi-test"\npython3 install.py install --prefix "$prefix" &&\n'
+                    '  "$prefix/bin/kakoi" doctor &&\n'
+                    '  "$prefix/bin/kakoi" run "$prefix/examples/battle.koi" --seed 2026 -O3\n')
+        self.assertEqual(snippet, expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "kakoi-test/bin/kakoi"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("#!/bin/sh\necho stale\n")
+            stale.chmod(0o755)
+            result = subprocess.run(["sh", "-c", "python3() { return 1; }\n" + expected],
+                                    env={"HOME": tmp}, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+
+    def test_native_receipts_cannot_be_redirected_or_skipped(self):
+        for mutate in (
+            lambda j: j["apple_windows"]["outputs"].update(intel="${{ steps.archive.outputs.apple }}"),
+            lambda j: j["linux_hosts"]["outputs"].pop("musl_arm"),
+            lambda j: j["complete"]["steps"][0]["env"].update(LINUX="${{ needs.apple_windows.result }}"),
+            lambda j: j["complete"]["steps"][-1].update({"if": "false"}),
+            lambda j: j["complete"]["steps"][-1]["env"].update(KAKOI_NATIVE_RECEIPTS=""),
+            lambda j: j["complete"]["outputs"].update(receipts="${{ steps.all.outputs.checked_sha }}"),
+            lambda j: next(s for s in j["apple_windows"]["steps"] if s.get("id") == "archive")
+                      .update({"if": "false"}),
+        ):
+            doc = policy.read(ROOT / ".github/workflows/portability.yml")
+            mutate(doc["jobs"])
+            with self.assertRaises(ValueError):
+                policy.workflow("portability.yml", doc)
+
+    def test_seven_native_results_are_required_for_one_revision(self):
+        jobs = policy.read(ROOT / ".github/workflows/portability.yml")["jobs"]
+        step = jobs["complete"]["steps"][0]
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            valid = dict(GITHUB_SHA=sha, GITHUB_OUTPUT=str(output), DESKTOP="success", LINUX="success")
+            for job in ("apple_windows", "linux_hosts"):
+                keys = jobs[job]["outputs"]
+                self.assertEqual(len(keys), len(jobs[job]["strategy"]["matrix"]["include"]))
+                for key in keys:
+                    self.assertEqual(step["env"][key.upper()], "${{ needs." + job + ".outputs." + key + " }}")
+                    valid[key.upper()] = sha + ":" + f"{len(valid):064x}"
+            self.assertEqual(len(valid), 11)
+            for key, value in [(None, None)] + [
+                (key, bad) for key in step["env"] for bad in ("", "b" * 40, "skipped", "failure")
+            ]:
+                output.write_text("")
+                env = {**valid, key: value} if key else valid
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], env={**env, "PATH": os.environ["PATH"]})
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(result.returncode == 0, key is None)
+                    if key:
+                        self.assertEqual(output.read_text(), "")
+                    else:
+                        receipts, revision = output.read_text().splitlines()
+                        self.assertEqual(revision, f"checked_sha={sha}")
+                        self.assertEqual(json.loads(receipts.removeprefix("receipts=")),
+                                         {k.lower(): valid[k] for k in step["env"] if k not in ("DESKTOP", "LINUX")})
+
+    def test_candidate_cannot_substitute_other_results_for_native_checks(self):
+        env = self.candidate["jobs"]["verify"]["steps"][0]["env"]
+        for key, replacement in (("NATIVE", env["EVIDENCE"]), ("NATIVE_SHA", "${{ github.sha }}"),
+                                 ("EVIDENCE", env["SCOPE"]), ("SCOPE", env["EVIDENCE"]),
+                                 ("MODE", env["VERIFIED_MODE"]), ("VERIFIED_MODE", env["MODE"])):
+            with self.subTest(key=key), patch.dict(env, {key: replacement}), self.assertRaisesRegex(
+                    ValueError, "incorrect candidate gate inputs"):
+                policy.workflow("candidate.yml", self.candidate)
+
+    def test_candidate_requires_matching_native_or_explicit_docs_scope(self):
+        gate = self.candidate["jobs"]["verify"]["steps"][0]
+        valid = dict(GITHUB_SHA="a" * 40, SCOPE="success", MODE="full", EVIDENCE="success",
+                     VERIFIED_MODE="full", NATIVE="success", NATIVE_SHA="a" * 40,
+                     GITHUB_EVENT_NAME="pull_request")
+        docs = dict(MODE="docs", VERIFIED_MODE="docs", NATIVE="skipped", NATIVE_SHA="")
+        for changes, ok in [
+            ({}, True), (docs, True), (dict(MODE="native", VERIFIED_MODE="native"), True),
+            (dict(GITHUB_EVENT_NAME="workflow_dispatch"), True),
+            (dict(**docs, GITHUB_EVENT_NAME="workflow_dispatch"), False),
+            (dict(NATIVE="skipped"), False), (dict(NATIVE="failure"), False),
+            (dict(NATIVE_SHA=""), False), (dict(NATIVE_SHA="b" * 40), False),
+            (dict(SCOPE="skipped"), False), (dict(EVIDENCE="cancelled"), False),
+            (dict(VERIFIED_MODE="docs"), False), (dict(MODE="", VERIFIED_MODE=""), False),
+        ]:
+            result = subprocess.run(["bash", "-ec", gate["run"]], env={**valid, **changes})
+            with self.subTest(changes=changes):
+                self.assertEqual(result.returncode == 0, ok)
+
+    def test_release_needs_every_sbom_and_receipt(self):
+        steps = self.candidate["jobs"]["publish"]["steps"]
+        for step in steps[5:-1]:
+            with patch.dict(step["with"], {"subject-path": "another-archive"}), self.assertRaises(ValueError):
+                policy.workflow("candidate.yml", self.candidate)
+        for step in (steps[4], steps[-1]):
+            with patch.dict(step["env"], {"KAKOI_NATIVE_RECEIPTS": ""}), self.assertRaises(ValueError):
+                policy.workflow("candidate.yml", self.candidate)
+        doc = policy.read(ROOT / ".github/workflows/portability.yml")
+        doc["jobs"]["linux_hosts"]["strategy"]["matrix"]["include"].pop()
+        with self.assertRaisesRegex(ValueError, "incomplete native matrix"):
+            policy.workflow("portability.yml", doc)
 
     def test_workflow_events_and_cleanup_checkout(self):
         for event, value in [("pull_request", {"branches": ["main", "release/v*"], "paths": ["docs/*"]}),
@@ -337,7 +450,7 @@ class Workflows(unittest.TestCase):
         for placeholder in ["${{ secrets.RELEASE_KEY }}", "${{ secrets['RELEASE_KEY'] }}"]:
             for scope in ["workflow", "job", "step"]:
                 doc = deepcopy(self.candidate)
-                job = doc["jobs"]["verify"]
+                job = doc["jobs"]["evidence"]
                 target = {"workflow": doc, "job": job, "step": job["steps"][1]}[scope]
                 target["env"] = {"RELEASE": placeholder}
                 with self.subTest(scope=scope, placeholder=placeholder), self.assertRaises(ValueError):
@@ -356,7 +469,7 @@ class Workflows(unittest.TestCase):
         for changes in [{}, {"persist-credentials": "true"}]:
             with self.assertRaises(ValueError):
                 policy.check_action({"uses": "actions/checkout@" + "a" * 40, "with": changes})
-        self.candidate["jobs"]["verify"]["steps"][0]["run"] = "exit 0"
+        self.candidate["jobs"]["evidence"]["steps"][0]["run"] = "exit 0"
         with self.assertRaises(ValueError):
             policy.workflow("candidate.yml", self.candidate)
         self.cleanup["jobs"]["cleanup"]["steps"][0]["with"]["ref"] = "main"

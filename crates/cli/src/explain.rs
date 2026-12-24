@@ -62,9 +62,9 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "基本型に合う制約を選び、同じ条件名を重複させないでください。",
         ),
         WrongArity => (
-            "A constructor or conversion received the wrong number of arguments. Pass a single expression.",
+            "A function, constructor or conversion received the wrong number of arguments. Match the declared parameter list; constructors and conversions take one expression.",
             "type T=int;fn main(){print(T(1));}",
-            "コンストラクタや変換には引数を一つ渡してください。",
+            "関数には宣言された個数の引数を、コンストラクタや変換には引数を一つ渡してください。",
         ),
         NotMutable => (
             "The target is immutable. Use var for a changing value or copy a loop index into a separate variable.",
@@ -100,6 +100,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "The value or all possible candidates violate a constraint. Check the destination constraints and supply an admitted value. If the domain is empty, revise its bounds.",
             "fn main(){let hour:int[0..23]=23;print(hour);}",
             "代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。",
+        ),
+        MissingReturn => (
+            "A non-void function can reach its closing brace. Return a value on every reachable path. A void entry may end without returning a value.",
+            "fn main(){}",
+            "値を返す関数では、末尾に到達するすべての経路に return が必要です。",
         ),
         MissingEvidence => (
             "The checker cannot prove that every candidate fits. Guard the same value before the write instead of drawing again.",
@@ -151,6 +156,10 @@ fn lookup(name: &str) -> Option<(&'static str, &'static str)> {
         "InvalidRank" => (
             "An entry in KAKOI_TEST_RANKS is malformed or outside the population. Use unsigned decimal ranks starting at zero. Rank 5 selects 6 here.",
             "fn main(){print(?int[1..6]);}",
+        ),
+        "RecursionLimit" => (
+            "This call would exceed 256 active function frames including main. Check the base case or use a finite loop to reduce call depth.",
+            "fn down(n:int)->int{if(n==0){return 0;}return down(n-1);}fn main(){print(down(3));}",
         ),
         "ChoiceUnavailable" => (
             "The random source could not supply bytes. Check the system random device or use kakoi run demo.koi --seed 1 for a reproducible run.",

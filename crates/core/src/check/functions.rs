@@ -1,0 +1,1028 @@
+//! Module registration and source-order-independent function name resolution.
+//! This pass checks every body, including uncalled functions and dead source.
+//! Multi-function lowering follows validation in check::lower_module.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Type,
+    Function,
+    Family,
+}
+
+pub(super) struct Modules<'a> {
+    pub functions: HashMap<&'a str, Option<Span>>,
+    pub invalid_types: HashSet<&'a str>,
+}
+
+struct Signature<'a> {
+    parameters: Vec<Option<Domain<'a>>>,
+    result: Option<Domain<'a>>,
+    nonvoid: bool,
+}
+
+pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Modules<'a> {
+    let mut heads = file
+        .decls
+        .iter()
+        .map(|decl| (decl.name, Kind::Type))
+        .chain(file.functions.iter().map(|fun| (fun.name, Kind::Function)))
+        .chain(
+            file.families
+                .iter()
+                .copied()
+                .map(|name| (name, Kind::Family)),
+        )
+        .collect::<Vec<_>>();
+    heads.sort_by_key(|(name, _)| name.1.0);
+    let mut first = HashMap::<&str, (Span, Kind)>::new();
+    let mut functions = HashMap::new();
+    let mut invalid_types = HashSet::new();
+    for (Name(name, span), kind) in heads {
+        if name == "print" {
+            errors.push(span.error(DiagnosticCode::DuplicateBinding, "cannot declare 'print'"));
+            if kind != Kind::Function {
+                invalid_types.insert(name);
+            }
+            if kind == Kind::Function {
+                functions.insert(name, None);
+            }
+            continue;
+        }
+        if let Some(&(prior, prior_kind)) = first.get(name) {
+            // The parser reports repeated main functions. A preceding type
+            // or family named main was already diagnosed against file.main.
+            if !(name == "main" && kind == Kind::Function) {
+                errors.push(
+                    span.error(
+                        DiagnosticCode::DuplicateBinding,
+                        format!("duplicate '{name}'"),
+                    )
+                    .related(prior, "first declaration"),
+                );
+            }
+            if kind != Kind::Function || prior_kind != Kind::Function {
+                invalid_types.insert(name);
+            }
+            if kind == Kind::Function || prior_kind == Kind::Function {
+                functions.insert(name, None);
+            }
+            continue;
+        }
+        first.insert(name, (span, kind));
+        if name == "main" && kind != Kind::Function {
+            errors.push(match file.main {
+                Some(main) => {
+                    let (first, second) = if main.0 > span.0 {
+                        (span, main)
+                    } else {
+                        (main, span)
+                    };
+                    second
+                        .error(DiagnosticCode::DuplicateBinding, "duplicate main")
+                        .related(first, "first declaration")
+                }
+                None => span.error(DiagnosticCode::InvalidEntry, "main must be a function"),
+            });
+            invalid_types.insert(name);
+        }
+        if kind == Kind::Function {
+            functions.insert(name, Some(span));
+        } else if kind == Kind::Family {
+            // The feature is disabled, but its type-position name is reserved.
+            invalid_types.insert(name);
+        }
+    }
+    Modules {
+        functions,
+        invalid_types,
+    }
+}
+
+pub(super) fn validate<'a>(
+    file: &File<'a>,
+    types: &Types<'a>,
+    modules: &Modules<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+    declaration_only: bool,
+) -> Option<Diagnostic> {
+    let mut gap = None;
+    let mut names = HashMap::new();
+    let mut signatures = Vec::new();
+    for fun in &file.functions {
+        let parameters = fun
+            .parameters
+            .iter()
+            .map(|param| {
+                param
+                    .ty
+                    .as_ref()
+                    .and_then(|ty| domain(types, ty, errors, budget))
+            })
+            .collect();
+        let result = match &fun.result {
+            ReturnType::Scalar(ty) => domain(types, ty, errors, budget),
+            ReturnType::Void | ReturnType::Unsupported => None,
+        };
+        if modules
+            .functions
+            .get(fun.name.0)
+            .is_some_and(Option::is_some)
+        {
+            names.insert(fun.name.0, signatures.len());
+        }
+        signatures.push(Signature {
+            parameters,
+            result,
+            nonvoid: matches!(&fun.result, ReturnType::Scalar(_)),
+        });
+    }
+    // Keep the scalar checker private to this pass. Its temporary registers
+    // represent only closed expressions and never escape as executable KIR.
+    let mut scalar = Checker::new(
+        types.clone(),
+        HashMap::new(),
+        Vec::new(),
+        std::mem::take(budget),
+    );
+    scalar.call_sigs = file
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, fun)| {
+            let signature = &signatures[index];
+            let parameters = fun
+                .parameters
+                .iter()
+                .zip(&signature.parameters)
+                .map(|(param, domain)| Some((param.name, domain.clone()?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some((
+                fun.name.0,
+                CallSig {
+                    index,
+                    parameters,
+                    result: signature.result.clone(),
+                },
+            ))
+        })
+        .collect();
+    for (index, fun) in file.functions.iter().enumerate() {
+        let Some(body) = &fun.body else { continue };
+        gap.get_or_insert_with(|| fun.name.1.gap("user-defined function lowering"));
+        let signature = &signatures[index];
+        let before = errors.len();
+        let mut scope = Resolver {
+            types,
+            functions: &modules.functions,
+            errors,
+            frames: vec![HashMap::new()],
+        };
+        for param in &fun.parameters {
+            scope.bind(param.name, false);
+        }
+        scope.statements(&body.body);
+        let mut returns = Returns {
+            types,
+            names: &names,
+            signatures: &signatures,
+            errors: scope.errors,
+            scalar: &mut scalar,
+            closed: HashMap::new(),
+            frames: vec![HashMap::new()],
+            result: signature.result.clone(),
+            nonvoid: signature.nonvoid,
+        };
+        for (param, ty) in fun.parameters.iter().zip(&signature.parameters) {
+            returns.bind(param.name, ty.clone(), None);
+        }
+        let exits = returns.statements(&body.body);
+        returns.deferred(body, declaration_only);
+        // Even a void body or a guaranteed return can contain reachable
+        // writes. Mutable reads are flow facts, never closed constants.
+        if errors.len() == before && body.gap.is_none() {
+            let paths = flow::function_body(
+                &mut scalar,
+                &body.body,
+                &fun.parameters,
+                &signature.parameters,
+            );
+            errors.append(&mut scalar.errors);
+            if record(errors, paths) == Some(true) && !exits && signature.result.is_some() {
+                errors.push(body.end.error(
+                    DiagnosticCode::MissingReturn,
+                    format!(
+                        "function '{}' may fall through without a return",
+                        fun.name.0
+                    ),
+                ));
+            }
+        }
+    }
+    if declaration_only
+        || gap.is_some()
+        || file
+            .entries
+            .iter()
+            .any(|entry| !entry.recovery && module_syntax(&entry.body))
+    {
+        for entry in &file.entries {
+            let before = errors.len();
+            let mut scope = Resolver {
+                types,
+                functions: &modules.functions,
+                errors,
+                frames: vec![HashMap::new()],
+            };
+            for param in &entry.parameters {
+                scope.bind(*param, false);
+            }
+            scope.statements(&entry.body);
+            let mut returns = Returns {
+                types,
+                names: &names,
+                signatures: &signatures,
+                errors: scope.errors,
+                scalar: &mut scalar,
+                closed: HashMap::new(),
+                frames: vec![HashMap::new()],
+                result: None,
+                nonvoid: false,
+            };
+            for param in &entry.parameters {
+                returns.bind(*param, None, None);
+            }
+            returns.statements(&entry.body);
+            returns.deferred(entry, declaration_only);
+            // The main body also needs boundary evidence before lowering.
+            if errors.len() == before && entry.gap.is_none() {
+                let paths = flow::function_body(&mut scalar, &entry.body, &[], &[]);
+                errors.append(&mut scalar.errors);
+                record(errors, paths);
+            }
+        }
+    }
+    *budget = scalar.budget;
+    gap
+}
+
+struct Resolver<'a, 'b> {
+    types: &'b Types<'a>,
+    functions: &'b HashMap<&'a str, Option<Span>>,
+    errors: &'b mut Vec<Diagnostic>,
+    frames: Vec<HashMap<&'a str, (Span, bool)>>,
+}
+
+impl<'a> Resolver<'a, '_> {
+    fn bind(&mut self, Name(name, span): Name<'a>, mutable: bool) {
+        let frame = self.frames.last_mut().expect("function scope");
+        if let Some(&(first, _)) = frame.get(name) {
+            self.errors.push(
+                span.error(
+                    DiagnosticCode::DuplicateBinding,
+                    format!("duplicate '{name}'"),
+                )
+                .related(first, "first binding"),
+            );
+        } else {
+            frame.insert(name, (span, mutable));
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<(Span, bool)> {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.get(name).copied())
+    }
+
+    fn missing(&mut self, Name(name, span): Name<'a>) {
+        let (code, message) = if name == "print" || self.functions.contains_key(name) {
+            (
+                DiagnosticCode::InvalidOperation,
+                format!("function '{name}' is not a value"),
+            )
+        } else if let Some(value) = self.types.get(name) {
+            if value.is_none() {
+                return;
+            }
+            (
+                DiagnosticCode::InvalidOperation,
+                format!("type '{name}' is not a value"),
+            )
+        } else {
+            (
+                DiagnosticCode::UnknownName,
+                format!("unknown value '{name}'"),
+            )
+        };
+        self.errors.push(span.error(code, message));
+    }
+
+    fn call(&mut self, name: Name<'a>, args: &[Expr<'a>]) {
+        for arg in args {
+            self.expr(arg);
+        }
+        if self.local(name.0).is_some() {
+            self.errors.push(name.1.error(
+                DiagnosticCode::InvalidOperation,
+                format!("'{}' is not callable", name.0),
+            ));
+        } else if !matches!(
+            name.0,
+            "" | "print" | "base" | "int" | "bool" | "char" | "string"
+        ) && !self.functions.contains_key(name.0)
+            && !self.types.contains_key(name.0)
+            && !other_scalar(name.0)
+        {
+            self.errors.push(name.1.error(
+                DiagnosticCode::UnknownName,
+                format!("unknown callee '{}'", name.0),
+            ));
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr<'a>) {
+        match &expr.node {
+            Node::Read(name) if self.local(name.0).is_none() => self.missing(*name),
+            Node::Read(_) | Node::Lit(_) => {}
+            Node::Call(name, args) => self.call(*name, args),
+            Node::Draw(..) | Node::Metadata(..) => {}
+            Node::Membership(_, value, _) => self.expr(value),
+            Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
+                for arg in args {
+                    self.expr(arg);
+                }
+            }
+            Node::Logic { terms, .. } => {
+                for term in terms {
+                    self.expr(term);
+                }
+            }
+        }
+    }
+
+    fn statements(&mut self, body: &[Stmt<'a>]) {
+        for stmt in body {
+            match stmt {
+                Stmt::If(_, arms) => {
+                    for arm in arms {
+                        if let Some(condition) = &arm.condition {
+                            self.expr(condition);
+                        }
+                        self.frames.push(HashMap::new());
+                        self.statements(&arm.body);
+                        self.frames.pop();
+                    }
+                }
+                Stmt::For(_, name, _, body) => {
+                    self.frames.push(HashMap::new());
+                    self.bind(*name, false);
+                    self.statements(body);
+                    self.frames.pop();
+                }
+                Stmt::Return(_, value) => {
+                    if let Some(value) = value {
+                        self.expr(value);
+                    }
+                }
+                Stmt::Bind(mutable, name, _, value) => {
+                    self.expr(value);
+                    self.bind(*name, *mutable);
+                }
+                Stmt::Set(name, _, value) => {
+                    self.expr(value);
+                    if let Some((first, false)) = self.local(name.0) {
+                        self.errors.push(
+                            name.1
+                                .error(
+                                    DiagnosticCode::NotMutable,
+                                    format!("'{}' is immutable", name.0),
+                                )
+                                .related(first, "immutable binding"),
+                        );
+                    } else if self.local(name.0).is_none() {
+                        self.missing(*name);
+                    }
+                }
+                Stmt::Call(name, args) => self.call(*name, args),
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Binding<'a> {
+    domain: Domain<'a>,
+    constant: Option<Reg>,
+}
+
+// Check every body without executing calls. Only immutable, closed
+// initializers carry a value, after the destination has finalized it.
+struct Returns<'a, 'b> {
+    types: &'b Types<'a>,
+    names: &'b HashMap<&'a str, usize>,
+    signatures: &'b [Signature<'a>],
+    errors: &'b mut Vec<Diagnostic>,
+    scalar: &'b mut Checker<'a>,
+    closed: HashMap<Span, Reg>,
+    frames: Vec<HashMap<&'a str, Option<Binding<'a>>>>,
+    result: Option<Domain<'a>>,
+    nonvoid: bool,
+}
+
+impl<'a> Returns<'a, '_> {
+    fn deferred(&mut self, entry: &Entry<'a>, declaration_only: bool) {
+        if entry.recover_gaps {
+            for &name in &entry.type_uses {
+                record(self.errors, resolve(self.types, name));
+            }
+        }
+        if !declaration_only {
+            return;
+        }
+        if let Some(gap) = &entry.gap {
+            self.errors.push(gap.span.error(
+                DiagnosticCode::from_name(gap.code).unwrap_or(DiagnosticCode::InternalError),
+                gap.message.clone(),
+            ));
+        }
+    }
+
+    fn bind(&mut self, name: Name<'a>, domain: Option<Domain<'a>>, constant: Option<Reg>) {
+        self.frames
+            .last_mut()
+            .unwrap()
+            .entry(name.0)
+            .and_modify(|slot| *slot = None)
+            .or_insert_with(|| domain.map(|domain| Binding { domain, constant }));
+    }
+
+    fn population(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
+        let result = self.scalar.draw_domain(ty);
+        self.errors.append(&mut self.scalar.errors);
+        result
+    }
+
+    fn plain(ty: Type) -> Domain<'a> {
+        Domain {
+            ty,
+            name: None,
+            bounds: None,
+            text: Default::default(),
+            correction: None,
+        }
+    }
+
+    fn ty(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
+        domain(self.types, ty, self.errors, &mut self.scalar.budget)
+    }
+
+    fn local(&self, name: &str) -> Option<Option<Binding<'a>>> {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.get(name).cloned())
+    }
+
+    fn compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
+        expected.ty == actual.ty && actual.name.is_none_or(|n| expected.name == Some(n))
+    }
+
+    fn require(&mut self, span: Span, expected: &Domain<'a>, actual: &Domain<'a>) {
+        if !Self::compatible(expected, actual) {
+            self.errors.push(span.error(
+                DiagnosticCode::WrongType,
+                format!(
+                    "expected {:?} {:?}, got {:?} {:?}",
+                    expected.name, expected.ty, actual.name, actual.ty
+                ),
+            ));
+        }
+    }
+
+    fn call(
+        &mut self,
+        name: Name<'a>,
+        args: &[Expr<'a>],
+        site: Option<Span>,
+    ) -> Option<Domain<'a>> {
+        let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+        if self.local(name.0).is_some() {
+            return None;
+        }
+        if let Some(&index) = self.names.get(name.0) {
+            let signature = &self.signatures[index];
+            let arity_matches = args.len() == signature.parameters.len();
+            let mut valid = arity_matches
+                && values.iter().all(Option::is_some)
+                && signature.parameters.iter().all(Option::is_some);
+            if !arity_matches {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::WrongArity,
+                    format!(
+                        "{} expects {} arguments, got {}",
+                        name.0,
+                        signature.parameters.len(),
+                        args.len()
+                    ),
+                ));
+            }
+            for (i, (expected, actual)) in signature.parameters.iter().zip(&values).enumerate() {
+                if let (Some(expected), Some(actual)) = (expected, actual) {
+                    if !Self::compatible(expected, actual) {
+                        self.require(args[i].span, expected, actual);
+                        valid = false;
+                    } else {
+                        let expected = expected.clone();
+                        if self
+                            .write(
+                                Name(name.0, args[i].span),
+                                &expected,
+                                args[i].span,
+                                Some(actual),
+                            )
+                            .is_none()
+                        {
+                            valid = false;
+                        }
+                    }
+                }
+            }
+            if site.is_some() && !signature.nonvoid {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("void function '{}' cannot supply a value", name.0),
+                ));
+            }
+            return valid.then(|| signature.result.clone()).flatten();
+        }
+        if matches!(name.0, "" | "print") {
+            for (arg, value) in args.iter().zip(&values) {
+                if matches!(arg.node, Node::Apply(..)) {
+                    if let Some(n) = value.as_ref().and_then(|d| d.name) {
+                        if let Some(Some(d)) = self.types.get(n) {
+                            self.write(Name(n, arg.span), d, arg.span, value.as_ref());
+                        }
+                    }
+                }
+            }
+            if site.is_some() {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::InvalidOperation,
+                    "'print' cannot supply a call result",
+                ));
+            }
+            return None;
+        }
+        if name.0 == "base" {
+            if args.len() != 1 {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::WrongArity,
+                    format!("base expects one argument, got {}", args.len()),
+                ));
+                return None;
+            }
+            if let (Some(at), Some(&id)) = (site, self.closed.get(&args[0].span)) {
+                self.remember(at, id);
+            }
+            return values.into_iter().next().flatten().map(|mut value| {
+                value.name = None;
+                value
+            });
+        }
+        let target = resolve(self.types, name).ok().flatten();
+        if target.is_some() && args.len() != 1 {
+            self.errors.push(name.1.error(
+                DiagnosticCode::WrongArity,
+                format!("{} expects one argument, got {}", name.0, args.len()),
+            ));
+            return None;
+        }
+        if let (Some(expected), Some(Some(actual))) = (&target, values.first()) {
+            if !Self::compatible(expected, actual) {
+                self.require(args[0].span, expected, actual);
+                return None;
+            }
+        }
+        let target = target?;
+        values.first()?.as_ref()?;
+        let input = args[0].span;
+        let value = self.write(Name(name.0, input), &target, input, values[0].as_ref())?;
+        if let (Some(site), Some(id)) = (site, value) {
+            self.remember(site, id);
+        }
+        Some(target)
+    }
+
+    fn remember(&mut self, span: Span, id: Reg) {
+        self.closed.insert(span, id);
+        self.scalar.constants.insert(span);
+    }
+
+    // None means a failed write. A successful open expression has no
+    // constant register but still contributes its destination to flow.
+    fn write(
+        &mut self,
+        name: Name<'a>,
+        domain: &Domain<'a>,
+        span: Span,
+        actual: Option<&Domain<'a>>,
+    ) -> Option<Option<Reg>> {
+        self.scalar
+            .destinations
+            .insert(name.1, (name, domain.clone()));
+        let Some(&id) = self.closed.get(&span) else {
+            if let Some(actual) = actual {
+                if !record(
+                    self.errors,
+                    domain.guaranteed_by(actual, name.1, &mut self.scalar.budget),
+                )? {
+                    self.scalar.proof_sites.insert(name.1);
+                }
+            }
+            return Some(None);
+        };
+        let value = Candidate {
+            id,
+            name: None, // nominal compatibility was checked by require
+            pending: false,
+            knowledge: Knowledge::Constant,
+        };
+        let result = self.scalar.write(name, domain, value);
+        record(self.errors, result).map(|v| Some(v.id))
+    }
+
+    fn expr(&mut self, expr: &Expr<'a>) -> Option<Domain<'a>> {
+        if self.scalar.budget.exhausted.is_some() {
+            return None;
+        }
+        match &expr.node {
+            Node::Lit(value) => {
+                let id = record(self.errors, self.scalar.constant(expr.span, value.clone()))?;
+                self.remember(expr.span, id);
+                Some(Self::plain(value.ty()))
+            }
+            Node::Read(name) => {
+                let local = self.local(name.0)??;
+                if let Some(id) = local.constant {
+                    self.remember(expr.span, id);
+                }
+                Some(local.domain)
+            }
+            Node::Draw(at, ty) => {
+                let d = self.population(ty)?;
+                match d.ty {
+                    Type::Bool => Some(d),
+                    Type::Int => {
+                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_some() {
+                            Some(d)
+                        } else {
+                            self.errors.push(at.error(
+                                DiagnosticCode::InvalidDomain,
+                                "a draw requires a finite nonempty integer domain",
+                            ));
+                            None
+                        }
+                    }
+                    _ => {
+                        self.errors.push(at.gap("non-integer or non-Boolean draw"));
+                        None
+                    }
+                }
+            }
+            Node::Metadata(name, member) => {
+                let d = record(self.errors, resolve(self.types, *name))??;
+                if d.ty != Type::Int {
+                    self.errors.push(member.1.gap("non-integer metadata"));
+                    return None;
+                }
+                let set = d.bounds.as_deref();
+                if member.0 == "size" {
+                    if let Some(set) = set {
+                        record(
+                            self.errors,
+                            self.scalar.budget.charge_domain(set.cost(), member.1),
+                        )?;
+                    }
+                }
+                let value = set.and_then(|set| match member.0 {
+                    "size" => set.cardinality(),
+                    "min" => set.minimum().cloned(),
+                    "max" => set.maximum(),
+                    _ => unreachable!(),
+                });
+                if value.is_none() {
+                    self.errors.push(member.1.error(
+                        DiagnosticCode::InvalidDomain,
+                        format!("{} has no {} for this domain", name.0, member.0),
+                    ));
+                    return None;
+                }
+                let constant = self.scalar.constant(expr.span, Value::Int(value?));
+                let id = record(self.errors, constant)?;
+                self.remember(expr.span, id);
+                let mut result = Self::plain(Type::Int);
+                if member.0 != "size" {
+                    result.name = d.name;
+                }
+                Some(result)
+            }
+            Node::Membership(at, value, ty) => {
+                let actual = self.expr(value);
+                let expected = self.ty(ty);
+                let mut valid = true;
+                if let (Some(actual), Some(expected)) = (&actual, &expected) {
+                    if actual.ty != expected.ty {
+                        self.errors.push(at.error(
+                            DiagnosticCode::WrongType,
+                            "membership requires compatible base types",
+                        ));
+                        valid = false;
+                    }
+                }
+                actual
+                    .zip(expected)
+                    .filter(|_| valid)
+                    .map(|_| Self::plain(Type::Bool))
+            }
+            Node::Unsupported(at, feature, args) => {
+                for arg in args {
+                    self.expr(arg);
+                }
+                self.errors.push(at.gap(feature));
+                None
+            }
+            Node::Call(name, args) => self.call(*name, args, Some(expr.span)),
+            Node::Apply(op, at, args) => {
+                let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+                if values.iter().any(Option::is_none) {
+                    return None;
+                }
+                let values = values.into_iter().flatten().collect::<Vec<_>>();
+                let types = values.iter().map(|v| v.ty).collect::<Vec<_>>();
+                let Some(result) = op.result(&types) else {
+                    self.errors.push(at.error(
+                        DiagnosticCode::InvalidOperation,
+                        format!("cannot apply {op:?} to {types:?}"),
+                    ));
+                    return None;
+                };
+                let name = values.iter().filter_map(|v| v.name).next();
+                if values
+                    .iter()
+                    .filter_map(|v| v.name)
+                    .any(|n| Some(n) != name)
+                {
+                    self.errors.push(at.error(
+                        DiagnosticCode::WrongType,
+                        "operands have incompatible nominal types",
+                    ));
+                    return None;
+                }
+                if let Some(regs) = args
+                    .iter()
+                    .map(|arg| self.closed.get(&arg.span).copied())
+                    .collect::<Option<Vec<_>>>()
+                {
+                    let id = record(self.errors, self.scalar.apply(*at, *op, regs))?;
+                    self.remember(expr.span, id);
+                } else if matches!(op, Op::Div | Op::Rem)
+                    && self.closed.get(&args[1].span).is_some_and(
+                        |&id| matches!(self.scalar.fact(id), Value::Int(n) if n == &BigInt::ZERO),
+                    )
+                {
+                    self.errors.push(
+                        at.error(DiagnosticCode::ZeroDivisor, "division or remainder by zero"),
+                    );
+                    return None;
+                }
+                let mut value = Self::plain(result);
+                if !matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge) {
+                    value.name = name;
+                }
+                Some(value)
+            }
+            Node::Logic {
+                terms, operators, ..
+            } => {
+                let mut valid = true;
+                let mut name = None;
+                for (i, term) in terms.iter().enumerate() {
+                    match self.expr(term) {
+                        Some(value) if value.ty == Type::Bool => {
+                            if let Some(current) = value.name {
+                                if name.is_some_and(|previous| previous != current) {
+                                    let at = operators
+                                        .get(i.saturating_sub(1))
+                                        .copied()
+                                        .unwrap_or(term.span);
+                                    self.errors.push(at.error(
+                                        DiagnosticCode::WrongType,
+                                        "logical operands have incompatible nominal types",
+                                    ));
+                                    valid = false;
+                                } else {
+                                    name = Some(current);
+                                }
+                            }
+                        }
+                        Some(_) => {
+                            let at = operators
+                                .get(i.saturating_sub(1))
+                                .copied()
+                                .unwrap_or(term.span);
+                            self.errors.push(at.error(
+                                DiagnosticCode::InvalidOperation,
+                                "logical operands must be Boolean",
+                            ));
+                            valid = false;
+                        }
+                        None => valid = false,
+                    }
+                }
+                valid.then(|| {
+                    let mut result = Self::plain(Type::Bool);
+                    result.name = name;
+                    result
+                })
+            }
+        }
+    }
+
+    fn block(&mut self, body: &[Stmt<'a>], binder: Option<(Name<'a>, Option<Domain<'a>>)>) -> bool {
+        self.frames.push(HashMap::new());
+        if let Some((name, value)) = binder {
+            self.bind(name, value, None);
+        }
+        let returns = self.statements(body);
+        self.frames.pop();
+        returns
+    }
+
+    fn statements(&mut self, body: &[Stmt<'a>]) -> bool {
+        let mut returned = false;
+        for stmt in body {
+            match stmt {
+                Stmt::Return(at, value) => {
+                    let actual = value.as_ref().and_then(|value| self.expr(value));
+                    match (self.nonvoid, value, self.result.clone(), actual) {
+                        (false, Some(value), _, Some(_)) => self.errors.push(value.span.error(
+                            DiagnosticCode::WrongType,
+                            "void function cannot return a value",
+                        )),
+                        (true, None, _, _) => self.errors.push(at.error(
+                            DiagnosticCode::WrongType,
+                            "non-void function must return a value",
+                        )),
+                        (true, Some(value), Some(expected), Some(actual)) => {
+                            self.require(value.span, &expected, &actual);
+                            if Self::compatible(&expected, &actual) {
+                                self.write(
+                                    Name("return", value.span),
+                                    &expected,
+                                    value.span,
+                                    Some(&actual),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                    returned = true;
+                }
+                Stmt::Bind(mutable, name, annotation, value) => {
+                    let actual = self.expr(value);
+                    let declared = match annotation {
+                        Annotation::Scalar(ty) => self.ty(ty),
+                        Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
+                            Some(n) => self.types.get(n).cloned().flatten(),
+                            None if *mutable => Some(Self::plain(d.ty)),
+                            None => Some(d.clone()),
+                        }),
+                        Annotation::Unsupported => None,
+                    };
+                    let written = declared
+                        .as_ref()
+                        .zip(actual)
+                        .and_then(|(expected, actual)| {
+                            self.require(name.1, expected, &actual);
+                            if Self::compatible(expected, &actual) {
+                                self.write(*name, expected, value.span, Some(&actual))
+                            } else {
+                                None
+                            }
+                        });
+                    let constant = written.flatten().filter(|_| !*mutable);
+                    self.bind(*name, declared.filter(|_| written.is_some()), constant);
+                }
+                Stmt::Set(name, op, value) => {
+                    let actual = self.expr(value);
+                    let expected = self.local(name.0).flatten().map(|b| b.domain);
+                    if let (Some(expected), Some(actual)) = (expected, actual) {
+                        if let Some((op, at)) = op {
+                            let result = op.result(&[expected.ty, actual.ty]);
+                            if result != Some(expected.ty) {
+                                self.errors.push(at.error(
+                                    DiagnosticCode::InvalidOperation,
+                                    "invalid compound assignment",
+                                ));
+                            } else if expected.name.is_some()
+                                && actual.name.is_some()
+                                && expected.name != actual.name
+                            {
+                                self.errors.push(at.error(
+                                    DiagnosticCode::WrongType,
+                                    "operands have incompatible nominal types",
+                                ));
+                            } else {
+                                let mut result = Self::plain(expected.ty);
+                                result.name = expected.name.or(actual.name);
+                                self.require(name.1, &expected, &result);
+                                if matches!(
+                                    record(
+                                        self.errors,
+                                        expected.guaranteed_by(
+                                            &result,
+                                            name.1,
+                                            &mut self.scalar.budget,
+                                        ),
+                                    ),
+                                    Some(false)
+                                ) {
+                                    self.scalar.proof_sites.insert(name.1);
+                                }
+                                self.scalar.destinations.insert(name.1, (*name, expected));
+                            }
+                        } else {
+                            self.require(name.1, &expected, &actual);
+                            if Self::compatible(&expected, &actual) {
+                                self.write(*name, &expected, value.span, Some(&actual));
+                            }
+                        }
+                    }
+                }
+                Stmt::Call(name, args) => {
+                    self.call(*name, args, None);
+                }
+                Stmt::If(_, arms) => {
+                    let mut all_return = true;
+                    let mut remaining = true;
+                    for arm in arms {
+                        let literal = arm.condition.as_ref().and_then(|c| match &c.node {
+                            Node::Lit(Value::Bool(value)) => Some(*value),
+                            _ => None,
+                        });
+                        if let Some(condition) = &arm.condition {
+                            if let Some(value) = self.expr(condition) {
+                                if value.ty != Type::Bool {
+                                    self.errors.push(condition.span.error(
+                                        DiagnosticCode::WrongType,
+                                        "if condition must be Boolean",
+                                    ));
+                                }
+                            }
+                        }
+                        let branch_returns = self.block(&arm.body, None);
+                        if remaining && literal != Some(false) {
+                            all_return &= branch_returns;
+                        }
+                        if arm.condition.is_none() || literal == Some(true) {
+                            remaining = false;
+                        }
+                    }
+                    returned |= all_return && !remaining;
+                }
+                Stmt::For(at, name, ty, body) => {
+                    let d = ty.as_ref().and_then(|ty| self.population(ty));
+                    if let Some(d) = &d {
+                        if d.ty == Type::Int {
+                            if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
+                                self.errors.push(at.error(
+                                    DiagnosticCode::InvalidDomain,
+                                    "iteration requires a finite integer domain",
+                                ));
+                            }
+                        } else if d.ty == Type::String && d.text.unrestricted() {
+                            self.errors.push(at.error(
+                                DiagnosticCode::InvalidDomain,
+                                "the unrestricted string domain is infinite",
+                            ));
+                        } else {
+                            self.errors.push(at.gap("non-integer iteration"));
+                        }
+                    }
+                    let definitely_nonempty = d.as_ref().is_some_and(|d| {
+                        d.ty == Type::Int
+                            && d.bounds
+                                .as_deref()
+                                .is_some_and(|set| !set.inverted() && set.minimum().is_some())
+                    });
+                    let body_returns = self.block(body, Some((*name, d)));
+                    returned |= definitely_nonempty && body_returns;
+                }
+            }
+        }
+        returned
+    }
+}

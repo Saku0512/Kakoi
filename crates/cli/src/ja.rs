@@ -152,15 +152,26 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             }
             _ => "この型には指定された制約を適用できません。",
         },
+        MissingReturn => "値を返さずに関数の末尾に到達する経路があります。",
+        InvalidOperation if message.starts_with("void function ") => {
+            return format!("関数「{}」は値を返しません。", name());
+        }
         WrongArity => {
+            let expected = match message.split_whitespace().nth(2).unwrap_or("?") {
+                "one" => "1",
+                count => count,
+            };
             return format!(
-                "「{}」の引数は一つ必要です。指定された引数の数は {} です。",
+                "「{}」の引数は {} 個必要です。指定された引数の数は {} です。",
                 name(),
+                expected,
                 message.split_whitespace().last().unwrap_or("?")
             );
         }
         NotMutable => return format!("「{}」は変更できません。", name()),
         WrongType => match message {
+            "void function cannot return a value" => "void 関数では値を返せません。",
+            "non-void function must return a value" => "戻り値が必要です。",
             "if condition must be Boolean" => "if の条件には真偽値が必要です。",
             "incompatible set operands" => "集合演算の左右の型が一致しません。",
             "membership requires compatible base types" => {
@@ -218,7 +229,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
         ConstraintViolation => "値が指定された制約を満たしません。",
         MissingEvidence => "すべての候補が制約を満たすと証明できません。",
         UnsupportedCore => {
-            let feature = match message.strip_suffix(" is outside the v0.1 compiler subset") {
+            let feature = match message.strip_suffix(" is outside the supported compiler subset") {
                 Some("counted draw") => "回数を指定する抽選",
                 Some("user-defined function") => "ユーザー定義関数",
                 Some("non-integer iteration") => "整数以外の集合の反復",
@@ -239,7 +250,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
                 Some(feature) => feature,
                 None => "この構文",
             };
-            return format!("「{feature}」はコンパイラ v0.1 では未対応です。");
+            return format!("「{feature}」はこのコンパイラでは未対応です。");
         }
         ResourceLimit => match message {
             "integer computation exceeded 1048576 magnitude bits" => {

@@ -4,7 +4,7 @@
 
 [Dependabot](../.github/dependabot.yml) reads its configuration from the default branch, `main`.
 Until that file reaches main, the release-branch copy is a proposed configuration.
-After activation, weekly version updates target `release/v0.1.0` on Mondays in Japan.
+Weekly version updates target `release/v0.2.0` on Mondays in Japan.
 Cargo runs at 09:00 for the root workspace and lockfile. GitHub Actions runs at 09:30
 for workflows and supported Action references. Update both targets on main when
 the active release line changes. [Security updates](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#target-branch)
@@ -67,7 +67,7 @@ repository secrets in expressions. The policy checker also rejects ignored failu
 in the required jobs.
 
 Checkouts disable persisted credentials. Only the protected publication job requests identity or attestation
-grants, after a successful full candidate run. It attests and verifies the transferred archive and SBOM before publication. Other jobs cannot sign release artifacts.
+grants, after a successful full candidate run. It attests and verifies all seven transferred archives, their SBOMs and the release checksum inventory before publication. Other jobs cannot sign release artifacts.
 The protected publication environment and tag checks are described in the
 [release guide](release.md). Inspect failures in the Security job under the
 candidate run, or the scheduled Security workflow, before retrying.

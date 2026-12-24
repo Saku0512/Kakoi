@@ -6,7 +6,7 @@ use crate::{
     sampling::{Choices, Population},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fmt,
     io::{self, Write},
     sync::Arc,
@@ -183,8 +183,22 @@ impl fmt::Display for Edge {
 
 #[derive(Debug)]
 pub enum Inst {
+    /// A function starts a new register and block namespace. Function IDs are
+    /// the source-order ordinal of these markers, including the entry.
+    Function {
+        name: String,
+        parameters: Vec<Type>,
+        result: Option<Type>,
+    },
     Block,
     Param,
+    Call {
+        function: usize,
+        args: Vec<Reg>,
+    },
+    Return(Option<Reg>),
+    /// A structurally reachable edge disproved by source flow analysis.
+    Trap,
     Jump(Edge),
     Branch(Reg, Edge, Edge),
     Exit,
@@ -200,6 +214,10 @@ pub struct Step {
     pub ty: Option<Type>,
     pub inst: Inst,
 }
+
+/// Maximum simultaneous function invocations in either engine, including main.
+pub const MAX_CALL_FRAMES: usize = 256;
+
 /// Distinguish execution failures from writes to the output stream.
 #[derive(Debug)]
 pub struct RuntimeError(&'static str);
@@ -213,6 +231,13 @@ impl std::error::Error for RuntimeError {}
 #[derive(Debug, Default)]
 pub struct Program(pub Vec<Step>);
 impl Program {
+    pub fn has_functions(&self) -> bool {
+        matches!(
+            self.0.first().map(|step| &step.inst),
+            Some(Inst::Function { .. })
+        )
+    }
+
     /// Each draw refers to immutable data named after its first use.
     /// Resolve shared named domains by address before comparing full sets.
     /// Addresses never enter the dump and all sets live for this traversal.
@@ -236,7 +261,7 @@ impl Program {
     }
 
     pub fn has_blocks(&self) -> bool {
-        matches!(self.0.first().map(|step| &step.inst), Some(Inst::Block))
+        self.has_functions() || matches!(self.0.first().map(|step| &step.inst), Some(Inst::Block))
     }
 
     // The shape pass establishes the boundaries used by both interpreters.
@@ -301,6 +326,9 @@ impl Program {
     /// Verify the IR contract without evaluating it. Registers are step
     /// indices, not runtime handles. Spans can overlap or repeat (e.g. wrap).
     pub fn verify(&self) -> Result<(), String> {
+        if self.has_functions() {
+            return self.verify_functions();
+        }
         let blocks = self.has_blocks();
         if blocks {
             self.verify_blocks()?;
@@ -392,6 +420,235 @@ impl Program {
         Ok(())
     }
 
+    fn verify_functions(&self) -> Result<(), String> {
+        let starts = self
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, step)| matches!(step.inst, Inst::Function { .. }).then_some(i))
+            .collect::<Vec<_>>();
+        let mut names = HashSet::new();
+        let mut main = 0;
+        for &start in &starts {
+            let step = &self.0[start];
+            let Span(a, b) = step.span;
+            if a >= b || b > isize::MAX as usize || step.ty.is_some() {
+                return Err(format!("invalid function marker at %{start}"));
+            }
+            let Inst::Function {
+                name,
+                parameters,
+                result,
+            } = &self.0[start].inst
+            else {
+                unreachable!()
+            };
+            if name.is_empty() || !names.insert(name.as_str()) {
+                return Err(format!("duplicate function {name}"));
+            }
+            if name == "main" {
+                main += 1;
+                if !parameters.is_empty() || result.is_some() {
+                    return Err("invalid main signature".into());
+                }
+            }
+        }
+        if main != 1 {
+            return Err("expected exactly one main function".into());
+        }
+        for (index, &start) in starts.iter().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(self.0.len());
+            let Inst::Function {
+                parameters, result, ..
+            } = &self.0[start].inst
+            else {
+                unreachable!()
+            };
+            let entry = start + 1;
+            let mut reached = HashSet::new();
+            let mut work = vec![entry];
+            let mut returned = false;
+            while let Some(block) = work.pop() {
+                if block <= start || block >= end || !matches!(self.0[block].inst, Inst::Block) {
+                    return Err(format!("invalid function block target bb{block}"));
+                }
+                if !reached.insert(block) {
+                    continue;
+                }
+                let mut id = block + 1;
+                let mut params = true;
+                loop {
+                    let step = self
+                        .0
+                        .get(id)
+                        .filter(|_| id < end)
+                        .ok_or_else(|| format!("missing terminator in bb{block}"))?;
+                    match &step.inst {
+                        Inst::Block | Inst::Function { .. } => {
+                            return Err(format!("missing terminator in bb{block}"));
+                        }
+                        Inst::Param if !params => {
+                            return Err(format!("misplaced parameter at %{id}"));
+                        }
+                        Inst::Param => {}
+                        Inst::Jump(edge) => {
+                            work.push(edge.target);
+                            break;
+                        }
+                        Inst::Branch(_, yes, no) => {
+                            work.extend([yes.target, no.target]);
+                            break;
+                        }
+                        Inst::Return(_) | Inst::Exit => {
+                            returned = true;
+                            break;
+                        }
+                        Inst::Trap => break,
+                        _ => params = false,
+                    }
+                    id += 1;
+                }
+                if id + 1 < end && !matches!(self.0[id + 1].inst, Inst::Block) {
+                    return Err(format!("instruction after terminator at %{id}"));
+                }
+            }
+            if !returned {
+                return Err(format!("no reachable return in function {index}"));
+            }
+            for (id, step) in self.0[entry..end].iter().enumerate() {
+                if matches!(step.inst, Inst::Block) && !reached.contains(&(entry + id)) {
+                    return Err(format!("unreachable block bb{}", entry + id));
+                }
+            }
+            let mut block_start = entry;
+            let mut entry_param = 0;
+            for id in entry..end {
+                let step = &self.0[id];
+                if matches!(step.inst, Inst::Block) {
+                    block_start = id;
+                }
+                let fail = || format!("invalid instruction at %{id}");
+                let input = |&reg: &Reg| -> Result<Type, String> {
+                    if reg < block_start || reg >= id {
+                        return Err(format!("non-local operand %{reg} at %{id}"));
+                    }
+                    self.0[reg]
+                        .ty
+                        .ok_or_else(|| format!("invalid operand %{reg} at %{id}"))
+                };
+                let transfer = |edge: &Edge| -> Result<(), String> {
+                    if edge.target <= entry
+                        || edge.target >= end
+                        || !matches!(self.0[edge.target].inst, Inst::Block)
+                    {
+                        return Err(format!("invalid function edge at %{id}"));
+                    }
+                    let mut target = self.0[edge.target + 1..end]
+                        .iter()
+                        .take_while(|s| matches!(s.inst, Inst::Param));
+                    for reg in &edge.args {
+                        if target.next().and_then(|s| s.ty) != Some(input(reg)?) {
+                            return Err(fail());
+                        }
+                    }
+                    if target.next().is_some() {
+                        return Err(fail());
+                    }
+                    Ok(())
+                };
+                let Span(a, b) = step.span;
+                if a >= b || b > isize::MAX as usize {
+                    return Err(format!("invalid source span at %{id}: {a}..{b}"));
+                }
+                let ty = match &step.inst {
+                    Inst::Block | Inst::Trap => None,
+                    Inst::Exit if result.is_none() => None,
+                    Inst::Param => {
+                        if block_start == entry {
+                            if parameters.get(entry_param) != step.ty.as_ref() {
+                                return Err(fail());
+                            }
+                            entry_param += 1;
+                        }
+                        Some(step.ty.ok_or_else(fail)?)
+                    }
+                    Inst::Jump(edge) => {
+                        transfer(edge)?;
+                        None
+                    }
+                    Inst::Branch(cond, yes, no) => {
+                        if input(cond)? != Type::Bool {
+                            return Err(fail());
+                        }
+                        transfer(yes)?;
+                        transfer(no)?;
+                        None
+                    }
+                    Inst::Return(value) => {
+                        if value.map(|reg| input(&reg)).transpose()? != *result {
+                            return Err(fail());
+                        }
+                        None
+                    }
+                    Inst::Call { function, args } => {
+                        let Some(&callee) = starts.get(*function) else {
+                            return Err(fail());
+                        };
+                        let Inst::Function {
+                            parameters: expected,
+                            result,
+                            ..
+                        } = &self.0[callee].inst
+                        else {
+                            unreachable!()
+                        };
+                        if args.len() != expected.len() {
+                            return Err(fail());
+                        }
+                        for (arg, ty) in args.iter().zip(expected) {
+                            if input(arg)? != *ty {
+                                return Err(fail());
+                            }
+                        }
+                        *result
+                    }
+                    Inst::Const(value) => Some(value.ty()),
+                    Inst::Draw(population) if population.valid() => Some(population.ty()),
+                    Inst::Apply(op, args) => {
+                        let mut types = [Type::Int; 3];
+                        let sig = types.get_mut(..args.len()).ok_or_else(fail)?;
+                        for (slot, reg) in sig.iter_mut().zip(args) {
+                            *slot = input(reg)?;
+                        }
+                        let result = op.result(sig).ok_or_else(fail)?;
+                        if matches!(op, Op::Wrap | Op::Clamp | Op::Bounce) {
+                            match (&self.0[args[1]].inst, &self.0[args[2]].inst) {
+                                (Inst::Const(Value::Int(a)), Inst::Const(Value::Int(b)))
+                                    if a <= b => {}
+                                _ => return Err(fail()),
+                            }
+                        }
+                        Some(result)
+                    }
+                    Inst::Print(args) => {
+                        for reg in args {
+                            input(reg)?;
+                        }
+                        None
+                    }
+                    _ => return Err(fail()),
+                };
+                if ty != step.ty {
+                    return Err(fail());
+                }
+            }
+            if entry_param != parameters.len() {
+                return Err("missing function parameters".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Source-relative properties can only be checked while the source exists.
     pub fn verify_source(&self, source: &str) -> Result<(), String> {
         self.verify()?;
@@ -424,6 +681,9 @@ impl Program {
     ) -> io::Result<Vec<Value>> {
         self.verify()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if self.has_functions() {
+            return self.execute_functions(out, choices, capture);
+        }
         let mut regs: Vec<Option<Value>> = Vec::new();
         let mut pc = 0;
         let mut start = 0;
@@ -486,6 +746,9 @@ impl Program {
                     writeln!(out)?;
                     None
                 }
+                Inst::Function { .. } | Inst::Call { .. } | Inst::Return(_) | Inst::Trap => {
+                    unreachable!()
+                }
             };
             regs.push(result);
             pc += 1;
@@ -495,6 +758,140 @@ impl Program {
             return Err(io::Error::other("missing session result"));
         }
         Ok(Vec::new())
+    }
+
+    fn execute_functions(
+        &self,
+        mut out: impl Write,
+        choices: &mut Choices,
+        capture: Option<Span>,
+    ) -> io::Result<Vec<Value>> {
+        struct Frame {
+            pc: usize,
+            start: usize,
+            regs: Vec<Option<Value>>,
+            incoming: Vec<Value>,
+        }
+        let starts = self
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(id, step)| matches!(step.inst, Inst::Function { .. }).then_some(id))
+            .collect::<Vec<_>>();
+        let main = starts
+            .iter()
+            .copied()
+            .find(|&id| matches!(&self.0[id].inst, Inst::Function { name, .. } if name == "main"))
+            .unwrap();
+        let mut frame = Frame {
+            pc: main + 1,
+            start: main + 1,
+            regs: Vec::new(),
+            incoming: Vec::new(),
+        };
+        let mut callers: Vec<Frame> = Vec::new();
+        loop {
+            let step = &self.0[frame.pc];
+            let get = |i: &usize| frame.regs[*i - frame.start].as_ref().unwrap();
+            let result = match &step.inst {
+                Inst::Block => None,
+                Inst::Param => frame.incoming.pop(),
+                Inst::Return(value) => {
+                    // No register in the returning frame will be read again.
+                    let result = value.map(|reg| frame.regs[reg - frame.start].take().unwrap());
+                    let Some(mut caller) = callers.pop() else {
+                        out.flush()?;
+                        return Ok(Vec::new());
+                    };
+                    caller.regs.push(result);
+                    caller.pc += 1;
+                    frame = caller;
+                    continue;
+                }
+                Inst::Exit => {
+                    let Some(mut caller) = callers.pop() else {
+                        out.flush()?;
+                        return Ok(Vec::new());
+                    };
+                    caller.regs.push(None);
+                    caller.pc += 1;
+                    frame = caller;
+                    continue;
+                }
+                Inst::Trap => {
+                    out.flush()?;
+                    return Err(io::Error::other(RuntimeError("InternalError")));
+                }
+                Inst::Call { function, args } => {
+                    // The active frame is held separately from its callers.
+                    if callers.len() + 1 >= MAX_CALL_FRAMES {
+                        out.flush()?;
+                        return Err(io::Error::other(RuntimeError("RecursionLimit")));
+                    }
+                    let incoming = args.iter().rev().map(get).cloned().collect();
+                    let start = starts[*function] + 1;
+                    callers.push(frame);
+                    frame = Frame {
+                        pc: start,
+                        start,
+                        regs: Vec::new(),
+                        incoming,
+                    };
+                    continue;
+                }
+                Inst::Jump(_) | Inst::Branch(..) => {
+                    let edge = match &step.inst {
+                        Inst::Jump(edge) => edge,
+                        Inst::Branch(cond, yes, no) => {
+                            if matches!(get(cond), Value::Bool(true)) {
+                                yes
+                            } else {
+                                no
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    let incoming = edge.args.iter().rev().map(get).cloned().collect();
+                    frame.regs.clear();
+                    frame.incoming = incoming;
+                    frame.start = edge.target;
+                    frame.pc = edge.target;
+                    continue;
+                }
+                Inst::Const(value) => Some(value.clone()),
+                Inst::Apply(op, args) => match op.eval(&args.iter().map(get).collect::<Vec<_>>()) {
+                    Ok(value) => Some(value),
+                    Err(code) => {
+                        out.flush()?;
+                        return Err(io::Error::other(RuntimeError(code)));
+                    }
+                },
+                Inst::Draw(population) => match choices.draw(population) {
+                    Ok(value) => Some(value),
+                    Err(code) => {
+                        out.flush()?;
+                        return Err(io::Error::other(RuntimeError(code)));
+                    }
+                },
+                Inst::Print(args) if callers.is_empty() && capture == Some(step.span) => {
+                    out.flush()?;
+                    return Ok(args.iter().map(get).cloned().collect());
+                }
+                Inst::Print(args) => {
+                    for (i, value) in args.iter().map(get).enumerate() {
+                        if i > 0 {
+                            out.write_all(b" ")?;
+                        }
+                        write!(out, "{value}")?;
+                    }
+                    writeln!(out)?;
+                    None
+                }
+                Inst::Function { .. } => unreachable!(),
+            };
+            frame.regs.push(result);
+            frame.pc += 1;
+        }
     }
 }
 impl fmt::Display for Program {
@@ -516,6 +913,14 @@ impl fmt::Display for Program {
                 write!(f, "%{i}: {ty:?} = ")?
             }
             let args = match &step.inst {
+                Inst::Function {
+                    name,
+                    parameters,
+                    result,
+                } => {
+                    write!(f, "fn {name}({parameters:?}) -> {result:?}:")?;
+                    &[][..]
+                }
                 Inst::Block => {
                     write!(f, "bb{i}:")?;
                     &[][..]
@@ -526,6 +931,21 @@ impl fmt::Display for Program {
                 }
                 Inst::Exit => {
                     write!(f, "exit")?;
+                    &[][..]
+                }
+                Inst::Trap => {
+                    write!(f, "trap")?;
+                    &[][..]
+                }
+                Inst::Call { function, args } => {
+                    write!(f, "call fn{function}")?;
+                    args
+                }
+                Inst::Return(value) => {
+                    write!(f, "return")?;
+                    if let Some(reg) = value {
+                        write!(f, " %{reg}")?;
+                    }
                     &[][..]
                 }
                 Inst::Jump(e) => {

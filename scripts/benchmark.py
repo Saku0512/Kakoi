@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def inputs():
     yield "clock", (ROOT / "examples/clock.koi").read_bytes(), b"Saku 0\n"
+    yield "sum", (ROOT / "examples/sum.koi").read_bytes(), b"8385\n"
+    yield "functions", (ROOT / "examples/functions.koi").read_bytes(), b"120 23 7 42\n"
     adds = "".join(f"x+={i};\n" for i in range(1, 1001))
     yield "straight", f"fn main(){{var x=0;\n{adds}print(x);}}".encode(), b"500500\n"
     a, b = 2**2048 - 9, 2**521 + 11

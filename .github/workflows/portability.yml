@@ -1,0 +1,234 @@
+name: Native qualification
+on:
+  workflow_call:
+    inputs:
+      transfer:
+        type: boolean
+        default: false
+    outputs:
+      receipts:
+        description: Digests of the exact files tested on each host
+        value: ${{ jobs.complete.outputs.receipts }}
+      checked_sha:
+        description: Revision exercised on all seven native targets
+        value: ${{ jobs.complete.outputs.checked_sha }}
+permissions:
+  contents: read
+jobs:
+  apple_windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    outputs:
+      intel: ${{ steps.archive.outputs.intel }}
+      apple: ${{ steps.archive.outputs.apple }}
+      windows: ${{ steps.archive.outputs.windows }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        if: matrix.runner == 'macos-15-intel'
+        with:
+          micromamba-version: '2.0.5-0'
+      - name: Install LLVM 19 on macOS Intel
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          micromamba create -y -p "$RUNNER_TEMP/llvm19" -c conda-forge 'llvm-tools=19.1.7'
+          "$RUNNER_TEMP/llvm19/bin/opt" --version
+          "$RUNNER_TEMP/llvm19/bin/llc" --version
+          echo "KAKOI_LLVM_BIN=$RUNNER_TEMP/llvm19/bin" >> "$GITHUB_ENV"
+      - name: Install LLVM 19 on macOS ARM64
+        if: matrix.runner == 'macos-15'
+        run: |
+          brew install llvm@19
+          echo "KAKOI_LLVM_BIN=$(brew --prefix llvm@19)/bin" >> "$GITHUB_ENV"
+      - name: Install LLVM 19 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $asset = 'clang+llvm-19.1.7-x86_64-pc-windows-msvc.tar.xz'
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          $llvmRoot = Join-Path $env:RUNNER_TEMP 'llvm-19.1.7'
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/$asset"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne 'b4557b4f012161f56a2f5d9e877ab9635cafd7a08f7affe14829bd60c9d357f0') { throw 'LLVM archive checksum mismatch' }
+          New-Item -ItemType Directory -Path $llvmRoot -Force | Out-Null
+          tar -xf $archive -C $llvmRoot --strip-components=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $llvmRoot 'bin'
+          $bin >> $env:GITHUB_PATH
+          "KAKOI_LLVM_BIN=$bin" >> $env:GITHUB_ENV
+      - name: Record Apple SDK and linker baseline
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-unset}"
+          xcrun --show-sdk-version
+          xcrun --find clang
+          xcrun --find ld
+          xcrun ld -v
+          clang --version
+          rustc -vV
+      - name: Record Windows SDK and linker baseline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c ver
+          rustc -vV
+          clang.exe --version
+          $probe = Join-Path $env:RUNNER_TEMP 'kakoi-link-baseline.exe'
+          clang.exe '-###' -x c - -o $probe 2>&1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsRoot = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsRoot) { throw 'MSVC installation not found' }
+          Get-ChildItem (Join-Path $vsRoot 'VC\Tools\MSVC') -Directory | Select-Object -ExpandProperty Name
+          Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib') -Directory | Select-Object -ExpandProperty Name
+      - name: Test and build the native workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo build --locked --workspace --release
+        id: build
+        shell: bash
+      - name: Smoke test the installed native commands
+        id: smoke
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
+      - name: Build and verify the target distribution
+        id: archive
+        if: success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'
+        env:
+          KAKOI_EXPECT_TARGET: ${{ matrix.target }}
+          KAKOI_STAGE: ${{ runner.temp }}/delivery/packages
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/native_distribution.py target/release
+      - name: Transfer the tested native package
+        if: inputs.transfer && steps.archive.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/delivery/packages/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
+
+  linux_hosts:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            image: debian:13
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            image: debian:13
+            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04
+            image: alpine:3.23
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            image: alpine:3.23
+            target: aarch64-unknown-linux-musl
+    outputs:
+      gnu_x64: ${{ steps.archive.outputs.gnu_x64 }}
+      gnu_arm: ${{ steps.archive.outputs.gnu_arm }}
+      musl_x64: ${{ steps.archive.outputs.musl_x64 }}
+      musl_arm: ${{ steps.archive.outputs.musl_arm }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Run JavaScript actions on the host, including for Alpine ARM64.
+      # All build, test and packaging commands stay inside the native image.
+      - name: Build, exercise and qualify the installed Linux package
+        id: archive
+        env:
+          KAKOI_EXPECT_TARGET: ${{ matrix.target }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          mkdir "$RUNNER_TEMP/delivery"
+          docker run --rm -i -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -v "$RUNNER_TEMP/delivery:/delivery" -e GITHUB_SHA -e KAKOI_EXPECT_TARGET \
+            -e GITHUB_OUTPUT=/delivery/receipt -e KAKOI_STAGE=/delivery/packages \
+            "$IMAGE" sh -eu <<'BUILD'
+          if test -f /etc/alpine-release; then
+            apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19 binutils
+          else
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates git python3 cargo rustc rustfmt gcc libc6-dev llvm-19
+          fi
+          git config --global --add safe.directory /src
+          cat /etc/os-release
+          ldd --version || true
+          cc --version
+          ld --version | head -n 1
+          rustc -vV
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo build --locked --workspace --release
+          python3 -B tests/platform_smoke.py target/release
+          python3 -B tests/native_distribution.py target/release
+          BUILD
+          cat "$RUNNER_TEMP/delivery/receipt" >> "$GITHUB_OUTPUT"
+      - name: Transfer the tested native package
+        if: inputs.transfer && steps.archive.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/delivery/packages/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
+
+  complete:
+    needs: [apple_windows, linux_hosts]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    outputs:
+      checked_sha: ${{ steps.all.outputs.checked_sha }}
+      receipts: ${{ steps.all.outputs.receipts }}
+    steps:
+      - id: all
+        env:
+          DESKTOP: ${{ needs.apple_windows.result }}
+          LINUX: ${{ needs.linux_hosts.result }}
+          INTEL: ${{ needs.apple_windows.outputs.intel }}
+          APPLE: ${{ needs.apple_windows.outputs.apple }}
+          WINDOWS: ${{ needs.apple_windows.outputs.windows }}
+          GNU_X64: ${{ needs.linux_hosts.outputs.gnu_x64 }}
+          GNU_ARM: ${{ needs.linux_hosts.outputs.gnu_arm }}
+          MUSL_X64: ${{ needs.linux_hosts.outputs.musl_x64 }}
+          MUSL_ARM: ${{ needs.linux_hosts.outputs.musl_arm }}
+        run: |
+          test "$DESKTOP" = success
+          test "$LINUX" = success
+          test -n "$GITHUB_SHA"
+          for key in INTEL APPLE WINDOWS GNU_X64 GNU_ARM MUSL_X64 MUSL_ARM; do
+            [[ "${!key}" =~ ^${GITHUB_SHA}:[a-f0-9]{64}$ ]]
+          done
+          receipts=$(python3 -c 'import json, os, sys; print(json.dumps({k.lower(): os.environ[k] for k in sys.argv[1:]}))' INTEL APPLE WINDOWS GNU_X64 GNU_ARM MUSL_X64 MUSL_ARM)
+          echo "receipts=$receipts" >> "$GITHUB_OUTPUT"
+          echo "checked_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - if: inputs.transfer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: inputs.transfer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-${{ github.sha }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/native
+      - name: Validate every transferred package against its test receipt
+        if: inputs.transfer
+        env:
+          KAKOI_NATIVE_RECEIPTS: ${{ steps.all.outputs.receipts }}
+        run: python3 -B scripts/native_release.py

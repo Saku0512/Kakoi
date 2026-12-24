@@ -1,12 +1,11 @@
 //! Only whitespace between tokens may change. Keep comments in the token
 //! stream, including which side of a line break they occupy.
 use super::{Error, Temp, diagnostics, failed};
-use kakoi_core::{Kind, Token, scan, validate};
+use kakoi_core::{Kind, Token, scan, validate, validate_declarations};
 use std::{
     ffi::OsString,
     fs,
     io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -65,11 +64,12 @@ fn layout(tokens: &[Token<'_>]) -> String {
         }
         if !comment {
             unary = s == "-" && !operand;
-            can_call = t.kind == Kind::Word && !matches!(s, "if" | "for" | "in");
-            operand = matches!(
-                t.kind,
-                Kind::Word | Kind::Integer | Kind::Char(_) | Kind::Text(_)
-            ) || matches!(s, ")" | "]");
+            can_call = t.kind == Kind::Word && !matches!(s, "if" | "for" | "in" | "return");
+            operand = s != "return"
+                && (matches!(
+                    t.kind,
+                    Kind::Word | Kind::Integer | Kind::Char(_) | Kind::Text(_)
+                ) || matches!(s, ")" | "]"));
         }
         after_comment = comment;
         newline = false;
@@ -85,7 +85,13 @@ fn significant(t: &&Token<'_>) -> bool {
 
 fn replace(file: &Path, original: &[u8], text: &str) -> io::Result<()> {
     let meta = file.symlink_metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.permissions().readonly() {
+    if !meta.is_file() || meta.permissions().readonly() {
+        return Err(io::Error::other(
+            "expected a writable regular file with a single link",
+        ));
+    }
+    let before = kakoi_platform::snapshot(file)?;
+    if before.links != 1 {
         return Err(io::Error::other(
             "expected a writable regular file with a single link",
         ));
@@ -99,18 +105,19 @@ fn replace(file: &Path, original: &[u8], text: &str) -> io::Result<()> {
         .unwrap_or(Path::new("."));
     let temp = Temp::make(parent)?;
     let path = temp.0.join("formatted");
-    let mut staged = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&path)?;
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut staged = options.open(&path)?;
     staged.write_all(text.as_bytes())?;
     staged.set_permissions(meta.permissions())?;
     staged.sync_all()?;
     let now = file.symlink_metadata()?;
-    if (now.dev(), now.ino(), now.mode(), now.nlink()) != (meta.dev(), meta.ino(), meta.mode(), 1)
-        || fs::read(file)? != original
-    {
+    if !now.is_file() || kakoi_platform::snapshot(file)? != before || fs::read(file)? != original {
         return Err(io::Error::other("file changed while formatting"));
     }
     fs::rename(path, file)
@@ -122,15 +129,22 @@ pub(super) fn run(
     path: &mut Option<std::path::PathBuf>,
 ) -> Result<u8, Error> {
     let mut check = false;
+    let mut declarations = false;
     let mut file = None;
     for arg in args {
         match arg.to_str() {
+            Some("--declarations") if !declarations => declarations = true,
             Some("--check") if !check => check = true,
             Some(super::JSON_FLAG) if !json => json = true,
             _ if file.is_none() && (arg == "-" || !arg.as_encoded_bytes().starts_with(b"-")) => {
                 file = Some(Path::new(arg));
             }
-            _ => return Err((2, "Usage: kakoi fmt [--check] [FILE|-]".into())),
+            _ => {
+                return Err((
+                    2,
+                    "Usage: kakoi fmt [--check] [--declarations] [FILE|-]".into(),
+                ));
+            }
         }
     }
     let file = file.unwrap_or(Path::new("-"));
@@ -147,7 +161,12 @@ pub(super) fn run(
         }
         fs::read(file).map_err(failed)?
     };
-    if let Err(errors) = validate(&src) {
+    let verify = if declarations {
+        validate_declarations
+    } else {
+        validate
+    };
+    if let Err(errors) = verify(&src) {
         let _ = diagnostics::report(file, &src, &errors, json, diagnostics::Language::English);
         return Ok(diagnostics::status(errors[0].code));
     }
@@ -156,7 +175,7 @@ pub(super) fn run(
     let bytes = text.as_bytes();
     if src != bytes {
         // Token budgets include whitespace. Recheck before emitting anything.
-        validate(bytes).map_err(|errors| {
+        verify(bytes).map_err(|errors| {
             (
                 diagnostics::status(errors[0].code),
                 format!("formatted source failed verification: {}", errors[0].code),

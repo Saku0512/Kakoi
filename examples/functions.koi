@@ -1,0 +1,38 @@
+fn factorial(n: int) -> int {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * factorial(n - 1);
+}
+fn find() -> int {
+    for (row in int[1..3]) {
+        for (column in int[3..5]) {
+            if (row == 2) {
+                return row * 10 + column;
+            }
+        }
+    }
+    return 0;
+}
+fn first() -> int {
+    for (i in int[7..100000000000000000000]) {
+        return i;
+    }
+}
+fn only() -> int {
+    for (i in int[1..0]) {
+        return i;
+    }
+    for (j in int[42]) {
+        return j;
+    }
+}
+fn digitOrZero(n: int) -> int[0..9] {
+    if (n in int[0..9]) {
+        return n;
+    }
+    return 0;
+}
+fn main() {
+    print(factorial(5), find(), digitOrZero(first()), only());
+}

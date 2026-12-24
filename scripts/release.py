@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from compare import verify_report
 import sbom
 import provenance
+import native_release
 
 EVIDENCE = ("versions.log", "compiler.log", "proofs.log", "compare.json", "package.log", "installation.sha256", "benchmarks.md")
 DOCUMENTS = ("RELEASE_NOTES.md", "KNOWN_LIMITS.md")
@@ -105,7 +106,16 @@ def github(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
-def preflight(out, tag, env, gh=github):
+def check_refs(api, tag, sha, gh):
+    ref = json.loads(gh("api", f"{api}/git/ref/tags/{tag}"))["object"]
+    if ref["type"] == "tag":
+        ref = json.loads(gh("api", f"{api}/git/tags/{ref['sha']}"))["object"]
+    require(ref["type"] == "commit" and ref["sha"] == sha, "tag must point to the tested revision")
+    current = gh("api", f"{api}/git/ref/heads/main", "--jq", ".object.sha")
+    require(current == sha, "main moved after dispatch")
+
+
+def preflight(out, tag, env, gh=github, *, stage=False):
     require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/main",
             "only an explicit dispatch on main can publish")
     sha = env["GITHUB_SHA"]
@@ -115,30 +125,68 @@ def preflight(out, tag, env, gh=github):
     require(sums.is_file() and not sums.is_symlink() and
             hashlib.sha256(sums.read_bytes()).hexdigest() == env.get("KAKOI_VERIFIED_SUMS"),
             "bundle does not match the verification job")
-    files = validate(out, sha, tag)
+    validate(out, sha, tag)
     repo = env["GITHUB_REPOSITORY"]
     api = f"repos/{repo}"
     existing = gh("api", "--paginate", f"{api}/releases", "--jq", ".[].tag_name")
     require(tag not in existing.splitlines(), "release or draft already exists")
-    ref = json.loads(gh("api", f"{api}/git/ref/tags/{tag}"))["object"]
-    if ref["type"] == "tag":
-        ref = json.loads(gh("api", f"{api}/git/tags/{ref['sha']}"))["object"]
-    require(ref["type"] == "commit" and ref["sha"] == sha, "tag must point to the tested revision")
-    current = gh("api", f"{api}/git/ref/heads/main", "--jq", ".object.sha")
-    require(current == sha, "main moved after dispatch")
-    return files
+    check_refs(api, tag, sha, gh)
+    # The independent Debian proof build stays in CI. Ship only the seven
+    # packages that passed their own installed archive tests.
+    common = [out / name for name in (*EVIDENCE, *DOCUMENTS) if name != "installation.sha256"]
+    return native_release.collect(out, tag, env, common, stage=stage)
+
+
+def check_metadata(item, tag, notes):
+    # The API may return CRLF or trim the final line break from --notes-file.
+    require(item.get("prerelease") is False and item.get("name") == f"Kakoi {tag}"
+            and isinstance(item.get("body"), str)
+            and item["body"].replace("\r\n", "\n").rstrip("\n") == notes.rstrip("\n"),
+            "draft metadata differs from the tested release")
+
+
+def draft_snapshot(api, tag, files, notes, gh):
+    """Bind the draft and each uploaded asset to a numeric ID across download."""
+    def pages(path):
+        data = json.loads(gh("api", "--paginate", "--slurp", f"{api}/{path}?per_page=100"))
+        return [item for page in data for item in page]
+
+    matches = [item for item in pages("releases") if item["tag_name"] == tag]
+    require(len(matches) == 1 and matches[0]["draft"] is True, "expected one private draft")
+    check_metadata(matches[0], tag, notes)
+    release_id = matches[0]["id"]
+    require(type(release_id) is int and release_id > 0, "invalid draft ID")
+    expected = {p.name: (p.stat().st_size, "sha256:" + native_release.digest(p)) for p in files}
+    ids = {}
+    for item in pages(f"releases/{release_id}/assets"):
+        name, asset_id = item["name"], item["id"]
+        require(type(asset_id) is int and asset_id > 0 and asset_id not in ids.values()
+                and name not in ids and item["state"] == "uploaded"
+                and expected.get(name) == (item["size"], item.get("digest")),
+                f"unexpected draft asset: {name}")
+        ids[name] = asset_id
+    require(ids.keys() == expected.keys(), "incomplete draft")
+    return release_id, ids
 
 
 def publish(out, tag, env, gh=github):
-    files = preflight(out, tag, env, gh)
+    files, pairs = preflight(out, tag, env, gh)
     repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
-    archive = archive_path(out, tag[1:])
-    provenance.verify(archive, out / sbom.NAME, repo, sha, gh)
+    sealed = files[-1].read_bytes()
+    notes = (out / "RELEASE_NOTES.md").read_text("utf-8")
+    provenance.verified(files[-1], repo, sha, provenance.PROVENANCE, gh)
+    for archive, document in pairs.values():
+        provenance.verify(archive, document, repo, sha, gh)
+    require(sealed == files[-1].read_bytes() == inventory(files[:-1]).encode("ascii"),
+            "release changed during attestation checks")
+    check_refs(f"repos/{repo}", tag, sha, gh)
     # A draft keeps uploads private until every server-side byte is checked.
     # A failed check leaves the draft for explicit investigation, never clobbers it.
     gh("release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
        "--title", f"Kakoi {tag}", "--notes-file", str(out / "RELEASE_NOTES.md"),
        *map(str, files))
+    api = f"repos/{repo}"
+    snapshot = draft_snapshot(api, tag, files, notes, gh)
     with tempfile.TemporaryDirectory() as tmp:
         downloaded = Path(tmp)
         gh("release", "download", tag, "--repo", repo, "--dir", str(downloaded))
@@ -147,9 +195,18 @@ def publish(out, tag, env, gh=github):
         for source in files:
             require((downloaded / source.name).read_bytes() == source.read_bytes(),
                     f"draft release asset changed: {source.name}")
-    current = gh("api", f"repos/{repo}/git/ref/heads/main", "--jq", ".object.sha")
-    require(current == sha, "main moved before publication")
-    print(gh("release", "edit", tag, "--repo", repo, "--draft=false"))
+        require((downloaded / "SHA256SUMS").read_bytes() == sealed ==
+                inventory([downloaded / p.name for p in files[:-1]]).encode("ascii"),
+                "draft differs from attested inventory")
+    require(draft_snapshot(api, tag, files, notes, gh) == snapshot, "draft changed during download")
+    check_refs(api, tag, sha, gh)
+    release_id = snapshot[0]
+    result = json.loads(gh("api", "--method", "PATCH", f"{api}/releases/{release_id}",
+                           "-F", "draft=false"))
+    require(result["id"] == release_id and result["tag_name"] == tag and result["draft"] is False,
+            "unexpected publication response")
+    check_metadata(result, tag, notes)
+    print(result["html_url"])
 
 
 if __name__ == "__main__":
@@ -163,6 +220,7 @@ if __name__ == "__main__":
     elif args.action == "validate":
         validate(args.directory, revision(), args.value)
     elif args.action == "preflight":
-        preflight(args.directory, args.value, os.environ)
+        _, pairs = preflight(args.directory, args.value, os.environ, stage=True)
+        native_release.action_outputs(pairs, os.environ["GITHUB_OUTPUT"])
     else:
         publish(args.directory, args.value, os.environ)

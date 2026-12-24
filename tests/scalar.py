@@ -10,15 +10,19 @@ import tempfile
 
 from expanded_cases import PROBES, expanded
 from scalar_cases import CASES, UNTESTED
+from function_cases import EXECUTION, SHARED
 
 
 # Pin the whole executable inventory separately from the shared checker corpus.
 # A deleted case must fail before it can disappear from the success count.
-INVENTORY_SHA256 = "c61c4eefa7ee30cb47a67564c30cb62b29849c8802696cb98c2d11bed178cbc6"
+INVENTORY_SHA256 = "c2915f35586f741038188c04b6f4bfb4679ae9395da02dded2eb338d496f7245"
+
+
+FUNCTIONS = [c for c in SHARED if c.mode == "executable"] + list(EXECUTION)
 
 
 def inventory():
-    cases = [*CASES, *expanded(), *PROBES]
+    cases = [*CASES, *expanded(), *PROBES, *FUNCTIONS]
     if len({case.name for case in cases}) != len(cases):
         raise ValueError("duplicate scalar case name")
     rows = [asdict(c) for c in sorted(cases, key=lambda c: c.name)]
@@ -86,7 +90,10 @@ def verify(case, path):
             return "compiler", f"expected acceptance, got {result.returncode} {result.stderr!r}"
         if case.diagnostics or case.stdout is None or case.exit_status is None:
             return "fixture", "missing execution expectation or unexpected diagnostic"
-        for backend, mode in [("interpreter", ["--interpret"]), ("native", [])]:
+        modes = [("interpreter", ["--interpret"]), ("native", [])]
+        if case in FUNCTIONS:
+            modes[1:] = [(f"native -O{i}", [f"-O{i}"]) for i in range(4)]
+        for backend, mode in modes:
             result = run("run", path.name, *mode, *flags)
             got = (result.returncode, result.stdout, result.stderr)
             expected = (case.exit_status, case.stdout, b"")
@@ -131,6 +138,8 @@ def main():
             else:
                 passed += 1
                 print(f"PASS {label} ({case.verdict})")
+    for row in EXECUTION:
+        print(f"EXECUTION ONLY {row.name} (outside shared Coq comparisons)")
     for clause, obligation in UNTESTED:
         if clause not in headings:
             sys.exit(f"Unknown specification clause {clause}")

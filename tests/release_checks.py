@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import benchmark
 import package
 import release
+import native_release as native
+import native_dist as dist
 import sbom
 import provenance
 import release_policy as policy
@@ -49,9 +51,10 @@ class SBOMGraph(unittest.TestCase):
         listed = sbom.notices("Cargo dependencies")
         locked = {(p["name"], p["version"]): p for p in
                   tomllib.loads((package.ROOT / "Cargo.lock").read_text())["package"]}
+        version = tomllib.loads((package.ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
         packages = []
         for (name, version), license in sorted({**listed, **{
-                (name, "0.1.0"): "MIT" for name in package.WORKSPACE}}.items()):
+                (name, version): "MIT" for name in package.WORKSPACE}}.items()):
             packages.append({"id": f"{name}@{version}", "name": name, "version": version,
                              "license": license, "source": locked[(name, version)].get("source")})
         members = [p["id"] for p in packages if p["name"] in package.WORKSPACE]
@@ -108,6 +111,22 @@ class Comparison(unittest.TestCase):
             with self.subTest(result=result), self.assertRaises(ValueError):
                 compare.parse_coq(result, rows[:2] if result in (accepted, accepted + "\n" + accepted) else rows[:1])
 
+    def test_function_modes_and_proof_boundary(self):
+        data = compare.expected_report()
+        cases = data["cases"]
+        declaration, executable = cases["fn-declarations"], cases["fn-missing-main"]
+        self.assertEqual(declaration["bytes_hex"], executable["bytes_hex"])
+        self.assertEqual((declaration["mode"], declaration["coq"][0]), ("fragment", "accept"))
+        self.assertEqual((executable["mode"], executable["coq"][1]), ("executable", "InvalidEntry"))
+        self.assertTrue(set(data["execution_only"]).isdisjoint(cases))
+        self.assertIn("fn-ranks", data["execution_only"])
+        for field in ("unproved", "execution_only"):
+            with self.assertRaises(ValueError):
+                compare.verify_report({**data, field: []})
+        declaration["mode"] = "executable"
+        with self.assertRaises(ValueError):
+            compare.verify_report(data)
+
     def test_categories_are_disjoint(self):
         ref = compare.record("reject", "WrongType", 2, 3)
         for verdict, expected in [
@@ -119,7 +138,10 @@ class Comparison(unittest.TestCase):
             self.assertEqual(compare.classify(ref, verdict), expected)
 
     def test_benchmark_checks_each_expected_output(self):
-        self.assertEqual(len(list(benchmark.inputs())), 4)
+        expected = {name: output for name, _, output in benchmark.inputs()}
+        self.assertEqual(set(expected), {"clock", "integer", "straight", "Unicode", "sum", "functions"})
+        self.assertEqual(expected["sum"], b"8385\n")
+        self.assertEqual(expected["functions"], b"120 23 7 42\n")
         with self.assertRaises(RuntimeError):
             benchmark.checked([sys.executable, "-c", "print(1)"], b"2\n")
 
@@ -552,6 +574,25 @@ class Release(unittest.TestCase):
         self.tag_sha = self.sha
         self.previous = ""
         self.calls = []
+        self.env["GITHUB_RUN_ATTEMPT"] = "2"
+        self.native = self.root / "native"
+        receipts = {}
+        for target, key in native.SLOTS.items():
+            directory = self.native / f"native-{self.sha}-2-{target}"
+            with (patch.object(dist.installer, "host_target", return_value=target),
+                  patch.object(dist, "cargo_inventory", return_value=([], {self.version})),
+                  patch.object(dist, "banner"),
+                  patch.object(dist.subprocess, "check_output",
+                               side_effect=[self.sha, "rustc 1.85.1", f"host: {target}"])):
+                products = self.root / "products"
+                products.mkdir(exist_ok=True)
+                for file in ("kakoi", "kakoic", "libkakoi_runtime.a",
+                             "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
+                    (products / file).write_text(target + file)
+                package_dir = dist.build(directory, products)
+                receipts[key] = self.sha + ":" + native.receipt(package_dir)
+        self.env["KAKOI_NATIVE_RECEIPTS"] = json.dumps(receipts)
+        self.files, self.pairs = release.preflight(self.out, self.tag, self.env, self.gh, stage=True)
 
     def prepare(self):
         for name in ("candidate.json", "SHA256SUMS", *release.DOCUMENTS):
@@ -565,6 +606,10 @@ class Release(unittest.TestCase):
         release.seal(self.out, self.sha)
         self.env["KAKOI_VERIFIED_SUMS"] = hashlib.sha256((self.out / "SHA256SUMS").read_bytes()).hexdigest()
 
+    def metadata(self):
+        return {"tag_name": self.tag, "id": 42, "prerelease": False, "name": f"Kakoi {self.tag}",
+                "body": (self.out / "RELEASE_NOTES.md").read_text("utf-8") + "\r\n"}
+
     def gh(self, *args):
         if args[:2] == ("release", "create"):
             self.calls.append(args)
@@ -572,21 +617,32 @@ class Release(unittest.TestCase):
         if args[:2] == ("release", "download"):
             self.calls.append(args)
             target = Path(args[args.index("--dir") + 1])
-            for source in release.assets(self.out, self.version) + [self.out / "SHA256SUMS"]:
+            for source in self.files:
                 (target / source.name).write_bytes(source.read_bytes())
             return ""
-        if args[:2] == ("release", "edit"):
+        if "--slurp" in args:
+            self.assertEqual(args[:3], ("api", "--paginate", "--slurp"))
+            if args[3] == "repos/example/kakoi/releases?per_page=100":
+                return json.dumps([[{"tag_name": "older"}],
+                                   [dict(self.metadata(), draft=True)]])
+            self.assertEqual(args[3], "repos/example/kakoi/releases/42/assets?per_page=100")
+            items = [{"name": p.name, "id": i, "state": "uploaded", "size": p.stat().st_size,
+                      "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()}
+                     for i, p in enumerate(self.files, 1)]
+            return json.dumps([items[:5], items[5:]])
+        if args[:3] == ("api", "--method", "PATCH"):
             self.calls.append(args)
-            return "simulated"
+            return json.dumps(dict(self.metadata(), draft=False, html_url="simulated"))
         if args[:2] == ("attestation", "verify"):
             self.calls.append(args)
             path = Path(args[2])
             predicate = args[args.index("--predicate-type") + 1]
+            sbom_path = next((s for a, s in self.pairs.values() if a == path), None)
             return json.dumps([{"verificationResult": {"statement": {
                 "predicateType": predicate,
                 "subject": [{"name": path.name, "digest": {
                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}}],
-                "predicate": json.loads((self.out / sbom.NAME).read_text()) if predicate == provenance.SBOM else {},
+                "predicate": json.loads(sbom_path.read_bytes()) if predicate == provenance.SBOM else {},
             }}}])
         if "--paginate" in args:
             return self.previous
@@ -626,10 +682,19 @@ class Release(unittest.TestCase):
         self.assertIn("--verify-tag", cmd)
         self.assertIn("--draft", cmd)
         self.assertNotIn("--clobber", cmd)
-        for asset in self.out.iterdir():
+        for asset in self.files:
             self.assertIn(str(asset), cmd)
+        self.assertNotIn(str(self.archive), cmd)
+        self.assertEqual(len(self.pairs), 7)
+        self.assertEqual(sum(c[:3] == ("api", "--method", "PATCH") for c in self.calls), 1)
+        index = json.loads((self.root / "manifests/candidate.json").read_bytes())
+        for target, record in index["targets"].items():
+            archive, document = self.pairs[native.SLOTS[target]]
+            for file in (archive, document):
+                self.assertTrue(record["attestations"][file.name].endswith("sha256:" + native.digest(file)))
+        self.assertEqual(set(index["targets"]), set(dist.SYSTEM))
         verifications = [c for c in self.calls if c[:2] == ("attestation", "verify")]
-        self.assertEqual(len(verifications), 3)
+        self.assertEqual(len(verifications), 22)
         for args in verifications:
             for flag, value in (("--repo", "example/kakoi"),
                                 ("--signer-workflow", "example/kakoi/.github/workflows/candidate.yml"),
@@ -637,8 +702,12 @@ class Release(unittest.TestCase):
                                 ("--source-digest", self.sha)):
                 self.assertEqual(args[args.index(flag) + 1], value)
         self.assertEqual([c[c.index("--predicate-type") + 1] for c in verifications],
-                         [provenance.PROVENANCE, provenance.PROVENANCE, provenance.SBOM])
-        self.assertEqual(self.calls[-1][:2], ("release", "edit"))
+                         [provenance.PROVENANCE] +
+                         [provenance.PROVENANCE, provenance.PROVENANCE, provenance.SBOM] * 7)
+        self.assertEqual({Path(c[2]) for c in verifications},
+                         {p for pair in self.pairs.values() for p in pair} | {self.files[-1]})
+        self.assertEqual(self.calls[-1], ("api", "--method", "PATCH",
+                                          "repos/example/kakoi/releases/42", "-F", "draft=false"))
 
     def test_sbom_schema_and_archive_membership(self):
         path = self.out / sbom.NAME
@@ -694,18 +763,120 @@ class Release(unittest.TestCase):
             self.assertFalse(any(c[:2] == ("release", "create") for c in self.calls))
             self.calls.clear()
 
+    def test_all_seven_transfers_are_mandatory(self):
+        for archive, document in self.pairs.values():
+            directory = archive.parent.parent
+            missing = self.root / "expired"
+            directory.rename(missing)
+            self.reject()
+            missing.rename(directory)
+            for path in archive.parent.iterdir():
+                data = path.read_bytes()
+                path.write_bytes(data + b" ")
+                with self.assertRaisesRegex(ValueError, "changed transfer"):
+                    native.packages(self.native, self.version, self.sha, self.env)
+                path.write_bytes(data)
+        self.reject(GITHUB_RUN_ATTEMPT="3")
+        self.reject(KAKOI_NATIVE_RECEIPTS="{}")
+        (self.native / "extra").mkdir()
+        self.reject()
+
+    def test_full_revision_and_tested_manifest_are_bound(self):
+        # The archive stem only carries twelve hex digits.
+        other = self.sha[:12] + "b" * 28
+        for target in native.SLOTS:
+            directory = self.native / f"native-{self.sha}-2-{target}"
+            directory.rename(self.native / f"native-{other}-2-{target}")
+        env = dict(self.env, KAKOI_NATIVE_RECEIPTS=self.env["KAKOI_NATIVE_RECEIPTS"].replace(self.sha, other))
+        with self.assertRaisesRegex(ValueError, "wrong revision"):
+            native.packages(self.native, self.version, other, env)
+        self.assertFalse(self.calls)
+
+    def test_last_attestation_failure_blocks_draft(self):
+        def reject_last(*args):
+            if (args[:2] == ("attestation", "verify") and Path(args[2]) == self.pairs["windows"][0]
+                    and provenance.SBOM in args):
+                return "[]"
+            return self.gh(*args)
+        with self.assertRaisesRegex(ValueError, "missing verified"):
+            release.publish(self.out, self.tag, self.env, reject_last)
+        self.assertFalse(any(c[0] == "release" for c in self.calls))
+
+    def test_tag_move_or_missing_file_after_upload_blocks_publication(self):
+        for failure in ("tag", "missing"):
+            def drift(*args):
+                result = self.gh(*args)
+                if args[:2] == ("release", "download"):
+                    if failure == "tag":
+                        self.tag_sha = "d" * 40
+                    else:
+                        root = Path(args[args.index("--dir") + 1])
+                        (root / self.pairs["intel"][0].name).unlink()
+                return result
+            with self.assertRaisesRegex(ValueError, "tag must|asset set"):
+                release.publish(self.out, self.tag, self.env, drift)
+            self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
+            self.tag_sha = self.sha
+
+    def test_draft_metadata_must_match_before_and_after_download(self):
+        def changed(*args):
+            response = self.gh(*args)
+            downloaded = any(c[:2] == ("release", "download") for c in self.calls)
+            if "--slurp" in args and "/releases?" in args[-1] and downloaded == after:
+                pages = json.loads(response)
+                pages[-1][0].update(change)
+                return json.dumps(pages)
+            return response
+
+        for after in (False, True):
+            for change in (dict(name="Other release"), dict(body="Other instructions"),
+                           dict(prerelease=True), dict(draft=False)):
+                self.calls.clear()
+                with self.subTest(after=after, change=change), self.assertRaisesRegex(ValueError, "draft"):
+                    release.publish(self.out, self.tag, self.env, changed)
+                self.assertEqual(any(c[:2] == ("release", "download") for c in self.calls), after)
+                self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
+
+    def test_draft_snapshot_must_survive_download(self):
+        def changed(*args):
+            if "/releases/99/assets?" in args[-1]:
+                return self.gh(*args[:-1], args[-1].replace("/99/", "/42/"))
+            response = self.gh(*args)
+            if "--slurp" not in args or not any(c[:2] == ("release", "download") for c in self.calls):
+                return response
+            pages = json.loads(response)
+            if "/assets?" in args[3]:
+                mutate(pages[-1])
+            elif replace:
+                pages[-1][0]["id"] = 99
+            return json.dumps(pages)
+
+        for replace, mutate in [
+            (True, None),
+            (False, lambda a: a.pop()),
+            (False, lambda a: a.append(a[-1])),
+            (False, lambda a: a[-1].update(id=500)),
+            (False, lambda a: a[-1].update(digest=None)),
+            (False, lambda a: a[-1].update(size=0)),
+            (False, lambda a: a[-1].update(state="starter")),
+        ]:
+            self.calls.clear()
+            with self.subTest(mutate=mutate), self.assertRaisesRegex(ValueError, "draft"):
+                release.publish(self.out, self.tag, self.env, changed)
+            self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
+
     def test_draft_preserves_all_tested_bytes(self):
         def tamper_gh(*args):
             result = self.gh(*args)
             if args[:2] == ("release", "download"):
                 target = Path(args[args.index("--dir") + 1])
-                (target / sbom.NAME).write_text("different")
+                (target / self.pairs["windows"][1].name).write_text("different")
             return result
 
         with self.assertRaisesRegex(ValueError, "draft release asset changed"):
             release.publish(self.out, self.tag, self.env, tamper_gh)
         self.assertTrue(any(c[:2] == ("release", "create") for c in self.calls))
-        self.assertFalse(any(c[:2] == ("release", "edit") for c in self.calls))
+        self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
 
     def test_archive_notices_and_evidence_are_bound(self):
         self.archive.write_bytes(b"corruption")

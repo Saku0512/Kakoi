@@ -4,6 +4,13 @@ Compiler versions follow [Semantic Versioning](https://semver.org/). The [langua
 
 ## Unreleased
 
+### Compiler v0.2.0
+
+- Verify all seven native distributions against their installed tests and publish them together with checksums, target-specific SBOMs and provenance through the [protected release workflow](docs/release.md#publication).
+- Check signatures, calls and returns in every function body. Use [`kakoi check --declarations FILE`](docs/compiler.md#v020-function-front-end) for a declaration fragment without `main`. Executable commands still require `main`. Run scalar functions with recursion and early returns in the interpreter and native executables.
+- Format fragments with `kakoi fmt --declarations` and define functions in the REPL. A valid function fragment used as an executable now reports `InvalidEntry` at EOF (exit 1).
+- Ship [function examples](examples/functions.koi) with each target and compare selected function and fragment judgments with Coq.
+
 ### Compiler v0.1.0
 
 The first native compiler targets a subset of language **v0.3.0** with no extensions enabled. The publication date is recorded on the [GitHub release](https://github.com/Saku0512/Kakoi/releases) when published.

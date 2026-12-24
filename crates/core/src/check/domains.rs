@@ -8,6 +8,38 @@ pub(super) struct Domain<'a> {
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
+impl Domain<'_> {
+    // A signature or local annotation is a valid source of evidence only if
+    // every value it admits also satisfies this strict destination.
+    pub(super) fn guaranteed_by(
+        &self,
+        actual: &Self,
+        at: Span,
+        budget: &mut Budget,
+    ) -> Result<bool> {
+        if self.ty != actual.ty || actual.name.is_some() && actual.name != self.name {
+            return Ok(false);
+        }
+        if self.correction.is_some() {
+            return Ok(true);
+        }
+        match self.ty {
+            Type::Int | Type::Char => {
+                let Some(target) = &self.bounds else {
+                    return Ok(true);
+                };
+                let Some(source) = &actual.bounds else {
+                    return Ok(false);
+                };
+                budget.charge_domain(source.cost().saturating_add(target.cost()), at)?;
+                let outside = source.difference(target);
+                Ok(!outside.inverted() && outside.minimum().is_none())
+            }
+            Type::String => actual.text.implies(&self.text, at, budget),
+            Type::Bool => Ok(true),
+        }
+    }
+}
 // None reserves a declared name whose prerequisites failed. It must not
 // produce another UnknownType or expose an incomplete domain to a user.
 pub(super) type Types<'a> = HashMap<&'a str, Option<Domain<'a>>>;
@@ -207,45 +239,24 @@ pub(super) fn declarations<'a>(
     file: &File<'a>,
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
+    invalid_types: &HashSet<&'a str>,
+    require_entry: bool,
 ) -> Types<'a> {
     let mut index: HashMap<&str, &Decl> = HashMap::new();
-    let mut types = Types::new();
+    let mut types: Types<'a> = invalid_types.iter().map(|&name| (name, None)).collect();
     for decl in &file.decls {
-        let Name(name, span) = decl.name;
-        if let Some(first) = index.get(name) {
-            errors.push(
-                span.error(
-                    DiagnosticCode::DuplicateBinding,
-                    format!("duplicate '{name}'"),
-                )
-                .related(first.name.1, "first declaration"),
-            );
-            types.insert(name, None);
+        let Name(name, _) = decl.name;
+        if index.contains_key(name) {
             continue;
         }
         index.insert(name, decl);
-        if name == "print" {
-            errors.push(span.error(DiagnosticCode::DuplicateBinding, "cannot declare 'print'"));
-            types.insert(name, None);
-        }
-        if name == "main" {
-            errors.push(match file.main {
-                Some(main) => {
-                    let (first, second) = if main.0 > span.0 {
-                        (span, main)
-                    } else {
-                        (main, span)
-                    };
-                    second
-                        .error(DiagnosticCode::DuplicateBinding, "duplicate main")
-                        .related(first, "first declaration")
-                }
-                None => span.error(DiagnosticCode::InvalidEntry, "main must be a function"),
-            });
-            types.insert(name, None);
-        }
     }
-    if file.main.is_none() && !index.contains_key("main") {
+    if require_entry
+        && file.main.is_none()
+        && file.functions.is_empty()
+        && file.families.is_empty()
+        && !index.contains_key("main")
+    {
         errors.push(
             file.end
                 .error(DiagnosticCode::InvalidEntry, "missing fn main()"),

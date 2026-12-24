@@ -158,10 +158,14 @@ fn selected_arms_use_real_scope_lowering_and_unsupported_bodies_stay_gated() {
     assert_eq!(errors[0].span.0, source.rfind("inner").unwrap());
     assert_eq!(errors[1].code, "NotMutable");
     assert_eq!(errors[1].related[0].span.0, source.find("x=x").unwrap());
-    for body in ["for(i in bool){print(i);}", "return;"] {
+    for body in ["for(i in bool){print(i);}"] {
         let src = format!("fn main(){{if(true){{if(false){{print(1);}}else{{print(2);}}{body}}}}}");
         assert_eq!(check(src.as_bytes()).unwrap_err().code, "UnsupportedCore");
     }
+    run(
+        "fn main(){if(true){if(false){print(1);}else{print(2);}return;}}",
+        "2\n",
+    );
 }
 
 #[test]
@@ -251,7 +255,6 @@ fn independent_errors_survive_unsupported_control_flow_features() {
     for body in [
         "if(true){let x:i8=1;print(x);}",
         "if(false){print([1,2]);}else{print(3);}",
-        "if(true){return;}else{print(1);}",
         "print(true||2?bool);",
         "if(false){var x:i8=1;x=2;}",
     ] {
@@ -262,6 +265,7 @@ fn independent_errors_survive_unsupported_control_flow_features() {
             "{src}"
         );
     }
+    assert!(check(b"fn main(){if(true){return;}else{print(1);}}").is_ok());
 }
 
 #[test]

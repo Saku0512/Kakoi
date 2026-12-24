@@ -1,4 +1,4 @@
-# Verifying and releasing the Linux compiler
+# Verifying and releasing the compiler
 
 Start with a clean checkout on Debian 13 x86-64. Follow the [source build prerequisites](compiler.md#install-from-source) and install Coq 8.20.1 with its standard library, GNU time and `python3-jsonschema`. Use an executable temporary filesystem outside the checkout. Run these commands from the repository root.
 
@@ -12,7 +12,7 @@ sh scripts/candidate.sh "$out"
 
 The output directory must be new. This local dry run has no publication step. It records HEAD, compiler and language versions, platform, extension profile, Rust, LLVM, C and Coq versions. It installs the locked release build once. The installed suite, the full Coq audit with the shared Rust comparison, and packaging all use this installation. The SHA-256 values of the tested driver, compiler and static runtime are recorded in `installation.sha256` and checked against the extracted archive before sealing and again before publication. A sealed directory cannot be reused. A failed step exits unsuccessfully and leaves its log for inspection. Only use results from a successful run. Each change requires a fresh run.
 
-The [candidate workflow](../.github/workflows/candidate.yml) runs on PRs targeting a release branch or main, pushes to release branches and manual dispatches. A PR verifies the test merge SHA. A release verifies the actual main SHA. Full verification evidence includes the manifest, version and test logs, fixture results, notes, limits, candidate measurements, the SBOM and checksums. GitHub Actions retains evidence for 30 days, subject to repository retention limits. Routine verification does not upload compiler binaries or create attestations. Timing measurements have no pass threshold; a failed or incomplete measurement does prevent sealing.
+The [candidate workflow](../.github/workflows/candidate.yml) runs on PRs targeting a release branch or main, pushes to release branches and manual dispatches. A PR verifies the test merge SHA. A release verifies the actual main SHA. Full verification evidence includes the manifest, version and test logs, fixture results, notes, limits, candidate measurements, the SBOM and checksums. GitHub Actions retains evidence for 30 days, subject to repository retention limits. PRs affecting the transfer or publication gate also rehearse the seven native transfers with one-day retention. Manual runs transfer the native packages for seven days, even with a blank tag. Neither a PR nor a blank tag can request signing or publication. Timing measurements have no pass threshold; a failed or incomplete measurement does prevent sealing.
 
 ## Automatic CI checks
 
@@ -45,22 +45,24 @@ The command runs the normal [proof audit](type-safety.md), including the assumpt
 
 Seventeen named [expanded execution cases](../tests/expanded_cases.py) now also enter the shared comparison: branches, short-circuit errors, finite loops and their rank notes, integer sets and metadata, membership, clamp and bounce policies, guarded and plain draws, and Unicode scalar and UTF-8 byte constraints. They retain the original independent Rust expectations. The comparison checks only the checker verdict, primary code and byte span; its JSON validator also checks the Rust loop-rank note on selected failures. Seeds and supplied draw ranks belong to execution tests and do not change either checker judgment. The remaining expanded cases and [differential runs](../tests/differential.py) are recorded separately in `compiler.log`.
 
+The [function cases](../tests/function_cases.py) add 14 shared judgments. Thirteen use executable mode and one uses `Checking.check03 Fragment core None` with the same bytes as the missing-entry probe. The Rust side selects `check --declarations` for that row. Each case records its mode. The shared rows include self and mutual recursion, skipped calls, string returns, early exits from nested loops and arity errors in both directions. The five execution-only cases cover ordered and recursive draws, seeded calls and loop boundaries. Their outputs and the compiler's 256-frame limit are outside this comparison. The report lists execution-only inputs and unproved components separately.
+
 Choose a new report path. The comparison refuses to overwrite a file. Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
 
-| v0.1.0 comparison | Cases | Interpretation |
+| v0.2.0 candidate comparison | Cases | Interpretation |
 | --- | ---: | --- |
-| Identical primary result | 158 | Includes clock, strict write, nominal mismatch, loop diagnostics, policy checks and Unicode length |
-| Different verdict | 0 | Both checkers agree on acceptance or rejection for 158 comparable inputs |
+| Identical primary result | 172 | Includes clock, strict write, nominal mismatch, loop diagnostics, policy checks and Unicode length |
+| Different verdict | 0 | Both checkers agree on acceptance or rejection for 172 comparable inputs |
 | Different diagnostic code | 0 | All comparable primary codes match |
 | Only the span differs | 0 | All comparable primary spans match |
 | Unsupported | 2 | Pattern constraints and the probability extension |
 | Resource limit | 1 | Rust stops at its nesting budget, Coq accepts |
 
-The original 144 inputs retain their source bytes, clauses and Rust expectations; 17 selected expanded obligations were added. The empty `if (true)` probe expects acceptance in both checkers. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. The earlier 91 additions exercise competing failures and successful controls. Before their follow-up fixes, 19 differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
+The original 144 inputs retain their source bytes, clauses and Rust expectations; 17 expanded obligations and 14 function judgments were added. The empty `if (true)` probe expects acceptance in both checkers. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. The earlier 91 additions exercise competing failures and successful controls. Before their follow-up fixes, 19 differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
 
 The checker records flow dependence on the failing obligation. It considers independent operands and arguments when an expression fails and retains failed bindings for duplicate detection. Registration errors use the same ordering key as body diagnostics. An occurrence within a statement identifies the operator or name even when its spelling repeats. For syntax errors the EBNF recognizer supplies the viable parse endpoints used to locate the first unexpected token.
 
-[Unsupported and limited cases](../tests/coq-differences.json) bind the clause, input SHA-256 and exact primary results. The inventory digest also covers matching cases, including the clause, exact input, profile, ordered diagnostic expectations and expected primary loop ranks. A missing case, changed or missing difference, new difference, verdict disagreement or drift from the Rust fixtures fails verification. For an intentional inventory change, review the changed cases and update `inventory_sha256` with the digest printed by the inventory check. Candidate checks validate the complete recorded comparison and counts against these expectations. After a successful comparison, the script compiles 17 Coq examples that prove the pinned primary summaries for the new inputs and runs `coqchk` on their module. These finite example proofs do not establish Rust or LLVM correctness. Review the clause and both results before changing a baseline, even for an improvement. Keep the original source and expected judgment.
+[Unsupported and limited cases](../tests/coq-differences.json) bind the clause, input SHA-256 and exact primary results. The inventory digest also covers matching cases, including the clause, exact input, profile, ordered diagnostic expectations and expected primary loop ranks. A missing case, changed or missing difference, new difference, verdict disagreement or drift from the Rust fixtures fails verification. For an intentional inventory change, review the changed cases and update `inventory_sha256` with the digest printed by the inventory check. Candidate checks validate the complete recorded comparison and counts against these expectations. After a successful comparison, the script compiles 31 Coq examples that prove the pinned primary summaries for the new inputs and runs `coqchk` on their module. These finite example proofs do not establish Rust or LLVM correctness. Review the clause and both results before changing a baseline, even for an improvement. Keep the original source and expected judgment.
 
 ## Package and measure separately
 
@@ -69,17 +71,17 @@ python3 scripts/package.py "$(mktemp -d)"
 python3 scripts/benchmark.py --repeats 5 --level 0
 ```
 
-Standalone packaging uses the source installer. The candidate script uses `--installed` to package the tested prefix without rebuilding. The archive, its checksum and `sbom.spdx.json` appear in the destination only after the relocation test and SBOM validation pass. The [archive instructions](install.md) describe the consumer environment. The test checks the SHA-256, unpacks into a Unicode path with spaces, restricts PATH to the packaged binaries and native tools, checks versions and doctor, executes the clock, verifies the seed-2026 battle transcript in the interpreter and at all four native levels, emits four intermediate formats and runs the linked binary after removing the compiler. It also checks every [English](guide.md) and [Japanese](guide.ja.md) transcript against the relocated driver, including `fmt`, localized diagnostics, `explain` and `repl`, compares localized and default JSON results and resolves local links in the packaged guides and [matrix](compatibility.md). The historical [benchmark report](benchmarks.md) records the workloads; each successful candidate attaches its actual `benchmarks.md` with the installed compiler, platform, tool versions, input digest and measurements. Timings depend on load and hardware and have no pass threshold.
+Standalone packaging uses the source installer. The candidate script uses `--installed` to package the tested prefix without rebuilding. The archive, its checksum and `sbom.spdx.json` appear in the destination only after the relocation test and SBOM validation pass. The [archive instructions](install.md) describe the consumer environment. The test checks the SHA-256, unpacks into a Unicode path with spaces, restricts PATH to the packaged binaries and native tools, checks versions and doctor, executes the clock, verifies the seed-2026 battle transcript in the interpreter and at all four native levels, emits four intermediate formats and runs the linked binary after removing the compiler. It also checks every [English](guide.md) and [Japanese](guide.ja.md) transcript against the relocated driver, including `fmt`, localized diagnostics, `explain` and `repl`, compares localized and default JSON results and resolves local links in the packaged guides and [matrix](compatibility.md). The historical [benchmark report](benchmarks.md) records the workloads; each successful candidate attaches its actual `benchmarks.md` with the installed compiler, platform, tool versions, input digest and measurements. The candidate also measures the function sum and recursive and early-return examples. Timings depend on load and hardware and have no pass threshold.
 
 ### SBOM coverage
 
 `scripts/sbom.py` generator 1.0.0 emits SPDX JSON 2.3. Its vendored [SPDX 2.3 schema](../schemas/spdx-2.3.schema.json) is pinned by SHA-256 in the generator and checked locally with `python3-jsonschema`; [schema attribution](../schemas/README.md) identifies the upstream source and terms. The generator reads the exact archive, its file hashes, the locked Cargo graph for `x86_64-unknown-linux-gnu`, Cargo package metadata and both notice tables. The archive digest and component file digests bind the document to the distribution. Normal dependencies enter the static build graph, while build helpers are identified separately; dead-code elimination may remove individual objects. The Rust standard-library inventory is drawn from reviewed notices for Rust 1.85.1, while the exact linked objects are not resolved to individual upstream crates. A changed Rust version requires a notice review. LLVM 19, GCC, glibc and libgcc are build tools or external system requirements, not packaged components. The generator and validator reject a missing notice component, altered archive or inconsistent relationship.
 
-The archive, `sbom.spdx.json`, candidate evidence and candidate measurements are listed in `SHA256SUMS`. Publication downloads the staged assets and compares every byte with the tested bundle before making the draft public.
+This local Debian proof bundle has its own `SHA256SUMS` and installation hashes. Its archive and SBOM stay in CI. Each [native distribution](native_distribution.md) records its own toolchain, dependencies, file hashes and notices. Publication revalidates every package and checks each SPDX document against the pinned schema.
 
 ## GitHub release controls
 
-For the public Saku0512/Kakoi repository, run `python3 -B scripts/release_policy.py` to check the live configuration. The distribution workflow checks it before transferring any release files and again after approval. A failed lookup or missing protection stops publication. Ordinary candidate checks run without GitHub administration access.
+For the public Saku0512/Kakoi repository, run `python3 -B scripts/release_policy.py` to check the live configuration. The distribution workflow checks it before transferring the Debian proof bundle and again after approval. A failed lookup or missing protection stops publication. Ordinary candidate checks run without GitHub administration access.
 
 A repository administrator can provision missing settings from a reviewed checkout with `python3 -B scripts/release_policy.py --apply` and an authenticated GitHub CLI. This operation runs locally, never in Actions. It creates the following controls without replacing an existing ruleset of the same name or an existing reviewer list.
 
@@ -93,9 +95,40 @@ If an existing policy conflicts, review it in Settings. Rerunning the command fi
 
 1. The release maintainer reviews the candidate, checks the [MIT license](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md) against the exact dependencies and Rust toolchain used for distribution. Review the [notes](RELEASE_NOTES.md) and [limits](KNOWN_LIMITS.md). Verify the compiler version in Cargo.toml, Cargo.lock and the packaged guide before the release PR. Merge `release/vX.Y.Z` into main only after verification.
 2. Verify the [GitHub release controls](#github-release-controls) before enabling releases. A maintainer creates a protected compiler tag `vX.Y.Z` at the approved main revision. Specification tags use `spec-vX.Y.Z` and never publish compiler builds.
-3. In Actions, manually dispatch **Compiler candidate** on main with the existing compiler tag. Leave the tag blank for verification only. The read-only job reruns all checks, validates the stable version and notices and transfers that exact bundle for seven days. The verification job sends the SHA-256 of `SHA256SUMS` separately as a job output. The publisher verifies it against the downloaded manifest before checking the assets. The publisher uses the GitHub-hosted Ubuntu runner's GitHub CLI and Cargo metadata; it does not build the compiler. Only the publish job requests contents write and attestation grants. After approval, it checks the manifest, checksums, checkout, tag target, live main head and absence of an existing release or draft. Then it attests the archive and SBOM separately, attaches an SPDX SBOM attestation to the archive, verifies all three against the repository, main revision and signer workflow, uploads a draft, downloads and compares every asset, rechecks main and makes the draft public. The archive is never rebuilt by the publisher.
-4. On failure, inspect the evidence and any draft left by GitHub. A retry must use the full workflow and unchanged approved revision. Resolve an incomplete draft explicitly before retrying. Never overwrite published assets, move a released tag or reuse a version for changed bytes. Issue a new patch release for corrections.
+3. Dispatch **Compiler candidate** on main with that tag. A blank tag verifies only. Each native job hashes the five package files before and after the installation test. The read-only gate rechecks all seven transfers against their receipts. A failed or skipped build, missing result, expired transfer, wrong revision or changed file blocks publication. Job outputs carry receipts and the separate Debian bundle checksum digest. Transfers are specific to this run and attempt.
+4. After approval, only the protected publisher receives write and signing permissions. It checks live refs, the checkout, absence of a previous release or draft, proof evidence, all receipts and target metadata. It builds a fresh public inventory without rebuilding binaries. It signs the inventory subjects and checksum manifest, attaches seven SPDX predicates and verifies provenance and SBOM bindings against the authorized workflow and main commit. It checks the stable release title, notes and prerelease flag against the tested candidate. It records the private draft ID and checks every uploaded asset ID, size and SHA-256 digest before and after downloading and comparing all bytes. Missing digests or changed IDs stop publication. It rechecks the tag and main and publishes that draft by ID in a single PATCH. GitHub does not combine those checks and publication in one transaction. Keep other writers off the draft and refs during this step.
+5. If validation fails, inspect the evidence and resolve any incomplete draft explicitly before rerunning the entire workflow. Never overwrite published assets or move a released tag. Use a new patch release for corrections.
 
-Development archives are for verification. Packaging compares the Linux Cargo graph with the notice table. Packaging, candidate sealing and publication validation check both notice files against the checkout and [reviewed digests](../CONTRIBUTING.md#verify-before-review). They also compare the packaged installation guide, walkthroughs, matrix and all bundled examples with their source files. The maintainer reviews changes to dependency terms and confirms that the notices match the distribution toolchain before publishing.
+## Verify a native release
 
-Consumers can reproduce the checksum and attestation checks in [SECURITY.md](../SECURITY.md#release-verification). Use the exact approved tag and source SHA; a signature establishes origin and integrity within the named workflow. It does not prove that the compiler implements the language specification or that its dependencies are free from vulnerabilities. Record the first live public-release verification and any remaining discrepancies in #19 after approval. Candidate or PR verification alone cannot produce live publication attestations.
+Download all assets from the approved tag into a fresh directory. Expect five files per target (archive, checksum, SPDX document, dependency inventory and notices), six Debian evidence files, notes, limits, `candidate.json` and `SHA256SUMS`. The schema 2 index records the tag, full revision, per-target SHA-256 values and digest-specific GitHub attestation links. Use the approved commit independently of the downloaded index.
+
+From a trusted checkout at that commit, set `assets` to the absolute download directory, `sha` to the full commit and `tag` to the compiler tag. With Python 3.11+, GitHub CLI and GNU coreutils, verify before extraction.
+
+```sh
+(
+    set -e
+    export KAKOI_ASSETS="${assets:?}" KAKOI_SHA="${sha:?}" KAKOI_TAG="${tag:?}"
+    PYTHONPATH=scripts python3 -B - <<'PY'
+import json, os, subprocess
+from pathlib import Path
+import provenance
+from native_release import SLOTS
+
+root = Path(os.environ["KAKOI_ASSETS"])
+repo, sha = "Saku0512/Kakoi", os.environ["KAKOI_SHA"]
+def gh(*args):
+    return subprocess.check_output(["gh", *args])
+provenance.verified(root / "SHA256SUMS", repo, sha, provenance.PROVENANCE, gh)
+subprocess.run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=root, check=True)
+index = json.loads((root / "candidate.json").read_bytes())
+if (index["revision"] != sha or index["tag"] != os.environ["KAKOI_TAG"]
+        or set(index["targets"]) != set(SLOTS)):
+    raise SystemExit("Wrong candidate")
+for item in index["targets"].values():
+    provenance.verify(root / item["archive"], root / item["sbom"], repo, sha, gh)
+PY
+)
+```
+
+Stop on any failure. A signature establishes origin and integrity within the named workflow. It does not prove compiler correctness. The [v0.1.0 procedure](../SECURITY.md#release-verification) applies to the earlier single-archive format. Only an approved release can produce live publication attestations.

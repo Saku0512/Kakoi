@@ -183,5 +183,5 @@ CASES = [
 
 # Selected adjacent obligations without a fixture. These do not count as passes.
 UNTESTED = [
-    ("Completed and incomplete checks", "declaration fragment without main (outside executable mode)"),
+    ("Control flow and calls", "exhaustive equivalence for arbitrary recursive programs"),
 ]

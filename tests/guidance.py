@@ -25,6 +25,7 @@ SOURCES = {
     "UnknownName": 'fn main(){\r\n\tprint("海",missing);\r\n}'.encode(),
     "DependencyCycle": b"type First=Second;type Second=First;fn main(){}",
     "InvalidDeclaration": b"type T=bool[1];fn main(){}",
+    "MissingReturn": b"fn missing()->int{} fn main(){}",
     "WrongArity": b"fn main(){print(base());}",
     "NotMutable": b"fn main(){let x=1;x=2;}",
     "WrongType": b"fn main(){let flag:bool=1;}",
@@ -38,7 +39,7 @@ SOURCES = {
     "ResourceLimit": b"fn main(){print(" + b"!" * 100 + b"true);}",
 }
 OTHER_CODES = ("InternalError", "UsageError", "DriverError",
-               "InvalidRank", "ChoiceExhausted", "ChoiceUnavailable")
+               "InvalidRank", "ChoiceExhausted", "ChoiceUnavailable", "RecursionLimit")
 
 
 class Guidance(unittest.TestCase):
@@ -163,6 +164,15 @@ class Guidance(unittest.TestCase):
                 args = [] if command == "doctor" else [self.src]
                 self.cli(command, *args, "--lang", "ja", status=2)
         self.cli(self.src, "--lang", "ja", tool="kakoic", status=2)
+
+    def test_unsupported_core_does_not_report_an_old_compiler_version(self):
+        self.src.write_bytes(SOURCES["UnsupportedCore"])
+        translated = self.cli("check", self.src, "--lang", "ja", status=3)
+        self.assertIn("「整数以外の集合の反復」はこのコンパイラでは未対応です。", translated)
+        self.assertNotIn("v0.1", translated)
+        record = json.loads(self.cli("check", self.src, JSON, status=3))
+        self.assertEqual(record["message"],
+                         "non-integer iteration is outside the supported compiler subset")
 
     def test_help_io_and_json_precedence(self):
         help_text = self.cli("--help")
