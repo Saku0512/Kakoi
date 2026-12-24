@@ -18,10 +18,12 @@ Set `KAKOI_LLVM_BIN` to the LLVM `bin` directory if the tools are not on `PATH`;
 
 ## Linux and macOS
 
-Run these commands from the directory containing the five matching files. Replace the values with the actual archive stem and a fresh destination. `sha256sum` is available on Linux; on macOS use `shasum -a 256` instead.
+Run this block from the directory containing the five matching files. Replace the values with the actual archive stem and a fresh destination. Stop if the block fails; activate only after `doctor` and the clock succeed. `sha256sum` is available on Linux; on macOS use `shasum -a 256` instead.
 
 ```sh
 name=kakoi-VERSION+gREVISION-TRIPLE
+(
+set -eu
 archive="$name.tar.gz"
 expected=$(cat "$name.sha256")
 actual=$(sha256sum "$archive") # macOS: actual=$(shasum -a 256 "$archive")
@@ -31,6 +33,7 @@ tar -xzf "$archive" --strip-components=1 -C "$name"
 python3 "$name/install.py" install --prefix "$HOME/.local/opt/$name"
 "$HOME/.local/opt/$name/bin/kakoi" doctor
 "$HOME/.local/opt/$name/bin/kakoi" run "$HOME/.local/opt/$name/examples/clock.koi"
+)
 ```
 
 The clock prints `Saku 0`. To activate, prepend `$HOME/.local/opt/$name/bin` to `PATH` in your shell. To remove that version, remove its `PATH` entry and run:
@@ -56,7 +59,9 @@ $prefix = Join-Path $HOME ".local\opt\$name"
 python "$name\install.py" install --prefix $prefix
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & "$prefix\bin\kakoi.exe" doctor
+if ($LASTEXITCODE -ne 0) { throw 'Kakoi prerequisite check failed' }
 & "$prefix\bin\kakoi.exe" run "$prefix\examples\clock.koi"
+if ($LASTEXITCODE -ne 0) { throw 'Kakoi clock check failed' }
 ```
 
 To activate, add `$prefix\bin` to the current session's `$env:PATH`. Remove the PATH entry before uninstalling:
