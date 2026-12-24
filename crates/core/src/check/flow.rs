@@ -85,8 +85,35 @@ struct Flow<'c, 'a> {
     closed: HashSet<(Span, &'static str)>,
 }
 
-pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> {
-    let mut flow = Flow {
+// Check reachable writes and report whether any path reaches the end.
+// Reuse the ordinary guard splits, loop ranks and joins. Calls are never
+// executed and an unknown result cannot establish a return.
+pub(super) fn function_body<'a>(
+    c: &mut Checker<'a>,
+    body: &[Stmt<'a>],
+    parameters: &[Parameter<'a>],
+    domains: &[Option<Domain<'a>>],
+) -> Result<bool> {
+    let mut path = Path::default();
+    path.frames.push(BTreeMap::new());
+    for (param, domain) in parameters.iter().zip(domains) {
+        let fact = match domain {
+            Some(d) if d.ty == Type::Bool => Some(Fact::Either),
+            Some(d) if d.ty == Type::Int => d
+                .bounds
+                .clone()
+                .filter(|s| s.minimum().is_some())
+                .map(Fact::Int),
+            _ => None,
+        };
+        path.bind(param.name.0, fact);
+    }
+    let mut flow = new_flow(c);
+    Ok(!flow.block(body, vec![path], None)?.is_empty())
+}
+
+fn new_flow<'c, 'a>(c: &'c mut Checker<'a>) -> Flow<'c, 'a> {
+    Flow {
         metadata: HashMap::new(),
         invalid: c
             .errors
@@ -107,7 +134,11 @@ pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> 
         c,
         work: 1_048_576,
         ranks: vec![],
-    };
+    }
+}
+
+pub(super) fn analyze<'a>(c: &mut Checker<'a>, body: &[Stmt<'a>]) -> Result<()> {
+    let mut flow = new_flow(c);
     if let Err(limit) = flow.block(body, vec![Path::default()], None) {
         // A future error can only outrank an existing flow diagnostic
         // at a strictly earlier source site. A tie belongs to the earlier
@@ -353,7 +384,8 @@ impl<'a> Flow<'_, 'a> {
                 Stmt::Return(at, expr) => {
                     self.pending = at.0;
                     if let Some(expr) = expr {
-                        self.expr(expr, &mut paths)?;
+                        let mut values = self.expr(expr, &mut paths)?;
+                        self.write(expr.span, &mut values, &mut paths)?;
                     }
                     paths.clear();
                 }
@@ -575,6 +607,7 @@ impl<'a> Flow<'_, 'a> {
                 same(value)
             }
             Node::Call(name, args) => {
+                let result = self.c.call_sigs.get(name.0).map(|sig| sig.result.clone());
                 let mut out = None;
                 for arg in args {
                     let outer = self.enter_site(arg.span);
@@ -583,11 +616,28 @@ impl<'a> Flow<'_, 'a> {
                         || self.c.destinations.contains_key(&arg.span)
                     {
                         self.write(arg.span, &mut v, paths)?;
-                        out = Some(v);
+                        if result.is_none() {
+                            out = Some(v);
+                        }
                     }
                     self.enclosing = outer;
                 }
-                out.unwrap_or_else(|| vec![None; paths.len()])
+                if let Some(result) = result {
+                    let fact = result.and_then(|d| match d.ty {
+                        Type::Int => d
+                            .bounds
+                            .filter(|set| set.minimum().is_some())
+                            .map(Fact::Int),
+                        Type::Bool => Some(Fact::Either),
+                        Type::Char | Type::String => None,
+                    });
+                    paths
+                        .iter()
+                        .map(|path| if path.stopped { None } else { fact.clone() })
+                        .collect()
+                } else {
+                    out.unwrap_or_else(|| vec![None; paths.len()])
+                }
             }
             Node::Unsupported(_, _, args) => {
                 for arg in args {
@@ -670,6 +720,11 @@ impl<'a> Flow<'_, 'a> {
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
+        let unknown = self.c.proof_sites.contains(&at)
+            && values
+                .iter()
+                .zip(paths.iter())
+                .any(|(value, path)| value.is_none() && !path.stopped && !path.failed);
         let mut good = false;
         let mut failure = None;
         for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
@@ -759,6 +814,15 @@ impl<'a> Flow<'_, 'a> {
             self.retire_failed(paths);
             // The write failed as a whole. Preserve unrelated facts on
             // surviving paths, never the accepted subset of this binding.
+            values.fill(None);
+        } else if unknown {
+            self.report(
+                at.error(
+                    DiagnosticCode::MissingEvidence,
+                    format!("cannot prove that every candidate satisfies '{}'", name.0),
+                )
+                .in_flow(true),
+            );
             values.fill(None);
         }
         Ok(())

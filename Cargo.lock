@@ -20,6 +20,7 @@ version = "0.1.0"
 dependencies = [
  "kakoi-core",
  "kakoi-llvm",
+ "kakoi-platform",
  "serde_json",
  "unicode-width",
 ]
@@ -28,6 +29,7 @@ dependencies = [
 name = "kakoi-core"
 version = "0.1.0"
 dependencies = [
+ "kakoi-platform",
  "num-bigint",
 ]
 
@@ -37,6 +39,10 @@ version = "0.1.0"
 dependencies = [
  "kakoi-core",
 ]
+
+[[package]]
+name = "kakoi-platform"
+version = "0.1.0"
 
 [[package]]
 name = "kakoi-runtime"

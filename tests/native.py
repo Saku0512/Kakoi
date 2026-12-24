@@ -96,7 +96,8 @@ class Native(unittest.TestCase):
         archive = self.root / "incomplete.a"
         for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
                      "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
-                     "starts_with", "ends_with", "both", "draw", "seed"):
+                     "starts_with", "ends_with", "both", "draw", "seed",
+                     "call_enter", "call_leave", "trap"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,

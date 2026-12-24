@@ -54,6 +54,9 @@ pub(crate) fn interactive<'a>(
         File {
             errors: vec![],
             decls,
+            functions: vec![],
+            families: vec![],
+            family_gap: None,
             main: Some(crate::repl::EXPORT),
             entries: vec![entry],
             end: tokens.last().unwrap().span,

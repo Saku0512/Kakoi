@@ -10,12 +10,16 @@ pointer conversion, Rust `unsafe` operation or external interface is added.
 | Native exports | `crates/runtime/src/lib.rs`, `koi_v1_*` | `#[unsafe(no_mangle)]` exports the private C ABI. The compiler structurally checks KIR before generated `main` passes handles, scalar values and calls in the declared order. A foreign object with invalid handles or types is outside this contract and can abort on a Rust panic. No Rust reference is passed across the ABI. |
 | Literal global | `koi_v1_literal` and `with_global` in the runtime; `global_bytes` and `lower_with_seed` in `crates/llvm/src/lib.rs` | The backend emits a read-only global of `len + 1` bytes, including a trailing byte for empty input, and passes its address with its exact payload length. The pointer is non-null, readable, immutable and valid during the call; `len <= isize::MAX`. `with_global` borrows the bytes only within its decoder callback. The arena stores an owned integer, Boolean or string. |
 | Draw global | `koi_v1_draw` and `with_global` in the runtime; `global_bytes` and `lower_with_seed` in the backend | The same pointer and length conditions apply. The global stays live until `koi_v1_finish`. The cache key is its address and length: it assumes the address is not reused for different contents before reset. `Population::decode` owns its result and retains no byte slice. The choice stream is per execution; `koi_v1_init` and `koi_v1_finish` clear the cache and arenas. |
-| Process signal disposition | `ignore_sigpipe` in the runtime | Generated `main` calls `koi_v1_init` before output and without worker threads. `libc::signal(SIGPIPE, SIG_IGN)` installs no Rust callback or borrowed data. A failed call becomes an I/O error and terminates the process. The disposition lasts for the standalone executable. |
+| Process signal disposition | `ignore_sigpipe` in the runtime on Unix | Generated `main` calls `koi_v1_init` before output and without worker threads. On Unix, `libc::signal(SIGPIPE, SIG_IGN)` installs no Rust callback or borrowed data. A failed call becomes an I/O error and terminates the process. The disposition lasts for the standalone executable. Windows has no signal call. |
+| Windows file identity | `crates/platform/src/lib.rs`, `snapshot` | A live `File` owns the handle while `GetFileInformationByHandle` and `GetFileInformationByHandleEx(FileIdInfo)` write into correctly laid out structures. The volume and 128-bit ID identify hard links; failure is returned rather than accepting a file with unknown identity. Unix uses safe `MetadataExt` calls. |
+| Windows OS entropy | `crates/platform/src/lib.rs`, `fill_random` | `BCryptGenRandom` writes only within a live mutable slice. `BCRYPT_USE_SYSTEM_PREFERRED_RNG` selects the OS provider and an error is returned on failure. Replay and controlled ranks do not call this boundary. Unix reads `/dev/urandom`. |
 
 The runtime contains two `unsafe extern "C"` pointer entry points and two
 raw operations: `slice::from_raw_parts` in the private unsafe helper
 `with_global` and `libc::signal` in the safe helper `ignore_sigpipe`. Their call sites have
-local safety arguments. There are no first-party unsafe trait implementations.
+local safety arguments. The platform crate adds three Windows system calls
+behind `cfg(windows)`, each with a local safety argument. There are no
+first-party unsafe trait implementations.
 `kakoi-core`, `kakoi-cli` (including both binaries) and `kakoi-llvm` forbid
 unsafe code. The LLVM crate writes text IR and invokes pinned tools as child
 processes; it does not call LLVM through Rust FFI. The runtime denies implicit

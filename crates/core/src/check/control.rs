@@ -152,6 +152,7 @@ impl<'a> Checker<'a> {
         // A false edge leads to the next test, not to the next body.
         let outer = std::mem::take(&mut self.locals);
         let parent_skipped = self.skipped;
+        let parent_terminated = self.terminated;
         let mut stopped = parent_skipped;
         let mut unresolved = false;
         let mut falls_through = true;
@@ -162,6 +163,9 @@ impl<'a> Checker<'a> {
         for arm in arms {
             if !self.fork(span, &outer) {
                 break;
+            }
+            if self.module {
+                self.terminated = false;
             }
             self.skipped = parent_skipped || selected.is_some() || unresolved;
             let mut branch = None;
@@ -198,20 +202,23 @@ impl<'a> Checker<'a> {
             };
             self.skipped |= !take;
             self.block(None, &arm.body);
-            if take && selected.is_none() && !unresolved {
+            let arm_terminated = self.module && self.terminated;
+            if take && !arm_terminated && selected.is_none() && !unresolved {
                 selected = Some(exits.len());
                 stopped = self.skipped;
             }
             let mut writes = BTreeMap::new();
-            for (depth, frame) in self.locals.0.iter().enumerate() {
-                for (&name, local) in frame {
-                    if local.payload() != outer.0[depth][name].payload() {
-                        *changed.entry((depth, name)).or_insert(false) |= possible;
-                        writes.insert((depth, name), local.value);
+            if !arm_terminated {
+                for (depth, frame) in self.locals.0.iter().enumerate() {
+                    for (&name, local) in frame {
+                        if local.payload() != outer.0[depth][name].payload() {
+                            *changed.entry((depth, name)).or_insert(false) |= possible;
+                            writes.insert((depth, name), local.value);
+                        }
                     }
                 }
+                exits.push((self.mark(at, Inst::Jump(edge(0))), writes));
             }
-            exits.push((self.mark(at, Inst::Jump(edge(0))), writes));
             if let Some(id) = branch {
                 let next = self.mark(at, Inst::Block);
                 if let Inst::Branch(_, _, no) = &mut self.program.0[id].inst {
@@ -221,11 +228,16 @@ impl<'a> Checker<'a> {
         }
         self.locals = outer;
         self.skipped = stopped;
+        self.terminated = parent_terminated;
         if self.budget.exhausted.is_some() {
             return;
         }
         if needs_default {
             exits.push((self.mark(span, Inst::Jump(edge(0))), BTreeMap::new()));
+        }
+        if self.module && exits.is_empty() {
+            self.terminated = true;
+            return;
         }
         let join = self.mark(span, Inst::Block);
         for &(id, _) in &exits {

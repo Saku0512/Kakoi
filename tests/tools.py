@@ -59,6 +59,46 @@ class Tools(unittest.TestCase):
         self.assertEqual(before, self.file.stat().st_ino)
         self.assertEqual(list(self.root.iterdir()), [self.file])
 
+    def test_declaration_check_mode_and_diagnostic_span(self):
+        fragment = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x); }".encode()
+        self.file.write_bytes(fragment)
+        self.cli("check", "--declarations", self.file)
+        for command in (("check",), ("build",), ("run", "--interpret")):
+            self.assertIn(b"UnsupportedCore", self.cli(*command, self.file, status=3)[1])
+
+        bad = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x, true); }".encode()
+        self.file.write_bytes(bad)
+        expected = bad.index(b"f(x, true)")
+        flag = "--diagnostic-format=json"
+        for mode in ((), ("--declarations",)):
+            raw = self.cli("check", *mode, self.file, flag, status=1)[1]
+            found = [json.loads(line) for line in raw.splitlines()]
+            self.assertTrue(any(d["code"] == "WrongArity" and
+                                d["span"] == {"start": expected, "end": expected + 1}
+                                for d in found), found)
+        japanese = self.cli("check", "--declarations", self.file,
+                            "--lang", "ja", status=1)[1].decode()
+        self.assertIn("引数は 1 個必要", japanese)
+        self.cli("check", "--declarations", "--declarations", self.file, status=2)
+        self.cli("run", "--declarations", self.file, status=2)
+
+    def test_return_diagnostic_order_and_byte_offsets(self):
+        source = "/* 海 */ fn f()->int {} fn g()->int {return true;}".encode()
+        self.file.write_bytes(source)
+        expected = [("WrongType", 5, source.index(b"true"), 4),
+                    ("MissingReturn", 7, source.index(b"}"), 1)]
+        for mode in ((), ("--declarations",)):
+            args = ("check", *mode, self.file)
+            raw = self.cli(*args, "--diagnostic-format=json", status=1)[1]
+            records = [json.loads(line) for line in raw.splitlines()]
+            self.assertEqual([(r["code"], r["phase"], r["span"]) for r in records],
+                             [(c, p, {"start": i, "end": i + n}) for c, p, i, n in expected])
+            for lang, label in (("en", "bytes"), ("ja", "バイト")):
+                text = self.cli(*args, "--lang", lang, status=1)[1].decode()
+                positions = [text.index(f"{code} [{label} {i}..{i+n}]")
+                             for code, _, i, n in expected]
+                self.assertLess(*positions)
+
     def test_fmt_examples(self):
         for file in sorted(EXAMPLES.rglob("*.koi")):
             if file.parent.name == "rejected":

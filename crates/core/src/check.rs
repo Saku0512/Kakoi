@@ -2,6 +2,7 @@ mod blocks;
 mod control;
 mod domains;
 mod flow;
+mod functions;
 mod loops;
 mod text;
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
@@ -41,6 +42,13 @@ struct Local<'a> {
     domain: Option<Domain<'a>>,
     value: Option<Candidate<'a>>,
 }
+
+#[derive(Clone)]
+struct CallSig<'a> {
+    index: usize,
+    parameters: Vec<(Name<'a>, Domain<'a>)>,
+    result: Option<Domain<'a>>,
+}
 // A declaration owns its slot (identified in diagnostics by its source span).
 // Within an arm, writes target the nearest slot. The arm's frame is
 // popped before its outer writes are compared with the incoming scope.
@@ -64,6 +72,13 @@ impl<'a> Scopes<'a> {
     }
 }
 struct Checker<'a> {
+    module: bool,
+    terminated: bool,
+    return_domain: Option<Domain<'a>>,
+    call_sigs: HashMap<&'a str, CallSig<'a>>,
+    // Valid typed expressions whose payload needs flow evidence at a strict
+    // boundary. An unknown flow value cannot discharge these obligations.
+    proof_sites: HashSet<Span>,
     // In control flow and domain queries, retain a gap as a fallback while
     // checking independent obligations. Never emit a partial program.
     recover_gaps: bool,
@@ -90,6 +105,7 @@ struct Checker<'a> {
     recovering_entry: bool,
     errors: Vec<Diagnostic>,
     types: Types<'a>,
+    functions: HashMap<&'a str, Option<Span>>,
     locals: Scopes<'a>,
     program: Program,
     // A draw has a type placeholder here. The flow pass owns its payload
@@ -98,8 +114,18 @@ struct Checker<'a> {
     bits: u64,
 }
 impl<'a> Checker<'a> {
-    fn new(types: Types<'a>, errors: Vec<Diagnostic>, budget: Budget) -> Self {
+    fn new(
+        types: Types<'a>,
+        functions: HashMap<&'a str, Option<Span>>,
+        errors: Vec<Diagnostic>,
+        budget: Budget,
+    ) -> Self {
         Self {
+            module: false,
+            terminated: false,
+            return_domain: None,
+            call_sigs: HashMap::new(),
+            proof_sites: HashSet::new(),
             recover_gaps: false,
             gap: None,
             skipped: false,
@@ -121,6 +147,7 @@ impl<'a> Checker<'a> {
             recovering_entry: false,
             errors,
             types,
+            functions,
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
@@ -343,10 +370,11 @@ impl<'a> Checker<'a> {
                 DiagnosticCode::InvalidOperation,
                 format!("type '{name}' is not a value"),
             ),
-            None if matches!(name, "print" | "main") => span.error(
-                DiagnosticCode::InvalidOperation,
-                format!("function '{name}' is not a value"),
-            ),
+            None if matches!(name, "print" | "main") || self.functions.contains_key(name) => span
+                .error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("function '{name}' is not a value"),
+                ),
             None => span.error(
                 DiagnosticCode::UnknownName,
                 format!("unknown value '{name}'"),
@@ -376,7 +404,12 @@ impl<'a> Checker<'a> {
         args.iter().filter_map(|e| self.expr(e)).collect()
     }
 
-    fn call(&mut self, Name(name, span): Name<'a>, args: &[Expr<'a>]) -> Option<Candidate<'a>> {
+    fn call(
+        &mut self,
+        Name(name, span): Name<'a>,
+        args: &[Expr<'a>],
+        used: bool,
+    ) -> Option<Candidate<'a>> {
         let values = self.operands(args);
         if let Some(local) = self.locals.get(name) {
             if local.mutable.is_some() {
@@ -386,6 +419,60 @@ impl<'a> Checker<'a> {
                 ));
             }
             return None;
+        }
+        if self.module {
+            if let Some(sig) = self.call_sigs.get(name).cloned() {
+                if values.len() != args.len() {
+                    return None;
+                }
+                if args.len() != sig.parameters.len() {
+                    self.errors.push(span.error(
+                        DiagnosticCode::WrongArity,
+                        format!(
+                            "{name} expects {} arguments, got {}",
+                            sig.parameters.len(),
+                            args.len()
+                        ),
+                    ));
+                    return None;
+                }
+                let mut inputs = Vec::with_capacity(args.len());
+                for ((param, domain), (arg, value)) in
+                    sig.parameters.iter().zip(args.iter().zip(&values))
+                {
+                    let checked = self.write(Name(param.0, arg.span), domain, *value);
+                    inputs.push(record(&mut self.errors, checked)?.id);
+                }
+                if used && sig.result.is_none() {
+                    self.errors.push(span.error(
+                        DiagnosticCode::InvalidOperation,
+                        format!("void function '{name}' cannot supply a value"),
+                    ));
+                    return None;
+                }
+                let inst = Inst::Call {
+                    function: sig.index,
+                    args: inputs,
+                };
+                if let Some(result) = sig.result {
+                    let fact = match result.ty {
+                        Type::Int => Value::Int(BigInt::ZERO),
+                        Type::Bool => Value::Bool(false),
+                        Type::Char => Value::Char('\0'),
+                        Type::String => Value::String("".into()),
+                    };
+                    let pushed = self.push(span, inst, Some(fact));
+                    let id = record(&mut self.errors, pushed)?;
+                    return Some(Candidate {
+                        id,
+                        name: result.name,
+                        pending: false,
+                        knowledge: Knowledge::Flow,
+                    });
+                }
+                self.mark(span, inst);
+                return None;
+            }
         }
         if name == "print" {
             self.errors.push(span.error(
@@ -397,7 +484,24 @@ impl<'a> Checker<'a> {
         if other_scalar(name) {
             return self.unsupported(span, name);
         }
-        if name == "main" {
+        if name == "main"
+            && !self.recovering_entry
+            && self.functions.get(name).is_some_and(Option::is_some)
+        {
+            if !args.is_empty() {
+                self.errors.push(span.error(
+                    DiagnosticCode::WrongArity,
+                    format!("main expects 0 arguments, got {}", args.len()),
+                ));
+            }
+            if used {
+                self.errors.push(span.error(
+                    DiagnosticCode::InvalidOperation,
+                    "void function 'main' cannot supply a value",
+                ));
+            }
+        }
+        if name == "main" || self.functions.contains_key(name) {
             return self.unsupported(span, "function call");
         }
         let target = if name == "base" {
@@ -526,7 +630,7 @@ impl<'a> Checker<'a> {
                 self.membership(*at, candidate?, d?)
             }
             Node::Read(name) => return self.read(*name),
-            Node::Call(name, args) => return self.call(*name, args),
+            Node::Call(name, args) => return self.call(*name, args, true),
             Node::Apply(op, span, args) => {
                 let values = self.operands(args);
                 if values.len() != args.len() {
@@ -561,6 +665,9 @@ impl<'a> Checker<'a> {
             self.locals.insert(name.0, slot);
         }
         for stmt in body {
+            if self.module && self.terminated {
+                break;
+            }
             if !self.loop_step() {
                 break;
             }
@@ -634,9 +741,36 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Return(span, result) => {
+                if self.module {
+                    let value = result
+                        .as_ref()
+                        .and_then(|expr| self.expr(expr))
+                        .and_then(|v| {
+                            if let Some(domain) = self.return_domain.clone() {
+                                let done = self.write(
+                                    Name("return", result.as_ref().unwrap().span),
+                                    &domain,
+                                    v,
+                                );
+                                record(&mut self.errors, done).map(|v| v.id)
+                            } else {
+                                None
+                            }
+                        });
+                    self.mark(*span, Inst::Return(value));
+                    self.terminated = true;
+                    self.skipped = true;
+                    return;
+                }
                 self.unsupported(*span, "return");
                 if let Some(expr) = result {
-                    self.expr(expr);
+                    let entry = !self.recovering_entry && self.functions.contains_key("main");
+                    if self.expr(expr).is_some() && entry {
+                        self.errors.push(expr.span.error(
+                            DiagnosticCode::WrongType,
+                            "void function cannot return a value",
+                        ));
+                    }
                 }
                 self.skipped = true;
             }
@@ -729,7 +863,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Stmt::Call(name, args) => {
-                self.call(*name, args);
+                self.call(*name, args, false);
             }
         }
     }
@@ -761,18 +895,224 @@ pub fn lower(file: File) -> std::result::Result<Program, Vec<Diagnostic>> {
     lower_with_exports(file, None)
 }
 
+fn module_syntax(body: &[Stmt<'_>]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::Return(..) => true,
+        Stmt::Call(Name("main", _), _) => true,
+        Stmt::If(_, arms) => arms.iter().any(|arm| module_syntax(&arm.body)),
+        Stmt::For(_, _, _, body) => module_syntax(body),
+        _ => false,
+    })
+}
+
+fn lower_module<'a>(
+    file: &File<'a>,
+    types: Types<'a>,
+    functions: HashMap<&'a str, Option<Span>>,
+    mut budget: Budget,
+) -> std::result::Result<Program, Vec<Diagnostic>> {
+    let mut errors = Vec::new();
+    let signatures = file
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(index, fun)| {
+            let parameters = fun
+                .parameters
+                .iter()
+                .filter_map(|param| {
+                    param
+                        .ty
+                        .as_ref()
+                        .and_then(|ty| domain(&types, ty, &mut errors, &mut budget))
+                        .map(|d| (param.name, d))
+                })
+                .collect::<Vec<_>>();
+            let result = match &fun.result {
+                ReturnType::Scalar(ty) => domain(&types, ty, &mut errors, &mut budget),
+                _ => None,
+            };
+            (
+                fun.name.0,
+                CallSig {
+                    index,
+                    parameters,
+                    result,
+                },
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    if !errors.is_empty() || budget.exhausted.is_some() {
+        return Err(ordered_diagnostics(errors));
+    }
+    let mut program = Program::default();
+    for fun in &file.functions {
+        let signature = &signatures[fun.name.0];
+        let mut c = Checker::new(types.clone(), functions.clone(), vec![], budget);
+        c.module = true;
+        c.symbolic = true;
+        c.skipped = true;
+        c.return_domain = signature.result.clone();
+        c.call_sigs = signatures.clone();
+        c.locals.0.push(HashMap::new());
+        for &(name, ref d) in &signature.parameters {
+            let fact = match d.ty {
+                Type::Int => Value::Int(BigInt::ZERO),
+                Type::Bool => Value::Bool(false),
+                Type::Char => Value::Char('\0'),
+                Type::String => Value::String("".into()),
+            };
+            let pushed = c.push(name.1, Inst::Param, Some(fact));
+            if let Some(id) = record(&mut c.errors, pushed) {
+                c.locals.insert(
+                    name.0,
+                    Local {
+                        mutable: Some(false),
+                        span: name.1,
+                        domain: Some(d.clone()),
+                        value: Some(Candidate {
+                            id,
+                            name: d.name,
+                            pending: false,
+                            knowledge: Knowledge::Flow,
+                        }),
+                    },
+                );
+            }
+        }
+        let body = fun.body.as_ref().or_else(|| file.entries.first());
+        if let Some(body) = body {
+            c.block(None, &body.body);
+            if fun.name.0 == "main" {
+                if let Err(limit) = flow::analyze(&mut c, &body.body) {
+                    c.errors.push(limit);
+                }
+            }
+            if !c.terminated {
+                c.mark(
+                    body.end,
+                    if signature.result.is_some() {
+                        Inst::Trap
+                    } else {
+                        Inst::Return(None)
+                    },
+                );
+            }
+        }
+        budget = c.budget;
+        if let Some(span) = budget.exhausted {
+            errors.push(span.limit());
+        }
+        errors.extend(c.errors);
+        if !errors.is_empty() {
+            return Err(ordered_diagnostics(errors));
+        }
+        let piece = blocks::finish_function(c.program).map_err(|e| vec![e])?;
+        let offset = program.0.len() + 1;
+        program.0.push(Step {
+            span: fun.name.1,
+            ty: None,
+            inst: Inst::Function {
+                name: fun.name.0.to_owned(),
+                parameters: signature.parameters.iter().map(|(_, d)| d.ty).collect(),
+                result: signature.result.as_ref().map(|d| d.ty),
+            },
+        });
+        for mut step in piece.0 {
+            let remap = |edge: &mut Edge| {
+                edge.target += offset;
+                for reg in &mut edge.args {
+                    *reg += offset;
+                }
+            };
+            match &mut step.inst {
+                Inst::Jump(edge) => remap(edge),
+                Inst::Branch(cond, yes, no) => {
+                    *cond += offset;
+                    remap(yes);
+                    remap(no);
+                }
+                Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
+                    for reg in args {
+                        *reg += offset;
+                    }
+                }
+                Inst::Return(Some(reg)) => *reg += offset,
+                _ => {}
+            }
+            program.0.push(step);
+        }
+    }
+    program
+        .verify()
+        .map_err(|message| vec![file.end.error(DiagnosticCode::InternalError, message)])?;
+    Ok(program)
+}
+
+pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<Diagnostic>> {
+    let mut errors = std::mem::take(&mut file.errors);
+    let mut budget = Budget::default();
+    let modules = functions::register(&file, &mut errors);
+    let types = declarations(
+        &file,
+        &mut errors,
+        &mut budget,
+        &modules.invalid_types,
+        false,
+    );
+    functions::validate(&file, &types, &modules, &mut errors, &mut budget, true);
+    if let Some(gap) = file.family_gap {
+        errors.push(gap);
+    }
+    if let Some(at) = budget.exhausted {
+        errors.push(at.limit());
+    }
+    let errors = ordered_diagnostics(errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 pub(crate) fn lower_with_exports(
     mut file: File,
     exports: Option<&mut Vec<Option<String>>>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    let family_gap = file.family_gap.take();
     let mut budget = Budget::default();
-    let types = declarations(&file, &mut errors, &mut budget);
+    let modules = functions::register(&file, &mut errors);
+    let types = declarations(
+        &file,
+        &mut errors,
+        &mut budget,
+        &modules.invalid_types,
+        true,
+    );
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
-    let mut c = Checker::new(types, errors, budget);
+    let function_gap =
+        functions::validate(&file, &types, &modules, &mut errors, &mut budget, false);
+    if budget.exhausted.is_some() {
+        errors.sort_by(|a, b| a.order().cmp(&b.order()));
+        return Err(errors);
+    }
+    if exports.is_none()
+        && family_gap.is_none()
+        && errors.is_empty()
+        && file.main.is_some()
+        && (file.functions.iter().any(|f| f.name.0 != "main")
+            || file
+                .entries
+                .iter()
+                .any(|entry| !entry.recovery && module_syntax(&entry.body)))
+    {
+        return lower_module(&file, types, modules.functions, budget);
+    }
+    let mut c = Checker::new(types, modules.functions, errors, budget);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
@@ -821,6 +1161,12 @@ pub(crate) fn lower_with_exports(
             }
         }
     }
+    for gap in [function_gap, family_gap].into_iter().flatten() {
+        c.gap = Some(match c.gap {
+            Some(previous) if previous.order() < gap.order() => previous,
+            _ => gap,
+        });
+    }
     if c.errors.is_empty() {
         if let Some(error) = c.gap {
             return Err(vec![error]);
@@ -847,16 +1193,21 @@ pub(crate) fn lower_with_exports(
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
     }
+    Err(ordered_diagnostics(c.errors))
+}
+
+// Both modes retain distinct evidence for later ranks at the same site.
+fn ordered_diagnostics(mut diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
     // A domain can be recognized as unsupported only after resolving its
     // operands. A phase-zero feature gap must not outrank a source error.
-    if c.errors.iter().any(|e| e.phase != 0) {
-        c.errors.retain(|e| e.code != "UnsupportedCore");
+    if diagnostics.iter().any(|e| e.phase != 0) {
+        diagnostics.retain(|e| e.code != "UnsupportedCore");
     }
-    c.errors.sort_by(|a, b| a.order().cmp(&b.order()));
+    diagnostics.sort_by(|a, b| a.order().cmp(&b.order()));
     let mut seen = HashMap::<_, usize>::new();
     let mut errors: Vec<Diagnostic> = vec![];
     let mut details = HashSet::new();
-    for mut d in c.errors {
+    for mut d in diagnostics {
         if let Some(&i) = seen.get(&(d.code, d.span)) {
             let first = &mut errors[i];
             // A shared diagnostic message need not imply identical
@@ -904,5 +1255,5 @@ pub(crate) fn lower_with_exports(
             errors.push(d);
         }
     }
-    Err(errors)
+    errors
 }

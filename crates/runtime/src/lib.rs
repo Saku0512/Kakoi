@@ -22,6 +22,7 @@ struct Draws {
 thread_local! {
     static ARENA:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
     static INCOMING:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
+    static FRAMES:RefCell<Vec<Vec<Value>>>=const {RefCell::new(Vec::new())};
     static DRAWS: RefCell<Option<Draws>> = const { RefCell::new(None) };
 }
 
@@ -75,6 +76,42 @@ pub extern "C" fn koi_v1_enter() {
         a.clear();
         INCOMING.with_borrow_mut(|next| std::mem::swap(a, next));
     });
+}
+
+/// A generated call stages all arguments before moving the caller arena.
+/// The caller's handles remain valid when the callee returns, even after
+/// arbitrary block transfers and recursive calls in the callee.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_call_enter() {
+    FRAMES.with_borrow_mut(|frames| {
+        if frames.len() >= 256 {
+            runtime_error("RecursionLimit");
+        }
+        ARENA.with_borrow_mut(|arena| {
+            frames.push(std::mem::take(arena));
+            INCOMING.with_borrow_mut(|incoming| std::mem::swap(arena, incoming));
+        });
+    });
+}
+
+/// Copy a returned value before releasing the callee's arena. A void call
+/// returns a dummy handle which generated code must never read.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_call_leave(id: u64, has_value: u8) -> u64 {
+    let result = if has_value == 0 {
+        None
+    } else {
+        Some(ARENA.with_borrow(|arena| arena[id as usize].clone()))
+    };
+    ARENA.with_borrow_mut(|arena| {
+        *arena = FRAMES.with_borrow_mut(|frames| frames.pop().expect("call frame"));
+    });
+    result.map_or(0, store)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_trap() -> ! {
+    runtime_error("InternalError")
 }
 
 /// # Safety
@@ -189,9 +226,11 @@ fn output(result: io::Result<()>) {
 fn reset() {
     ARENA.with_borrow_mut(Vec::clear);
     INCOMING.with_borrow_mut(Vec::clear);
+    FRAMES.with_borrow_mut(Vec::clear);
     DRAWS.set(None);
 }
 
+#[cfg(unix)]
 fn ignore_sigpipe() -> io::Result<()> {
     // SAFETY: init runs on the generated main thread before program output
     // or worker threads. SIG_IGN installs no Rust callback and remains the
@@ -201,6 +240,13 @@ fn ignore_sigpipe() -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+#[cfg(not(unix))]
+fn ignore_sigpipe() -> io::Result<()> {
+    // There is no POSIX SIGPIPE disposition on Windows. Write failures still
+    // flow through output() as ordinary I/O errors.
+    Ok(())
 }
 
 /// Native programs enter through the generated C main, bypassing Rust's
@@ -372,4 +418,40 @@ fn edges_transfer_in_parallel_and_release_dead_values() {
     store(Value::Bool(true));
     koi_v1_finish();
     assert_eq!(ARENA.with_borrow(Vec::len), 0);
+}
+
+#[test]
+fn calls_preserve_caller_values_through_nested_returns_and_block_transfers() {
+    reset();
+    let large = store(Value::Int(
+        "340282366920938463463374607431768211457".parse().unwrap(),
+    ));
+    let text = store(Value::String("海🐚".into()));
+    koi_v1_stage(text);
+    koi_v1_stage(large);
+    koi_v1_call_enter();
+    assert_eq!(ARENA.with_borrow(Vec::len), 2);
+    koi_v1_stage(0);
+    koi_v1_enter();
+    assert_eq!(ARENA.with_borrow(Vec::len), 1);
+    koi_v1_stage(0);
+    koi_v1_call_enter();
+    let child = koi_v1_call_leave(0, 1);
+    assert_eq!(
+        ARENA.with_borrow(|a| a[child as usize].clone()),
+        Value::String("海🐚".into())
+    );
+    let parent = koi_v1_call_leave(child, 1);
+    assert_eq!(
+        ARENA.with_borrow(|a| a[large as usize].clone()),
+        Value::Int("340282366920938463463374607431768211457".parse().unwrap())
+    );
+    assert_eq!(
+        ARENA.with_borrow(|a| a[parent as usize].clone()),
+        Value::String("海🐚".into())
+    );
+    koi_v1_call_enter();
+    assert_eq!(koi_v1_call_leave(0, 0), 0);
+    assert_eq!(ARENA.with_borrow(Vec::len), 3);
+    reset();
 }

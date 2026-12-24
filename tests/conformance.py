@@ -726,7 +726,6 @@ class Conformance(unittest.TestCase):
         for data, code, status in [
             (b"fn main(){let x=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
-            (attack(), b"UnsupportedCore", 3),
             (b"fn main(){for(i in bool){print(i);}}", b"UnsupportedCore", 3),
             (b"fn main(){let x=odds{true};}", b"UnsupportedExtension", 3),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
@@ -738,6 +737,17 @@ class Conformance(unittest.TestCase):
         self.src.write_bytes(example())
         self.cli("kakoi", "run", self.src, status=5, env={"KAKOI_RUNTIME": "missing"})
         self.cli("kakoi", "run", self.src, status=5, env={"KAKOI_LLVM_BIN": "missing"})
+
+    def test_specification_attack_with_function_returns(self):
+        self.src.write_bytes(attack())
+        self.cli("kakoi", "check", self.src)
+        # Miss, critical, normal, critical, normal. The expected HP values
+        # come from the specification's set partitions and clamp policy.
+        expected = b"1 100\n2 64\n3 47\n4 7\n5 1\n"
+        env = {"KAKOI_TEST_RANKS": "0,13,12,15,1"}
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode, env=env), expected)
 
 
 if __name__ == "__main__":

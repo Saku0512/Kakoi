@@ -1,0 +1,322 @@
+"""Exercise distribution integrity and a native installation outside the checkout."""
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import installed_archive
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import native_dist as dist
+import native_install as install
+
+
+class DistributionTests(unittest.TestCase):
+    def test_installed_diagnostic_requires_one_json_record_for_the_source(self):
+        source = Path("範囲 error.koi")
+        record = {"version": 1, "severity": "error", "code": "ConstraintViolation", "file": str(source)}
+        data = json.dumps(record).encode() + b"\n"
+        result = subprocess.CompletedProcess([], 1, b"", data)
+        installed_archive.check_diagnostic(result, source)
+        for bad in (b'{"code":"ConstraintViolation"', data * 2, data.rstrip(),
+                    json.dumps(dict(record, file="other.koi")).encode() + b"\n"):
+            with self.assertRaises((ValueError, RuntimeError)):
+                installed_archive.check_diagnostic(subprocess.CompletedProcess([], 1, b"", bad), source)
+
+    def test_replay_records_actual_product_directory(self):
+        for directory in ("target/release", "target/x86_64-unknown-linux-gnu/release", "new dir/日本語"):
+            self.assertEqual(replay_command(dist.ROOT / directory),
+                             [sys.executable, "-B", "tests/native_distribution.py", str(Path(directory))])
+
+    def test_matrix_receipt_matches_host_and_revision(self):
+        self.assertEqual(set(OUTPUTS), set(dist.SYSTEM))
+        self.assertEqual(len(set(OUTPUTS.values())), 7)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "receipt"
+            for target, key in OUTPUTS.items():
+                with mock.patch.dict(os.environ, KAKOI_EXPECT_TARGET=target,
+                                     GITHUB_SHA="a" * 40, GITHUB_OUTPUT=str(output)):
+                    output.write_text("")
+                    for wrong, revision in (("other", "a" * 40), (target, "b" * 40)):
+                        with self.assertRaisesRegex(ValueError, "unexpected"):
+                            record_success({"target": wrong, "revision": revision})
+                    self.assertEqual(output.read_text(), "")
+                    record_success({"target": target, "revision": "a" * 40})
+                    self.assertEqual(output.read_text(), f"{key}={'a' * 40}\n")
+
+    def test_all_targets_and_rejection_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "日本語"
+            root.mkdir()
+            products = root / "products"
+            products.mkdir()
+            native_target = install.host_target()
+            for filename in ("kakoi", "kakoic", "libkakoi_runtime.a",
+                             "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
+                (products / filename).write_bytes(b"fixture-" + filename.encode())
+            rows = [{"name": name, "version": "1.0.0", "license": "MIT",
+                     "copyright": "Copyright fixture", "source_sha256": "a" * 64, "scope": scope}
+                    for name, scope in (("ordinary", "normal"), ("build-helper", "build-only"))]
+            rows.append({"name": "unicode-width", "version": "0.2.3", "license": "MIT OR Apache-2.0",
+                         "copyright": "Copyright fixture", "source_sha256": "b" * 64,
+                         "scope": "normal"})
+            with (mock.patch.object(dist, "cargo_inventory", side_effect=lambda _: (rows, {"0.1.0"})),
+                  mock.patch.object(dist, "banner")):
+                for target in dist.SYSTEM:
+                    def rustc(args, **_kwargs):
+                        if "rev-parse" in args:
+                            return "a" * 40 + "\n"
+                        return f"host: {target}\n" if "-vV" in args else "rustc 1.99.0 (test)"
+                    with (self.subTest(target=target),
+                          mock.patch.object(install, "host_target", return_value=target),
+                          mock.patch.object(dist.subprocess, "check_output", side_effect=rustc)):
+                        with (io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stdout,
+                              mock.patch("sys.stdout", stdout)):
+                            directory = dist.build(root / "packages", products)
+                        self.assertIn("0.1.0+g" + "a" * 12, directory.name)
+                        self.assertEqual(dist.verify(directory, target)["target"], target)
+                        if target == native_target:
+                            subprocess.run([sys.executable, "-B", str(dist.ROOT / "scripts/native_dist.py"),
+                                            "verify", str(directory)],
+                                           env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+                                           check=True, timeout=30)
+                        self.assertIn(target, dist.accepted_rust_hosts(target))
+                        if "-linux-musl" in target:
+                            self.assertIn(target.replace("-unknown-", "-alpine-"),
+                                          dist.accepted_rust_hosts(target))
+                        document = json.loads((directory / (directory.name + ".sbom.spdx.json")).read_bytes())
+                        self.assertEqual({p["name"] for p in document["packages"]},
+                                         {directory.name, "rust-std", "ordinary", "build-helper",
+                                          "unicode-width"} | dist.WORKSPACE)
+                        notice = (directory / (directory.name + ".NOTICES.md")).read_text("utf-8")
+                        self.assertIn("UNICODE LICENSE V3", notice)
+                        self.assertIn("Permission is hereby granted", notice)
+                        self.assertIn("HAS_PREREQUISITE",
+                                      {r["relationshipType"] for r in document["relationships"]})
+                        self.assertEqual(len([r for r in document["relationships"]
+                                              if r["relationshipType"] == "GENERATED_FROM"]), 3)
+                        archive = next(p for p in directory.iterdir() if p.suffix in (".zip", ".gz"))
+                        extracted = root / "extract" / directory.name
+                        for path, data in dist.archive_contents(archive, directory.name, target).items():
+                            destination = extracted / path
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            destination.write_bytes(data)
+                        with mock.patch.object(install, "host_target", side_effect=ValueError("unsupported host")):
+                            with self.assertRaisesRegex(ValueError, "unsupported host"):
+                                install.install(extracted, root / "wrong host")
+                        self.assertFalse((root / "wrong host").exists())
+                        other_target = ("aarch64-apple-darwin" if target != "aarch64-apple-darwin"
+                                        else "x86_64-apple-darwin")
+                        with mock.patch.object(install, "host_target", return_value=other_target):
+                            with self.assertRaisesRegex(ValueError, "invalid distribution manifest|missing or extra distribution files"):
+                                install.install(extracted, root / "wrong target")
+                        self.assertFalse((root / "wrong target").exists())
+                        extra = directory / "extra"
+                        extra.write_text("unlisted")
+                        with self.assertRaisesRegex(ValueError, "extra distribution metadata"):
+                            dist.verify(directory, target)
+                        extra.unlink()
+                        checksum = directory / (directory.name + ".sha256")
+                        expected = checksum.read_bytes()
+                        checksum.write_bytes(b"0" * 64 + b"  wrong\n")
+                        with self.assertRaisesRegex(ValueError, "SHA-256"):
+                            dist.verify(directory, target)
+                        checksum.write_bytes(expected)
+                        metadata = directory / (directory.name + ".dependencies.json")
+                        original = metadata.read_bytes()
+                        content = json.loads(original)
+                        content["system"]["runtime"] = "wrong host"
+                        metadata.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "dependency inventory"):
+                            dist.verify(directory, target)
+                        metadata.write_bytes(original)
+                        notices = directory / (directory.name + ".NOTICES.md")
+                        notices.write_bytes(b"wrong notice")
+                        with self.assertRaisesRegex(ValueError, "notice does not match"):
+                            dist.verify(directory, target)
+                        notices.write_bytes(dist.archive_contents(archive, directory.name, target)["NOTICES.md"])
+                        sbom = directory / (directory.name + ".sbom.spdx.json")
+                        original = sbom.read_bytes()
+                        content = json.loads(original)
+                        content["packages"][0]["checksums"][0]["checksumValue"] = "0" * 64
+                        sbom.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "SBOM digest mismatch"):
+                            dist.verify(directory, target)
+                        content = json.loads(original)
+                        content["creationInfo"]["creators"] = ["Tool: modified"]
+                        sbom.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "SBOM digest mismatch"):
+                            dist.verify(directory, target)
+                        sbom.write_bytes(original)
+                        self.assertEqual(dist.verify(directory, target)["target"], target)
+
+    def test_install_refuses_changed_files_and_symlinks(self):
+        target = install.host_target()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "extracted"
+            root.mkdir()
+            files = {}
+            for name in install.expected_files(target):
+                contents = b"test-" + name.encode()
+                files[name] = install.hashlib.sha256(contents).hexdigest()
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(contents)
+            (root / "manifest.json").write_text(json.dumps({"schema": 1, "version": "0.1.0",
+                                                             "revision": "a" * 40,
+                                                             "target": target, "files": files}))
+            prefix = Path(tmp) / "installed"
+            install.install(root, prefix)
+            self.assertEqual(install.verify(prefix, target)["files"], files)
+            (prefix / "extra").write_bytes(b"foreign")
+            with self.assertRaisesRegex(ValueError, "extra distribution files"):
+                install.uninstall(prefix)
+            (prefix / "extra").unlink()
+            (prefix / "extra directory").mkdir()
+            with self.assertRaisesRegex(ValueError, "unexpected directory"):
+                install.uninstall(prefix)
+            (prefix / "extra directory").rmdir()
+            (prefix / "LICENSE").write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "modified distribution file"):
+                install.uninstall(prefix)
+            (prefix / "LICENSE").write_bytes(root.joinpath("LICENSE").read_bytes())
+            install.uninstall(prefix)
+            self.assertFalse(prefix.exists())
+            if os.name != "nt":
+                alias = Path(tmp) / "linked parent"
+                alias.symlink_to(Path(tmp), target_is_directory=True)
+                install.install(root, alias / "via alias")
+                self.assertTrue((Path(tmp) / "via alias" / "manifest.json").is_file())
+                with self.assertRaisesRegex(ValueError, "symlink in installation path"):
+                    install.uninstall(alias)
+                install.uninstall(alias / "via alias")
+
+    def test_cli_handles_non_encodable_prefix(self):
+        target = install.host_target()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "extracted"
+            root.mkdir()
+            files = {}
+            for name in install.expected_files(target):
+                data = (dist.ROOT / "scripts/native_install.py").read_bytes() if name == "install.py" else b"fixture"
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                files[name] = dist.sha(data)
+            (root / "manifest.json").write_bytes(dist.json_bytes(
+                {"schema": 1, "version": "0.1.0", "revision": "a" * 40,
+                 "target": target, "files": files}))
+            prefix = Path(tmp) / "installed 日本語"
+            env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+            for action in ("install", "uninstall"):
+                subprocess.run([sys.executable, str(root / "install.py"), action,
+                                "--prefix", str(prefix)], env=env, check=True, timeout=30)
+            self.assertFalse(prefix.exists())
+
+
+# Matrix jobs write disjoint keys. A duplicate host cannot fill another slot.
+OUTPUTS = {
+    "x86_64-unknown-linux-gnu": "gnu_x64", "aarch64-unknown-linux-gnu": "gnu_arm",
+    "x86_64-unknown-linux-musl": "musl_x64", "aarch64-unknown-linux-musl": "musl_arm",
+    "x86_64-apple-darwin": "intel", "aarch64-apple-darwin": "apple",
+    "x86_64-pc-windows-msvc": "windows",
+}
+
+
+def record_success(manifest):
+    if "KAKOI_EXPECT_TARGET" in os.environ:
+        target = manifest["target"]
+        revision = manifest["revision"]
+        dist.require(target == os.environ["KAKOI_EXPECT_TARGET"], "unexpected native host")
+        dist.require(revision == os.environ["GITHUB_SHA"], "unexpected source revision")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            print(f"{OUTPUTS[target]}={revision}", file=stream)
+
+
+def reject_foreign(root, place, manifest):
+    path = root / "manifest.json"
+    original = path.read_bytes()
+    target = manifest["target"]
+    arch = "aarch64" if target.startswith("x86_64-") else "x86_64"
+    foreign = arch + "-" + target.split("-", 1)[1]
+    prefix = place / "foreign"
+    try:
+        path.write_bytes(dist.json_bytes({**manifest, "target": foreign}))
+        result = subprocess.run([sys.executable, str(root / "install.py"), "install",
+                                 "--prefix", str(prefix)], cwd=place, capture_output=True, timeout=90)
+        dist.require(result.returncode == 1 and b"invalid distribution manifest" in result.stderr
+                     and not prefix.exists(), f"expected rejection of {foreign}: {result}")
+    finally:
+        path.write_bytes(original)
+
+
+def replay_command(products):
+    directory = products.relative_to(dist.ROOT) if products.is_relative_to(dist.ROOT) else products
+    return [sys.executable, "-B", "tests/native_distribution.py", str(directory)]
+
+
+def native_smoke(products):
+    target = install.host_target()
+    with tempfile.TemporaryDirectory(prefix="Kakoi package test ") as tmp:
+        place = Path(tmp)
+        if dist.ROOT in place.resolve().parents:
+            raise ValueError("package smoke must run outside checkout")
+        directory = dist.build(place / "release", products)
+        manifest = dist.verify(directory, target)
+        name = directory.name
+        suffix = ".zip" if target.endswith("windows-msvc") else ".tar.gz"
+        archive = directory / (name + suffix)
+        print(json.dumps({"revision": manifest["revision"], "target": target,
+                          "archive": archive.name, "sha256": install.digest(archive),
+                          "reproduce": replay_command(products)}),
+              flush=True)
+        dist.archive_contents(archive, name, target)
+        root = place / "extract" / name
+        if os.name == "nt":
+            root.parent.mkdir(parents=True)
+            escaped_archive = str(archive).replace("'", "''")
+            escaped_parent = str(root.parent).replace("'", "''")
+            command = (f"Expand-Archive -LiteralPath '{escaped_archive}' "
+                       f"-DestinationPath '{escaped_parent}' -ErrorAction Stop")
+            subprocess.run(["pwsh", "-NoProfile", "-Command", command], check=True, timeout=90)
+        else:
+            root.mkdir(parents=True)
+            subprocess.run(["tar", "-xzf", str(archive), "--strip-components=1", "-C", str(root)],
+                           check=True, timeout=90)
+            for binary in ("kakoi", "kakoic"):
+                dist.require(stat.S_IMODE((root / "bin" / binary).stat().st_mode) == 0o755,
+                             f"incorrect executable permissions: {binary}")
+        dist.require(install.verify(root, target) == manifest, "extracted manifest changed")
+        reject_foreign(root, place, manifest)
+        prefix = place / "installed Unicode 日本語"
+        subprocess.run([sys.executable, str(root / "install.py"), "install", "--prefix", str(prefix)],
+                       cwd=place, check=True, timeout=90)
+        shutil.rmtree(root.parent)
+        dist.require(install.verify(prefix, target) == manifest, "installed manifest changed")
+        fixture = place / "installed_archive.py"
+        shutil.copyfile(Path(__file__).with_name(fixture.name), fixture)
+        work = place / "空 directory"
+        work.mkdir()
+        subprocess.run([sys.executable, "-I", str(fixture), str(prefix), target],
+                       cwd=work, check=True, timeout=600)
+        subprocess.run([sys.executable, str(prefix / "install.py"), "uninstall", "--prefix", str(prefix)],
+                       cwd=place, check=True, timeout=90)
+        dist.require(not prefix.exists(), "uninstall left a package behind")
+    record_success(manifest)
+    print(f"Verified native archive, metadata and installation for {target}")
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(DistributionTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful():
+        sys.exit(1)
+    if len(sys.argv) > 1:
+        native_smoke(Path(sys.argv[1]).resolve())

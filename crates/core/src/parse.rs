@@ -68,7 +68,24 @@ pub struct Decl<'a> {
     pub ty: TypeExpr<'a>,
     pub correction: Option<(Correction, Span)>,
 }
+pub struct Parameter<'a> {
+    pub name: Name<'a>,
+    pub ty: Option<TypeExpr<'a>>,
+}
+pub enum ReturnType<'a> {
+    Void,
+    Scalar(TypeExpr<'a>),
+    Unsupported,
+}
+pub struct Function<'a> {
+    pub name: Name<'a>,
+    pub parameters: Vec<Parameter<'a>>,
+    pub result: ReturnType<'a>,
+    // The main entry is retained in File::entries for the existing backend.
+    pub body: Option<Entry<'a>>,
+}
 pub struct Entry<'a> {
+    pub end: Span,
     pub draw: Option<Span>,
     pub recovery: bool,
     pub recover_gaps: bool,
@@ -80,6 +97,9 @@ pub struct Entry<'a> {
 pub struct File<'a> {
     pub errors: Vec<Diagnostic>,
     pub decls: Vec<Decl<'a>>,
+    pub functions: Vec<Function<'a>>,
+    pub families: Vec<Name<'a>>,
+    pub family_gap: Option<Diagnostic>,
     pub main: Option<Span>,
     pub entries: Vec<Entry<'a>>,
     pub end: Span,
@@ -190,6 +210,9 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
     let mut f = File {
         errors: vec![],
         decls: vec![],
+        functions: vec![],
+        families: vec![],
+        family_gap: None,
         main: None,
         entries: vec![],
         end: tokens.last().unwrap().span,
@@ -200,46 +223,84 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 f.decls.push(decl);
             }
         } else if p.peek().raw == "family" {
-            p.family_decl()?;
+            let at = p.peek().span;
+            f.families.push(p.family_decl()?);
+            f.family_gap.get_or_insert_with(|| {
+                at.error(DiagnosticCode::UnsupportedExtension, "feature is disabled")
+            });
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
-            let (parameters, returns_void) = p.signature()?;
-            let valid_entry = parameters.is_empty() && returns_void;
+            let before_signature = p.deferred.is_some();
+            let (parameters, result) = p.signature()?;
+            let valid_entry = parameters.is_empty() && matches!(&result, ReturnType::Void);
+            if name == "main" && !valid_entry && !before_signature {
+                // An unsupported result or parameter does not make an
+                // invalid entry executable or outrank its entry error.
+                p.deferred = None;
+            }
             let primary = name == "main" && f.main.is_none() && valid_entry;
-            if name != "main" {
-                p.defer(span.gap("user-defined function"));
-            } else if let Some(first) = f.main {
-                f.errors.push(
-                    span.error(DiagnosticCode::DuplicateBinding, "duplicate main")
-                        .related(first, "first declaration"),
-                );
-            } else {
-                f.main = Some(span);
-                if !valid_entry {
-                    f.errors.push(span.error(
-                        DiagnosticCode::InvalidEntry,
-                        "expected fn main() with a void result",
-                    ));
+            if name == "main" {
+                if let Some(first) = f.main {
+                    f.errors.push(
+                        span.error(DiagnosticCode::DuplicateBinding, "duplicate main")
+                            .related(first, "first declaration"),
+                    );
+                } else {
+                    f.main = Some(span);
+                    if !valid_entry {
+                        f.errors.push(span.error(
+                            DiagnosticCode::InvalidEntry,
+                            "expected fn main() with a void result",
+                        ));
+                    }
                 }
             }
             let before = p.deferred.is_some();
-            let entry = p.entry_body(parameters, !primary, false)?;
-            if name == "main" && p.deferred.is_none() {
-                f.entries.push(entry);
-            } else if name == "main" && !primary && !before {
-                // Unsupported syntax in a discarded body must not replace
-                // its entry error or reach lowering. Grammar errors still win.
-                p.deferred = None;
+            let entry = p.entry_body(
+                parameters.iter().map(|param| param.name).collect(),
+                !primary,
+                false,
+            )?;
+            if name != "main" {
+                f.functions.push(Function {
+                    name: Name(name, span),
+                    parameters,
+                    result,
+                    body: Some(entry),
+                });
+            } else {
+                f.functions.push(Function {
+                    name: Name(name, span),
+                    parameters,
+                    result,
+                    body: None,
+                });
+                if p.deferred.is_none() {
+                    f.entries.push(entry);
+                } else if !primary && !before {
+                    // Unsupported syntax in a discarded body must not replace
+                    // its entry error or reach lowering. Grammar errors still win.
+                    p.deferred = None;
+                }
             }
         } else {
             return Err(p.syntax("expected type or fn"));
         }
     }
-    // Syntax-only productions never reach type checking or code generation.
-    match p.disabled.or(p.deferred) {
-        Some(diagnostic) => Err(diagnostic),
-        None => Ok(f),
+    // A disabled family still reaches module registration. Earlier disabled
+    // syntax takes precedence; the family otherwise outranks a core gap.
+    if let Some(disabled) = p.disabled {
+        if f.family_gap
+            .as_ref()
+            .is_none_or(|family| disabled.span.0 < family.span.0)
+        {
+            return Err(disabled);
+        }
     }
+    if f.family_gap.is_some() {
+        return Ok(f);
+    }
+    p.deferred.map_or(Ok(f), Err)
 }
 
 impl<'a> Parser<'a> {
@@ -312,7 +373,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let end = if interactive {
+            self.peek().span
+        } else {
+            self.tokens[self.pos - 1].span
+        };
         Ok(Entry {
+            end,
             recovery,
             draw: self.draw,
             recover_gaps: self.recover_gaps,
@@ -368,7 +435,6 @@ impl<'a> Parser<'a> {
                 statements.push(Stmt::For(token.span, name, domain, body));
             } else {
                 if self.take("return") {
-                    self.defer(token.span.gap("return"));
                     let result = if self.peek().raw == ";" {
                         None
                     } else {
@@ -726,5 +792,48 @@ impl<'a> Parser<'a> {
                 terms,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod function_tests {
+    use super::*;
+
+    #[test]
+    fn function_ast_keeps_typed_parameters_nested_calls_and_returns() {
+        let source = "fn first(x: Later) -> int { if (true) { return second(first(x)); } for (i in int[1..2]) { first(i); return; } } type Later = int; fn second(y: Later) { return; } fn main() {}";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let file = file(&tokens).unwrap();
+        assert_eq!(file.functions.len(), 3);
+        let first = &file.functions[0];
+        assert_eq!(first.name.0, "first");
+        assert!(matches!(&first.result, ReturnType::Scalar(_)));
+        assert_eq!(first.parameters[0].name.0, "x");
+        assert!(first.parameters[0].ty.is_some());
+        let body = &first.body.as_ref().unwrap().body;
+        let Stmt::If(_, arms) = &body[0] else {
+            panic!("missing conditional")
+        };
+        let Stmt::Return(
+            _,
+            Some(Expr {
+                node: Node::Call(name, args),
+                ..
+            }),
+        ) = &arms[0].body[0]
+        else {
+            panic!("missing return call")
+        };
+        assert_eq!(name.0, "second");
+        assert_eq!(args.len(), 1);
+        assert!(matches!(&args[0].node, Node::Call(Name("first", _), _)));
+        let Stmt::For(_, _, _, loop_body) = &body[1] else {
+            panic!("missing loop")
+        };
+        assert!(matches!(&loop_body[0], Stmt::Call(Name("first", _), _)));
+        assert!(matches!(&loop_body[1], Stmt::Return(_, None)));
+        assert!(matches!(&file.functions[1].result, ReturnType::Void));
+        assert!(file.functions[2].body.is_none());
+        assert_eq!(file.entries.len(), 1);
     }
 }

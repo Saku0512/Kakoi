@@ -83,7 +83,15 @@ def cleanup(job, triggers, defaults):
 
 def candidate(doc):
     jobs = doc["jobs"]
-    verify = jobs["verify"]
+    verify = jobs["evidence"]
+    gate = jobs["verify"]
+    require(jobs.get("native") == {"needs": "scope", "if": "needs.scope.outputs.mode != 'docs'",
+                                   "uses": "./.github/workflows/portability.yml"}
+            and gate.get("needs") == ["scope", "evidence", "native"]
+            and gate.get("if") == "${{ !cancelled() }}"
+            and len(gate["steps"]) == 1 and "if" not in gate["steps"][0]
+            and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}"},
+            "required verification must include native qualification")
     guard = verify["steps"][0]
     require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
             and verify.get("needs") == "security" and verify.get("if") == "${{ !cancelled() }}"
@@ -167,7 +175,7 @@ def workflow(name, doc):
         check_action(job)
         permissions = job.get("permissions", defaults)
         label = (name, job_id)
-        if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml"}:
+        if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml", "portability.yml"}:
             require_enforced(job, label)
         if label == ("candidate.yml", "publish"):
             require(permissions == ATTEST and job.get("if") == PUBLISH
@@ -182,6 +190,20 @@ def workflow(name, doc):
                     f"unexpected attestation in {name}/{job_id}")
         for step in job.get("steps", []):
             check_action(step)
+    if name == "portability.yml":
+        jobs = doc["jobs"]
+        require(jobs["complete"].get("needs") == ["apple_windows", "linux_hosts"]
+                and jobs["complete"].get("if") == "${{ !cancelled() }}"
+                and doc["on"]["workflow_call"]["outputs"]["checked_sha"]["value"] ==
+                "${{ jobs.complete.outputs.checked_sha }}", "missing native result")
+        for key in ("apple_windows", "linux_hosts"):
+            steps = {s["id"]: s for s in jobs[key]["steps"] if "id" in s}
+            require("if" not in jobs[key] and "if" not in steps["build"] and "if" not in steps["smoke"]
+                    and "cargo test --locked --workspace" in steps["build"]["run"].splitlines()
+                    and "tests/platform_smoke.py target/release" in steps["smoke"]["run"]
+                    and "tests/native_distribution.py target/release" in steps["archive"]["run"]
+                    and steps["archive"]["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
+                    "native source and archive checks are required")
     if name == "candidate.yml":
         candidate(doc)
     if name == "cleanup.yml":
@@ -234,7 +256,7 @@ def audit(root=ROOT):
     dependencies(tomllib.loads((root / "deny.toml").read_text(encoding="utf-8")))
     directory = root / ".github/workflows"
     files = {p.name: p for p in directory.iterdir() if p.suffix.lower() in (".yaml", ".yml")}
-    require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml"} <= files.keys(),
+    require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml", "portability.yml"} <= files.keys(),
             "missing workflow")
     for name, path in files.items():
         workflow(name, read(path))

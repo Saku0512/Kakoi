@@ -288,11 +288,21 @@ fn uncertain_nested_write_cannot_restore_an_entry_fact() {
 
 #[test]
 fn definite_return_stops_replay_but_keeps_closed_checks() {
-    for (tail, code) in [("", "UnsupportedCore"), ("print(1/0);", "ZeroDivisor")] {
+    for (tail, code) in [("", None), ("print(1/0);", Some("ZeroDivisor"))] {
         let src = format!(
             "fn main(){{for(i in int[1..100000]){{if(i==2){{return;}}print(1/(3-i));}}{tail}}}"
         );
-        assert_eq!(check(src.as_bytes()).unwrap_err().code, code);
+        match code {
+            Some(code) => assert_eq!(check(src.as_bytes()).unwrap_err().code, code),
+            None => {
+                let mut output = Vec::new();
+                check(src.as_bytes())
+                    .unwrap()
+                    .interpret(&mut output)
+                    .unwrap();
+                assert_eq!(output, b"0\n");
+            }
+        }
     }
 }
 

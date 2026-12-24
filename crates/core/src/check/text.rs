@@ -23,6 +23,29 @@ impl TextRule {
     }
 }
 impl TextRules {
+    pub(super) fn implies(&self, required: &Self, at: Span, budget: &mut Budget) -> Result<bool> {
+        for rule in required.0.iter() {
+            let mut found = false;
+            for source in self.0.iter() {
+                budget.charge_domain(source.cost().saturating_add(rule.cost()), at)?;
+                found = match (source.as_ref(), rule.as_ref()) {
+                    (TextRule::Bytes(a, b), TextRule::Bytes(lo, hi))
+                    | (TextRule::Len(a, b), TextRule::Len(lo, hi)) => lo <= a && b <= hi,
+                    (TextRule::Prefix(a), TextRule::Prefix(b)) => a.starts_with(b.as_ref()),
+                    (TextRule::Suffix(a), TextRule::Suffix(b)) => a.ends_with(b.as_ref()),
+                    _ => false,
+                };
+                if found {
+                    break;
+                }
+            }
+            if !found {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn unrestricted(&self) -> bool {
         self.0.is_empty()
     }
