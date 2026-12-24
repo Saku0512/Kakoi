@@ -144,6 +144,10 @@ class Tools(unittest.TestCase):
             self.assertEqual(out, b"3\n")
             self.assertIn(f"{code} [bytes {i}..{j}]".encode(), err)
 
+    def test_session_implicit_return_without_bindings(self):
+        script = b"fn twice(n:int)->int{return n+n;}\ntwice(21)\n"
+        self.assertEqual(self.cli("repl", data=script), (b"42\n", b""))
+
     def test_session_functions(self):
         script = b"""var n=9
 type Hour=int[0..23]=>wrap; fn next(x:Hour)->Hour{

@@ -98,6 +98,8 @@ pub(crate) fn interactive<'a>(
         return Err(error);
     }
     if !file.functions.is_empty() {
+        // The implicit return needs a nonempty span, just like the capture.
+        entry.end = crate::repl::EXPORT;
         if let Some(at) = session_return(&entry.body) {
             entry.gap.get_or_insert_with(|| at.gap("session return"));
         }
