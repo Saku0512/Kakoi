@@ -82,6 +82,7 @@ pub fn lower(ir: &Program) -> Result<String, String> {
 
 fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     ir.verify()?;
+    let module = ir.has_functions();
     let target = Target::host()?;
     let mut header = format!(
         "target datalayout = \"{}\"\n\
@@ -93,22 +94,48 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         declare void @koi_v1_finish()\n",
         target.layout, target.triple
     );
-    let mut body = String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
-    if let Some(seed) = seed {
+    let mut body = if module {
+        header.push_str("declare void @koi_v1_call_enter()\ndeclare i64 @koi_v1_call_leave(i64, i8 zeroext)\ndeclare void @koi_v1_trap()\n");
+        String::new()
+    } else {
+        String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n")
+    };
+    if seed.is_some() {
         header.push_str("declare void @koi_v1_seed(i64)\n");
+    }
+    if let Some(seed) = seed.filter(|_| !module) {
         writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
     }
     if ir.has_blocks() {
         header.push_str("declare zeroext i8 @koi_v1_condition(i64)\ndeclare void @koi_v1_stage(i64)\ndeclare void @koi_v1_enter()\n");
-        body.push_str("  br label %bb0\n");
+        if !module {
+            body.push_str("  br label %bb0\n");
+        }
     }
     let mut param = 0;
     let mut declared = BTreeSet::new();
     let globals = ir.draw_globals();
     let mut populations = BTreeMap::new();
+    let mut function_index = 0;
+    let mut main_index = None;
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
         match &step.inst {
+            Inst::Function { name, .. } => {
+                if function_index > 0 {
+                    body.push_str("}\n");
+                }
+                if name == "main" {
+                    main_index = Some(function_index);
+                }
+                writeln!(
+                    body,
+                    "define internal i64 @kakoi_fn{function_index}() {{\nentry:\n  br label %bb{}",
+                    id + 1
+                )
+                .unwrap();
+                function_index += 1;
+            }
             Inst::Block => {
                 param = 0;
                 writeln!(body, "bb{id}:").unwrap();
@@ -135,7 +162,22 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 writeln!(body, "no{id}:").unwrap();
                 transfer(&mut body, no);
             }
+            Inst::Exit if module => {
+                writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 0, i8 zeroext 0)\n  ret i64 %rv{id}").unwrap();
+            }
             Inst::Exit => body.push_str(FINISH),
+            Inst::Call { function, args } => {
+                for reg in args {
+                    writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+                }
+                body.push_str("  call void @koi_v1_call_enter()\n");
+                writeln!(body, "  %r{id} = call i64 @kakoi_fn{function}()").unwrap();
+            }
+            Inst::Return(value) => {
+                let (reg, present) = value.map_or(("0".to_owned(), 0), |r| (format!("%r{r}"), 1));
+                writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 {reg}, i8 zeroext {present})\n  ret i64 %rv{id}").unwrap();
+            }
+            Inst::Trap => body.push_str("  call void @koi_v1_trap()\n  unreachable\n"),
             Inst::Const(Value::Char(c)) => {
                 if declared.insert("char") {
                     header.push_str("declare i64 @koi_v1_char(i32)\n");
@@ -211,7 +253,15 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
             }
         }
     }
-    if !ir.has_blocks() {
+    if module {
+        body.push_str("}\n\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
+        if let Some(seed) = seed {
+            writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
+        }
+        body.push_str("  call void @koi_v1_call_enter()\n");
+        writeln!(body, "  call i64 @kakoi_fn{}()", main_index.unwrap()).unwrap();
+        body.push_str(FINISH);
+    } else if !ir.has_blocks() {
         body.push_str(FINISH);
     }
     body.push_str("}\n");

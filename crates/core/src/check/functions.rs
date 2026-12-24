@@ -1,6 +1,6 @@
 //! Module registration and source-order-independent function name resolution.
 //! This pass checks every body, including uncalled functions and dead source.
-//! Multi-function lowering belongs to later work.
+//! Multi-function lowering follows validation in check::lower_module.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,6 +146,28 @@ pub(super) fn validate<'a>(
         Vec::new(),
         std::mem::take(budget),
     );
+    scalar.call_sigs = file
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, fun)| {
+            let signature = &signatures[index];
+            let parameters = fun
+                .parameters
+                .iter()
+                .zip(&signature.parameters)
+                .map(|(param, domain)| Some((param.name, domain.clone()?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some((
+                fun.name.0,
+                CallSig {
+                    index,
+                    parameters,
+                    result: signature.result.clone(),
+                },
+            ))
+        })
+        .collect();
     for (index, fun) in file.functions.iter().enumerate() {
         let Some(body) = &fun.body else { continue };
         gap.get_or_insert_with(|| fun.name.1.gap("user-defined function lowering"));
@@ -198,7 +220,13 @@ pub(super) fn validate<'a>(
             }
         }
     }
-    if declaration_only || gap.is_some() {
+    if declaration_only
+        || gap.is_some()
+        || file
+            .entries
+            .iter()
+            .any(|entry| !entry.recovery && module_syntax(&entry.body))
+    {
         for entry in &file.entries {
             let before = errors.len();
             let mut scope = Resolver {
@@ -227,8 +255,8 @@ pub(super) fn validate<'a>(
             }
             returns.statements(&entry.body);
             returns.deferred(entry, declaration_only);
-            // Executable mode checks main in lower_with_exports.
-            if declaration_only && errors.len() == before && entry.gap.is_none() {
+            // The main body also needs boundary evidence before lowering.
+            if errors.len() == before && entry.gap.is_none() {
                 let paths = flow::function_body(&mut scalar, &entry.body, &[], &[]);
                 errors.append(&mut scalar.errors);
                 record(errors, paths);
@@ -506,6 +534,19 @@ impl<'a> Returns<'a, '_> {
                     if !Self::compatible(expected, actual) {
                         self.require(args[i].span, expected, actual);
                         valid = false;
+                    } else {
+                        let expected = expected.clone();
+                        if self
+                            .write(
+                                Name(name.0, args[i].span),
+                                &expected,
+                                args[i].span,
+                                Some(actual),
+                            )
+                            .is_none()
+                        {
+                            valid = false;
+                        }
                     }
                 }
             }
@@ -522,7 +563,7 @@ impl<'a> Returns<'a, '_> {
                 if matches!(arg.node, Node::Apply(..)) {
                     if let Some(n) = value.as_ref().and_then(|d| d.name) {
                         if let Some(Some(d)) = self.types.get(n) {
-                            self.write(Name(n, arg.span), d, arg.span);
+                            self.write(Name(n, arg.span), d, arg.span, value.as_ref());
                         }
                     }
                 }
@@ -568,7 +609,7 @@ impl<'a> Returns<'a, '_> {
         let target = target?;
         values.first()?.as_ref()?;
         let input = args[0].span;
-        let value = self.write(Name(name.0, input), &target, input)?;
+        let value = self.write(Name(name.0, input), &target, input, values[0].as_ref())?;
         if let (Some(site), Some(id)) = (site, value) {
             self.remember(site, id);
         }
@@ -582,11 +623,25 @@ impl<'a> Returns<'a, '_> {
 
     // None means a failed write. A successful open expression has no
     // constant register but still contributes its destination to flow.
-    fn write(&mut self, name: Name<'a>, domain: &Domain<'a>, span: Span) -> Option<Option<Reg>> {
+    fn write(
+        &mut self,
+        name: Name<'a>,
+        domain: &Domain<'a>,
+        span: Span,
+        actual: Option<&Domain<'a>>,
+    ) -> Option<Option<Reg>> {
         self.scalar
             .destinations
             .insert(name.1, (name, domain.clone()));
         let Some(&id) = self.closed.get(&span) else {
+            if let Some(actual) = actual {
+                if !record(
+                    self.errors,
+                    domain.guaranteed_by(actual, name.1, &mut self.scalar.budget),
+                )? {
+                    self.scalar.proof_sites.insert(name.1);
+                }
+            }
             return Some(None);
         };
         let value = Candidate {
@@ -823,6 +878,14 @@ impl<'a> Returns<'a, '_> {
                         )),
                         (true, Some(value), Some(expected), Some(actual)) => {
                             self.require(value.span, &expected, &actual);
+                            if Self::compatible(&expected, &actual) {
+                                self.write(
+                                    Name("return", value.span),
+                                    &expected,
+                                    value.span,
+                                    Some(&actual),
+                                );
+                            }
                         }
                         _ => {}
                     }
@@ -845,7 +908,7 @@ impl<'a> Returns<'a, '_> {
                         .and_then(|(expected, actual)| {
                             self.require(name.1, expected, &actual);
                             if Self::compatible(expected, &actual) {
-                                self.write(*name, expected, value.span)
+                                self.write(*name, expected, value.span, Some(&actual))
                             } else {
                                 None
                             }
@@ -876,12 +939,25 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
+                                if matches!(
+                                    record(
+                                        self.errors,
+                                        expected.guaranteed_by(
+                                            &result,
+                                            name.1,
+                                            &mut self.scalar.budget,
+                                        ),
+                                    ),
+                                    Some(false)
+                                ) {
+                                    self.scalar.proof_sites.insert(name.1);
+                                }
                                 self.scalar.destinations.insert(name.1, (*name, expected));
                             }
                         } else {
                             self.require(name.1, &expected, &actual);
                             if Self::compatible(&expected, &actual) {
-                                self.write(*name, &expected, value.span);
+                                self.write(*name, &expected, value.span, Some(&actual));
                             }
                         }
                     }

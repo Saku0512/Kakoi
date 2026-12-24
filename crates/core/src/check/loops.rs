@@ -253,6 +253,7 @@ impl<'a> Checker<'a> {
         let pos = self.facts.len();
         let mut outer = std::mem::take(&mut self.locals);
         let skipped = self.skipped;
+        let terminated = self.terminated;
         if self.fork(at, &outer) {
             self.skipped = true;
             // Domain eligibility is independent of the binder's base
@@ -291,6 +292,7 @@ impl<'a> Checker<'a> {
         }
         self.locals = outer;
         self.skipped = skipped;
+        self.terminated = terminated;
         self.rewind(pos);
         Ok(())
     }
@@ -370,6 +372,9 @@ impl<'a> Checker<'a> {
                             self.locals.get_mut(key).unwrap().forget_payload();
                         }
                     }
+                    return Ok(());
+                }
+                if self.module && self.terminated {
                     return Ok(());
                 }
                 if !skipped_on_entry && self.skipped {

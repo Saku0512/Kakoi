@@ -136,11 +136,62 @@ def main():
                                  b"Turn 3 damage 5 HP 10\nTurn 4 damage 2 HP 8\n"
                                  b"Turn 5 damage 1 HP 7\nSurvived\n")
 
+        functions = place / "関数 with spaces.koi"
+        functions.write_text(
+            "type Digit=int[0..9]=>wrap;"
+            "fn even(n:int)->bool{if(n==0){return true;}return odd(n-1);}"
+            "fn odd(n:int)->bool{if(n==0){return false;}return even(n-1);}"
+            "fn digit(n:Digit)->Digit{for(i in int[1..1000000000000000]){return n+10;}}"
+            "fn main(){print(odd(8),even(8),digit(12),\"海\",18446744073709551616);}",
+            encoding="utf-8")
+        assert same_execution(driver, functions, cwd=place, env=env, expected=0).stdout == (
+            "false true 2 海 18446744073709551616\n".encode())
+
+        functions.write_text(
+            "fn f(n:int)->int{for(i in int[1..0]){return 99;}"
+            "for(i in int[3]){if(n>0){return i;}}return 0;}"
+            "fn main(){print(f(1),f(0));}", encoding="utf-8")
+        assert same_execution(driver, functions, cwd=place, env=env, expected=0).stdout == b"3 0\n"
+
+        functions.write_text(
+            "fn f(n:int)->int{return n+?int[1..3];}"
+            "fn main(){print(f(?int[0..2]),f(?int[0..2]));}", encoding="utf-8")
+        same_execution(driver, functions, cwd=place, env=env, expected=0, seed="2026")
+
+        functions.write_text(
+            "fn first()->int{for(i in int[1..1000000000000000]){"
+            "for(j in int[3..4]){let ignored=?bool;"
+            "if(i==2 && j==3){return i*10+j;}}}return 0;}"
+            "fn main(){print(first(),?bool);}", encoding="utf-8")
+        env["KAKOI_TEST_RANKS"] = "0,1,0,1"
+        assert same_execution(driver, functions, cwd=place, env=env, expected=0).stdout == b"23 true\n"
+        env.pop("KAKOI_TEST_RANKS")
+        assert same_execution(driver, functions, cwd=place, env=env, expected=0, seed="2026").stdout.startswith(b"23 ")
+
+        for source in (
+            "fn f(x:int[0..1])->int{return 99;}"
+            "fn main(){let y:int[0..1]=f(0);print(y);}",
+            "fn f(x:int)->int[0..1]{return x;}fn main(){print(f(99));}",
+        ):
+            functions.write_text(source, encoding="utf-8")
+            diagnostic = run(driver, "check", functions, cwd=place, env=env, expected=1)
+            assert b"MissingEvidence" in diagnostic.stderr, diagnostic
+            for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+                outcome = run(driver, "run", functions, mode, cwd=place, env=env, expected=1)
+                assert outcome.stdout == b"" and b"MissingEvidence" in outcome.stderr, outcome
+
         failure = place / "失敗 with spaces.koi"
         failure.write_text('fn main(){print(?int[0..255]);print("partial",6/?int[0..1],?bool);}',
                            encoding="utf-8")
         failed = same_execution(driver, failure, cwd=place, env=env, expected=1, seed="1")
         assert failed.stdout == b"193\n" and b"ZeroDivisor" in failed.stderr
+
+        failure.write_text('fn f()->int{print("before");return 1/?int[0..1];}'
+                           'fn main(){print(f());}', encoding="utf-8")
+        env["KAKOI_TEST_RANKS"] = "0"
+        failed = same_execution(driver, failure, cwd=place, env=env, expected=1)
+        assert failed.stdout == b"before\n" and b"ZeroDivisor" in failed.stderr
+        env.pop("KAKOI_TEST_RANKS")
 
         invalid = place / "無効 with spaces.koi"
         invalid.write_text("fn main(){let x:int[0..1]=2;}", encoding="utf-8")
