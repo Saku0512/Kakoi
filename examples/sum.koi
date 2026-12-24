@@ -1,7 +1,10 @@
-fn main() {
+fn sum() -> int {
     var total = 0;
     for (i in int[1..129]) {
         total += i;
     }
-    print(total);
+    return total;
+}
+fn main() {
+    print(sum());
 }

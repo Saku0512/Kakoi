@@ -331,7 +331,7 @@ impl<'a> Resolver<'a, '_> {
             ));
         } else if !matches!(
             name.0,
-            "print" | "base" | "int" | "bool" | "char" | "string"
+            "" | "print" | "base" | "int" | "bool" | "char" | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
             && !other_scalar(name.0)
@@ -558,7 +558,7 @@ impl<'a> Returns<'a, '_> {
             }
             return valid.then(|| signature.result.clone()).flatten();
         }
-        if name.0 == "print" {
+        if matches!(name.0, "" | "print") {
             for (arg, value) in args.iter().zip(&values) {
                 if matches!(arg.node, Node::Apply(..)) {
                     if let Some(n) = value.as_ref().and_then(|d| d.name) {

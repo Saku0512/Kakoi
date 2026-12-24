@@ -54,12 +54,16 @@ def digest(path):
     return h.hexdigest()
 
 
+EXAMPLES = ("examples/clock.koi", "examples/battle.koi", "examples/sum.koi",
+            "examples/functions.koi")
+
+
 def expected_files(target):
     suffix = ".exe" if target.endswith("windows-msvc") else ""
     runtime = "kakoi_runtime.lib" if suffix else "libkakoi_runtime.a"
     return {f"bin/kakoi{suffix}", f"bin/kakoic{suffix}",
             f"lib/kakoi/{runtime}", "LICENSE", "NOTICES.md", "INSTALL.md",
-            "install.py", "examples/clock.koi", "examples/battle.koi"}
+            "install.py", *EXAMPLES}
 
 
 def safe_tree(root, target):

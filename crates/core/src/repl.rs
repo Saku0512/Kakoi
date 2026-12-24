@@ -8,7 +8,7 @@ pub(crate) const EXPORT: Span = Span(0, 1);
 
 #[derive(Default)]
 pub struct Session {
-    types: String,
+    declarations: String,
     bindings: String,
     values: Vec<Value>,
 }
@@ -59,7 +59,7 @@ impl Session {
             Ok(text) => text,
             Err(e) => return Ok(Submission::Rejected(vec![e])),
         };
-        let mut source = format!("\n{}{}", self.types, self.bindings);
+        let mut source = format!("\n{}{}", self.declarations, self.bindings);
         let start = source.len();
         source.push_str(text);
         let tokens = match lex::scan_text(&source) {
@@ -97,27 +97,27 @@ impl Session {
         if values.len() != bindings.len() || names.len() != bindings.len() {
             return Err(io::Error::other("incorrect session result count"));
         }
-        let mut declarations = String::new();
+        let mut saved = String::new();
         for ((keyword, name, head), nominal) in bindings.into_iter().zip(names) {
-            declarations.push_str(keyword);
-            declarations.push(' ');
-            declarations.push_str(name);
+            saved.push_str(keyword);
+            saved.push(' ');
+            saved.push_str(name);
             if let Some(head) = head {
-                declarations.push_str(head);
+                saved.push_str(head);
             } else {
                 if let Some(ty) = nominal {
-                    declarations.push(':');
-                    declarations.push_str(&ty);
+                    saved.push(':');
+                    saved.push_str(&ty);
                 }
-                declarations.push('=');
+                saved.push('=');
             }
-            declarations.push_str("0;\n");
+            saved.push_str("0;\n");
         }
         if end > start {
-            self.types.push_str(&source[start..end]);
-            self.types.push('\n');
+            self.declarations.push_str(&source[start..end]);
+            self.declarations.push('\n');
         }
-        self.bindings = declarations;
+        self.bindings = saved;
         self.values = values;
         Ok(Submission::Complete)
     }

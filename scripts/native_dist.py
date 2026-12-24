@@ -157,8 +157,7 @@ def payload(products, version, target, revision, rust_version, rows):
              f"lib/kakoi/{archive}": products / archive,
              "LICENSE": ROOT / "LICENSE", "INSTALL.md": ROOT / "docs/native_distribution.md",
              "install.py": ROOT / "scripts/native_install.py",
-             "examples/clock.koi": ROOT / "examples/clock.koi",
-             "examples/battle.koi": ROOT / "examples/battle.koi"}
+             **{name: ROOT / name for name in installer.EXAMPLES}}
     for name, path in paths.items():
         require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0,
                 f"missing product: {name}")

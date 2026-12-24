@@ -7,7 +7,8 @@ GUIDES = ("docs/guide.md", "docs/guide.ja.md")
 MATRIX = "docs/compatibility.md"
 BAD = "examples/rejected/identifier.koi"
 SAMPLES = ("examples/clock.koi", "examples/battle.koi", "examples/die.koi",
-           "examples/identifier.koi", BAD, "examples/guard.koi")
+           "examples/identifier.koi", BAD, "examples/guard.koi",
+           "examples/sum.koi", "examples/functions.koi")
 FILES = (*GUIDES, MATRIX, *SAMPLES)
 
 # Only these invocations run. Never pass Markdown to a shell.
@@ -22,6 +23,10 @@ COMMANDS = (
     "explain ConstraintViolation",
     "run examples/guard.koi --seed 2026 --interpret",
     "run examples/guard.koi --seed 0 -O2",
+    "repl <<'KOI'",
+    "run examples/sum.koi --interpret",
+    "run examples/functions.koi -O3",
+    "check --declarations examples/functions.koi",
     "repl <<'KOI'",
 )
 
@@ -74,7 +79,7 @@ def verify(root, env):
     # Both editions must contain identical transcripts, so execute each once.
     for args, data, expected in transcripts(root):
         result = run(args, data)
-        want = (1, b"", expected) if args[0] == "check" else (0, expected, b"")
+        want = (1, b"", expected) if args[:2] == ["check", BAD] else (0, expected, b"")
         if (result.returncode, result.stdout, result.stderr) != want:
             raise ValueError(f"walkthrough mismatch: {result!r}, expected {want!r}")
 

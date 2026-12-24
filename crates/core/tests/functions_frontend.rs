@@ -165,7 +165,8 @@ fn declaration_check_validates_every_body_without_an_entry() {
     let fragment = "type T = int; fn one(x: T) -> T { return x; } fn two() { return; }";
     assert!(validate_declarations(fragment.as_bytes()).is_ok());
     let executable = errors(fragment);
-    assert_eq!(executable[0].code, "UnsupportedCore");
+    assert_eq!(executable[0].code, "InvalidEntry");
+    assert_eq!(executable[0].span, Span(fragment.len(), fragment.len()));
     assert!(validate_declarations(b"type T = int;").is_ok());
     let invalid = "fn unused() -> int { return true; } fn main() {}";
     for result in [
@@ -505,7 +506,7 @@ fn immutable_facts_and_inferred_writes_observe_lexical_scope() {
         "type T=int[1]; fn f(){print(base(T(1)+1));}",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
-        assert_eq!(errors(source)[0].code, "UnsupportedCore", "{source}");
+        assert_eq!(errors(source)[0].code, "InvalidEntry", "{source}");
     }
 }
 
@@ -578,7 +579,7 @@ fn compound_writes_use_reachable_values_and_finalize_each_step() {
         "fn f(b:bool){var x:int[0..1]=0; if(b){x=1; return;} x+=1;}",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
-        assert_eq!(errors(source)[0].code, "UnsupportedCore", "{source}");
+        assert_eq!(errors(source)[0].code, "InvalidEntry", "{source}");
     }
 }
 

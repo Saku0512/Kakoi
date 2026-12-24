@@ -762,12 +762,6 @@ impl Program {
         choices: &mut Choices,
         capture: Option<Span>,
     ) -> io::Result<Vec<Value>> {
-        if capture.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "module session capture",
-            ));
-        }
         struct Frame {
             pc: usize,
             start: usize,
@@ -873,6 +867,10 @@ impl Program {
                         return Err(io::Error::other(RuntimeError(code)));
                     }
                 },
+                Inst::Print(args) if callers.is_empty() && capture == Some(step.span) => {
+                    out.flush()?;
+                    return Ok(args.iter().map(get).cloned().collect());
+                }
                 Inst::Print(args) => {
                     for (i, value) in args.iter().map(get).enumerate() {
                         if i > 0 {
