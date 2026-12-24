@@ -122,6 +122,8 @@ $ kakoi run examples/functions.koi -O3
 120 23 7 42
 ```
 
+In the third result, `digitOrZero(first())` passes 7 to a function that accepts any integer and promises a digit. The test `n in int[0..9]` establishes that promise for `return n`. The other path returns 0. Replacing the test with `n >= 0` would admit 10, so even an uncalled definition fails with `MissingEvidence`. A guard on a fresh call does not narrow its argument.
+
 Arguments are evaluated once, left to right. Parameter and result constraints apply at their respective boundaries. Every reachable exit of a value function must return a value. The interpreter and native runtime allow 256 active frames including `main`. Another call fails with `RecursionLimit`.
 
 Use `kakoi check --declarations FILE` to check every body, even without `main`. It produces no executable. Use `kakoi fmt --declarations --check FILE` to check the layout of that fragment. Ordinary checking, building and running require a parameterless, void `main`.

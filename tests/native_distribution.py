@@ -25,11 +25,12 @@ class DistributionTests(unittest.TestCase):
             header = f"{source}:1:6: {prefix}WrongArity [{label} 5..7]: bad call\n"
             details = "  | id()\n  | ^^\n  = hint\n"
 
-            def check(stderr):
+            def check(stderr, code="WrongArity"):
                 result = subprocess.CompletedProcess([], 1, b"", stderr.encode("utf-8"))
-                installed_archive.check_arity_text(result, source, label, 5, 7)
+                installed_archive.check_text(result, source, label, 5, 7, code)
 
             check(header + details)
+            check(header.replace("WrongArity", "MissingEvidence") + details, "MissingEvidence")
             other = header.replace("WrongArity", "WrongType")
             for bad in (header + details + other, other + "  | " + header,
                         header.replace("5..7", "3..5"), header.replace(source, "other.koi")):

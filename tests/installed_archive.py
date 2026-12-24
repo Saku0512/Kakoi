@@ -26,13 +26,13 @@ def check_diagnostic(diagnostic, source, code="ConstraintViolation", span=None, 
     return record
 
 
-def check_arity_text(result, source, label, start, end):
+def check_text(result, source, label, start, end, code="WrongArity"):
     # The single-line fixture uses one-based byte columns. Excerpts, notes
     # and hints are indented, while each primary diagnostic starts at column 1.
     headers = [line for line in result.stderr.decode("utf-8").splitlines()
                if line and not line.startswith("  ")]
     prefix = "エラー " if label == "バイト" else ""
-    expected = f"{source}:1:{start + 1}: {prefix}WrongArity [{label} {start}..{end}]: "
+    expected = f"{source}:1:{start + 1}: {prefix}{code} [{label} {start}..{end}]: "
     require(len(headers) == 1 and headers[0].startswith(expected), result)
 
 
@@ -75,7 +75,7 @@ def function_tools(driver, run):
         args = (driver, "check", "--declarations", source, "--lang", lang)
         text = run(*args, status=1)
         require(not text.stdout, text)
-        check_arity_text(text, source, label, start, end)
+        check_text(text, source, label, start, end)
         record = run(*args, flag, status=1)
         require(not record.stdout and record.stderr == diagnostic.stderr, record)
     rejected = run(*fmt, flag, status=1)
@@ -88,7 +88,7 @@ def function_tools(driver, run):
     # Reject the bad submission without losing the previous definition.
     session = run(driver, "repl", data=formatted + bad + b"twice(21)\n", status=1)
     require(session.stdout == b"42\n", session)
-    check_arity_text(session, "<repl>", "bytes", start, end)
+    check_text(session, "<repl>", "bytes", start, end)
 
 
 def call_frames(driver, run):
@@ -138,6 +138,76 @@ def call_frames(driver, run):
                 and record["phase"] is None, error)
 
 
+def guarded_calls(driver, run):
+    source = Path.cwd() / "guarded.koi"
+    bad = "/* 海 */ fn f(n:int)->int[0]{if(n>0){return n;}return 0;}\n".encode()
+    start = bad.index(b"n;")
+    span = {"start": start, "end": start + 1}
+    flag = "--diagnostic-format=json"
+    output = source.with_suffix(driver.suffix)
+    source.write_bytes(bad)
+    print(json.dumps({"file": source.name, "source": bad.decode()}), flush=True)
+    args = (driver, "check", "--declarations", source)
+    error = run(*args, flag, status=1)
+    record = check_diagnostic(error, source, "MissingEvidence", span)
+    require(record.get("phase") == 7, error)
+    for lang, label in (("en", "bytes"), ("ja", "バイト")):
+        text = run(*args, "--lang", lang, status=1)
+        require(not text.stdout, text)
+        check_text(text, source, label, start, start + 1, "MissingEvidence")
+        localized = run(*args, "--lang", lang, flag, status=1)
+        require(not localized.stdout and localized.stderr == error.stderr, localized)
+
+    # Even an uncalled body must fail before lowering or writing an executable.
+    source.write_bytes(bad + b"fn main(){}\n")
+    print(json.dumps({"file": source.name, "source": source.read_text("utf-8")}), flush=True)
+    for command in (("check",), ("build", "-o", output), ("run", "--interpret"), ("run", "-O3")):
+        rejected = run(driver, *command, source, flag, status=1)
+        require(not rejected.stdout and rejected.stderr == error.stderr, rejected)
+        require(not output.exists(), "generated a binary despite missing evidence")
+
+    # Discarding a result still evaluates both arguments. A return must
+    # skip the later draw and every remaining rank of the outer interval.
+    success = Path.cwd() / "returns.koi"
+    success.write_bytes((
+        "type D=int[0..9]=>wrap;type C=int[0..9]=>clamp;type B=int[0..9]=>bounce;\n"
+        "fn main(){pair(mark(10),mark(20));print(first(7),first(12),?int[1..6]);"
+        "print(w(12),c(12),b(12),koi_v1_add(41));"
+        "print(ends(-1),ends(5),ends(12),other('b'),word(\"a\"));}\n"
+        "fn ends(n:int)->int[0|9]{if(n in int[1..8]){return 0;}let d:C=n;return base(d);}\n"
+        "fn other(c:char['a'..'b'])->char['b']{if(c in char['a']){return 'b';}return c;}\n"
+        'fn word(s:string)->string[len:1,prefix:"a"]{'
+        'if(s in string[len:1] && s in string[prefix:"a"]){return s;}return "a";}\n'
+        "fn mark(n:int)->int{print(n);return n+?int[1..6];}\n"
+        "fn pair(a:int,b:int)->int{print(a,b);return a+b;}\n"
+        "fn first(n:int)->int[0..9]{for(i in int[1..100000000000000000000]){"
+        "for(j in int[1]){if(n in int[0..9]){return n;}else{return 0;}}"
+        "print(?int[1..6]);}return 0;}\n"
+        "fn w(x:D)->D{print(x);return x+10;}\n"
+        "fn c(x:C)->C{print(x);return x+10;}\n"
+        "fn b(x:B)->B{print(x);return x+10;}\n"
+        "fn koi_v1_add(x:int)->int{return x+1;}\n"
+    ).encode())
+    failure = Path.cwd() / "nested-failure.koi"
+    failure.write_bytes(
+        b'fn main(){print(?int[0..255]);print("partial",outer());}\n'
+        b"fn outer()->int{for(i in int[1]){return inner();}}\n"
+        b"fn inner()->int{return 6/?int[0..1];}\n"
+    )
+    for src in (success, failure):
+        print(json.dumps({"file": src.name, "source": src.read_text("utf-8")}), flush=True)
+    expected = b"10\n20\n14 26\n7 0 5\n2\n9\n6\n2 9 2 42\n0 0 9 b a\n"
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", success, mode, "--seed", "2026")
+        require(result.stdout == expected and not result.stderr, result)
+        failed = run(driver, "run", failure, mode, "--seed", "1", status=1)
+        require(failed.stdout == b"193\n" and b"ZeroDivisor" in failed.stderr, failed)
+        if mode == "--interpret":
+            reference = failed.stderr
+        else:
+            require(failed.stderr == reference, failed)
+
+
 def exercise(prefix, target):
     suffix = ".exe" if os.name == "nt" else ""
     driver = prefix / "bin" / ("kakoi" + suffix)
@@ -161,6 +231,7 @@ def exercise(prefix, target):
     require(b"Native link check passed" in run(driver, "doctor").stdout, "doctor failed")
     function_tools(driver, run)
     call_frames(driver, run)
+    guarded_calls(driver, run)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

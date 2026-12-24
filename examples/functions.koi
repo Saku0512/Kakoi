@@ -27,6 +27,12 @@ fn only() -> int {
         return j;
     }
 }
+fn digitOrZero(n: int) -> int[0..9] {
+    if (n in int[0..9]) {
+        return n;
+    }
+    return 0;
+}
 fn main() {
-    print(factorial(5), find(), first(), only());
+    print(factorial(5), find(), digitOrZero(first()), only());
 }
