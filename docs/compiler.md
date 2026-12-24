@@ -292,12 +292,15 @@ To force four maximum hits, run `KAKOI_TEST_RANKS=7,7,7,7 kakoi run examples/bat
 Run [sum.koi](../examples/sum.koi) with `kakoi run examples/sum.koi` or add `--interpret`. Both print `8385`.
 
 ```kakoi
-fn main() {
+fn sum() -> int {
     var total = 0;
     for (i in int[1..129]) {
         total += i;
     }
-    print(total);
+    return total;
+}
+fn main() {
+    print(sum());
 }
 ```
 
