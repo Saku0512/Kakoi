@@ -67,7 +67,7 @@ repository secrets in expressions. The policy checker also rejects ignored failu
 in the required jobs.
 
 Checkouts disable persisted credentials. Only the protected publication job requests identity or attestation
-grants, after a successful full candidate run. It attests and verifies the transferred archive and SBOM before publication. Other jobs cannot sign release artifacts.
+grants, after a successful full candidate run. It attests and verifies all seven transferred archives, their SBOMs and the release checksum inventory before publication. Other jobs cannot sign release artifacts.
 The protected publication environment and tag checks are described in the
 [release guide](release.md). Inspect failures in the Security job under the
 candidate run, or the scheduled Security workflow, before retrying.

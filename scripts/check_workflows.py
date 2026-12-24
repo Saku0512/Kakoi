@@ -5,6 +5,8 @@ import tomllib
 
 import yaml
 
+from native_release import SLOTS
+
 ROOT = Path(__file__).resolve().parents[1]
 READ = {"contents": "read"}
 ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
@@ -86,11 +88,13 @@ def candidate(doc):
     verify = jobs["evidence"]
     gate = jobs["verify"]
     require(jobs.get("native") == {"needs": "scope", "if": "needs.scope.outputs.mode != 'docs'",
-                                   "uses": "./.github/workflows/portability.yml"}
+                                   "uses": "./.github/workflows/portability.yml",
+                                   "with": {"transfer": "${{ needs.scope.outputs.transfer == 'true' }}"}}
             and gate.get("needs") == ["scope", "evidence", "native"]
             and gate.get("if") == "${{ !cancelled() }}"
             and len(gate["steps"]) == 1 and "if" not in gate["steps"][0]
-            and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}"},
+            and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}",
+                                    "receipts": "${{ needs.native.outputs.receipts }}"},
             "required verification must include native qualification")
     guard = verify["steps"][0]
     require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
@@ -116,21 +120,34 @@ def candidate(doc):
             "candidate evidence must be staged as one directory")
     publish = jobs["publish"]
     steps = publish["steps"]
-    require([step.get("name") for step in steps[2:]] == [
-        "Install SBOM schema validator", "Check live refs before attestations",
-        "Attest the verified archive", "Attest the verified SBOM",
-        "Attach the SBOM to the archive", "Verify attestations and staged bytes before publication"],
-        "publication must validate before attestation and verify before release")
-    preflight = steps[3]
-    require(preflight.get("id") == "preflight" and
-            "python3 -B scripts/release_policy.py" in preflight["run"] and
-            "python3 -B scripts/release.py preflight" in preflight["run"] and
-            steps[4].get("uses") == steps[5].get("uses") == steps[6].get("uses") == ATTEST_ACTION and
-            steps[4].get("with") == {"subject-path": "${{ steps.preflight.outputs.archive }}"} and
-            steps[5].get("with") == {"subject-path": "${{ runner.temp }}/candidate/sbom.spdx.json"} and
-            steps[6].get("with") == {"subject-path": "${{ steps.preflight.outputs.archive }}",
-                                      "sbom-path": "${{ runner.temp }}/candidate/sbom.spdx.json"} and
-            steps[7].get("run", "").startswith("python3 -B scripts/release.py publish "),
+    checkout(steps[0])
+    require(len(steps) == 8 + len(SLOTS) and all("if" not in step for step in steps)
+            and steps[1]["uses"].startswith("actions/download-artifact@")
+            and steps[1]["with"] == {"name": "distribution-${{ github.sha }}-${{ github.run_attempt }}",
+                                     "path": "${{ runner.temp }}/candidate"}
+            and steps[2]["uses"].startswith("actions/download-artifact@")
+            and steps[2]["with"] == {"pattern": "native-${{ github.sha }}-${{ github.run_attempt }}-*",
+                                     "path": "${{ runner.temp }}/native"},
+            "expected both verified transfers")
+    preflight = steps[4]
+    for step in (preflight, steps[-1]):
+        require(step.get("env") == {"TAG": "${{ inputs.publish_tag }}",
+                                    "KAKOI_NATIVE_RECEIPTS": "${{ needs.verify.outputs.receipts }}",
+                                    "KAKOI_VERIFIED_SUMS": "${{ needs.verify.outputs.verified_sums }}",
+                                    "GH_TOKEN": "${{ github.token }}"},
+                "publication must receive independent digests")
+    require(preflight.get("id") == "preflight" and preflight["run"].splitlines() == [
+                "python3 -B scripts/release_policy.py",
+                'python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"']
+            and steps[-1].get("run") == 'python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"',
+            "publication must validate before attestation and verify before release")
+    sums = "${{ runner.temp }}/manifests/SHA256SUMS"
+    expected = [{"subject-checksums": sums}, {"subject-path": sums}]
+    for key in SLOTS.values():
+        expected.append({"subject-path": "${{ steps.preflight.outputs." + key + " }}",
+                         "sbom-path": "${{ steps.preflight.outputs." + key + "_sbom }}"})
+    require(all(step.get("uses") == ATTEST_ACTION for step in steps[5:-1])
+            and [step.get("with") for step in steps[5:-1]] == expected,
             "publication provenance path changed")
 
 
@@ -196,14 +213,31 @@ def workflow(name, doc):
                 and jobs["complete"].get("if") == "${{ !cancelled() }}"
                 and doc["on"]["workflow_call"]["outputs"]["checked_sha"]["value"] ==
                 "${{ jobs.complete.outputs.checked_sha }}", "missing native result")
+        slots = {}
         for key in ("apple_windows", "linux_hosts"):
+            entries = jobs[key]["strategy"]["matrix"]["include"]
+            for row in entries:
+                target = row["target"]
+                require(target not in slots and target in SLOTS, "unexpected native slot")
+                slots[target] = key
+            transfer = jobs[key]["steps"][-1]
+            require(transfer.get("uses", "").startswith("actions/upload-artifact@")
+                    and transfer.get("if") == "inputs.transfer && steps.archive.outcome == 'success'"
+                    and transfer["with"]["if-no-files-found"] == "error"
+                    and transfer["with"]["path"] == "${{ runner.temp }}/delivery/packages/"
+                    and transfer["with"]["name"] == "native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}",
+                    "missing native transfer")
             steps = {s["id"]: s for s in jobs[key]["steps"] if "id" in s}
-            require("if" not in jobs[key] and "if" not in steps["build"] and "if" not in steps["smoke"]
-                    and "cargo test --locked --workspace" in steps["build"]["run"].splitlines()
-                    and "tests/platform_smoke.py target/release" in steps["smoke"]["run"]
-                    and "tests/native_distribution.py target/release" in steps["archive"]["run"]
-                    and steps["archive"]["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
+            archive = steps["archive"]
+            build = steps.get("build", archive)
+            smoke = steps.get("smoke", archive)
+            require("if" not in jobs[key] and "if" not in build and "if" not in smoke
+                    and "cargo test --locked --workspace" in build["run"].splitlines()
+                    and "tests/platform_smoke.py target/release" in smoke["run"]
+                    and "tests/native_distribution.py target/release" in archive["run"]
+                    and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
                     "native source and archive checks are required")
+        require(set(slots) == set(SLOTS), "incomplete native matrix")
     if name == "candidate.yml":
         candidate(doc)
     if name == "cleanup.yml":

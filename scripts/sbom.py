@@ -210,9 +210,13 @@ def generate(archive, version):
     return data
 
 
-def validate_data(data, archive, version):
+def validate_schema(data):
     require(digest(SCHEMA.read_bytes()) == SCHEMA_SHA256, "SPDX schema changed")
     jsonschema.Draft7Validator(json.loads(SCHEMA.read_text("utf-8"))).validate(data)
+
+
+def validate_data(data, archive, version):
+    validate_schema(data)
     require(data["spdxVersion"] == "SPDX-2.3" and data["creationInfo"]["creators"] == [GENERATOR],
             "unexpected SBOM generator or version")
     expected = archived_files(archive, version)

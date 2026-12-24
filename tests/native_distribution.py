@@ -15,6 +15,7 @@ import installed_archive
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist as dist
+from native_release import SLOTS as OUTPUTS, receipt
 import native_install as install
 
 
@@ -46,10 +47,11 @@ class DistributionTests(unittest.TestCase):
                     output.write_text("")
                     for wrong, revision in (("other", "a" * 40), (target, "b" * 40)):
                         with self.assertRaisesRegex(ValueError, "unexpected"):
-                            record_success({"target": wrong, "revision": revision})
+                            record_success({"target": wrong, "revision": revision}, Path(tmp))
                     self.assertEqual(output.read_text(), "")
-                    record_success({"target": target, "revision": "a" * 40})
-                    self.assertEqual(output.read_text(), f"{key}={'a' * 40}\n")
+                    expected = receipt(Path(tmp))
+                    record_success({"target": target, "revision": "a" * 40}, Path(tmp))
+                    self.assertEqual(output.read_text(), f"{key}={'a' * 40}:{expected}\n")
 
     def test_all_targets_and_rejection_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -221,23 +223,14 @@ class DistributionTests(unittest.TestCase):
             self.assertFalse(prefix.exists())
 
 
-# Matrix jobs write disjoint keys. A duplicate host cannot fill another slot.
-OUTPUTS = {
-    "x86_64-unknown-linux-gnu": "gnu_x64", "aarch64-unknown-linux-gnu": "gnu_arm",
-    "x86_64-unknown-linux-musl": "musl_x64", "aarch64-unknown-linux-musl": "musl_arm",
-    "x86_64-apple-darwin": "intel", "aarch64-apple-darwin": "apple",
-    "x86_64-pc-windows-msvc": "windows",
-}
-
-
-def record_success(manifest):
+def record_success(manifest, directory):
     if "KAKOI_EXPECT_TARGET" in os.environ:
         target = manifest["target"]
         revision = manifest["revision"]
         dist.require(target == os.environ["KAKOI_EXPECT_TARGET"], "unexpected native host")
         dist.require(revision == os.environ["GITHUB_SHA"], "unexpected source revision")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            print(f"{OUTPUTS[target]}={revision}", file=stream)
+            print(f"{OUTPUTS[target]}={revision}:{receipt(directory)}", file=stream)
 
 
 def reject_foreign(root, place, manifest):
@@ -270,6 +263,7 @@ def native_smoke(products):
             raise ValueError("package smoke must run outside checkout")
         directory = dist.build(place / "release", products)
         manifest = dist.verify(directory, target)
+        tested = receipt(directory)
         name = directory.name
         suffix = ".zip" if target.endswith("windows-msvc") else ".tar.gz"
         archive = directory / (name + suffix)
@@ -309,7 +303,11 @@ def native_smoke(products):
         subprocess.run([sys.executable, str(prefix / "install.py"), "uninstall", "--prefix", str(prefix)],
                        cwd=place, check=True, timeout=90)
         dist.require(not prefix.exists(), "uninstall left a package behind")
-    record_success(manifest)
+        if "KAKOI_STAGE" in os.environ:
+            directory = Path(os.environ["KAKOI_STAGE"]) / name
+            shutil.copytree(archive.parent, directory)
+        dist.require(receipt(directory) == tested, "tested package changed during staging")
+        record_success(manifest, directory)
     print(f"Verified native archive, metadata and installation for {target}")
 
 

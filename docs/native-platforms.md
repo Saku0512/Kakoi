@@ -13,8 +13,8 @@ The [candidate workflow](../.github/workflows/candidate.yml) runs the
 verification. Only a recognized prose-only change can skip the matrix.
 Manual dispatch always runs full validation. The required `verify` job
 checks both results and the revision from all seven installed tests before
-publication can proceed. Multi-archive publication and provenance remain
-tracked in #125. This qualification does not publish v0.2.0.
+publication can proceed. The [release workflow](release.md#publication) checks
+the exact transferred bytes against each installed test before signing. This qualification does not publish v0.2.0.
 
 Every host runs workspace tests and exercises the tools from a source build,
 then extracts a fresh candidate, installs it under a Unicode path with spaces,

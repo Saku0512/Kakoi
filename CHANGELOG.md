@@ -6,6 +6,7 @@ Compiler versions follow [Semantic Versioning](https://semver.org/). The [langua
 
 ### Compiler v0.2.0
 
+- Verify all seven native distributions against their installed tests and publish them together with checksums, target-specific SBOMs and provenance through the [protected release workflow](docs/release.md#publication).
 - Check signatures, calls and returns in every function body. Use [`kakoi check --declarations FILE`](docs/compiler.md#v020-function-front-end) for a declaration fragment without `main`. Executable commands still require `main`. Run scalar functions with recursion and early returns in the interpreter and native executables.
 - Format fragments with `kakoi fmt --declarations` and define functions in the REPL. A valid function fragment used as an executable now reports `InvalidEntry` at EOF (exit 1).
 - Ship [function examples](examples/functions.koi) with each target and compare selected function and fragment judgments with Coq.
