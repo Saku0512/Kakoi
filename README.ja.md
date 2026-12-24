@@ -68,7 +68,7 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。[有限整数集合のループ](docs/compiler.md#finite-integer-loops)では、重複する値をまとめ、小さい順に1回ずつ処理します。`kakoi run examples/sum.koi` を実行すると、1 から 129 までの合計 `8385` が表示されます。v0.2.0 ブランチでは関数で合計を求めます。`kakoi run examples/functions.koi -O3` で[再帰と二重ループからの早期リターン](examples/functions.koi)も試せます。集約型、個数を指定する抽選には未対応です。
+どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。[有限整数集合のループ](docs/compiler.md#finite-integer-loops)では、重複する値をまとめ、小さい順に1回ずつ処理します。`kakoi run examples/sum.koi` を実行すると、1 から 129 までの合計 `8385` が表示されます。このリポジトリの v0.2.0 ソースでは関数で合計を求めます。`kakoi run examples/functions.koi -O3` で[再帰と二重ループからの早期リターン](examples/functions.koi)も試せます。集約型、個数を指定する抽選には未対応です。
 
 `kakoi check` では、整数または真偽値を1つ抽選する式について、[条件による候補の絞り込みと、分岐後の変数の組み合わせ](docs/compiler.md#guarded-writes-and-correlated-branches)を検査できます。抽選で取り得る値をすべて考慮します。どちらの実行方式でも[1つの値を抽選](docs/compiler.md#single-draws)できます。`kakoi run examples/die.koi` で6面のサイコロを振れます。途中に空きがある集合で、小さい順に4番目の値を指定するには `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret` を実行します。`2` が表示されます。
 
@@ -103,7 +103,7 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 
 [Kakoi 言語仕様 v0.3.0](docs/language-specification.md) を正式版として公開しました。コンパイラは言語仕様と別にバージョンを管理しています。[リリース一覧](https://github.com/Saku0512/Kakoi/releases)、[公開済み 0.1.0 の Linux への導入手順（英語）](docs/install-v0.1.0.md)、[0.2.0 ネイティブ候補版の導入手順（英語）](docs/native_distribution.md)を参照してください。
 
-[コンパイラ 0.1.0](docs/compiler.md#supported-source) で上の時計と `main` だけを使う戦闘デモをネイティブ実行できます。[Rust + LLVM による開発計画](ROADMAP.md)では、v0.5.0 で別の `attack` 関数を使う仕様書の5ターンの例に対応する予定です。安定版の目標は v1.0.0 です。
+[コンパイラ 0.1.0](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) で上の時計と `main` だけを使う戦闘デモをネイティブ実行できます。[Rust + LLVM による開発計画](ROADMAP.md)では、v0.5.0 で別の `attack` 関数を使う仕様書の5ターンの例に対応する予定です。安定版の目標は v1.0.0 です。
 
 [Coq の型検査器](proofs/Modules.v)は、スカラーと複合型の式、関数、スコープ、制約、集合、有限ループ、抽選、正確な確率計算、寿命属性、型遷移を扱います。整数区間の要素数とループ回数に固定上限はありません。[健全性定理](docs/type-safety.md#checking-function-modules)は検査器が受理したプログラムを対象とします。文法の全生成規則をテストしています。
 

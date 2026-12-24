@@ -8,7 +8,9 @@ See the [scalar tutorial](tutorial.md), [published 0.1.0 Linux installation](ins
 
 ## Install from source
 
-The v0.1.0 installer below targets GNU/Linux x86-64. Start at the repository
+The installer below builds the compiler version in the current checkout. On
+`main`, that is the v0.2.0 candidate for GNU/Linux x86-64 with glibc. To build
+v0.1.0 from source, check out the `v0.1.0` tag first. Start at the repository
 root. On Debian 13, install the following packages as an administrator.
 
 ```sh
@@ -59,12 +61,12 @@ otherwise the driver searches the platform's versioned command names and
 requires LLVM 19.1.7. macOS uses `clang`; Windows MSVC uses `clang.exe` and
 the `.lib` runtime archive. Link flags for glibc and musl are selected only
 on Linux. The first-party native smoke workflow builds, installs and runs the
-tools and runtime on all seven hosts. The v0.1.0 `scripts/install.sh`, full
-candidate checks and distribution still build the GNU/Linux x86-64 release;
-the [seven-target qualification](native-platforms.md) also builds, relocates
-and tests [native candidate archives](native_distribution.md) before the
-required verification job can pass for a release. Multi-target publication
-is gated on the seven installed target tests.
+tools and runtime on all seven hosts. `scripts/install.sh` and the Debian
+verification archive target GNU/Linux x86-64. The complete candidate workflow
+also builds, relocates and tests [native candidate archives](native_distribution.md)
+on all [seven targets](native-platforms.md) before the required verification
+job can pass for a release. Multi-target publication is gated on the seven
+installed target tests.
 
 ### v0.2.0 function front end
 
@@ -86,8 +88,7 @@ the destination policy on each write. For example, `var x:int[1]=1; x+=1;`
 fails even in an uncalled function. A reachable end in a non-void function reports `MissingReturn` (phase 7)
 on the closing brace. Argument and value-return mismatches point to the
 candidate expression. Ordinary `check`, `build` and `run`
-still require a unique parameterless, void `main`. An otherwise valid function fragment reports `InvalidEntry` at EOF in executable mode. On the v0.2.0 development
-branch, these commands also lower scalar user functions, forward calls, mutual
+still require a unique parameterless, void `main`. An otherwise valid function fragment reports `InvalidEntry` at EOF in executable mode. In the v0.2.0 source on `main`, these commands also lower scalar user functions, forward calls, mutual
 recursion and early returns into typed KIR and the native backend. Parameter
 and result constraints finalize once per boundary. A strict boundary requires
 proof from its source domain or reachable values; otherwise checking reports
@@ -184,7 +185,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 
 ## Supported source
 
-- One `fn main()` with an optional `-> void` and top-level `type` declarations, including forward references.
+- Executable mode requires one parameterless, void `fn main()`, optionally written with `-> void`. Additional scalar functions support typed parameters and results, forward calls, recursion and explicit returns. `check --declarations` accepts declaration fragments without `main`.
 - Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, `base` and `print`.
 - `int`, `bool`, `char` and `string`. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, prefixes and suffixes.
 - Distinct nominal types, strict writes, direct refinements and [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies) on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
@@ -212,7 +213,7 @@ This prints `2 true`. Tests run once in source order until an arm is selected. A
 
 [Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. For deterministic scalar programs the checker determines the exact outgoing values. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments.
 
-Other scalar families, aggregates, counted draws, additional policies and extensions remain outside the executable subset. Scalar user functions and explicit returns are available on the v0.2.0 development branch as described above. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+Other scalar families, aggregates, counted draws, additional policies and extensions remain outside the executable subset. Scalar user functions and explicit returns are available in the v0.2.0 source on `main` as described above. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
 ### Guarded writes and correlated branches
 
@@ -291,12 +292,15 @@ To force four maximum hits, run `KAKOI_TEST_RANKS=7,7,7,7 kakoi run examples/bat
 Run [sum.koi](../examples/sum.koi) with `kakoi run examples/sum.koi` or add `--interpret`. Both print `8385`.
 
 ```kakoi
-fn main() {
+fn sum() -> int {
     var total = 0;
     for (i in int[1..129]) {
         total += i;
     }
-    print(total);
+    return total;
+}
+fn main() {
+    print(sum());
 }
 ```
 
