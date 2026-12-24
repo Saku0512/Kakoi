@@ -3,7 +3,7 @@
 //! pointers escape a call. Edges stage live values before the arena is recycled.
 #![deny(unsafe_op_in_unsafe_fn)]
 use kakoi_core::{
-    ir::{Op, Value},
+    ir::{MAX_CALL_FRAMES, Op, Value},
     sampling::{Choices, Population},
 };
 use std::{
@@ -84,7 +84,8 @@ pub extern "C" fn koi_v1_enter() {
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_call_enter() {
     FRAMES.with_borrow_mut(|frames| {
-        if frames.len() >= 256 {
+        // The generated entry wrapper calls this for main as well.
+        if frames.len() >= MAX_CALL_FRAMES {
             runtime_error("RecursionLimit");
         }
         ARENA.with_borrow_mut(|arena| {

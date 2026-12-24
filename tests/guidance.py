@@ -39,7 +39,7 @@ SOURCES = {
     "ResourceLimit": b"fn main(){print(" + b"!" * 100 + b"true);}",
 }
 OTHER_CODES = ("InternalError", "UsageError", "DriverError",
-               "InvalidRank", "ChoiceExhausted", "ChoiceUnavailable")
+               "InvalidRank", "ChoiceExhausted", "ChoiceUnavailable", "RecursionLimit")
 
 
 class Guidance(unittest.TestCase):
