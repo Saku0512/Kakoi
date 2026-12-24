@@ -23,7 +23,16 @@ interpreter and native execution at `-O0` through `-O3`, checks the clock
 executable at each level, replays battle with seed 2026, verifies JSON errors
 and a runtime failure with seed 1, and rejects a mismatched architecture in
 the installer manifest. The job log includes the archive digest, revision,
-fixture source, argument lists and expected exit statuses for reproduction.
+fixture source, argument lists, REPL input and expected exit statuses for reproduction.
+
+The installed driver also checks a function without `main` using
+`check --declarations` and `fmt --declarations`. Formatting twice must preserve
+the comment and produce identical bytes. The REPL must return `42` for
+`twice(21)` before and after formatting, and keep the definition after a
+rejected submission. Ordinary check, build and run must report `InvalidEntry`
+for the fragment. A wrong argument count after a UTF-8 comment tests
+`WrongArity` byte offsets in English, Japanese and JSON, rejection without
+rewriting the source, and the offline `explain` command.
 
 | Native target | CI host baseline | C linker driver | Runtime archive |
 | --- | --- | --- | --- |
@@ -129,6 +138,16 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 ```
 
 最後の行は `Survived` です。CI は展開元を削除してから、インタプリタと
-`-O0`〜`-O3` の出力、診断、終了コードを確認します。開発版には Apple の Developer ID
+`-O0`〜`-O3` の出力、診断、終了コードを確認します。
+
+全環境でインストール済みの `check --declarations` と `fmt --declarations` を使い、
+`main` のない関数を検査します。コメントが残り、2 回整形しても結果が同じで、
+整形前後とも REPL で `twice(21)` が `42` になることを確認します。誤った入力を
+拒否した後も関数定義は残ります。通常の検査・ビルド・実行では `InvalidEntry` が
+必要です。日本語のコメントに続く引数の個数エラーでは、英語・日本語・JSON の
+`WrongArity` のバイト位置、整形失敗時の原文保持、オフラインの `explain` を検証します。
+再現用の REPL 入力もログに記録します。
+
+開発版には Apple の Developer ID
 署名・公証や Windows の Authenticode 署名がありません。Gatekeeper や SmartScreen が
 警告を表示したり実行を止めたりする場合があります。CI はダウンロード時の隔離を再現しません。
