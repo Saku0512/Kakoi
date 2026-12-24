@@ -45,7 +45,7 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 
 ### Security
 
-- Document [private reporting and verification](https://github.com/Saku0512/Kakoi/blob/v0.1.0/SECURITY.md) in English and [Japanese](https://github.com/Saku0512/Kakoi/blob/v0.1.0/SECURITY.ja.md). Distinguish proof results from implementation tests and archive checks.
+- Document [private reporting and verification](SECURITY.md) in English and [Japanese](SECURITY.ja.md). The [v0.1.0 English policy](https://github.com/Saku0512/Kakoi/blob/v0.1.0/SECURITY.md) and [Japanese policy](https://github.com/Saku0512/Kakoi/blob/v0.1.0/SECURITY.ja.md) preserve the release snapshot. Distinguish proof results from implementation tests and archive checks.
 
 ### Known limits
 
