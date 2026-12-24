@@ -8,7 +8,7 @@
 
 Compiler v0.1.0 is published for x86-64 Linux with glibc. Compiler v0.2.0 is a release candidate until its tag and seven native packages are published. We welcome reports against `main`, `release/v0.2.0` and candidate archives. Include the commit to identify a development build precisely.
 
-The security fix target is the latest published compiler patch, currently in the 0.1 series. After v0.2.0 is published, the latest published patch in the 0.2 series becomes the target. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
+The security fix target is the latest published compiler patch, excluding prereleases. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
 
 ## Reporting a Vulnerability
 
