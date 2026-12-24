@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler [v0.1.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0) is published for x86-64 GNU/Linux. That [release](docs/compiler.md) supports the initial single-function language, including branches, finite integer loops and draws, constrained scalar values, characters and strings, CLI tools and the seeded [five-turn demo](examples/battle.koi). [v0.2.0 tracking issue #91](https://github.com/Saku0512/Kakoi/issues/91) covers reusable functions and seven native targets. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.1.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0) is published for x86-64 GNU/Linux. That [release](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md) supports the initial single-function language, including branches, finite integer loops and draws, constrained scalar values, characters and strings, CLI tools and the seeded [five-turn demo](examples/battle.koi). [v0.2.0 tracking issue #91](https://github.com/Saku0512/Kakoi/issues/91) covers reusable functions and seven native targets. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
 ## What v1.0.0 must deliver
 
@@ -105,7 +105,7 @@ Use a Cargo workspace with a library entry point for checking in memory. Keep an
 
 ### First native release and playable demo
 
-[Install from source](docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Battle source](examples/battle.koi) · [Conformance runner](tests/conformance.py)
+[v0.1.0 source installation](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#install-from-source) · [Clock source](examples/clock.koi) · [Battle source](examples/battle.koi) · [Conformance runner](tests/conformance.py)
 
 **Deliverable** · Install the Linux x86-64 toolchain, run the clock, then play back a five-turn battle using a fixed seed. Write the demo in one `fn main()` using core language v0.3.0 with no extensions.
 
