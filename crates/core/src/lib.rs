@@ -101,7 +101,7 @@ impl Span {
     fn gap(self, feature: &str) -> Diagnostic {
         self.error(
             DiagnosticCode::UnsupportedCore,
-            format!("{feature} is outside the v0.1 compiler subset"),
+            format!("{feature} is outside the supported compiler subset"),
         )
     }
     fn limit(self) -> Diagnostic {

@@ -229,7 +229,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
         ConstraintViolation => "値が指定された制約を満たしません。",
         MissingEvidence => "すべての候補が制約を満たすと証明できません。",
         UnsupportedCore => {
-            let feature = match message.strip_suffix(" is outside the v0.1 compiler subset") {
+            let feature = match message.strip_suffix(" is outside the supported compiler subset") {
                 Some("counted draw") => "回数を指定する抽選",
                 Some("user-defined function") => "ユーザー定義関数",
                 Some("non-integer iteration") => "整数以外の集合の反復",
@@ -250,7 +250,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
                 Some(feature) => feature,
                 None => "この構文",
             };
-            return format!("「{feature}」はコンパイラ v0.1 では未対応です。");
+            return format!("「{feature}」はこのコンパイラでは未対応です。");
         }
         ResourceLimit => match message {
             "integer computation exceeded 1048576 magnitude bits" => {

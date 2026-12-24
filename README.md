@@ -97,7 +97,7 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 ## Project status
 
-[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases) and the [Linux installation guide](docs/install.md).
+[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published 0.1.0 Linux installation guide](docs/install-v0.1.0.md), and the [0.2.0 native candidate installation guide](docs/native_distribution.md).
 
 The [0.1.0 compiler](docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the specification's five-turn example with a separate `attack` function in v0.5.0 and a stable toolchain in v1.0.0.
 

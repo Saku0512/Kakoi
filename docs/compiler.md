@@ -4,7 +4,7 @@ The published **0.1.0** compiler implements a scalar subset of [Kakoi v0.3.0](la
 
 Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
 
-See the [scalar tutorial](tutorial.md), [binary installation](install.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
+See the [scalar tutorial](tutorial.md), [published 0.1.0 Linux installation](install-v0.1.0.md), [0.2.0 native candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 

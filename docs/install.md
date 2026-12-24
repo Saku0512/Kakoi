@@ -1,12 +1,14 @@
 # Installing Kakoi on Linux
 
+This guide covers the Debian x86-64 **CI verification archive** for compiler v0.2.0. It is not the revision-qualified native archive published in a release. To install a published v0.2.0 native archive, follow the [native distribution guide](https://github.com/Saku0512/Kakoi/blob/main/docs/native_distribution.md) and use the matching installer and metadata. For the currently published v0.1.0 compiler, follow the [0.1.0 installation guide](https://github.com/Saku0512/Kakoi/blob/main/docs/install-v0.1.0.md).
+
 The tested baseline is Debian 13 on x86-64 with glibc 2.41. Install the external LLVM 19.1.7 tools, GCC, binutils and glibc development files. The package supplies both commands and the matching static Kakoi runtime. Consumers need neither Cargo nor Coq. Executables still depend on system libraries, including glibc and libgcc.
 
 ```sh
 sudo apt-get install llvm-19 gcc binutils libc6-dev
 ```
 
-In a directory containing the archive and its matching checksum from the release, set the version to the compiler version you downloaded. The commands below match the compiler archive for v0.2.0. Run the block together. It compares the digest **and filename** with the release checksum, requires a fresh directory and stops on the first failure.
+In a directory containing the CI verification archive and its matching checksum, set the version to the compiler version you downloaded. The commands below match the Debian verification archive for v0.2.0. Run the block together. It compares the digest **and filename** with the checksum, requires a fresh directory and stops on the first failure.
 
 ```sh
 version=0.2.0

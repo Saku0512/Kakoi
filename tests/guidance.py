@@ -165,6 +165,15 @@ class Guidance(unittest.TestCase):
                 self.cli(command, *args, "--lang", "ja", status=2)
         self.cli(self.src, "--lang", "ja", tool="kakoic", status=2)
 
+    def test_unsupported_core_does_not_report_an_old_compiler_version(self):
+        self.src.write_bytes(SOURCES["UnsupportedCore"])
+        translated = self.cli("check", self.src, "--lang", "ja", status=3)
+        self.assertIn("「整数以外の集合の反復」はこのコンパイラでは未対応です。", translated)
+        self.assertNotIn("v0.1", translated)
+        record = json.loads(self.cli("check", self.src, JSON, status=3))
+        self.assertEqual(record["message"],
+                         "non-integer iteration is outside the supported compiler subset")
+
     def test_help_io_and_json_precedence(self):
         help_text = self.cli("--help")
         self.assertIn("explain CODE", help_text)
