@@ -286,6 +286,20 @@ class Workflows(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertEqual(result.stdout, b"")
 
+    def test_native_receipts_cannot_be_redirected_or_skipped(self):
+        for mutate in (
+            lambda j: j["apple_windows"]["outputs"].update(intel="${{ steps.archive.outputs.apple }}"),
+            lambda j: j["linux_hosts"]["outputs"].pop("musl_arm"),
+            lambda j: j["complete"]["steps"][0]["env"].update(LINUX="${{ needs.apple_windows.result }}"),
+            lambda j: j["complete"]["outputs"].update(receipts="${{ steps.all.outputs.checked_sha }}"),
+            lambda j: next(s for s in j["apple_windows"]["steps"] if s.get("id") == "archive")
+                      .update({"if": "false"}),
+        ):
+            doc = policy.read(ROOT / ".github/workflows/portability.yml")
+            mutate(doc["jobs"])
+            with self.assertRaises(ValueError):
+                policy.workflow("portability.yml", doc)
+
     def test_seven_native_results_are_required_for_one_revision(self):
         jobs = policy.read(ROOT / ".github/workflows/portability.yml")["jobs"]
         step = jobs["complete"]["steps"][0]
@@ -298,7 +312,7 @@ class Workflows(unittest.TestCase):
                 self.assertEqual(len(keys), len(jobs[job]["strategy"]["matrix"]["include"]))
                 for key in keys:
                     self.assertEqual(step["env"][key.upper()], "${{ needs." + job + ".outputs." + key + " }}")
-                    valid[key.upper()] = sha + ":" + "d" * 64
+                    valid[key.upper()] = sha + ":" + f"{len(valid):064x}"
             self.assertEqual(len(valid), 11)
             for key, value in [(None, None)] + [
                 (key, bad) for key in step["env"] for bad in ("", "b" * 40, "skipped", "failure")

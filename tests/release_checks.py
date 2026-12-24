@@ -615,9 +615,19 @@ class Release(unittest.TestCase):
             for source in self.files:
                 (target / source.name).write_bytes(source.read_bytes())
             return ""
-        if args[:2] == ("release", "edit"):
+        if "--slurp" in args:
+            self.assertEqual(args[:3], ("api", "--paginate", "--slurp"))
+            if args[3] == "repos/example/kakoi/releases?per_page=100":
+                return json.dumps([[{"tag_name": "older"}],
+                                   [{"tag_name": self.tag, "draft": True, "id": 42}]])
+            self.assertEqual(args[3], "repos/example/kakoi/releases/42/assets?per_page=100")
+            items = [{"name": p.name, "id": i, "state": "uploaded", "size": p.stat().st_size,
+                      "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()}
+                     for i, p in enumerate(self.files, 1)]
+            return json.dumps([items[:5], items[5:]])
+        if args[:3] == ("api", "--method", "PATCH"):
             self.calls.append(args)
-            return "simulated"
+            return json.dumps({"tag_name": self.tag, "id": 42, "draft": False, "html_url": "simulated"})
         if args[:2] == ("attestation", "verify"):
             self.calls.append(args)
             path = Path(args[2])
@@ -671,7 +681,7 @@ class Release(unittest.TestCase):
             self.assertIn(str(asset), cmd)
         self.assertNotIn(str(self.archive), cmd)
         self.assertEqual(len(self.pairs), 7)
-        self.assertEqual(sum(c[:2] == ("release", "edit") for c in self.calls), 1)
+        self.assertEqual(sum(c[:3] == ("api", "--method", "PATCH") for c in self.calls), 1)
         index = json.loads((self.root / "manifests/candidate.json").read_bytes())
         for target, record in index["targets"].items():
             archive, document = self.pairs[native.SLOTS[target]]
@@ -691,7 +701,8 @@ class Release(unittest.TestCase):
                          [provenance.PROVENANCE, provenance.PROVENANCE, provenance.SBOM] * 7)
         self.assertEqual({Path(c[2]) for c in verifications},
                          {p for pair in self.pairs.values() for p in pair} | {self.files[-1]})
-        self.assertEqual(self.calls[-1][:2], ("release", "edit"))
+        self.assertEqual(self.calls[-1], ("api", "--method", "PATCH",
+                                          "repos/example/kakoi/releases/42", "-F", "draft=false"))
 
     def test_sbom_schema_and_archive_membership(self):
         path = self.out / sbom.NAME
@@ -799,8 +810,36 @@ class Release(unittest.TestCase):
                 return result
             with self.assertRaisesRegex(ValueError, "tag must|asset set"):
                 release.publish(self.out, self.tag, self.env, drift)
-            self.assertFalse(any(c[:2] == ("release", "edit") for c in self.calls))
+            self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
             self.tag_sha = self.sha
+
+    def test_draft_snapshot_must_survive_download(self):
+        def changed(*args):
+            if "/releases/99/assets?" in args[-1]:
+                return self.gh(*args[:-1], args[-1].replace("/99/", "/42/"))
+            response = self.gh(*args)
+            if "--slurp" not in args or not any(c[:2] == ("release", "download") for c in self.calls):
+                return response
+            pages = json.loads(response)
+            if "/assets?" in args[3]:
+                mutate(pages[-1])
+            elif replace:
+                pages[-1][0]["id"] = 99
+            return json.dumps(pages)
+
+        for replace, mutate in [
+            (True, None),
+            (False, lambda a: a.pop()),
+            (False, lambda a: a.append(a[-1])),
+            (False, lambda a: a[-1].update(id=500)),
+            (False, lambda a: a[-1].update(digest=None)),
+            (False, lambda a: a[-1].update(size=0)),
+            (False, lambda a: a[-1].update(state="starter")),
+        ]:
+            self.calls.clear()
+            with self.subTest(mutate=mutate), self.assertRaisesRegex(ValueError, "draft"):
+                release.publish(self.out, self.tag, self.env, changed)
+            self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
 
     def test_draft_preserves_all_tested_bytes(self):
         def tamper_gh(*args):
@@ -813,7 +852,7 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "draft release asset changed"):
             release.publish(self.out, self.tag, self.env, tamper_gh)
         self.assertTrue(any(c[:2] == ("release", "create") for c in self.calls))
-        self.assertFalse(any(c[:2] == ("release", "edit") for c in self.calls))
+        self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
 
     def test_archive_notices_and_evidence_are_bound(self):
         self.archive.write_bytes(b"corruption")

@@ -22,6 +22,21 @@ SHARED = (
          b"type H=int[0..23]=>wrap;fn next(x:H)->H{return x+1;}"
          b"fn main(){var h:H=23;print(base(h+1),next(h),h+1 in H,h+1==24);}",
          "accept", stdout=b"24 0 false true\n", exit_status=0),
+    Case("fn-recursive-sum", CALLS,
+         b"fn sum(n:int)->int{if(n==0){return 0;}return n+sum(n-1);}"
+         b"fn main(){print(sum(4));}", "accept", stdout=b"10\n", exit_status=0),
+    Case("fn-short-call", "Order and effects",
+         b"fn side()->bool{print(99);return true;}"
+         b"fn main(){print(false && side(),true || side());}",
+         "accept", stdout=b"false true\n", exit_status=0),
+    Case("fn-string-result", CALLS,
+         b'fn id(x:string)->string{return x;}fn main(){print(id("A")=="A");}',
+         "accept", stdout=b"true\n", exit_status=0),
+    Case("fn-nested-return", CALLS,
+         b"fn find()->int{for(i in int[1..2]){for(j in int[2..3]){if(i==2){return i+j;}}}"
+         b"return 0;}fn main(){print(find());}", "accept", stdout=b"4\n", exit_status=0),
+    Case("fn-arity-short", CALLS, b"fn f(x:int){print(x);}fn main(){f();}",
+         "reject", ((5, "WrongArity", 32, 33),)),
     Case("fn-missing-return", "Names and scope",
          b"fn bad(x:int)->int{if(x>0){return x;}}fn main(){}",
          "reject", ((7, "MissingReturn", 37, 38),)),
@@ -38,6 +53,11 @@ DRAW = (b"fn take(n:int)->int{print(n);return n+?int[0..9];}"
         b"fn pair(a:int,b:int){print(a,b);}"
         b"fn main(){pair(take(10),take(20));print(?bool);}")
 EXECUTION = (
+    Case("fn-recursive-ranks", "Order and effects",
+         b"fn step(n:int)->int{if(n==0){return ?int[0..9];}"
+         b"let x=?int[0..9];return x+10*step(n-1);}"
+         b"fn main(){print(step(2),?bool);}", "accept",
+         stdout=b"731 false\n", exit_status=0, ranks="1,3,7,0"),
     Case("fn-ranks", "Order and effects", DRAW, "accept",
          stdout=b"10\n20\n13 27\ntrue\n", exit_status=0, ranks="3,7,1"),
     Case("fn-seeded", "Drawing values",

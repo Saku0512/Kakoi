@@ -25,6 +25,14 @@ and a runtime failure with seed 1, and rejects a mismatched architecture in
 the installer manifest. The job log includes the archive digest, revision,
 fixture source, argument lists, REPL input and expected exit statuses for reproduction.
 
+The installed test also builds a standalone executable at each optimization
+level. With `KAKOI_TEST_RANKS=8,3,1` the interpreter and all four binaries
+print `start`, then a line containing `海`, a NUL byte and `x 4 6 true`.
+With only rank `8`, the second recursive call fails with `ChoiceExhausted`
+and exit status 1. Only the completed `start` line reaches stdout. The log
+records the source and test-only ranks for replay. Leave this variable unset
+for normal use.
+
 The installed driver also checks a function without `main` using
 `check --declarations` and `fmt --declarations`. Formatting twice must preserve
 the comment and produce identical bytes. The REPL must return `42` for
@@ -139,6 +147,13 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 最後の行は `Survived` です。CI は展開元を削除してから、インタプリタと
 `-O0`〜`-O3` の出力、診断、終了コードを確認します。
+
+再帰呼び出しのテストでは、各最適化レベルでビルドした実行ファイルを直接起動します。
+テスト専用の `KAKOI_TEST_RANKS=8,3,1` を指定すると、インタプリタと 4 本の実行ファイルは
+1 行目に `start`、2 行目に `海`、NUL バイト、`x 4 6 true` を順に出力します。
+`8` だけを指定すると、2 回目の `pick` の再帰中に `ChoiceExhausted` で終了します。
+終了コードは 1 で、標準出力には `start` の行だけが残ります。再現用のソースと抽選列は
+ログに記録します。通常の実行ではこの環境変数を設定しないでください。
 
 全環境でインストール済みの `check --declarations` と `fmt --declarations` を使い、
 `main` のない関数を検査します。コメントが残り、2 回整形しても結果が同じで、

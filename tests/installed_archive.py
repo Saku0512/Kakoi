@@ -208,6 +208,34 @@ def guarded_calls(driver, run):
             require(failed.stderr == reference, failed)
 
 
+def recursive_choices(driver, run):
+    # The two recursive calls share one stream. The first argument must still
+    # own all of its bytes when the second and third calls have unwound.
+    source = Path.cwd() / "再帰 choices.koi"
+    source.write_bytes((
+        "type Digit=int[0..9]=>wrap;\n"
+        "fn pick(n:int)->Digit{if(n==0){return ?int[0..9];}"
+        "let saved=n;let x=pick(n-1);return x+saved;}\n"
+        "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
+        'fn main(){if(false){print(?bool);}print("start");'
+        'print(echo(4,"海\\u{0}x"),pick(3),pick(2),?bool);}\n'
+    ).encode())
+    print(json.dumps({"file": source.name, "source": source.read_text("utf-8")}), flush=True)
+    run(driver, "check", source)
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        if mode == "--interpret":
+            command = (driver, "run", source, mode)
+        else:
+            binary = source.with_name(f"再帰 {mode}{driver.suffix}")
+            run(driver, "build", source, mode, "-o", binary)
+            command = (binary,)
+        good = run(*command, ranks="8,3,1")
+        require(good.stdout == "start\n海\x00x 4 6 true\n".encode() and not good.stderr, good)
+        short = run(*command, ranks="8", status=1)
+        require(short.stdout == b"start\n"
+                and short.stderr == b"Kakoi runtime error: ChoiceExhausted\n", short)
+
+
 def exercise(prefix, target):
     suffix = ".exe" if os.name == "nt" else ""
     driver = prefix / "bin" / ("kakoi" + suffix)
@@ -216,12 +244,15 @@ def exercise(prefix, target):
     for key in ("KAKOI_RUNTIME", "KAKOI_TEST_RANKS", "CARGO_TARGET_DIR", "GITHUB_WORKSPACE"):
         env.pop(key, None)
 
-    def run(*args, status=0, data=None):
+    def run(*args, status=0, data=None, ranks=None):
         entry = {"argv": list(map(str, args)), "expected_exit": status}
+        child_env = env.copy()
+        if ranks is not None:
+            child_env["KAKOI_TEST_RANKS"] = entry["KAKOI_TEST_RANKS"] = ranks
         if data is not None:
             entry["stdin"] = data.decode("utf-8")
         print(json.dumps(entry), flush=True)
-        result = subprocess.run(args, env=env, input=data, capture_output=True, timeout=90)
+        result = subprocess.run(args, env=child_env, input=data, capture_output=True, timeout=90)
         require(result.returncode == status, result)
         return result
 
@@ -232,6 +263,7 @@ def exercise(prefix, target):
     function_tools(driver, run)
     call_frames(driver, run)
     guarded_calls(driver, run)
+    recursive_choices(driver, run)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

@@ -797,7 +797,8 @@ impl Program {
                 Inst::Block => None,
                 Inst::Param => frame.incoming.pop(),
                 Inst::Return(value) => {
-                    let result = value.map(|reg| get(&reg).clone());
+                    // No register in the returning frame will be read again.
+                    let result = value.map(|reg| frame.regs[reg - frame.start].take().unwrap());
                     let Some(mut caller) = callers.pop() else {
                         out.flush()?;
                         return Ok(Vec::new());

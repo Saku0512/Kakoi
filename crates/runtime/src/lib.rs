@@ -95,14 +95,14 @@ pub extern "C" fn koi_v1_call_enter() {
     });
 }
 
-/// Copy a returned value before releasing the callee's arena. A void call
+/// Move a returned value before releasing the callee's arena. A void call
 /// returns a dummy handle which generated code must never read.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_call_leave(id: u64, has_value: u8) -> u64 {
     let result = if has_value == 0 {
         None
     } else {
-        Some(ARENA.with_borrow(|arena| arena[id as usize].clone()))
+        Some(ARENA.with_borrow_mut(|arena| arena.swap_remove(id as usize)))
     };
     ARENA.with_borrow_mut(|arena| {
         *arena = FRAMES.with_borrow_mut(|frames| frames.pop().expect("call frame"));
@@ -437,6 +437,8 @@ fn calls_preserve_caller_values_through_nested_returns_and_block_transfers() {
     assert_eq!(ARENA.with_borrow(Vec::len), 1);
     koi_v1_stage(0);
     koi_v1_call_enter();
+    // Return an earlier slot with another live temporary after it.
+    store(Value::Bool(false));
     let child = koi_v1_call_leave(0, 1);
     assert_eq!(
         ARENA.with_borrow(|a| a[child as usize].clone()),
