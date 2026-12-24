@@ -1,6 +1,6 @@
 # Installing a native Kakoi archive
 
-Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. Until the v0.2.0 version bump, candidates built from this branch still report the workspace version; the revision suffix distinguishes them from the published v0.1.0 package.
+Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. The v0.2.0 candidate reports compiler version 0.2.0; the revision suffix identifies the exact tested build. Publication requires the approved main commit and the protected release workflow.
 
 Choose the archive matching the machine. The installer requires Python 3.11+; Kakoi itself does not. The package includes `bin/kakoi`, `bin/kakoic`, the matching static runtime under `lib/kakoi`, examples, license/notice, and a manifest. Extract and install in a new, versioned directory outside the source checkout. Do not mix files from different triples or versions.
 

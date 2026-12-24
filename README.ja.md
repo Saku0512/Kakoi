@@ -48,7 +48,7 @@ kakoi run examples/clock.koi
 
 ## サイコロの出目をボーナスに使う
 
-[日本語の入門ガイド](docs/guide.ja.md)と[英語版](docs/guide.md)では、出目の再現、識別子の UTF-8 バイト数超過の診断、所属判定で安全に代入できる条件の絞り込みを試せます。[対応表（英語）](docs/compatibility.md)は言語仕様 v0.3.0 を対象とするコンパイラ v0.1.0 のものです。拡張機能は無効です。v0.1.0 の対応環境は glibc を使う Linux x86-64 です。開発中のブランチの[対応環境](docs/native-platforms.md)も確認できます。
+[日本語の入門ガイド](docs/guide.ja.md)と[英語版](docs/guide.md)では、出目の再現、識別子の UTF-8 バイト数超過の診断、所属判定で安全に代入できる条件の絞り込みを試せます。[対応表（英語）](docs/compatibility.md)は言語仕様 v0.3.0 を対象とする v0.2.0 候補版のものです。拡張機能は無効です。候補版の7種類の[対応環境](docs/native-platforms.md)を確認できます。公開済み v0.1.0 の対応環境は glibc を使う Linux x86-64 です。
 
 ## 値の制約を試す
 

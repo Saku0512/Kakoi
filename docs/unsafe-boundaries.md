@@ -1,6 +1,6 @@
 # Rust and native ABI safety boundaries
 
-This inventory covers first-party Rust code for compiler v0.1.0. The language
+This inventory covers first-party Rust code for the compiler v0.2.0 candidate. The language
 proof does not prove the Rust compiler, generated LLVM code or private runtime
 ABI memory-safe. Review this inventory again whenever a new native symbol,
 pointer conversion, Rust `unsafe` operation or external interface is added.

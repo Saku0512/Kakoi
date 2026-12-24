@@ -6,10 +6,10 @@ The tested baseline is Debian 13 on x86-64 with glibc 2.41. Install the external
 sudo apt-get install llvm-19 gcc binutils libc6-dev
 ```
 
-In a directory containing the archive and its matching checksum from the release, set the version to the compiler version you downloaded. The commands below match the compiler archive for v0.1.0. Run the block together. It compares the digest **and filename** with the release checksum, requires a fresh directory and stops on the first failure.
+In a directory containing the archive and its matching checksum from the release, set the version to the compiler version you downloaded. The commands below match the compiler archive for v0.2.0. Run the block together. It compares the digest **and filename** with the release checksum, requires a fresh directory and stops on the first failure.
 
 ```sh
-version=0.1.0
+version=0.2.0
 name="kakoi-$version-x86_64-unknown-linux-gnu"
 prefix="$HOME/.local/opt/$name"
 (
@@ -48,7 +48,7 @@ unset KAKOI_RUNTIME KAKOI_TEST_RANKS
 export PATH="$prefix/bin:$PATH"
 ```
 
-To follow the packaged examples, change to the extracted directory with `cd "$prefix"`. Open `docs/guide.md` for English or `docs/guide.ja.md` for Japanese. The guides include two checks that deliberately exit with 1. The bundled `docs/compatibility.md` lists supported features, diagnostic formats, work limits and exit codes. Compiler v0.1.0 targets a subset of language v0.3.0 with extensions disabled.
+To follow the packaged examples, change to the extracted directory with `cd "$prefix"`. Open `docs/guide.md` for English or `docs/guide.ja.md` for Japanese. The guides include two checks that deliberately exit with 1. The bundled `docs/compatibility.md` lists supported features, diagnostic formats, work limits and exit codes. Compiler v0.2.0 targets a subset of language v0.3.0 with extensions disabled.
 
 Keep `bin` and `lib/kakoi` together. The archive includes LICENSE for original Kakoi work and THIRD_PARTY_NOTICES.md for its dependencies. If needed, point `KAKOI_LLVM_BIN` at a directory containing `opt` and `llc`, and set `CC` to a C compiler executable.
 

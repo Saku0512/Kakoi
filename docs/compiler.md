@@ -1,6 +1,6 @@
 # Kakoi native compiler
 
-The **0.1.0** compiler implements a scalar subset of [Kakoi v0.3.0](language-specification.md). It targets x86-64 Linux with glibc. The [roadmap](../ROADMAP.md#v010) tracks the release checks.
+The published **0.1.0** compiler implements a scalar subset of [Kakoi v0.3.0](language-specification.md) on x86-64 Linux with glibc. The **0.2.0 candidate** adds scalar functions and seven native targets. The [roadmap](../ROADMAP.md#v020) tracks its release checks.
 
 Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
 
@@ -64,7 +64,7 @@ candidate checks and distribution still build the GNU/Linux x86-64 release;
 the [seven-target qualification](native-platforms.md) also builds, relocates
 and tests [native candidate archives](native_distribution.md) before the
 required verification job can pass for a release. Multi-target publication
-is tracked in #125.
+is gated on the seven installed target tests.
 
 ### v0.2.0 function front end
 

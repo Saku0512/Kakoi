@@ -305,7 +305,7 @@ def dependabot(root):
             and {u["package-ecosystem"] for u in updates} == {"cargo", "github-actions"},
             "both dependency ecosystems must be covered")
     for update in updates:
-        require(update["directory"] == "/" and update["target-branch"] == "release/v0.1.0"
+        require(update["directory"] == "/" and update["target-branch"] == "release/v0.2.0"
                 and update["schedule"]["interval"] == "weekly"
                 and update.get("open-pull-requests-limit") != "0", "invalid update scope")
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]

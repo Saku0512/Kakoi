@@ -2,7 +2,7 @@
 
 [日本語](#日本語) · [Archive installation and checksums](native_distribution.md)
 
-The seven targets below are for v0.2.0 development. Use the [Linux guide](install.md)
+The seven targets below are for the v0.2.0 release candidate. Use the [v0.1.0 Linux guide](install-v0.1.0.md)
 for the published v0.1.0 compiler. The candidate workflow qualifies native
 builds for their own OS, CPU and ABI. Cross-compilation, 32-bit systems,
 Windows ARM64 and MinGW are outside this matrix. Choose GNU for glibc systems
@@ -14,7 +14,7 @@ verification. Only a recognized prose-only change can skip the matrix.
 Manual dispatch always runs full validation. The required `verify` job
 checks both results and the revision from all seven installed tests before
 publication can proceed. The [release workflow](release.md#publication) checks
-the exact transferred bytes against each installed test before signing. This qualification does not publish v0.2.0.
+the exact transferred bytes against each installed test before signing. Qualification alone does not publish v0.2.0.
 
 Every host runs workspace tests and exercises the tools from a source build,
 then extracts a fresh candidate, installs it under a Unicode path with spaces,

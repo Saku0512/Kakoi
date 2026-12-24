@@ -6,9 +6,9 @@
 
 ## Supported Versions
 
-Before the first compiler release (v0.1.0 for x86-64 Linux with glibc), all builds are unsupported development builds. We welcome reports against `main`, `release/v0.1.0` and candidate archives. Include the commit because development builds can share a version number.
+Compiler v0.1.0 is published for x86-64 Linux with glibc. Compiler v0.2.0 is a release candidate until its tag and seven native packages are published. We welcome reports against `main`, `release/v0.2.0` and candidate archives. Include the commit to identify a development build precisely.
 
-Starting with v0.1.0, the security fix target is the latest published patch in the 0.1 series, excluding prereleases. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
+The security fix target is the latest published compiler patch, currently in the 0.1 series. After v0.2.0 is published, the latest published patch in the 0.2 series becomes the target. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
 
 ## Reporting a Vulnerability
 
@@ -92,7 +92,7 @@ PY
 
 All three CLI calls must succeed; missing attestations, different bytes, another signer or a different source revision stop verification. A verified signature establishes the artifact's origin in the authorized workflow. It does not establish compiler correctness or remove the stated SBOM coverage limits.
 
-Follow the [installation guide](docs/install.md) using a fresh prefix. The guide sets `prefix` and unsets `KAKOI_RUNTIME` for the checks. Before changing `PATH`, confirm that `"$prefix/bin/kakoi" doctor` succeeds and `"$prefix/bin/kakoi" run "$prefix/examples/clock.koi"` prints `Saku 0`. This tests the new installation even if an older compiler is already on the system.
+Follow the [v0.1.0 installation guide](docs/install-v0.1.0.md) using a fresh prefix. The guide sets `prefix` and unsets `KAKOI_RUNTIME` for the checks. Before changing `PATH`, confirm that `"$prefix/bin/kakoi" doctor` succeeds and `"$prefix/bin/kakoi" run "$prefix/examples/clock.koi"` prints `Saku 0`. This tests the new installation even if an older compiler is already on the system.
 
 ## Security Limitations
 

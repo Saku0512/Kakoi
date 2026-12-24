@@ -75,12 +75,12 @@ class SecurityDocs(unittest.TestCase):
             sections.append(parts)
             self.assertIn("v" + self.version, parts[0])
             self.assertIn("Saku0512", parts[2])
-            for value in ("candidate.json", "revision", "compiler", "target", self.version, package.TARGET):
+            for value in ("candidate.json", "revision", "compiler", "target", "0.1.0", package.TARGET):
                 self.assertIn(f"`{value}`", parts[6])
             rows = re.findall(r"^\| ([^|]+) \| .+ \|$", parts[3], re.M)
             self.assertEqual(rows[2:], expected)
             for target in ("docs/type-safety.md#proof-boundaries", "docs/KNOWN_LIMITS.md",
-                           "docs/install.md", "docs/release.md#shared-checker-evidence"):
+                           "docs/install-v0.1.0.md", "docs/release.md#shared-checker-evidence"):
                 self.assertIn(f"]({target})", page)
         for title, en, ja in zip(headings[0], *sections):
             with self.subTest(section=title):
@@ -95,7 +95,7 @@ class SecurityDocs(unittest.TestCase):
                        "Provenance and SBOM OK"):
             self.assertIn(marker, blocks[0][1])
         with tempfile.TemporaryDirectory(prefix="Kakoi verification ") as tmp:
-            name = package.basename(self.version) + ".tar.gz"
+            name = package.basename("0.1.0") + ".tar.gz"
             self.assertRegex(name, r"^kakoi-[a-zA-Z0-9_.+-]+\Z")
             archive = Path(tmp) / name
             sidecar = archive.with_suffix(".sha256")
@@ -228,7 +228,7 @@ class Workflows(unittest.TestCase):
                 new.unlink()
             config = root / ".github/dependabot.yml"
             for old, new in [("cargo", "github-actions"), ("directory: /", "directory: /crates"),
-                             ("weekly", "monthly"), ("release/v0.1.0", "main")]:
+                             ("weekly", "monthly"), ("release/v0.2.0", "main")]:
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)

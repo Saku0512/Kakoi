@@ -49,7 +49,7 @@ The [function cases](../tests/function_cases.py) add 14 shared judgments. Thirte
 
 Choose a new report path. The comparison refuses to overwrite a file. Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
 
-| v0.2.0 branch comparison | Cases | Interpretation |
+| v0.2.0 candidate comparison | Cases | Interpretation |
 | --- | ---: | --- |
 | Identical primary result | 172 | Includes clock, strict write, nominal mismatch, loop diagnostics, policy checks and Unicode length |
 | Different verdict | 0 | Both checkers agree on acceptance or rejection for 172 comparable inputs |

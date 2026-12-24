@@ -51,9 +51,10 @@ class SBOMGraph(unittest.TestCase):
         listed = sbom.notices("Cargo dependencies")
         locked = {(p["name"], p["version"]): p for p in
                   tomllib.loads((package.ROOT / "Cargo.lock").read_text())["package"]}
+        version = tomllib.loads((package.ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
         packages = []
         for (name, version), license in sorted({**listed, **{
-                (name, "0.1.0"): "MIT" for name in package.WORKSPACE}}.items()):
+                (name, version): "MIT" for name in package.WORKSPACE}}.items()):
             packages.append({"id": f"{name}@{version}", "name": name, "version": version,
                              "license": license, "source": locked[(name, version)].get("source")})
         members = [p["id"] for p in packages if p["name"] in package.WORKSPACE]

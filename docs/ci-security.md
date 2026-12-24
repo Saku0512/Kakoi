@@ -4,7 +4,7 @@
 
 [Dependabot](../.github/dependabot.yml) reads its configuration from the default branch, `main`.
 Until that file reaches main, the release-branch copy is a proposed configuration.
-After activation, weekly version updates target `release/v0.1.0` on Mondays in Japan.
+Weekly version updates target `release/v0.2.0` on Mondays in Japan.
 Cargo runs at 09:00 for the root workspace and lockfile. GitHub Actions runs at 09:30
 for workflows and supported Action references. Update both targets on main when
 the active release line changes. [Security updates](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#target-branch)
