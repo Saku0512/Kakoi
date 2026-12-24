@@ -18,7 +18,7 @@ The deployment target is one server handling concurrent requests, with a reverse
 | --- | --- | --- |
 | [v0.1.0](#v010) | Build native programs with branches, loops and finite integer draws | Replay a five-turn battle from a seed |
 | [v0.2.0](#v020) | Write reusable functions and use native distributions on seven Linux, macOS and Windows targets | Sum 129 ranks in a function and run the installed example on each target |
-| [v0.3.0](#v030) | Model a reservation with constrained records | Reject a booking whose end precedes its start |
+| [v0.3.0](#v030) | Model a reservation and learn Kakoi on [GitHub Pages](#documentation-on-github-pages) | Follow the bilingual tutorial and reject an invalid interval |
 | [v0.4.0](#v040) | Calculate charges and validate batches | Check a price using rationals and reject duplicate room IDs |
 | [v0.5.0](#v050) | Simulate and replay choices | Replay the specification's five-turn battle and verify exact odds |
 | [v0.6.0](#v060) | Create, share and test modules | Build two programs around one reservation library |
@@ -37,6 +37,28 @@ The deployment target is one server handling concurrent requests, with a reverse
 | [v1.0.0](#v100) | Ship and maintain a small backend using stable interfaces | Pass the [complete service exercise](#v100) with the published toolchain |
 
 The compiler milestones from v0.3.0 onward describe planned capabilities. Each release must pass its own checks and the applicable regression suites from earlier milestones. Track shipping status in the [changelog](CHANGELOG.md).
+
+## Documentation on GitHub Pages
+
+Launch the official Kakoi documentation with [v0.3.0](#v030) at the planned project URL `https://saku0512.github.io/Kakoi/`. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
+
+Give readers two starting points. **Learn** takes a new user from installation to a running program. **Reference** lets a developer look up a rule, command or diagnostic without reading the tutorial first.
+
+| Section | What readers can do at launch |
+| --- | --- |
+| Overview and setup | Choose a supported platform, install the compiler, run `kakoi doctor` and execute a first `.koi` program. |
+| Tutorial | Follow the [English](docs/guide.md) or [Japanese](docs/guide.ja.md) clock and dice examples, then validate a reservation. Show source, commands, expected output and a mistake to fix. |
+| Language | Look up variables, control flow, functions, nominal types, ranges, boundary policies, records and `where`. Link each topic to its specification rule and show which compiler versions support it. |
+| CLI and diagnostics | Find commands by task or search by diagnostic code. Pair each [failing example](docs/tutorial.md) with a correction and its expected result. |
+
+Use a searchable chapter sidebar, an on-page outline with stable heading links, previous and next links, highlighted code with a copy button and a link to edit the source on GitHub. Offer English and Japanese versions of each page. Preserve the topic when switching languages. Keep navigation usable on a phone and by keyboard.
+
+### Publication and maintenance
+
+- Build and check previews on pull requests. Verify the site against the release candidate before tagging. Deploy the verified site through the Pages workflow when the matching release is published. Check the site under `/Kakoi/`, including direct visits to nested URLs, assets, search results and language links.
+- Display the compiler version and language edition separately. Keep a URL for each documented release from v0.3.0 onward. Point the default entry at the latest published release and keep older links working. Offer a version selector once two releases are available.
+- Require each user-visible change to update the relevant guide, reference, diagnostics and migration notes in both languages. Run executable examples with the matching compiler and compare output or expected diagnostic codes. Check links and search in each language before publishing.
+- Extend the tutorial as the compiler grows. Add multi-file projects and tests in [v0.6.0](#v060), data import in [v0.10.0](#v0100), packages and SQLite in [v0.11.0](#v0110), and the reservation service across [v0.13.0](#v0130)–[v0.15.0](#v0150). Integrate generated API documentation in [v0.16.0](#v0160) and the deployment guide in [v0.17.0](#v0170).
 
 ## Versioning and compatibility
 
@@ -188,12 +210,13 @@ Group related issues into multi-issue PRs. Establish shared platform abstraction
 
 ## v0.3.0
 
-### Reservation types and validation
+### Reservation types and the first documentation site
 
 Model one request using nominal room and user IDs, a constrained name and a record containing start and end minutes. Implement structs, field access, simple enums, Unicode character sets, string patterns and pure `where` predicates over scalars and records. Check fields before cross-field rules. Extend `in` and guard narrowing to records.
 
 - [ ] Accept a valid half-open interval within one day. Reject reversed and zero-length intervals, an invalid room name and a user ID passed as a room ID. Report the offending field or record rule.
 - [ ] Demonstrate a failing constant at compile time and a dynamic choice checked by a guard. Verify that membership observes the original input even when the destination has a correction policy.
+- [ ] Qualify the [GitHub Pages site](#documentation-on-github-pages) for release. Starting at either language's landing page, install Kakoi, run the clock, find `where` via search and correct a rejected reservation using the linked diagnostic page.
 
 ## v0.4.0
 
@@ -313,6 +336,7 @@ Ship `kakoi lint`, `kakoi doc`, project-aware REPL support, a Language Server Pr
 
 - [ ] Change a public constraint in the domain package. Navigate to its definition from a handler, see the same error in VS Code and the CLI, fix it and regenerate the API documentation.
 - [ ] Run formatting, linting, unit tests and integration tests from a locked checkout. Repeat in CI without personal editor settings or live external accounts. Verify stable diagnostic codes, source spans and exit statuses in English and Japanese.
+- [ ] Include `kakoi doc` output for the standard library and official packages alongside the hand-written guides. Find a public symbol through site search, follow its example and confirm that private symbols are excluded.
 
 ## v0.17.0
 
@@ -341,6 +365,7 @@ Use the Building 7 room reservation service as a reference application. Ship its
 
 | Acceptance area | Required evidence |
 | --- | --- |
+| Documentation | Follow the English and Japanese site guides from installation through deployment. Verify the stable API reference, release selector, working examples and migration links. |
 | Project setup | Create, build and test the application with the installed tools. Restore locked dependencies in a clean environment. The application contains no custom Rust or C glue. |
 | Access control | Register, log in and log out. Exercise the owner and administrator workflows. Reject unauthorized reads and writes, including revoked sessions. |
 | Booking lifecycle | Create, retrieve, list, change and delete reservations. Reject malformed input and invalid intervals. Validate stored rows before exposing them as domain values. |
@@ -352,6 +377,8 @@ Use the Building 7 room reservation service as a reference application. Ship its
 - [ ] Qualify the seven native toolchains independently of the Docker deployment. Publish the compatibility policy, conformance report, release notes, checksums, SBOMs, provenance and [proof boundaries](docs/type-safety.md#proof-boundaries). Close all known release-blocking defects before tagging `v1.0.0`.
 
 ## Verification for every release
+
+From compiler v0.3.0 onward, include the [documentation checks](#publication-and-maintenance) in release qualification.
 
 1. **Start with the published rule.** Each fixture records the clause, source bytes, mode, enabled extensions, expected verdict and diagnostic. Executable fixtures also record output bytes, termination, permitted effects and any controlled choices or time observations.
 2. **Test at multiple boundaries.** Check the Rust front end against expected judgments. Compare the Coq checker on its supported subset. Verify IR before lowering, then compare IR execution with native builds. Add a regression before fixing a mismatch and keep the original input.
