@@ -13,7 +13,10 @@ enum Fact {
     Int(Arc<IntegerSet>),
     Exact(Value),
     Either,
-    // A valid char/string, optionally refined by a direct membership test.
+    // Empty domains have no extrema and must never become unbounded.
+    Empty,
+    Char(Arc<IntegerSet>),
+    // String rules witnessed on this path only.
     Text(Arc<Vec<usize>>),
 }
 type Values = Vec<Option<Fact>>;
@@ -87,7 +90,7 @@ struct Flow<'c, 'a> {
     suspended: usize,
     ranks: Vec<u32>,
     invalid: HashSet<Span>,
-    witnesses: HashMap<usize, Domain<'a>>,
+    witnesses: HashMap<usize, text::TextRules>,
     metadata: HashMap<Span, Option<Fact>>,
     closed: HashSet<(Span, &'static str)>,
 }
@@ -262,40 +265,41 @@ impl Pending<'_, '_> {
 impl<'a> Flow<'_, 'a> {
     // None is reserved for a failed prerequisite, never an open signature.
     fn declared(&mut self, at: Span, domain: &Domain<'a>) -> Fact {
+        if domain.bounds.as_deref().is_some_and(|s| !nonempty(s)) {
+            return Fact::Empty;
+        }
         match domain.ty {
             Type::Bool => Fact::Either,
-            Type::Char | Type::String => {
+            Type::String => {
                 self.remember_text(at, domain);
                 Fact::Text(Arc::new(vec![at.0]))
             }
+            Type::Char => Fact::Char(domain.bounds.clone().unwrap_or_else(|| {
+                Arc::new(numbers::interval(BigInt::ZERO, scalar_rank(char::MAX)))
+            })),
             Type::Int => Fact::Int(
                 domain
                     .bounds
                     .clone()
-                    .filter(|set| nonempty(set))
                     .unwrap_or_else(|| Arc::new(IntegerSet::all())),
             ),
         }
     }
 
-    // A source site always names the same immutable domain. The first
-    // pass checks nominal identity, so a witness proves only the payload.
-    fn remember_text(&mut self, at: Span, domain: &Domain<'a>) {
-        self.witnesses.entry(at.0).or_insert_with(|| {
-            let mut evidence = domain.clone();
-            evidence.name = None;
-            evidence
-        });
+    // The first pass checks nominal identity. Keep only the payload rules.
+    fn remember_text(&mut self, at: Span, domain: &Domain) {
+        self.witnesses
+            .entry(at.0)
+            .or_insert_with(|| domain.text.clone());
     }
 
     fn proves_text(&mut self, sites: &[usize], target: &Domain, at: Span) -> Result<bool> {
         self.cost(at, sites.len())?;
+        let mut rules = text::TextRules::default();
         for site in sites {
-            if target.guaranteed_by(&self.witnesses[site], at, &mut self.c.budget)? {
-                return Ok(true);
-            }
+            rules.include(&self.witnesses[site], at, &mut self.c.budget)?;
         }
-        Ok(false)
+        rules.implies(&target.text, at, &mut self.c.budget)
     }
 
     // An operation can precede its unfinished operand in source order.
@@ -779,7 +783,16 @@ impl<'a> Flow<'_, 'a> {
                     };
                     self.cost(at, input.cost() + target.cost())?;
                     if let Some(kind) = d.correction {
-                        *input = if input.inverted() {
+                        *input = if input.inverted() && matches!(kind, Correction::Clamp) {
+                            // Both tails reach an endpoint. Interior holes survive.
+                            let lo = target.minimum().unwrap().clone();
+                            let hi = target.maximum().unwrap();
+                            let ends = IntegerSet::from_intervals(vec![
+                                (lo.clone(), lo),
+                                (hi.clone(), hi),
+                            ]);
+                            Arc::new(input.intersection(target).union(&ends))
+                        } else if input.inverted() {
                             Arc::clone(target)
                         } else {
                             Arc::new(numbers::image(kind, input, target))
@@ -796,6 +809,27 @@ impl<'a> Flow<'_, 'a> {
                                 format!("int[{input}]")
                             };
                         let expected = format!("{}[{target}]", d.name.unwrap_or("int"));
+                        failure = Some(
+                            at.error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{}' requires {expected}, got {actual}", name.0),
+                            )
+                            .with_evidence(name.0, expected, actual),
+                        );
+                    }
+                    (inside, outside)
+                }
+                Fact::Char(input) if d.ty == Type::Char => {
+                    let Some(target) = &d.bounds else {
+                        continue;
+                    };
+                    self.cost(at, input.cost() + target.cost())?;
+                    let inside = nonempty(&input.intersection(target));
+                    let outside = nonempty(&input.difference(target));
+                    if outside && failure.is_none() {
+                        let actual = format!("char scalar ranks [{input}]");
+                        let expected =
+                            format!("{} scalar ranks [{target}]", d.name.unwrap_or("char"));
                         failure = Some(
                             at.error(
                                 DiagnosticCode::ConstraintViolation,

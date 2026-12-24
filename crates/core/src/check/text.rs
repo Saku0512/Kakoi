@@ -46,6 +46,10 @@ impl TextRules {
         Ok(true)
     }
 
+    pub(super) fn include(&mut self, other: &Self, at: Span, budget: &mut Budget) -> Result<()> {
+        self.refine(&other.0, at, budget)
+    }
+
     pub(super) fn unrestricted(&self) -> bool {
         self.0.is_empty()
     }

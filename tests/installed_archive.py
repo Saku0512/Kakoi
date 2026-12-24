@@ -172,7 +172,12 @@ def guarded_calls(driver, run):
     success.write_bytes((
         "type D=int[0..9]=>wrap;type C=int[0..9]=>clamp;type B=int[0..9]=>bounce;\n"
         "fn main(){pair(mark(10),mark(20));print(first(7),first(12),?int[1..6]);"
-        "print(w(12),c(12),b(12),koi_v1_add(41));}\n"
+        "print(w(12),c(12),b(12),koi_v1_add(41));"
+        "print(ends(-1),ends(5),ends(12),other('b'),word(\"a\"));}\n"
+        "fn ends(n:int)->int[0|9]{if(n in int[1..8]){return 0;}let d:C=n;return base(d);}\n"
+        "fn other(c:char['a'..'b'])->char['b']{if(c in char['a']){return 'b';}return c;}\n"
+        'fn word(s:string)->string[len:1,prefix:"a"]{'
+        'if(s in string[len:1] && s in string[prefix:"a"]){return s;}return "a";}\n'
         "fn mark(n:int)->int{print(n);return n+?int[1..6];}\n"
         "fn pair(a:int,b:int)->int{print(a,b);return a+b;}\n"
         "fn first(n:int)->int[0..9]{for(i in int[1..100000000000000000000]){"
@@ -191,7 +196,7 @@ def guarded_calls(driver, run):
     )
     for src in (success, failure):
         print(json.dumps({"file": src.name, "source": src.read_text("utf-8")}), flush=True)
-    expected = b"10\n20\n14 26\n7 0 5\n2\n9\n6\n2 9 2 42\n"
+    expected = b"10\n20\n14 26\n7 0 5\n2\n9\n6\n2 9 2 42\n0 0 9 b a\n"
     for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
         result = run(driver, "run", success, mode, "--seed", "2026")
         require(result.stdout == expected and not result.stderr, result)

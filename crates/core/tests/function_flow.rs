@@ -7,6 +7,11 @@ use kakoi_core::{
 #[test]
 fn open_guards_cannot_hide_a_strict_write() {
     for body in [
+        r#"fn f(s:string)->string[len:1,prefix:"a"]{if(s in string[len:1] || s in string[prefix:"a"]){return s;}return "a";}"#,
+        r#"fn f(s:string,t:string){var v=s;if(v=="a"){v=t;let x:string[len:1]=v;}}"#,
+        r#"fn id(s:string)->string{return s;}fn f(s:string){if(id(s)=="a"){let x:string[len:1]=s;}}"#,
+        "fn f(c:char['a'..'c'])->char['b']{if(c in char['a']){return 'b';}return c;}",
+        "type D=int[0..10]=>clamp;fn f(n:int)->int[0]{if(n in int[0..10]){return 0;}let d:D=n;return base(d);}",
         r#"fn f(s:string,t:string){var v=s;if(v in string[len:1]){v=t;let x:string[len:1]=v;}}"#,
         "fn f(n:int)->int[0]{if(n>0){return n;}return 0;}",
         "fn f(n:int){if(n>0){}else{let x:int[1]=n;}}",
@@ -31,6 +36,30 @@ fn open_guards_cannot_hide_a_strict_write() {
 }
 
 #[test]
+fn combined_and_surviving_guards_prove_strict_returns() {
+    for body in [
+        r#"fn f(s:string)->string[len:1,prefix:"a"]{if(s in string[len:1] && s in string[prefix:"a"]){return s;}return "a";}"#,
+        r#"fn f(s:string[len:1])->string[len:1,prefix:"a"]{if(s in string[prefix:"a"]){return s;}return "a";}"#,
+        r#"fn f(s:string)->string[len:1]{if(s=="海"){return s;}return "a";}"#,
+        r#"fn f(s:string)->string[bytes:3]{if("海"!=s){return "猫";}return s;}"#,
+        r#"fn f(s:string[len:2])->int{if(s!="a"){return 1;}}"#,
+        "fn f(c:char['a'..'b'])->char['b']{if(c in char['a']){return 'b';}return c;}",
+        "fn f(c:char)->char['d']{if(c in char['a'..'d'] && c in char['d'..'z']){return c;}return 'd';}",
+        r"fn f(c:char['\u{d7ff}'..'\u{e000}'])->char['\u{e000}']{if('\u{d7ff}'<c){return c;}return '\u{e000}';}",
+        "fn f(c:char)->char['a']{if('a'!=c){return 'a';}return c;}",
+        "type D=int[0..10]=>clamp;fn f(n:int)->int[0|10]{if(n in int[1..9]){return 0;}let d:D=n;return base(d);}",
+        "type D=int[0..10]=>clamp;fn f(n:int)->int[0|10]{if(n in int[0..10]){return 0;}let d:D=n;return base(d);}",
+        "fn f(n:int[1..0])->int[1..0]{return n;}",
+        "fn f()->int[1..0]{return f();}",
+    ] {
+        check_body(body);
+    }
+    let bad = b"fn f(n:int[1..0])->int[1..0]{return missing;}";
+    let errors = validate_declarations(bad).unwrap_err();
+    assert_eq!(errors[0].code, "UnknownName");
+}
+
+#[test]
 fn guards_survive_only_on_the_corresponding_edges() {
     for body in [
         "fn f(s:string)->string{if(s in string){return s;}}",
@@ -48,11 +77,15 @@ fn guards_survive_only_on_the_corresponding_edges() {
         "fn f(c:char)->char['a']{if(c in char['a']){return c;}return 'a';}",
         "fn f(n:int)->int{if(n>0){return g(n);}return 0;}fn g(n:int)->int{return f(n);}",
     ] {
-        validate_declarations(body.as_bytes()).unwrap_or_else(|e| panic!("{body}: {e:?}"));
-        let source = format!("{body}fn main(){{}}");
-        let program = check_all(source.as_bytes()).unwrap_or_else(|e| panic!("{body}: {e:?}"));
-        program.verify_source(&source).unwrap();
+        check_body(body);
     }
+}
+
+fn check_body(body: &str) {
+    validate_declarations(body.as_bytes()).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+    let source = format!("{body}fn main(){{}}");
+    let program = check_all(source.as_bytes()).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+    program.verify_source(&source).unwrap();
 }
 
 #[test]
