@@ -664,6 +664,11 @@ impl<'a> Checker<'a> {
         if let Some((name, slot)) = binder {
             self.locals.insert(name.0, slot);
         }
+        self.statements(body);
+        self.locals.0.pop();
+    }
+
+    fn statements(&mut self, body: &[Stmt<'a>]) {
         for stmt in body {
             if self.module && self.terminated {
                 break;
@@ -676,7 +681,31 @@ impl<'a> Checker<'a> {
                 break;
             }
         }
-        self.locals.0.pop();
+    }
+
+    fn export_values(
+        &mut self,
+        exports: &mut Vec<Option<String>>,
+    ) -> std::result::Result<(), Vec<Diagnostic>> {
+        // Feed the final values through ordinary block liveness and
+        // register remapping. The session intercepts this one observation
+        // as typed data before any display formatting.
+        let mut slots: Vec<_> = self.locals.current().values().collect();
+        slots.sort_by_key(|local| local.span.0);
+        let mut regs = Vec::with_capacity(slots.len());
+        for local in slots {
+            let Some(value) = local.value else {
+                return Err(vec![
+                    local
+                        .span
+                        .error(DiagnosticCode::InternalError, "missing session value"),
+                ]);
+            };
+            exports.push(value.name.map(str::to_owned));
+            regs.push(value.id);
+        }
+        self.mark(crate::repl::EXPORT, Inst::Print(regs));
+        Ok(())
     }
 
     // A one-sided integer range on all integers or a cofinite base
@@ -910,6 +939,7 @@ fn lower_module<'a>(
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
     mut budget: Budget,
+    mut exports: Option<&mut Vec<Option<String>>>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let signatures = file
@@ -982,10 +1012,20 @@ fn lower_module<'a>(
         }
         let body = fun.body.as_ref().or_else(|| file.entries.first());
         if let Some(body) = body {
-            c.block(None, &body.body);
+            if fun.name.0 == "main" && exports.is_some() {
+                // Keep the implicit entry scope alive through value capture.
+                c.statements(&body.body);
+            } else {
+                c.block(None, &body.body);
+            }
             if fun.name.0 == "main" {
                 if let Err(limit) = flow::analyze(&mut c, &body.body) {
                     c.errors.push(limit);
+                }
+                if c.errors.is_empty() && c.budget.exhausted.is_none() {
+                    if let Some(names) = exports.take() {
+                        c.export_values(names)?;
+                    }
                 }
             }
             if !c.terminated {
@@ -1094,13 +1134,39 @@ pub(crate) fn lower_with_exports(
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
-    let function_gap =
-        functions::validate(&file, &types, &modules, &mut errors, &mut budget, false);
+    let session = exports.is_some() && !file.functions.is_empty();
+    let function_gap = functions::validate(
+        &file,
+        &types,
+        &modules,
+        &mut errors,
+        &mut budget,
+        session || file.main.is_none(),
+    );
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
     }
-    if exports.is_none()
+    if session {
+        if !errors.is_empty() {
+            return Err(ordered_diagnostics(errors));
+        }
+        // Add the private entry only after resolution. A stored function
+        // cannot call the submission or see its local bindings.
+        file.functions.push(Function {
+            name: Name("main", crate::repl::EXPORT),
+            parameters: vec![],
+            result: ReturnType::Void,
+            body: None,
+        });
+    }
+    if file.main.is_none() && function_gap.is_some() && errors.is_empty() && family_gap.is_none() {
+        return Err(vec![
+            file.end
+                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
+        ]);
+    }
+    if (exports.is_none() || session)
         && family_gap.is_none()
         && errors.is_empty()
         && file.main.is_some()
@@ -1110,7 +1176,7 @@ pub(crate) fn lower_with_exports(
                 .iter()
                 .any(|entry| !entry.recovery && module_syntax(&entry.body)))
     {
-        return lower_module(&file, types, modules.functions, budget);
+        return lower_module(&file, types, modules.functions, budget, exports);
     }
     let mut c = Checker::new(types, modules.functions, errors, budget);
     'entries: for entry in file.entries {
@@ -1172,24 +1238,7 @@ pub(crate) fn lower_with_exports(
             return Err(vec![error]);
         }
         if let Some(exports) = exports {
-            // Feed the final values through ordinary block liveness and
-            // register remapping. The session intercepts this one observation
-            // as typed data before any display formatting.
-            let mut slots: Vec<_> = c.locals.current().values().collect();
-            slots.sort_by_key(|local| local.span.0);
-            let mut regs = Vec::with_capacity(slots.len());
-            for local in slots {
-                let Some(value) = local.value else {
-                    return Err(vec![
-                        local
-                            .span
-                            .error(DiagnosticCode::InternalError, "missing session value"),
-                    ]);
-                };
-                exports.push(value.name.map(str::to_owned));
-                regs.push(value.id);
-            }
-            c.mark(crate::repl::EXPORT, Inst::Print(regs));
+            c.export_values(exports)?;
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
     }
