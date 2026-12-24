@@ -38,9 +38,9 @@ The first native compiler targets a subset of language **v0.3.0** with no extens
 ### Installation and verification
 
 - Expand the [executable coverage map](docs/compiler.md#scalar-coverage-map) and [generated checks](docs/compiler.md#reproducible-generated-checks). Compare [control flow, boundary policies and draw effects](docs/compiler.md#differential-execution) with independent expected results across both engines.
-- Target Linux x86-64 with glibc. A [source build](docs/compiler.md#install-from-source) requires Rust 1.85 or newer and Cargo. Native compilation uses LLVM 19.1.7 and a system C linker driver. Debian 13 is the tested baseline.
-- Ship [English](docs/guide.md) and [Japanese](docs/guide.ja.md) walkthroughs, their runnable and rejected inputs, and a [compatibility matrix](docs/compatibility.md). Verify the transcripts again after relocating the archive.
-- Provide a [tutorial](docs/tutorial.md), [benchmarks](docs/benchmarks.md), a relocatable archive with the matching runtime and [candidate checks](docs/release.md) with checksums and per-revision evidence.
+- Target Linux x86-64 with glibc. A [v0.1.0 source build](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#install-from-source) requires Rust 1.85 or newer and Cargo. Native compilation uses LLVM 19.1.7 and a system C linker driver. Debian 13 is the tested baseline.
+- Ship [English](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/guide.md) and [Japanese](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/guide.ja.md) walkthroughs, their runnable and rejected inputs, and a [compatibility matrix](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compatibility.md). Verify the transcripts again after relocating the archive.
+- Provide a [tutorial](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/tutorial.md), [benchmarks](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/benchmarks.md), a relocatable archive with the matching runtime and [candidate checks](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/release.md) with checksums and per-revision evidence.
 - Test the installed tools, generated arithmetic, malformed IR, checked examples, native optimization levels and shared Rust/Coq inputs. Coq 8.20.1 and Python are used for verification. Linked programs need neither.
 
 ### Security
