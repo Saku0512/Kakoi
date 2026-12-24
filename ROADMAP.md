@@ -1,29 +1,68 @@
-# Kakoi compiler roadmap
+# Kakoi roadmap
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler [v0.1.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0) is published for x86-64 GNU/Linux. The [current implementation](docs/compiler.md) supports the initial single-function language, including branches, finite integer loops and draws, constrained scalar values, characters and strings, CLI tools and the seeded [five-turn demo](examples/battle.koi). [v0.2.0 tracking issue #91](https://github.com/Saku0512/Kakoi/issues/91) covers reusable functions and seven native targets. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.1.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0) is published for x86-64 GNU/Linux. That [release](docs/compiler.md) supports the initial single-function language, including branches, finite integer loops and draws, constrained scalar values, characters and strings, CLI tools and the seeded [five-turn demo](examples/battle.koi). [v0.2.0 tracking issue #91](https://github.com/Saku0512/Kakoi/issues/91) covers reusable functions and seven native targets. See [release verification](docs/release.md) and the [compiler changelog](CHANGELOG.md).
 
-Kakoi uses **Rust** for the compiler and runtime support, with **LLVM** for native code generation. The first release lets someone install Kakoi, compile a `.koi` file and run the executable without Coq. Each subsequent minor release adds a capability that users can exercise end to end.
+## What v1.0.0 must deliver
+
+**A team must be able to write a small backend entirely in Kakoi, then test, deploy, operate and upgrade it.** The reference application is a room reservation REST API with a batch importer. Its request handlers, business rules, transaction decisions and import logic live in ordinary `.koi` packages. The team uses the installed toolchain and documented libraries without patching the compiler or writing its own native bindings.
+
+A reservation shows where each guarantee belongs. A constrained record can require `start < end`. The decoder must check external data before constructing that record. A database constraint enforced in a transaction must prevent competing requests from booking the same room twice. The [release exercise](#v100) tests all three boundaries.
+
+The deployment target is one server handling concurrent requests, with a reverse proxy, a Kakoi process and PostgreSQL. The same libraries should support small business APIs, inventory and sensor data processing, batch jobs, CLI tools and turn-based games. Distributed orchestration, hard real-time operation, bare-metal targets and financial certification are outside the 1.0 acceptance criteria.
+
+## Release sequence
 
 | Compiler | What users can do | Release demonstration |
 | --- | --- | --- |
 | [v0.1.0](#v010) | Build native programs with branches, loops and finite integer draws | Replay a five-turn battle from a seed |
 | [v0.2.0](#v020) | Write reusable functions and use native distributions on seven Linux, macOS and Windows targets | Sum 129 ranks in a function and run the installed example on each target |
-| [v0.3.0](#v030) | Use fixed widths, rationals, floats and custom corrections | Guard a port number and catch an invalid money correction |
-| [v0.4.0](#v040) | Validate patterns and structured data | Enforce a username policy and validate nested records |
-| [v0.5.0](#v050) | Sample composite domains, weight enums and replay choice traces | Run the specification's five-turn `attack` program |
-| [v0.6.0](#v060) | Check the full core with reproducible diagnostics | Match the core conformance cases across optimization levels |
-| [v0.7.0](#v070) | Limit, move, borrow and expire values | Consume a ticket once across a function boundary |
-| [v0.8.0](#v080) | Compute exact probabilities and evolve typed values | Compare dice models and route `Egg` through `Phoenix` |
-| [v0.9.0](#v090) | Format, test and debug full-language projects across supported targets | Rebuild the same corpus from installed distributions |
-| [v1.0.0](#v100) | Rely on a documented compatibility contract | Reproduce the release from a clean checkout and pass the release suite |
+| [v0.3.0](#v030) | Model a reservation and learn Kakoi on [GitHub Pages](#documentation-on-github-pages) | Follow the bilingual tutorial and reject an invalid interval |
+| [v0.4.0](#v040) | Calculate charges and validate batches | Check a price using rationals and reject duplicate room IDs |
+| [v0.5.0](#v050) | Simulate and replay choices | Replay the specification's five-turn battle and verify exact odds |
+| [v0.6.0](#v060) | Create, share and test modules | Build two programs around one reservation library |
+| [v0.7.0](#v070) | Express recoverable failure and absence | Handle a missing booking separately from a failed lookup |
+| [v0.8.0](#v080) | Use closures and manage value lifetimes | Check captured permissions in a request handler |
+| [v0.9.0](#v090) | Build a streaming CLI | Count records from a pipe with bounded memory |
+| [v0.10.0](#v0100) | Validate JSON and CSV at the input boundary | Normalize timestamps and explain rejected records |
+| [v0.11.0](#v0110) | Lock dependencies and store local data | Restart a SQLite importer without duplicates |
+| [v0.12.0](#v0120) | Run concurrent network tasks | Drain a busy TCP listener on shutdown |
+| [v0.13.0](#v0130) | Build HTTP services and clients | Create, read, update and delete reservations over HTTP |
+| [v0.14.0](#v0140) | Coordinate PostgreSQL transactions | Prevent overlapping bookings during concurrent writes |
+| [v0.15.0](#v0150) | Authenticate users and enforce permissions | Exercise owner, administrator and anonymous requests |
+| [v0.16.0](#v0160) | Maintain a project in an editor and CI | Diagnose, lint, document and test a multi-package change |
+| [v0.17.0](#v0170) | Deploy and monitor a small service | Run the reservation API in Docker and recover from an outage |
+| [v0.18.0](#v0180) | Rehearse compatibility and upgrades | Upgrade a live dataset and roll back safely |
+| [v1.0.0](#v100) | Ship and maintain a small backend using stable interfaces | Pass the [complete service exercise](#v100) with the published toolchain |
 
-These are cumulative targets. A release is ready when its new checks and all earlier checks pass. Dates follow readiness. Each example exercises part of its release. The checklists below set the full acceptance criteria.
+The compiler milestones from v0.3.0 onward describe planned capabilities. Each release must pass its own checks and the applicable regression suites from earlier milestones. Track shipping status in the [changelog](CHANGELOG.md).
+
+## Documentation on GitHub Pages
+
+Launch the official Kakoi documentation with [v0.3.0](#v030) at the planned project URL `https://saku0512.github.io/Kakoi/`. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
+
+Give readers two starting points. **Learn** takes a new user from installation to a running program. **Reference** lets a developer look up a rule, command or diagnostic without reading the tutorial first.
+
+| Section | What readers can do at launch |
+| --- | --- |
+| Overview and setup | Choose a supported platform, install the compiler, run `kakoi doctor` and execute a first `.koi` program. |
+| Tutorial | Follow the [English](docs/guide.md) or [Japanese](docs/guide.ja.md) clock and dice examples, then validate a reservation. Show source, commands, expected output and a mistake to fix. |
+| Language | Look up variables, control flow, functions, nominal types, ranges, boundary policies, records and `where`. Link each topic to its specification rule and show which compiler versions support it. |
+| CLI and diagnostics | Find commands by task or search by diagnostic code. Pair each [failing example](docs/tutorial.md) with a correction and its expected result. |
+
+Use a searchable chapter sidebar, an on-page outline with stable heading links, previous and next links, highlighted code with a copy button and a link to edit the source on GitHub. Offer English and Japanese versions of each page. Preserve the topic when switching languages. Keep navigation usable on a phone and by keyboard.
+
+### Publication and maintenance
+
+- Build and check previews on pull requests. Verify the site against the release candidate before tagging. Deploy the verified site through the Pages workflow when the matching release is published. Check the site under `/Kakoi/`, including direct visits to nested URLs, assets, search results and language links.
+- Display the compiler version and language edition separately. Keep a URL for each documented release from v0.3.0 onward. Point the default entry at the latest published release and keep older links working. Offer a version selector once two releases are available.
+- Require each user-visible change to update the relevant guide, reference, diagnostics and migration notes in both languages. Run executable examples with the matching compiler and compare output or expected diagnostic codes. Check links and search in each language before publishing.
+- Extend the tutorial as the compiler grows. Add multi-file projects and tests in [v0.6.0](#v060), data import in [v0.10.0](#v0100), packages and SQLite in [v0.11.0](#v0110), and the reservation service across [v0.13.0](#v0130)–[v0.15.0](#v0150). Integrate generated API documentation in [v0.16.0](#v0160) and the deployment guide in [v0.17.0](#v0170).
 
 ## Versioning and compatibility
 
-The language and compiler have **independent [Semantic Versioning](https://semver.org/spec/v2.0.0.html) histories**. The official language edition is **v0.3.0**. The compiler starts at **v0.1.0** and targets that edition through **v1.0.0**. In particular, compiler v0.3.0 is the numeric milestone.
+The language and compiler have **independent [Semantic Versioning](https://semver.org/spec/v2.0.0.html) histories**. The official language edition is **v0.3.0**. Milestones in this roadmap version the compiler. Compiler v0.3.0 implements part of the existing edition.
 
 | Component | Public contract | Planned Git tag format |
 | --- | --- | --- |
@@ -35,9 +74,22 @@ The language and compiler have **independent [Semantic Versioning](https://semve
 - Starting at compiler 1.0.0, use patches for compatible fixes, minors for compatible additions and majors for incompatible changes to the public contract. Document internal Rust APIs, Kakoi IR, runtime internals and LLVM IR dumps as unstable. Pair the compiler with a compatible runtime.
 - If testing uncovers a problem in the specification, record the smallest example, affected clause and observed behavior. Publish a separately versioned correction when the rules change. Keep the v0.3.0 expectations available for regression testing.
 
+The [current edition](docs/language-specification.md#source-and-execution) defines one file per module and single-threaded execution. Keep its behavior and conformance suite available through v1.0.0. Publish separately versioned language revisions for modules, generic types, closures, I/O and concurrency before shipping those features. Before accepting each new construct, publish its grammar, typing, effects, failure behavior, limits and positive and negative examples. Pin the selected edition in the project manifest. A compiler upgrade must never silently opt a project into different semantics.
+
+## Scope of the first major release
+
+| Layer | Required by v1.0.0 |
+| --- | --- |
+| Language | Existing core and extensions, modules, visibility, generics, enums with payloads, exhaustive matching, recoverable errors and closures, ownership, lifetimes and structured concurrency |
+| Standard library | Collections, bytes, text, files, streams, environment, time, JSON, CSV, Base64, TCP, TLS integration, secure randomness, cryptography bindings and checked conversion into constrained types |
+| Maintained packages | HTTP and HTTPS clients and servers, routing, middleware, SQLite and PostgreSQL drivers, migrations, password hashing, sessions and structured logging |
+| Tools | Project creation, locked package resolution, builds, tests, formatting, editor support, API documentation and reproducible deployment instructions |
+
+Keep protocol and database implementations in libraries. Maintained packages may wrap established native libraries through reviewed runtime interfaces. Publish supported package versions, system dependencies and target coverage with each distribution. Include these dependencies in license and provenance checks. Give each stable library API a version and a compatibility policy.
+
 ## Implementation plan
 
-The `kakoi` driver handles user commands. The `kakoic` compiler owns analysis and code generation. Keep LLVM types out of the parser, type checker and language diagnostics. Isolate LLVM calls in one Rust crate. Document ownership, lifetime and cleanup for each unsafe boundary, including error paths.
+Kakoi uses Rust for its compiler and runtime and LLVM for native code generation. The `kakoi` driver handles user commands. The `kakoic` compiler owns analysis and code generation. Keep LLVM types out of the parser, type checker and language diagnostics. Isolate LLVM calls in one Rust crate. Document ownership, lifetime and cleanup for each unsafe boundary, including error paths.
 
 | Stage | Responsibility |
 | --- | --- |
@@ -158,137 +210,175 @@ Group related issues into multi-issue PRs. Establish shared platform abstraction
 
 ## v0.3.0
 
-### Numeric types and constrained writes
+### Reservation types and the first documentation site
 
-**Deliverable** · Numeric APIs whose parameter, return and storage types enforce domain rules.
+Model one request using nominal room and user IDs, a constrained name and a record containing start and end minutes. Implement structs, field access, simple enums, Unicode character sets, string patterns and pure `where` predicates over scalars and records. Check fields before cross-field rules. Extend `in` and guard narrowing to records.
 
-- Implement all signed and unsigned fixed widths, exact rationals and binary64. Specify runtime representations and test decimal conversion, negative division, signed zero, NaN comparisons, subnormals and exact output.
-- Track declared types, nominal identities, pending arithmetic results and flow facts separately. Extend constructors, `base`, `in`, interval inference and guard narrowing to the new numeric types. Add open and strided ranges.
-- Extend strict writes and the v0.1.0 policies to eligible numeric types. Add `respawn`, independent directions, `where` and custom corrections. Check purity and dependency cycles through validation helpers. Schedule random replacement with sampling in v0.5.0.
-- Apply finalization rules to bindings, assignments, parameters, explicit conversions and returns. Preserve the old destination on a failed write. Guard LLVM division and narrowing operations before emission. Keep intermediate values exact where required and disable floating-point reassociation and contraction.
-
-**Release checks**
-
-- [ ] Distinguish inclusion, disjointness and partial overlap. Pass the guarded `cancel` case and diagnose the unguarded parameter subtraction as `MissingEvidence`.
-- [ ] After a successful port guard, assign zero to the source variable and verify that a subsequent write to the port type fails. Report `InvalidCorrection` for the [Money example](docs/language-specification.md#custom-actions) without retrying it.
-- [ ] Check mathematical intermediates before fixed-width storage, single rounding per float operation and rational normalization against independent expected values.
+- [ ] Accept a valid half-open interval within one day. Reject reversed and zero-length intervals, an invalid room name and a user ID passed as a room ID. Report the offending field or record rule.
+- [ ] Demonstrate a failing constant at compile time and a dynamic choice checked by a guard. Verify that membership observes the original input even when the destination has a correction policy.
+- [ ] Qualify the [GitHub Pages site](#documentation-on-github-pages) for release. Starting at either language's landing page, install Kakoi, run the clock, find `where` via search and correct a rejected reservation using the linked diagnostic page.
 
 ## v0.4.0
 
-### Text, patterns and aggregates
+### Charges and grouped reservations
 
-**Deliverable** · Structured records with independently constrained fields and collections.
+Add signed and unsigned fixed-width integers, exact rationals, binary64, open and strided ranges, directional policies, `respawn` and custom corrections. Add arrays, indexed access, nested aggregates, length, ordering and uniqueness constraints. Preserve the original value if a composite update fails.
 
-- Build on v0.1.0 characters, byte and scalar lengths, prefixes and suffixes. Complete lexical ranges, character sets, containment and the specification’s pattern grammar.
-- Add arrays, structs and enums. Implement contextual literal checking, common-width inference, field access, indexing, aggregate invariance and nested constraint diagnostics.
-- Define storage ownership inside the Rust runtime, equality, ordering, metadata and deterministic rendering. Keep source evaluation order separate from canonical field order.
-- Support aggregate predicates, checked index operations and propagation of known field, length and element facts.
-
-**Release checks**
-
-- [ ] Run the [Status example](docs/language-specification.md#names-and-scope). Field lookup prints 7 and type metadata prints 2 despite shadowing.
-- [ ] Check a multibyte username against independent byte, scalar and pattern constraints. Report the correct byte span for a malformed pattern.
-- [ ] Reject an out-of-range nested element at the correct field and index. Verify that a runtime index failure produces no partial output line.
+- [ ] Compute a prorated room charge with exact arithmetic and an explicit rounding rule. Compare boundary values, invalid corrections, zero divisors and numeric conversions in both execution modes.
+- [ ] Validate a batch of bookings and a sorted list of distinct room IDs. Reject a duplicate, an out-of-range index and a nested update that would break a record invariant.
 
 ## v0.5.0
 
-### Finite domains, sampling and games
+### Reproducible simulations
 
-**Deliverable** · Reproducible simulations using the core language's domain operations.
+Complete finite sets, ordered enumeration, composite and weighted draws, sampling without replacement and random replacement policies. Implement the exact probability and type transition extensions. Record and replay choices independently of the random seed.
 
-- Generalize v0.1.0 integer set operations, cardinality, extrema and rank selection to eligible domains. Add normalized keys, finite covers and filters. Preserve the specified enumeration order for scalars and products.
-- Extend single draws beyond integers and Booleans. Add counted draws, weighted enum sampling and `=> random`. Separate distinct domain values from sampling weights. Support large integer intervals without materializing all values.
-- Extend seeded execution and deterministic test streams with recorded choices, results and failures for replay. Check that skipped expressions consume no draws and reused bindings retain their original draw.
-- Extend the v0.1.0 dice and battle demos with constrained string sampling and the unchanged specification battle. Include build, run and replay instructions.
-
-**Release checks**
-
-- [ ] Compile [`attack`](docs/language-specification.md#statements) unchanged. With five rolls of 20 the HP values are 60, 20, 0, 0, 0. With five rolls of 5 all five values remain 100.
-- [ ] Verify that [Rarity](docs/language-specification.md#weighted-enums) has three elements and a direct Legendary draw has probability 1/20. Exhaust the ticket mapping for small populations and compare exact counts.
-- [ ] Compare enumeration, size and rank access on empty, overlapping and filtered sets. Distinguish a missing finite cover from an ineligible domain. A valid write under a random policy consumes no choice.
+- [ ] Run the specification's five-turn [attack example](docs/language-specification.md#statements) unchanged. Replay the same choices in the interpreter and native builds. Diagnose exhausted or incompatible traces.
+- [ ] Verify that two independent dice sum to seven with probability `1/6` and one die added to itself does so with probability `0`. Check the [type transition](docs/language-specification.md#type-transitions) example and prevent a partial update on a transition cycle.
 
 ## v0.6.0
 
-### Core conformance and diagnostic consistency
+### Projects, modules and tests
 
-**Deliverable** · A complete core implementation targeting language v0.3.0, with explicit reporting of incomplete checks.
+Introduce `kakoi new`, `kakoi init`, a manifest with a pinned edition, library and executable targets, imports, visibility and local path dependencies. Extend `check`, `build`, `run` and `fmt` to projects. Add deterministic unit test discovery and execution with `kakoi test`. Complete v0.3.0 core conformance and primary diagnostic ordering.
 
-- Complete the [reference analysis](docs/language-specification.md#static-checking) for all core constructs. Track correlated predecessor states, reachable exits, loop ranks, nested scopes and ordinary recursive calls.
-- Collect independent obligations, suppress failed prerequisites and order diagnostics by phase, byte span, rank tuple and code. Give the machine-readable format a schema version and include safe constraint evidence.
-- Implement extension selection and documented limits for recognition, domain analysis and checking. Preserve the distinction between `MissingEvidence`, `ResourceLimit` and runtime failure. A disabled feature must be diagnosed even in skipped code.
-- Complete the conformance runner started with the first native programs. Map every core rule and example to a test identifier, expected result and implementation status. Exercise malformed inputs, generated well-typed programs and minimized regressions.
-
-**Release checks**
-
-- [ ] All core cases in [the specification tables](docs/language-specification.md#diagnostics-and-test-cases) have executable fixtures and pass. Close or explicitly resolve every core mismatch with the Coq checker against the published rule.
-- [ ] Verify the three [correlated branch examples](docs/type-safety.md#correlated-branch-results) and the priority of an unknown name over an earlier constant division by zero.
-- [ ] Force each documented checking limit. Verify that an interrupted check cannot produce runnable code. Compare optimized and unoptimized builds for the same verdict, primary diagnostic, effects and output.
+- [ ] Build a validator and a reporting program around the same reservation library. Preserve exported type identity across imports. Reject private access, name conflicts and dependency cycles at the relevant source spans.
+- [ ] Run both programs and their tests outside the compiler checkout. Keep single-file commands working. Map every published core case to a fixture and distinguish incomplete checking from rejection.
 
 ## v0.7.0
 
-### Ownership, permissions and lifetimes
+### Generics and error handling
 
-**Deliverable** · Programs that transfer restricted values safely across scopes, aggregates and calls.
+Add generic functions and data types, variants with payloads, exhaustive pattern matching, `Option`, `Result` and error propagation. Specify how constraints survive generic calls and how early returns interact with cleanup.
 
-- Implement the [lifetime extension](docs/language-specification.md#value-lifetimes). Model binding state, value ownership and operation permissions independently. Support `@uses`, `@writes`, `@expires`, `@immortal` and `die`.
-- Track moves, implicit borrows, reserved targets, reinitialization, shared counter identities, path reads and inherited limits. Handle argument passing, returned values and recursive call summaries.
-- Make writes and output preparation atomic where required. Stage validation before committing a replacement. Inject a monotonic test clock and record charge and deadline events.
-- Audit diagnostics for disclosures through values, ranges, branch choices and related notes. Retain required reads after optimization.
-
-**Release checks**
-
-- [ ] Run the [returning values example](docs/language-specification.md#returning-values) with each negative case isolated. A whole-value move preserves the remaining allowance. A charged derivation cannot restore it.
-- [ ] Accept one move over a singleton. Reject the second move at rank 1, permit legal reinitialization and reject a self-move from a reserved target.
-- [ ] Check the instant before, at and after expiry. Verify atomic failure of a prepared output line and identical public diagnostics for both protected initializers in the decision table.
+- [ ] Use one lookup interface to represent a booking, absence and a storage error. Check all three outcomes with a test double. Diagnose a missing match arm.
+- [ ] Pass a constrained value through a generic function without losing its identity. Reject substitution of a different nominal type with identical bounds.
 
 ## v0.8.0
 
-### Exact probability and type transitions
+### Closures, ownership and lifetimes
 
-**Deliverable** · All three extensions available separately and together.
+Support first-class functions and closures with explicit capture semantics. Implement moves, borrows, operation permissions, expiry and cleanup on every exit. Define how these rules apply to aggregate fields, generic values and captured state. Specify when long-lived programs reclaim temporary allocations.
 
-- Evaluate [`odds`](docs/language-specification.md#exact-probability) with exact rational mass, finite model checks, immutable captures, local bindings, short-circuiting and deterministic helpers. Preserve correlations and report the first failing positive-probability path.
-- Implement [`family`, `evolve` and `typeof`](docs/language-specification.md#type-transitions). Validate disjoint domains, graph connectivity, origin evidence and routing order. Preserve inherited limits and activation history across changes of tag.
-- Exercise combinations of weighted domains, validation, transitions and shared permissions. Keep extension selection consistent across the checker, IR interpreter and native code.
-- Complete the conformance matrix for the three extensions, including disabled-feature diagnostics and failed resource checks.
-
-**Release checks**
-
-- [ ] Compute 1/6 for two independent dice summing to seven, 1/11 for a single draw from 2 through 12, and 0 for a reused die added to itself. No live entropy is consumed.
-- [ ] Route the specification's `Pet` through Chicken, Phoenix and Egg. Verify failure on a repeated routing visit, with no partial commit or renewed permission.
-- [ ] Exercise all eight enabled-extension subsets. Pass every applicable row of the [30 decision cases](docs/language-specification.md#decision-cases), including protected operands, interrupted checks and the modeled zero divisor.
+- [ ] Pass a closure with captured policy data to a handler and test its result. Reject an escaping borrow and a second use of a consumed permission, including through a generic wrapper.
+- [ ] Verify cleanup on success, propagation and expiry with a controlled clock. Complete the v0.3.0 extension matrix, including disabled features and all eight extension combinations.
 
 ## v0.9.0
 
-### Developer tools, distribution and release rehearsal
+### Collections, streams and resource cleanup
 
-**Deliverable** · A full-language toolchain whose developer tools, diagnostics and upgrade path work on every supported native target.
+Provide dynamic arrays, maps, sets, iterators, byte buffers, Unicode text operations, regular expressions, UTF-8 decoding, program arguments, exit status, environment access, paths, directories, files and standard streams. Define fallible reads and writes, end of input, partial writes and deterministic cleanup. Specify when the runtime reclaims temporary values and releases handles during a long-running process.
 
-- Extend `kakoi fmt` and the REPL to the full supported language. Complete `kakoi test`. Preserve comments and literal meaning. Keep test discovery and execution order deterministic. Run tests against public commands as well as library entry points.
-- Complete English and Japanese diagnostic coverage across all tools, including source excerpts and editor-readable output. Map source locations through optimized native builds and supply a debugging guide.
-- Refine packaging and upgrade instructions for every supported target. Keep the target matrix, LLVM/linker requirements, checksums, dependency licenses, build instructions and clean uninstall steps current.
-- Capture reference measurements for cold builds, checking time, peak memory, executable size and runtime. Include very large intervals, nested conditions, aggregates, exact odds and lifetime-heavy calls. Publish the workload, host and accepted regression thresholds.
-- Freeze the proposed 1.0 command surface and diagnostic schema. Rehearse an upgrade from the previous minor release with migration examples.
+- [ ] Count records from a file and a pipe using a fixed set of categories. Stream output separately from diagnostic messages. Test empty input, invalid UTF-8, a broken pipe and a failed file open.
+- [ ] Repeat the workload with ten times as many records of bounded size. Measure peak memory and open handles against budgets published before the run. Check cleanup after success and early return.
 
-**Release checks**
+## v0.10.0
 
-- [ ] Install the packaged artifacts on every supported native target and run the complete example suite outside the source checkout.
-- [ ] Formatting twice is byte-identical to formatting once. Rechecking formatted valid programs preserves their behavior. English and Japanese reports agree on codes, locations and exit status.
-- [ ] Rebuild from the published instructions, verify artifact provenance and compare the benchmark results to the recorded thresholds. Document every approved variance.
+### Typed input and a batch validator
+
+Add JSON and CSV readers and writers, Base64, dates, UTC instants, named time zones, durations and monotonic clocks. Define a checked conversion that validates the original input before constructing a constrained value. Return a recoverable error with the record number, field path and failed rule. Specify handling of unknown and duplicate keys, missing fields, nulls, numeric precision, nesting depth and input size.
+
+- [ ] Read one JSON object per line. Accept equivalent instants with different offsets, compare them in UTC and reject empty or reversed intervals. Reject ambiguous or nonexistent local times unless the input resolves them. Emit accepted records, report all rejected lines separately and return a documented exit status.
+- [ ] Reject out-of-range input even for a destination with `clamp` or `wrap`. Require an explicit conversion to apply corrections. Verify that a failed nested check exposes no partially validated record.
+- [ ] Reuse the reservation rules from the domain package. Test quoted CSV fields, malformed Base64, ambiguous local times and JSON numeric precision. Round-trip supported values without loss and report unsupported representations explicitly.
+
+## v0.11.0
+
+### Package distribution and persistent local storage
+
+Implement `kakoi add`, `kakoi remove` and `kakoi update`. Resolve versioned dependencies from local sources and downloadable archives. Record exact versions, source identities, transitive dependencies and content digests in a lockfile. Support explicit updates, a locked build and an offline build from a populated cache. Ship a maintained SQLite package with parameter binding, typed row decoding, transactions and versioned migrations.
+
+- [ ] Restore an importer from a clean checkout. Repeat the build offline with the same dependency graph. Reject a changed archive, a stale lockfile in locked mode and an unsatisfiable dependency graph.
+- [ ] Persist an import batch, reopen the database in another process and replay the same batch IDs without duplicates. Interrupt a transaction midway and verify that none of its rows persist. Surface invalid stored data as a typed error.
+
+## v0.12.0
+
+### Structured concurrency and networking
+
+Implement asynchronous functions and suspension. Define task scopes, ownership across tasks, bounded channels, cancellation, deadlines and joining. Specify which values may cross task boundaries, how failures propagate and when resources are released. Provide a bounded executor, name resolution, TCP clients and listeners, and TLS through a maintained library with peer verification for clients.
+
+- [ ] Reject transfers that violate ownership or duplicate a restricted permission. Replay a controlled task schedule with a test clock and compare completion, cancellation and cleanup in both execution modes.
+- [ ] Saturate a loopback service at its configured connection limit. Verify bounded queuing, timeout handling, rejection of an untrusted peer and shutdown within the configured deadline. Release every socket and task.
+
+## v0.13.0
+
+### HTTP services
+
+Ship an HTTP/1.1 server and client with HTTPS support, routing, middleware, headers, bounded bodies, JSON integration, request deadlines and graceful shutdown. Define how asynchronous handlers call blocking database drivers without stalling other tasks. Reuse the batch validator's domain types and the SQLite package for a single-instance reservation API.
+
+- [ ] Use the packaged client against a real listener to create, fetch, list, update and delete reservations. Verify persistence after restart. Reject malformed JSON, oversized bodies and invalid intervals before a database write.
+- [ ] Run slow and failing requests alongside healthy requests. Verify configured concurrency limits, stable error responses and continued service after cancellation. Keep database details and raw request bodies out of client errors.
+
+## v0.14.0
+
+### PostgreSQL and concurrent writes
+
+Provide bounded connection pools, parameterized queries, typed row decoding, transaction scopes, query deadlines, migration tracking and explicit error categories. Define rollback on early exit and recovery after a lost connection. Revalidate constraints on decoded rows. Use a database constraint or equivalent transactional protection to enforce non-overlap per room across processes.
+
+- [ ] Send two overlapping create requests for the same room concurrently through independent service processes on one host. Expect one HTTP 201 response, one HTTP 409 response and one active booking visible from a fresh connection. Allow adjacent half-open intervals and the same interval in different rooms.
+- [ ] Retry a committed request with the same idempotency key after losing the response. Return the original booking. Reject reuse with a different payload. Check overlapping updates and confirm that deleting a booking frees its slot.
+- [ ] Exercise pool exhaustion, a cancelled query, a failed migration and a database restart. Verify that the service recovers without leaking connections or committing a partial transaction.
+
+## v0.15.0
+
+### Identity, sessions and external services
+
+Provide cryptographically secure randomness from the operating system and bindings to maintained cryptographic libraries. Ship official password hashing and session packages. Keep reproducible simulation draws separate from security-sensitive operations. Add registration, login, logout and authorization middleware to the service.
+
+- [ ] Exercise anonymous, owner, other user and administrator requests. Reject missing, expired and revoked sessions. Verify that users cannot change another user's bookings and that administrators can manage them.
+- [ ] Notify an external test API over HTTPS after a booking commits. Simulate a timeout. Report the delivery failure separately and retry without creating a second booking. Never send a notification for a rolled-back booking.
+
+## v0.16.0
+
+### Everyday development and CI
+
+Ship `kakoi lint`, `kakoi doc`, project-aware REPL support, a Language Server Protocol (LSP) implementation and a VS Code extension. Provide completion, navigation and diagnostics across packages. Extend `kakoi test` to isolated integration suites with disposable databases and a local HTTP test server.
+
+- [ ] Change a public constraint in the domain package. Navigate to its definition from a handler, see the same error in VS Code and the CLI, fix it and regenerate the API documentation.
+- [ ] Run formatting, linting, unit tests and integration tests from a locked checkout. Repeat in CI without personal editor settings or live external accounts. Verify stable diagnostic codes, source spans and exit statuses in English and Japanese.
+- [ ] Include `kakoi doc` output for the standard library and official packages alongside the hand-written guides. Find a public symbol through site search, follow its example and confirm that private symbols are excluded.
+
+## v0.17.0
+
+### Deployment and operations
+
+Package the reference service for one Docker host with PostgreSQL and a reverse proxy. Provide configuration validation, structured application and access logs, request IDs, health and readiness probes, basic metrics and graceful shutdown. Publish an operator guide with startup, migration, backup and restore commands.
+
+- [ ] Start from an empty volume, serve concurrent traffic, restart the application and verify the bookings. Restore a backup to a fresh database and compare records. Lose database connectivity and verify readiness changes and recovery.
+- [ ] Publish the workload, host, duration, concurrency and pass thresholds before the soak test. Record throughput, latency, errors, memory, open handles and pool usage. Include disconnected clients and verify that logs omit credentials, session tokens and private payloads.
+
+## v0.18.0
+
+### Compatibility rehearsal
+
+Freeze the proposed stable interfaces for source editions, standard and official packages, manifests, lockfiles, CLI commands and machine-readable diagnostics. Publish English and Japanese walkthroughs for creating, testing, deploying and upgrading the service.
+
+- [ ] Upgrade a v0.17.0 project and populated database. Rehearse rollback, including restoration where required. Verify that the documented procedure preserves committed data.
+- [ ] Install the packaged tools on all seven native targets. Build and test the reference application with the stated package versions. Publish target-specific prerequisites, support limits, benchmark comparisons and migration examples.
+- [ ] Run the complete v1.0.0 exercise before tagging the first release candidate. Resolve release blockers and retain the results as a baseline for the candidate.
 
 ## v1.0.0
 
-### Stable compiler and tools
+### First stable major release
 
-Publish release candidates as `v1.0.0-rc.1`, `v1.0.0-rc.2` and so on. Re-run the release suite for the exact candidate selected for publication. Any change to the candidate requires a new run.
+Use the Building 7 room reservation service as a reference application. Ship its Kakoi source, fixtures, lockfile, deployment files and runbook. A developer starting with an empty project must be able to reproduce the application using the published interfaces. The suite runs against the packaged candidate and real databases.
 
-- [ ] **Language coverage.** Publish a clause-by-clause report for specification v0.3.0. The core and all three extensions pass the full supported-target matrix. Every negative example has an isolated fixture with the expected diagnostic.
-- [ ] **Native correctness.** Compare the IR interpreter, unoptimized native code and optimized native code with identical abstract choices and clock observations. Resolve every discrepancy in output bytes, evaluation order, failure, transfer, debit or commit behavior.
-- [ ] **Compatibility.** Publish the supported source edition, CLI and schema contracts, target matrix, toolchain requirements and migration guide. Test each public command from the installed distribution.
-- [ ] **Quality.** Close all known release-blocking correctness, data disclosure and miscompilation defects. Run the regression, fuzz, resource-limit and benchmark suites. Record the seed or replay stream for every reproduced failure.
-- [ ] **Evidence.** Publish the revision, artifacts, checksums, build instructions, release notes, test results and current [proof boundaries](docs/type-safety.md#proof-boundaries). Identify which claims concern the Coq model and which concern the Rust compiler or generated binaries.
+| Acceptance area | Required evidence |
+| --- | --- |
+| Documentation | Follow the English and Japanese site guides from installation through deployment. Verify the stable API reference, release selector, working examples and migration links. |
+| Project setup | Create, build and test the application with the installed tools. Restore locked dependencies in a clean environment. The application contains no custom Rust or C glue. |
+| Access control | Register, log in and log out. Exercise the owner and administrator workflows. Reject unauthorized reads and writes, including revoked sessions. |
+| Booking lifecycle | Create, retrieve, list, change and delete reservations. Reject malformed input and invalid intervals. Validate stored rows before exposing them as domain values. |
+| Consistency | Race overlapping writes for one room. Observe exactly one success and one conflict. Verify adjacent bookings, transaction rollback, retry behavior and persistence after restart in PostgreSQL. |
+| Other clients | Import a batch through the shared domain library into SQLite. Call a test HTTPS API from the service and recover from a timeout without duplicating a booking. |
+| Operations | Run unit and integration tests, deploy with Docker, correlate logs, pass the published soak thresholds and recover from a database outage. Verify backup, restore and upgrade on populated data. |
+
+- [ ] Pass every row on a single Linux deployment host. Re-run the full candidate suite for each `v1.0.0-rc.N` revision. Record the exact compiler, runtime, packages, OS and service revision used.
+- [ ] Qualify the seven native toolchains independently of the Docker deployment. Publish the compatibility policy, conformance report, release notes, checksums, SBOMs, provenance and [proof boundaries](docs/type-safety.md#proof-boundaries). Close all known release-blocking defects before tagging `v1.0.0`.
 
 ## Verification for every release
+
+From compiler v0.3.0 onward, include the [documentation checks](#publication-and-maintenance) in release qualification.
 
 1. **Start with the published rule.** Each fixture records the clause, source bytes, mode, enabled extensions, expected verdict and diagnostic. Executable fixtures also record output bytes, termination, permitted effects and any controlled choices or time observations.
 2. **Test at multiple boundaries.** Check the Rust front end against expected judgments. Compare the Coq checker on its supported subset. Verify IR before lowering, then compare IR execution with native builds. Add a regression before fixing a mismatch and keep the original input.
