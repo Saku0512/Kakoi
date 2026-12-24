@@ -291,6 +291,8 @@ class Workflows(unittest.TestCase):
             lambda j: j["apple_windows"]["outputs"].update(intel="${{ steps.archive.outputs.apple }}"),
             lambda j: j["linux_hosts"]["outputs"].pop("musl_arm"),
             lambda j: j["complete"]["steps"][0]["env"].update(LINUX="${{ needs.apple_windows.result }}"),
+            lambda j: j["complete"]["steps"][-1].update({"if": "false"}),
+            lambda j: j["complete"]["steps"][-1]["env"].update(KAKOI_NATIVE_RECEIPTS=""),
             lambda j: j["complete"]["outputs"].update(receipts="${{ steps.all.outputs.checked_sha }}"),
             lambda j: next(s for s in j["apple_windows"]["steps"] if s.get("id") == "archive")
                       .update({"if": "false"}),
@@ -329,6 +331,15 @@ class Workflows(unittest.TestCase):
                         self.assertEqual(revision, f"checked_sha={sha}")
                         self.assertEqual(json.loads(receipts.removeprefix("receipts=")),
                                          {k.lower(): valid[k] for k in step["env"] if k not in ("DESKTOP", "LINUX")})
+
+    def test_candidate_cannot_substitute_other_results_for_native_checks(self):
+        env = self.candidate["jobs"]["verify"]["steps"][0]["env"]
+        for key, replacement in (("NATIVE", env["EVIDENCE"]), ("NATIVE_SHA", "${{ github.sha }}"),
+                                 ("EVIDENCE", env["SCOPE"]), ("SCOPE", env["EVIDENCE"]),
+                                 ("MODE", env["VERIFIED_MODE"]), ("VERIFIED_MODE", env["MODE"])):
+            with self.subTest(key=key), patch.dict(env, {key: replacement}), self.assertRaisesRegex(
+                    ValueError, "incorrect candidate gate inputs"):
+                policy.workflow("candidate.yml", self.candidate)
 
     def test_candidate_requires_matching_native_or_explicit_docs_scope(self):
         gate = self.candidate["jobs"]["verify"]["steps"][0]

@@ -137,7 +137,15 @@ def preflight(out, tag, env, gh=github, *, stage=False):
     return native_release.collect(out, tag, env, common, stage=stage)
 
 
-def draft_snapshot(api, tag, files, gh):
+def check_metadata(item, tag, notes):
+    # The API may return CRLF or trim the final line break from --notes-file.
+    require(item.get("prerelease") is False and item.get("name") == f"Kakoi {tag}"
+            and isinstance(item.get("body"), str)
+            and item["body"].replace("\r\n", "\n").rstrip("\n") == notes.rstrip("\n"),
+            "draft metadata differs from the tested release")
+
+
+def draft_snapshot(api, tag, files, notes, gh):
     """Bind the draft and each uploaded asset to a numeric ID across download."""
     def pages(path):
         data = json.loads(gh("api", "--paginate", "--slurp", f"{api}/{path}?per_page=100"))
@@ -145,6 +153,7 @@ def draft_snapshot(api, tag, files, gh):
 
     matches = [item for item in pages("releases") if item["tag_name"] == tag]
     require(len(matches) == 1 and matches[0]["draft"] is True, "expected one private draft")
+    check_metadata(matches[0], tag, notes)
     release_id = matches[0]["id"]
     require(type(release_id) is int and release_id > 0, "invalid draft ID")
     expected = {p.name: (p.stat().st_size, "sha256:" + native_release.digest(p)) for p in files}
@@ -164,6 +173,7 @@ def publish(out, tag, env, gh=github):
     files, pairs = preflight(out, tag, env, gh)
     repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
     sealed = files[-1].read_bytes()
+    notes = (out / "RELEASE_NOTES.md").read_text("utf-8")
     provenance.verified(files[-1], repo, sha, provenance.PROVENANCE, gh)
     for archive, document in pairs.values():
         provenance.verify(archive, document, repo, sha, gh)
@@ -176,7 +186,7 @@ def publish(out, tag, env, gh=github):
        "--title", f"Kakoi {tag}", "--notes-file", str(out / "RELEASE_NOTES.md"),
        *map(str, files))
     api = f"repos/{repo}"
-    snapshot = draft_snapshot(api, tag, files, gh)
+    snapshot = draft_snapshot(api, tag, files, notes, gh)
     with tempfile.TemporaryDirectory() as tmp:
         downloaded = Path(tmp)
         gh("release", "download", tag, "--repo", repo, "--dir", str(downloaded))
@@ -188,13 +198,14 @@ def publish(out, tag, env, gh=github):
         require((downloaded / "SHA256SUMS").read_bytes() == sealed ==
                 inventory([downloaded / p.name for p in files[:-1]]).encode("ascii"),
                 "draft differs from attested inventory")
-    require(draft_snapshot(api, tag, files, gh) == snapshot, "draft changed during download")
+    require(draft_snapshot(api, tag, files, notes, gh) == snapshot, "draft changed during download")
     check_refs(api, tag, sha, gh)
     release_id = snapshot[0]
     result = json.loads(gh("api", "--method", "PATCH", f"{api}/releases/{release_id}",
                            "-F", "draft=false"))
     require(result["id"] == release_id and result["tag_name"] == tag and result["draft"] is False,
             "unexpected publication response")
+    check_metadata(result, tag, notes)
     print(result["html_url"])
 
 

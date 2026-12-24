@@ -96,6 +96,11 @@ def candidate(doc):
             and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}",
                                     "receipts": "${{ needs.native.outputs.receipts }}"},
             "required verification must include native qualification")
+    require(gate["steps"][0].get("env") == {
+        "SCOPE": "${{ needs.scope.result }}", "MODE": "${{ needs.scope.outputs.mode }}",
+        "EVIDENCE": "${{ needs.evidence.result }}", "VERIFIED_MODE": "${{ needs.evidence.outputs.mode }}",
+        "NATIVE": "${{ needs.native.result }}", "NATIVE_SHA": "${{ needs.native.outputs.checked_sha }}",
+    }, "incorrect candidate gate inputs")
     guard = verify["steps"][0]
     require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
             and verify.get("needs") == "security" and verify.get("if") == "${{ !cancelled() }}"
@@ -201,6 +206,11 @@ def native_outputs(doc, slots):
         require(complete["outputs"].get(key) == "${{ steps.all.outputs." + key + " }}"
                 and doc["on"]["workflow_call"]["outputs"].get(key, {}).get("value") ==
                 "${{ jobs.complete.outputs." + key + " }}", "incorrect native gate output")
+    validate = complete["steps"][-1]
+    require(validate.get("if") == "inputs.transfer"
+            and validate.get("env") == {"KAKOI_NATIVE_RECEIPTS": "${{ steps.all.outputs.receipts }}"}
+            and validate.get("run") == "python3 -B scripts/native_release.py",
+            "missing native transfer validation")
 
 
 def workflow(name, doc):

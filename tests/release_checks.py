@@ -605,6 +605,10 @@ class Release(unittest.TestCase):
         release.seal(self.out, self.sha)
         self.env["KAKOI_VERIFIED_SUMS"] = hashlib.sha256((self.out / "SHA256SUMS").read_bytes()).hexdigest()
 
+    def metadata(self):
+        return {"tag_name": self.tag, "id": 42, "prerelease": False, "name": f"Kakoi {self.tag}",
+                "body": (self.out / "RELEASE_NOTES.md").read_text("utf-8") + "\r\n"}
+
     def gh(self, *args):
         if args[:2] == ("release", "create"):
             self.calls.append(args)
@@ -619,7 +623,7 @@ class Release(unittest.TestCase):
             self.assertEqual(args[:3], ("api", "--paginate", "--slurp"))
             if args[3] == "repos/example/kakoi/releases?per_page=100":
                 return json.dumps([[{"tag_name": "older"}],
-                                   [{"tag_name": self.tag, "draft": True, "id": 42}]])
+                                   [dict(self.metadata(), draft=True)]])
             self.assertEqual(args[3], "repos/example/kakoi/releases/42/assets?per_page=100")
             items = [{"name": p.name, "id": i, "state": "uploaded", "size": p.stat().st_size,
                       "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()}
@@ -627,7 +631,7 @@ class Release(unittest.TestCase):
             return json.dumps([items[:5], items[5:]])
         if args[:3] == ("api", "--method", "PATCH"):
             self.calls.append(args)
-            return json.dumps({"tag_name": self.tag, "id": 42, "draft": False, "html_url": "simulated"})
+            return json.dumps(dict(self.metadata(), draft=False, html_url="simulated"))
         if args[:2] == ("attestation", "verify"):
             self.calls.append(args)
             path = Path(args[2])
@@ -812,6 +816,25 @@ class Release(unittest.TestCase):
                 release.publish(self.out, self.tag, self.env, drift)
             self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
             self.tag_sha = self.sha
+
+    def test_draft_metadata_must_match_before_and_after_download(self):
+        def changed(*args):
+            response = self.gh(*args)
+            downloaded = any(c[:2] == ("release", "download") for c in self.calls)
+            if "--slurp" in args and "/releases?" in args[-1] and downloaded == after:
+                pages = json.loads(response)
+                pages[-1][0].update(change)
+                return json.dumps(pages)
+            return response
+
+        for after in (False, True):
+            for change in (dict(name="Other release"), dict(body="Other instructions"),
+                           dict(prerelease=True), dict(draft=False)):
+                self.calls.clear()
+                with self.subTest(after=after, change=change), self.assertRaisesRegex(ValueError, "draft"):
+                    release.publish(self.out, self.tag, self.env, changed)
+                self.assertEqual(any(c[:2] == ("release", "download") for c in self.calls), after)
+                self.assertFalse(any(c[:3] == ("api", "--method", "PATCH") for c in self.calls))
 
     def test_draft_snapshot_must_survive_download(self):
         def changed(*args):
