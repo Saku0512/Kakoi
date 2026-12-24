@@ -214,6 +214,10 @@ pub struct Step {
     pub ty: Option<Type>,
     pub inst: Inst,
 }
+
+/// Maximum simultaneous function invocations in either engine, including main.
+pub const MAX_CALL_FRAMES: usize = 256;
+
 /// Distinguish execution failures from writes to the output stream.
 #[derive(Debug)]
 pub struct RuntimeError(&'static str);
@@ -818,7 +822,8 @@ impl Program {
                     return Err(io::Error::other(RuntimeError("InternalError")));
                 }
                 Inst::Call { function, args } => {
-                    if callers.len() >= 255 {
+                    // The active frame is held separately from its callers.
+                    if callers.len() + 1 >= MAX_CALL_FRAMES {
                         out.flush()?;
                         return Err(io::Error::other(RuntimeError("RecursionLimit")));
                     }

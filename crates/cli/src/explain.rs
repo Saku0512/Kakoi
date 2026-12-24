@@ -157,6 +157,10 @@ fn lookup(name: &str) -> Option<(&'static str, &'static str)> {
             "An entry in KAKOI_TEST_RANKS is malformed or outside the population. Use unsigned decimal ranks starting at zero. Rank 5 selects 6 here.",
             "fn main(){print(?int[1..6]);}",
         ),
+        "RecursionLimit" => (
+            "This call would exceed 256 active function frames including main. Check the base case or use a finite loop to reduce call depth.",
+            "fn down(n:int)->int{if(n==0){return 0;}return down(n-1);}fn main(){print(down(3));}",
+        ),
         "ChoiceUnavailable" => (
             "The random source could not supply bytes. Check the system random device or use kakoi run demo.koi --seed 1 for a reproducible run.",
             "fn main(){print(?bool);}",

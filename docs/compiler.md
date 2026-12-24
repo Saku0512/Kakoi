@@ -92,9 +92,13 @@ recursion and early returns into typed KIR and the native backend. Parameter
 and result constraints finalize once per boundary. A strict boundary requires
 proof from its source domain or reachable values; otherwise checking reports
 `MissingEvidence` before execution. The interpreter uses an
-explicit stack of at most 256 active function frames; native execution enforces
-the same limit in the runtime. A deeper call reports `RecursionLimit` after
-flushing completed output. A finite loop with an early return does not need
+explicit stack of at most 256 active function frames, including `main`.
+Native execution enforces the same limit. For example, if `main` calls
+`down(254)` and each call counts down to zero, all 255 calls fit. Starting
+at 255 would require a 257th frame. Both engines flush completed lines,
+discard the unfinished print and report `RecursionLimit` with exit status 1.
+Run `kakoi explain RecursionLimit` for a small working example.
+A finite loop with an early return does not need
 to visit remaining ranks. The published v0.1.0 compiler remains limited to
 its documented single-entry subset.
 
@@ -456,7 +460,7 @@ kakoi check examples/scalars/rejected/strict.koi --lang ja
 kakoi explain ConstraintViolation
 ```
 
-`kakoi explain CODE` writes an English explanation and a complete, checkable example to stdout. Names are case-sensitive. Use the code alone, without the location or surrounding punctuation. The built-in reference covers the [source diagnostic registry](../crates/core/src/lib.rs), including unsupported features, incomplete checks and internal errors. It also covers `UsageError`, `DriverError` and the runtime reasons `InvalidRank`, `ChoiceExhausted` and `ChoiceUnavailable`. A sample for a tool failure is a small input to retry. It cannot repair a broken installation. No network, source checkout, LLVM or external help reader is needed. Unknown codes and malformed requests exit with 2. An output failure exits with 5.
+`kakoi explain CODE` writes an English explanation and a complete, checkable example to stdout. Names are case-sensitive. Use the code alone, without the location or surrounding punctuation. The built-in reference covers the [source diagnostic registry](../crates/core/src/lib.rs), including unsupported features, incomplete checks and internal errors. It also covers `UsageError`, `DriverError` and the runtime reasons `InvalidRank`, `ChoiceExhausted`, `ChoiceUnavailable` and `RecursionLimit`. A sample for a tool failure is a small input to retry. It cannot repair a broken installation. No network, source checkout, LLVM or external help reader is needed. Unknown codes and malformed requests exit with 2. An output failure exits with 5.
 
 `kakoi check` accepts one `--lang en` or `--lang ja` after the command, before or after the filename. English is the default regardless of the process locale. Japanese changes the human-readable heading, cause, related notes and hint. It preserves diagnostic order, codes, byte coordinates, source excerpts, underlines and exit status. Redirected diagnostics still use stderr without styling. Checking never forwards a language option to the native tools. The other commands and `kakoic` do not accept it.
 
