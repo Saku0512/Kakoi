@@ -28,7 +28,7 @@ fn main() {
 
 ## Run the clock on Linux
 
-The Rust compiler targets x86-64 Linux with glibc. Install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). From the repository root, run the following commands.
+To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.2.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
 
 ```sh
 sh scripts/install.sh

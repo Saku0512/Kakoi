@@ -30,7 +30,7 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 
 ## Linux で時計を動かす
 
-コンパイラは glibc を使う Linux x86-64 に対応しています。[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意し、リポジトリのルートで次のコマンドを実行します。
+glibc を使う Linux x86-64 でソースからビルドするには、[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意してください。v0.2.0 候補版には[7種類のネイティブ配布物（英語）](docs/native_distribution.md)もあります。ここではソースビルドとして、リポジトリのルートで次のコマンドを実行します。
 
 ```sh
 sh scripts/install.sh
