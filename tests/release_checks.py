@@ -108,6 +108,22 @@ class Comparison(unittest.TestCase):
             with self.subTest(result=result), self.assertRaises(ValueError):
                 compare.parse_coq(result, rows[:2] if result in (accepted, accepted + "\n" + accepted) else rows[:1])
 
+    def test_function_modes_and_proof_boundary(self):
+        data = compare.expected_report()
+        cases = data["cases"]
+        declaration, executable = cases["fn-declarations"], cases["fn-missing-main"]
+        self.assertEqual(declaration["bytes_hex"], executable["bytes_hex"])
+        self.assertEqual((declaration["mode"], declaration["coq"][0]), ("fragment", "accept"))
+        self.assertEqual((executable["mode"], executable["coq"][1]), ("executable", "InvalidEntry"))
+        self.assertTrue(set(data["execution_only"]).isdisjoint(cases))
+        self.assertIn("fn-ranks", data["execution_only"])
+        for field in ("unproved", "execution_only"):
+            with self.assertRaises(ValueError):
+                compare.verify_report({**data, field: []})
+        declaration["mode"] = "executable"
+        with self.assertRaises(ValueError):
+            compare.verify_report(data)
+
     def test_categories_are_disjoint(self):
         ref = compare.record("reject", "WrongType", 2, 3)
         for verdict, expected in [
@@ -119,7 +135,10 @@ class Comparison(unittest.TestCase):
             self.assertEqual(compare.classify(ref, verdict), expected)
 
     def test_benchmark_checks_each_expected_output(self):
-        self.assertEqual(len(list(benchmark.inputs())), 4)
+        expected = {name: output for name, _, output in benchmark.inputs()}
+        self.assertEqual(set(expected), {"clock", "integer", "straight", "Unicode", "sum", "functions"})
+        self.assertEqual(expected["sum"], b"8385\n")
+        self.assertEqual(expected["functions"], b"120 23 7 42\n")
         with self.assertRaises(RuntimeError):
             benchmark.checked([sys.executable, "-c", "print(1)"], b"2\n")
 

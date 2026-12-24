@@ -90,11 +90,11 @@ def verify(case, path):
             return "compiler", f"expected acceptance, got {result.returncode} {result.stderr!r}"
         if case.diagnostics or case.stdout is None or case.exit_status is None:
             return "fixture", "missing execution expectation or unexpected diagnostic"
-        modes = ["--interpret", "-O0"]
+        modes = [("interpreter", ["--interpret"]), ("native", [])]
         if case in FUNCTIONS:
-            modes.extend(["-O1", "-O2", "-O3"])
-        for backend in modes:
-            result = run("run", path.name, backend, *flags)
+            modes[1:] = [(f"native -O{i}", [f"-O{i}"]) for i in range(4)]
+        for backend, mode in modes:
+            result = run("run", path.name, *mode, *flags)
             got = (result.returncode, result.stdout, result.stderr)
             expected = (case.exit_status, case.stdout, b"")
             if got != expected:

@@ -16,6 +16,10 @@ The compiler targets **language edition v0.3.0** with extensions disabled. Its o
 | Tools | Check, explain, format, interactive scalar entries, interpreter, native build and run, toolchain diagnostics | Stable internal Rust API, KIR format or runtime ABI |
 | Platform | Linux x86-64 with glibc, tested on Debian 13 with glibc 2.41 | Other targets, including Windows, macOS, Linux ARM64 and musl |
 
+## Function changes on the v0.2.0 branch
+
+The table above describes the published v0.1.0 baseline. Development builds add scalar functions, forward calls, recursion, early returns, declaration checks and REPL function definitions. They use a 256-frame limit including the entry. Use the guides above for the new examples. A workspace version of 0.1.0 alone cannot distinguish a development build from the published release.
+
 ## Installation and replay
 
 Keep the driver, compiler and static runtime from the same build together. Native builds require LLVM 19.1.7 and a system C linker driver. Checking, formatting, the REPL and interpreted runs work without a native toolchain. Linked programs still depend on system libraries.

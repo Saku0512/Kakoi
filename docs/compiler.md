@@ -86,7 +86,7 @@ the destination policy on each write. For example, `var x:int[1]=1; x+=1;`
 fails even in an uncalled function. A reachable end in a non-void function reports `MissingReturn` (phase 7)
 on the closing brace. Argument and value-return mismatches point to the
 candidate expression. Ordinary `check`, `build` and `run`
-still require a unique parameterless, void `main`. On the v0.2.0 development
+still require a unique parameterless, void `main`. An otherwise valid function fragment reports `InvalidEntry` at EOF in executable mode. On the v0.2.0 development
 branch, these commands also lower scalar user functions, forward calls, mutual
 recursion and early returns into typed KIR and the native backend. Parameter
 and result constraints finalize once per boundary. A strict boundary requires
@@ -382,7 +382,7 @@ For `bounce` with positive interval width `d = upper - lower`, the runtime reduc
 
 ## Format a program
 
-Use `kakoi fmt [--check] [FILE|-]` on one complete program accepted by `kakoi check`. Omit the path or pass `-` to read standard input and write formatted UTF-8 to standard output. Pass a path to update that file in place. Prefix a path beginning with a dash with `./`.
+Use `kakoi fmt [--check] [--declarations] [FILE|-]` on a complete program or add `--declarations` for a fragment accepted by `check --declarations`. Both validation passes use the selected mode. Omit the path or pass `-` to read standard input and write formatted UTF-8 to standard output. Pass a path to update that file in place. Prefix a path beginning with a dash with `./`.
 
 ```sh
 printf '%s\n' 'fn main(){print(1+2);}' | kakoi fmt -
@@ -420,13 +420,15 @@ roll == roll
 KOI
 ```
 
-The session prints `1` and `true` on separate lines. Each expression displays its value using the same format as `print`. Declarations and assignments are silent. Put type declarations first within an entry and terminate them with a semicolon. A final top-level expression, binding, assignment or print call can omit its semicolon. Nested statements follow the usual file grammar. Continue an unfinished expression, block or block comment on the next line. Write `} else {` together because a complete entry runs immediately.
+The session prints `1` and `true` on separate lines. Each expression displays its value using the same format as `print`. Declarations and assignments are silent. Put type and function declarations first within an entry. Terminate type declarations with a semicolon. A final top-level expression, binding, assignment or print call can omit its semicolon. Nested statements follow the usual file grammar. Continue an unfinished expression, block or block comment on the next line. Write `} else {` together because a complete entry runs immediately.
+
+Define functions before calling them, or put mutually recursive definitions in one submission. For example, enter `fn twice(n:int)->int{return n+n;}` and then `twice(21)` to display 42. A bare void call displays no extra result. Functions have module scope and cannot capture session variables. The session owns the implicit entry point, so declaring `main` or returning from the submission itself is rejected. A return inside a function exits only that call.
 
 The parser, checker and interpreter process one entry at a time. Bindings in the same scope must have different names. A nested block can shadow an outer binding. The session retains types, mutability, constraints and the **concrete values** of successful entries. It checks those declarations again with the new input under the compiler work limits. Earlier initializers, draws and output never run again. A later entry can use the observed result of a draw. A single file must pass checking for all possible draws.
 
 - A rejected entry consumes no draws, produces no program output and leaves the previous bindings intact. Diagnostic locations refer to the current entry.
 - A runtime failure discards every binding and assignment from that entry. Output already written and choices already consumed remain observable. The session continues after either kind of error.
-- Between entries, type `:reset` on its own line to clear types and bindings and start a fresh choice stream. This also restarts any test ranks. Use `:quit` or EOF to finish. EOF during an incomplete entry reports an error.
+- Between entries, type `:reset` on its own line to clear types, functions and bindings and start a fresh choice stream. This also restarts any test ranks. Use `:quit` or EOF to finish. EOF during an incomplete entry reports an error.
 - The process returns 0 for a clean session, 1 if any entry failed even before a reset, 2 for invalid options and 5 for a fatal I/O or internal error. The session uses English text diagnostics. It requires no native toolchain.
 
 ## Diagnostics
@@ -563,8 +565,8 @@ The interpreter and each native level from `-O0` through `-O3` must match the sa
 
 The [expanded cases](../tests/expanded_cases.py) add a positive, negative and boundary case for each of 20 feature groups. Inputs include exact ranks or a seed where execution needs draws. Other cases receive an empty test stream so an unexpected draw fails. Nested diagnostic cases also pin the primary loop rank. The installed inventory has its own digest over the sources, configuration, outcomes and untested entries. Review any change to this inventory before updating `INVENTORY_SHA256`. The [Rust and Coq comparison](release.md#shared-checker-evidence) has a separate inventory and digest.
 
-The original `if` probe now executes. The pattern probe remains outside the implemented core, and `odds` still needs a disabled extension. Counted draws, strided loops and open character ranges are additional unsupported probes. The depth probe reaches a work limit. Declaration fragments are untested in executable mode.
+The original `if` probe now executes. The pattern probe remains outside the implemented core, and `odds` still needs a disabled extension. Counted draws, strided loops and open character ranges are additional unsupported probes. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
 
-[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 109 passing judgments, five unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
+[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 121 passing judgments, five unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
 
 On disagreement, keep the minimal source and original expectation in the map. The report identifies the failing boundary and prints the input bytes. Check the cited clause before classifying the cause as a compiler, runtime, test or specification defect. A change to a versioned expectation requires a reviewed rule change or a documented test correction.

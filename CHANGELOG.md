@@ -6,7 +6,9 @@ Compiler versions follow [Semantic Versioning](https://semver.org/). The [langua
 
 ### Compiler v0.2.0
 
-- Check signatures, calls and returns in every function body. Use [`kakoi check --declarations FILE`](docs/compiler.md#v020-function-front-end) for a declaration fragment without `main`. Executable commands still require `main`. Execution of user-defined functions is pending.
+- Check signatures, calls and returns in every function body. Use [`kakoi check --declarations FILE`](docs/compiler.md#v020-function-front-end) for a declaration fragment without `main`. Executable commands still require `main`. Run scalar functions with recursion and early returns in the interpreter and native executables.
+- Format fragments with `kakoi fmt --declarations` and define functions in the REPL. A valid function fragment used as an executable now reports `InvalidEntry` at EOF (exit 1).
+- Ship [function examples](examples/functions.koi) with each target and compare selected function and fragment judgments with Coq.
 
 ### Compiler v0.1.0
 

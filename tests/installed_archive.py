@@ -45,13 +45,15 @@ def exercise(prefix, target):
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"
+    total = prefix / "examples/sum.koi"
+    functions = prefix / "examples/functions.koi"
     invalid = Path.cwd() / "範囲 error.koi"
     invalid.write_bytes(b"fn main(){let x:int[0..1]=2;}")
     failure = Path.cwd() / "実行 error.koi"
     failure.write_bytes(b'fn main(){print(?int[0..255]);print("partial",6/?int[0..1],?bool);}')
-    for src in (clock, battle, invalid, failure):
+    for src in (clock, battle, total, functions, invalid, failure):
         print(json.dumps({"file": src.name, "source": src.read_text("utf-8")}), flush=True)
-    for src in (clock, battle, failure):
+    for src in (clock, battle, total, functions, failure):
         run(driver, "check", src)
     diagnostic = run(driver, "check", invalid, "--diagnostic-format=json", status=1)
     check_diagnostic(diagnostic, invalid)
@@ -63,7 +65,8 @@ def exercise(prefix, target):
             run(driver, "build", clock, mode, "-o", output)
             built = run(output)
             require(built.stdout == b"Saku 0\n" and not built.stderr, built)
-        for src, seed, expected in ((clock, (), b"Saku 0\n"), (battle, ("--seed", "2026"), replay)):
+        for src, seed, expected in ((clock, (), b"Saku 0\n"), (battle, ("--seed", "2026"), replay),
+                                    (total, (), b"8385\n"), (functions, (), b"120 23 7 42\n")):
             result = run(driver, "run", src, mode, *seed)
             require(result.stdout == expected and not result.stderr, result)
         error = run(driver, "run", invalid, mode, "--diagnostic-format=json", status=1)
