@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from compare import verify_report
 import sbom
 import provenance
+import native_release
 
 EVIDENCE = ("versions.log", "compiler.log", "proofs.log", "compare.json", "package.log", "installation.sha256", "benchmarks.md")
 DOCUMENTS = ("RELEASE_NOTES.md", "KNOWN_LIMITS.md")
@@ -105,7 +106,16 @@ def github(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
-def preflight(out, tag, env, gh=github):
+def check_refs(api, tag, sha, gh):
+    ref = json.loads(gh("api", f"{api}/git/ref/tags/{tag}"))["object"]
+    if ref["type"] == "tag":
+        ref = json.loads(gh("api", f"{api}/git/tags/{ref['sha']}"))["object"]
+    require(ref["type"] == "commit" and ref["sha"] == sha, "tag must point to the tested revision")
+    current = gh("api", f"{api}/git/ref/heads/main", "--jq", ".object.sha")
+    require(current == sha, "main moved after dispatch")
+
+
+def preflight(out, tag, env, gh=github, *, stage=False):
     require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/main",
             "only an explicit dispatch on main can publish")
     sha = env["GITHUB_SHA"]
@@ -115,25 +125,28 @@ def preflight(out, tag, env, gh=github):
     require(sums.is_file() and not sums.is_symlink() and
             hashlib.sha256(sums.read_bytes()).hexdigest() == env.get("KAKOI_VERIFIED_SUMS"),
             "bundle does not match the verification job")
-    files = validate(out, sha, tag)
+    validate(out, sha, tag)
     repo = env["GITHUB_REPOSITORY"]
     api = f"repos/{repo}"
     existing = gh("api", "--paginate", f"{api}/releases", "--jq", ".[].tag_name")
     require(tag not in existing.splitlines(), "release or draft already exists")
-    ref = json.loads(gh("api", f"{api}/git/ref/tags/{tag}"))["object"]
-    if ref["type"] == "tag":
-        ref = json.loads(gh("api", f"{api}/git/tags/{ref['sha']}"))["object"]
-    require(ref["type"] == "commit" and ref["sha"] == sha, "tag must point to the tested revision")
-    current = gh("api", f"{api}/git/ref/heads/main", "--jq", ".object.sha")
-    require(current == sha, "main moved after dispatch")
-    return files
+    check_refs(api, tag, sha, gh)
+    # The independent Debian proof build stays in CI. Ship only the seven
+    # packages that passed their own installed archive tests.
+    common = [out / name for name in (*EVIDENCE, *DOCUMENTS) if name != "installation.sha256"]
+    return native_release.collect(out, tag, env, common, stage=stage)
 
 
 def publish(out, tag, env, gh=github):
-    files = preflight(out, tag, env, gh)
+    files, pairs = preflight(out, tag, env, gh)
     repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
-    archive = archive_path(out, tag[1:])
-    provenance.verify(archive, out / sbom.NAME, repo, sha, gh)
+    sealed = files[-1].read_bytes()
+    provenance.verified(files[-1], repo, sha, provenance.PROVENANCE, gh)
+    for archive, document in pairs.values():
+        provenance.verify(archive, document, repo, sha, gh)
+    require(sealed == files[-1].read_bytes() == inventory(files[:-1]).encode("ascii"),
+            "release changed during attestation checks")
+    check_refs(f"repos/{repo}", tag, sha, gh)
     # A draft keeps uploads private until every server-side byte is checked.
     # A failed check leaves the draft for explicit investigation, never clobbers it.
     gh("release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
@@ -147,8 +160,10 @@ def publish(out, tag, env, gh=github):
         for source in files:
             require((downloaded / source.name).read_bytes() == source.read_bytes(),
                     f"draft release asset changed: {source.name}")
-    current = gh("api", f"repos/{repo}/git/ref/heads/main", "--jq", ".object.sha")
-    require(current == sha, "main moved before publication")
+        require((downloaded / "SHA256SUMS").read_bytes() == sealed ==
+                inventory([downloaded / p.name for p in files[:-1]]).encode("ascii"),
+                "draft differs from attested inventory")
+    check_refs(f"repos/{repo}", tag, sha, gh)
     print(gh("release", "edit", tag, "--repo", repo, "--draft=false"))
 
 
@@ -163,6 +178,7 @@ if __name__ == "__main__":
     elif args.action == "validate":
         validate(args.directory, revision(), args.value)
     elif args.action == "preflight":
-        preflight(args.directory, args.value, os.environ)
+        _, pairs = preflight(args.directory, args.value, os.environ, stage=True)
+        native_release.action_outputs(pairs, os.environ["GITHUB_OUTPUT"])
     else:
         publish(args.directory, args.value, os.environ)

@@ -48,6 +48,62 @@ def packages(root, version, sha, env):
     return result
 
 
+def collect(out, tag, env, evidence, *, stage=False):
+    """Derive the public inventory independently before and after signing."""
+    from package import checksum
+    import sbom
+
+    sha, repo = env["GITHUB_SHA"], env["GITHUB_REPOSITORY"]
+    directories = packages(out.parent / "native", tag[1:], sha, env)
+    public = out.parent / "manifests"
+    files = list(evidence)
+    targets = {}
+    pairs = {}
+    if stage:
+        public.mkdir()
+    require(public.is_dir() and not public.is_symlink(), "missing release manifests")
+    for target, directory in directories.items():
+        stem = directory.name
+        archive = directory / (stem + (".zip" if target.endswith("windows-msvc") else ".tar.gz"))
+        document = directory / (stem + ".sbom.spdx.json")
+        sbom.validate_schema(json.loads(document.read_bytes()))
+        pairs[SLOTS[target]] = (archive, document)
+        parts = sorted(directory.iterdir())
+        files.extend(parts)
+        targets[target] = {
+            "archive": archive.name, "sbom": document.name,
+            "sha256": {p.name: digest(p) for p in parts},
+            "attestations": {
+                p.name: f"https://api.github.com/repos/{repo}/attestations/sha256:{digest(p)}"
+                for p in (archive, document)
+            },
+        }
+    index = public / "candidate.json"
+    sums = public / "SHA256SUMS"
+    files.append(index)
+    require(len({p.name for p in files}) == len(files), "ambiguous release asset name")
+    data = dist.json_bytes({"schema": 2, "tag": tag, "compiler": tag[1:], "revision": sha,
+                            "repository": repo, "language": "0.3.0", "profile": "release",
+                            "extensions": [], "targets": targets})
+    if stage:
+        index.write_bytes(data)
+    require(index.is_file() and not index.is_symlink() and index.read_bytes() == data,
+            "changed release index")
+    expected = "".join(checksum(p) for p in files).encode("ascii")
+    if stage:
+        sums.write_bytes(expected)
+    require(set(public.iterdir()) == {index, sums} and sums.is_file() and not sums.is_symlink()
+            and sums.read_bytes() == expected, "changed release checksums")
+    return [*files, sums], pairs
+
+
+def action_outputs(pairs, path):
+    with open(path, "a", encoding="utf-8") as stream:
+        for slot, (archive, document) in pairs.items():
+            print(f"{slot}={archive}", file=stream)
+            print(f"{slot}_sbom={document}", file=stream)
+
+
 if __name__ == "__main__":
     import package
     packages(Path(os.environ["RUNNER_TEMP"]) / "native", package.compiler_version(),

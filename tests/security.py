@@ -335,6 +335,19 @@ class Workflows(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual(result.returncode == 0, ok)
 
+    def test_release_needs_every_sbom_and_receipt(self):
+        steps = self.candidate["jobs"]["publish"]["steps"]
+        for step in steps[5:-1]:
+            with patch.dict(step["with"], {"subject-path": "another-archive"}), self.assertRaises(ValueError):
+                policy.workflow("candidate.yml", self.candidate)
+        for step in (steps[4], steps[-1]):
+            with patch.dict(step["env"], {"KAKOI_NATIVE_RECEIPTS": ""}), self.assertRaises(ValueError):
+                policy.workflow("candidate.yml", self.candidate)
+        doc = policy.read(ROOT / ".github/workflows/portability.yml")
+        doc["jobs"]["linux_hosts"]["strategy"]["matrix"]["include"].pop()
+        with self.assertRaisesRegex(ValueError, "incomplete native matrix"):
+            policy.workflow("portability.yml", doc)
+
     def test_workflow_events_and_cleanup_checkout(self):
         for event, value in [("pull_request", {"branches": ["main", "release/v*"], "paths": ["docs/*"]}),
                              ("push", {"branches": ["main"]})]:
