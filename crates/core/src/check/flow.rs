@@ -17,8 +17,10 @@ enum Fact {
     Empty,
     Char(Arc<IntegerSet>),
     // String rules witnessed on this path only.
-    Text(Arc<Vec<usize>>),
+    Text(TextSites),
 }
+// Each site records whether the predicate held for this value.
+type TextSites = Arc<Vec<(usize, bool)>>;
 type Values = Vec<Option<Fact>>;
 fn nonempty(set: &IntegerSet) -> bool {
     set.inverted() || set.minimum().is_some()
@@ -272,7 +274,7 @@ impl<'a> Flow<'_, 'a> {
             Type::Bool => Fact::Either,
             Type::String => {
                 self.remember_text(at, domain);
-                Fact::Text(Arc::new(vec![at.0]))
+                Fact::Text(Arc::new(vec![(at.0, true)]))
             }
             Type::Char => Fact::Char(domain.bounds.clone().unwrap_or_else(|| {
                 Arc::new(numbers::interval(BigInt::ZERO, scalar_rank(char::MAX)))
@@ -293,13 +295,15 @@ impl<'a> Flow<'_, 'a> {
             .or_insert_with(|| domain.text.clone());
     }
 
-    fn proves_text(&mut self, sites: &[usize], target: &Domain, at: Span) -> Result<bool> {
+    fn text_rules(&mut self, sites: &TextSites, at: Span) -> Result<text::TextRules> {
         self.cost(at, sites.len())?;
         let mut rules = text::TextRules::default();
-        for site in sites {
-            rules.include(&self.witnesses[site], at, &mut self.c.budget)?;
+        for (site, positive) in sites.iter() {
+            if *positive {
+                rules.include(&self.witnesses[site], at, &mut self.c.budget)?;
+            }
         }
-        rules.implies(&target.text, at, &mut self.c.budget)
+        Ok(rules)
     }
 
     // An operation can precede its unfinished operand in source order.
@@ -841,7 +845,8 @@ impl<'a> Flow<'_, 'a> {
                     (inside, outside)
                 }
                 Fact::Text(sites) if needs_proof && !path.stopped && !path.failed => {
-                    if self.proves_text(sites, &d, at)? {
+                    let rules = self.text_rules(sites, at)?;
+                    if rules.implies(&d.text, at, &mut self.c.budget)? {
                         good = true;
                     } else {
                         unknown = true;

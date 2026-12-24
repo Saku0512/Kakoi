@@ -60,6 +60,31 @@ fn combined_and_surviving_guards_prove_strict_returns() {
 }
 
 #[test]
+fn negative_text_guards_and_intersections_follow_the_value() {
+    for body in [
+        r#"fn f(s:string)->int{if(s in string[len:1]){return 1;}if(!(s in string[len:1])){return 2;}}"#,
+        r#"fn f(s:string)->int{if(s=="海"){return 1;}if("海"!=s){return 2;}}"#,
+        r#"fn f(s:string)->int{if(s in string[len:1]){return 1;}if(s!="海"){return 2;}}"#,
+        r#"fn f(s:string)->string{if(s in string[prefix:"",suffix:""]){return s;}}"#,
+        r#"fn f(s:string)->string[len:2]{if(s in string[len:1..2] && s in string[len:2..3]){return s;}return "ab";}"#,
+        r#"fn f(s:string[bytes:1..2])->string[bytes:2]{if(s in string[bytes:2..3]){return s;}return "ab";}"#,
+        r#"fn f(s:string[len:1])->int{if(!(s in string[len:2])){return 1;}}"#,
+        r#"fn f(s:string[prefix:"a"])->int{if(!(s in string[prefix:"b"])){return 1;}}"#,
+    ] {
+        check_body(body);
+    }
+    for body in [
+        r#"fn f(s:string,t:string)->int{var v=s;if(v=="a"){return 1;}v=t;if(v!="a"){return 2;}}"#,
+        r#"fn f(s:string)->int{if(s=="a"){return 1;}if(s!="ab"){return 2;}}"#,
+        r#"fn f(s:string)->int{if(s in string[len:1]){return 1;}if(!(s in string[len:1..2])){return 2;}}"#,
+        r#"fn f(s:string[len:1])->int{if(!(s in string[bytes:3])){return 1;}}"#,
+    ] {
+        let errors = validate_declarations(body.as_bytes()).unwrap_err();
+        assert_eq!(errors[0].code, "MissingReturn", "{body}");
+    }
+}
+
+#[test]
 fn guards_survive_only_on_the_corresponding_edges() {
     for body in [
         "fn f(s:string)->string{if(s in string){return s;}}",

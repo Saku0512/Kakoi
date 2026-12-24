@@ -104,7 +104,7 @@ impl<'a> Flow<'_, 'a> {
         i: usize,
         op: Op,
         at: Span,
-        sites: Arc<Vec<usize>>,
+        sites: TextSites,
         value: Value,
     ) -> Result<Test<'a>> {
         let Value::String(s) = &value else {
@@ -114,21 +114,31 @@ impl<'a> Flow<'_, 'a> {
             return Ok(Test::both());
         }
         self.cost(at, sites.len())?;
-        for site in sites.iter() {
-            if let Err(e) = self.witnesses[site].check(s, None, "==", at, &mut self.c.budget) {
-                if e.code == "ResourceLimit" {
-                    return Err(e);
-                }
+        for (site, positive) in sites.iter() {
+            let check = self.witnesses[site].check(s, None, "==", at, &mut self.c.budget);
+            let matches = match check {
+                Err(e) if e.code == "ResourceLimit" => return Err(e),
+                result => result.is_ok(),
+            };
+            if matches != *positive {
                 return Ok(Test::known(op == Op::Ne));
             }
         }
+        let Some(key) = binding(&args[i]) else {
+            return Ok(Test::both());
+        };
+        self.witnesses
+            .entry(at.0)
+            .or_insert_with(|| text::TextRules::literal(s));
+        let mut other = sites;
+        Arc::make_mut(&mut other).push((at.0, false));
         let mut yes = Some(Fact::Exact(value));
-        let mut no = Some(Fact::Text(sites));
+        let mut no = Some(Fact::Text(other));
         if op == Op::Ne {
             std::mem::swap(&mut yes, &mut no);
         }
         Ok(Test {
-            update: binding(&args[i]).map(|key| (key, yes, no)),
+            update: Some((key, yes, no)),
             ..Test::both()
         })
     }
@@ -250,18 +260,32 @@ impl<'a> Flow<'_, 'a> {
                                 }
                             }
                             Some(Fact::Text(previous)) if domain.ty == Type::String => {
-                                if self.proves_text(&previous, &domain, *at)? {
+                                let mut rules = self.text_rules(&previous, *at)?;
+                                let budget = &mut self.c.budget;
+                                if rules.disjoint(&domain.text, *at, budget)? {
+                                    return Ok(Test::known(false));
+                                }
+                                if rules.implies(&domain.text, *at, budget)? {
                                     return Ok(Test::known(true));
+                                }
+                                rules.include(&domain.text, *at, budget)?;
+                                for (site, positive) in previous.iter() {
+                                    let excluded = &self.witnesses[site];
+                                    if !positive && rules.implies(excluded, *at, budget)? {
+                                        return Ok(Test::known(false));
+                                    }
                                 }
                                 let mut test = Test::both();
                                 if let Some(key) = binding(lhs) {
                                     self.remember_text(*at, &domain);
-                                    let mut sites = previous.as_ref().clone();
-                                    sites.push(at.0);
+                                    let mut yes = previous.as_ref().clone();
+                                    let mut no = previous;
+                                    yes.push((at.0, true));
+                                    Arc::make_mut(&mut no).push((at.0, false));
                                     test.update = Some((
                                         key,
-                                        Some(Fact::Text(Arc::new(sites))),
-                                        Some(Fact::Text(previous)),
+                                        Some(Fact::Text(Arc::new(yes))),
+                                        Some(Fact::Text(no)),
                                     ));
                                 }
                                 test

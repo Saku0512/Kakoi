@@ -25,12 +25,21 @@ impl TextRule {
 impl TextRules {
     pub(super) fn implies(&self, required: &Self, at: Span, budget: &mut Budget) -> Result<bool> {
         for rule in required.0.iter() {
+            budget.charge_domain(1, at)?;
+            if matches!(rule.as_ref(), TextRule::Prefix(s) | TextRule::Suffix(s) if s.is_empty()) {
+                continue;
+            }
+            let (mut lower, mut upper) = (false, false);
             let mut found = false;
             for source in self.0.iter() {
                 budget.charge_domain(source.cost().saturating_add(rule.cost()), at)?;
                 found = match (source.as_ref(), rule.as_ref()) {
                     (TextRule::Bytes(a, b), TextRule::Bytes(lo, hi))
-                    | (TextRule::Len(a, b), TextRule::Len(lo, hi)) => lo <= a && b <= hi,
+                    | (TextRule::Len(a, b), TextRule::Len(lo, hi)) => {
+                        lower |= lo <= a;
+                        upper |= b <= hi;
+                        lower && upper
+                    }
                     (TextRule::Prefix(a), TextRule::Prefix(b)) => a.starts_with(b.as_ref()),
                     (TextRule::Suffix(a), TextRule::Suffix(b)) => a.ends_with(b.as_ref()),
                     _ => false,
@@ -44,6 +53,43 @@ impl TextRules {
             }
         }
         Ok(true)
+    }
+
+    // An exact byte count prevents a longer string with the same prefix.
+    pub(super) fn literal(s: &Arc<str>) -> Self {
+        let bytes = BigInt::from(s.len());
+        Self(Rc::new(vec![
+            Rc::new(TextRule::Bytes(bytes.clone(), bytes)),
+            Rc::new(TextRule::Prefix(s.clone())),
+        ]))
+    }
+
+    // Check only contradictions between rules of the same kind.
+    pub(super) fn disjoint(&self, other: &Self, at: Span, budget: &mut Budget) -> Result<bool> {
+        for rule in other.0.iter() {
+            budget.charge_domain(1, at)?;
+            if matches!(rule.as_ref(), TextRule::Bytes(a, b) | TextRule::Len(a, b) if a > b) {
+                return Ok(true);
+            }
+            for source in self.0.iter() {
+                budget.charge_domain(source.cost().saturating_add(rule.cost()), at)?;
+                let conflict = match (source.as_ref(), rule.as_ref()) {
+                    (TextRule::Bytes(a, b), TextRule::Bytes(lo, hi))
+                    | (TextRule::Len(a, b), TextRule::Len(lo, hi)) => b < lo || hi < a,
+                    (TextRule::Prefix(a), TextRule::Prefix(b)) => {
+                        !a.starts_with(b.as_ref()) && !b.starts_with(a.as_ref())
+                    }
+                    (TextRule::Suffix(a), TextRule::Suffix(b)) => {
+                        !a.ends_with(b.as_ref()) && !b.ends_with(a.as_ref())
+                    }
+                    _ => false,
+                };
+                if conflict {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn include(&mut self, other: &Self, at: Span, budget: &mut Budget) -> Result<()> {
