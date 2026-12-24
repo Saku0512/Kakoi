@@ -61,12 +61,12 @@ otherwise the driver searches the platform's versioned command names and
 requires LLVM 19.1.7. macOS uses `clang`; Windows MSVC uses `clang.exe` and
 the `.lib` runtime archive. Link flags for glibc and musl are selected only
 on Linux. The first-party native smoke workflow builds, installs and runs the
-tools and runtime on all seven hosts. `scripts/install.sh`, full
-candidate checks and the Debian verification archive still build for GNU/Linux x86-64;
-the [seven-target qualification](native-platforms.md) also builds, relocates
-and tests [native candidate archives](native_distribution.md) before the
-required verification job can pass for a release. Multi-target publication
-is gated on the seven installed target tests.
+tools and runtime on all seven hosts. `scripts/install.sh` and the Debian
+verification archive target GNU/Linux x86-64. The complete candidate workflow
+also builds, relocates and tests [native candidate archives](native_distribution.md)
+on all [seven targets](native-platforms.md) before the required verification
+job can pass for a release. Multi-target publication is gated on the seven
+installed target tests.
 
 ### v0.2.0 function front end
 
