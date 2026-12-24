@@ -14,7 +14,7 @@ enum Fact {
     Exact(Value),
     Either,
     // A valid char/string, optionally refined by a direct membership test.
-    Text(Option<usize>),
+    Text(Arc<Vec<usize>>),
 }
 type Values = Vec<Option<Fact>>;
 fn nonempty(set: &IntegerSet) -> bool {
@@ -22,21 +22,6 @@ fn nonempty(set: &IntegerSet) -> bool {
 }
 
 impl Fact {
-    // None is reserved for a failed prerequisite, never an open signature.
-    fn declared(domain: &Domain) -> Self {
-        match domain.ty {
-            Type::Bool => Self::Either,
-            Type::Char | Type::String => Self::Text(None),
-            Type::Int => Self::Int(
-                domain
-                    .bounds
-                    .clone()
-                    .filter(|set| nonempty(set))
-                    .unwrap_or_else(|| Arc::new(IntegerSet::all())),
-            ),
-        }
-    }
-
     fn exact(v: Value) -> Self {
         match v {
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
@@ -118,10 +103,11 @@ pub(super) fn function_body<'a>(
 ) -> Result<bool> {
     let mut path = Path::default();
     path.frames.push(BTreeMap::new());
-    for (param, domain) in parameters.iter().zip(domains) {
-        path.bind(param.name.0, domain.as_ref().map(Fact::declared));
-    }
     let mut flow = new_flow(c);
+    for (param, domain) in parameters.iter().zip(domains) {
+        let fact = domain.as_ref().map(|d| flow.declared(param.name.1, d));
+        path.bind(param.name.0, fact);
+    }
     Ok(!flow.block(body, vec![path], None)?.is_empty())
 }
 
@@ -274,6 +260,44 @@ impl Pending<'_, '_> {
 }
 
 impl<'a> Flow<'_, 'a> {
+    // None is reserved for a failed prerequisite, never an open signature.
+    fn declared(&mut self, at: Span, domain: &Domain<'a>) -> Fact {
+        match domain.ty {
+            Type::Bool => Fact::Either,
+            Type::Char | Type::String => {
+                self.remember_text(at, domain);
+                Fact::Text(Arc::new(vec![at.0]))
+            }
+            Type::Int => Fact::Int(
+                domain
+                    .bounds
+                    .clone()
+                    .filter(|set| nonempty(set))
+                    .unwrap_or_else(|| Arc::new(IntegerSet::all())),
+            ),
+        }
+    }
+
+    // A source site always names the same immutable domain. The first
+    // pass checks nominal identity, so a witness proves only the payload.
+    fn remember_text(&mut self, at: Span, domain: &Domain<'a>) {
+        self.witnesses.entry(at.0).or_insert_with(|| {
+            let mut evidence = domain.clone();
+            evidence.name = None;
+            evidence
+        });
+    }
+
+    fn proves_text(&mut self, sites: &[usize], target: &Domain, at: Span) -> Result<bool> {
+        self.cost(at, sites.len())?;
+        for site in sites {
+            if target.guaranteed_by(&self.witnesses[site], at, &mut self.c.budget)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     // An operation can precede its unfinished operand in source order.
     // Restore the previous bound on success only. On exhaustion we still
     // need the earliest enclosing obligation, even after the cursor moved.
@@ -641,7 +665,7 @@ impl<'a> Flow<'_, 'a> {
                     self.enclosing = outer;
                 }
                 if let Some(result) = result {
-                    let fact = result.as_ref().map(Fact::declared);
+                    let fact = result.as_ref().map(|d| self.declared(name.1, d));
                     paths
                         .iter()
                         .map(|path| if path.stopped { None } else { fact.clone() })
@@ -782,14 +806,12 @@ impl<'a> Flow<'_, 'a> {
                     }
                     (inside, outside)
                 }
-                Fact::Text(site) if needs_proof && !path.stopped && !path.failed => {
-                    if let Some(source) = site.and_then(|key| self.witnesses.get(&key)) {
-                        if d.guaranteed_by(source, at, &mut self.c.budget)? {
-                            good = true;
-                            continue;
-                        }
+                Fact::Text(sites) if needs_proof && !path.stopped && !path.failed => {
+                    if self.proves_text(sites, &d, at)? {
+                        good = true;
+                    } else {
+                        unknown = true;
                     }
-                    unknown = true;
                     continue;
                 }
                 Fact::Exact(v) if v.ty() == d.ty => {

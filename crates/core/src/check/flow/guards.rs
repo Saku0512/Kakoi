@@ -204,18 +204,17 @@ impl<'a> Flow<'_, 'a> {
                                 }
                             }
                             Some(Fact::Text(previous)) => {
+                                if self.proves_text(&previous, &domain, *at)? {
+                                    return Ok(Test::known(true));
+                                }
                                 let mut test = Test::both();
                                 if let Some(key) = binding(lhs) {
-                                    // Membership refines the payload only. Nominal
-                                    // compatibility is checked before this pass.
-                                    self.witnesses.entry(at.0).or_insert_with(|| {
-                                        let mut evidence = domain.clone();
-                                        evidence.name = None;
-                                        evidence
-                                    });
+                                    self.remember_text(*at, &domain);
+                                    let mut sites = previous.as_ref().clone();
+                                    sites.push(at.0);
                                     test.update = Some((
                                         key,
-                                        Some(Fact::Text(Some(at.0))),
+                                        Some(Fact::Text(Arc::new(sites))),
                                         Some(Fact::Text(previous)),
                                     ));
                                 }

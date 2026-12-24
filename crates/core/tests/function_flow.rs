@@ -7,6 +7,7 @@ use kakoi_core::{
 #[test]
 fn open_guards_cannot_hide_a_strict_write() {
     for body in [
+        r#"fn f(s:string,t:string){var v=s;if(v in string[len:1]){v=t;let x:string[len:1]=v;}}"#,
         "fn f(n:int)->int[0]{if(n>0){return n;}return 0;}",
         "fn f(n:int){if(n>0){}else{let x:int[1]=n;}}",
         "fn f(n:int){if(n+1>0){var x:int[1]=1;x=n;}}",
@@ -32,6 +33,10 @@ fn open_guards_cannot_hide_a_strict_write() {
 #[test]
 fn guards_survive_only_on_the_corresponding_edges() {
     for body in [
+        "fn f(s:string)->string{if(s in string){return s;}}",
+        "fn f(c:char)->char{if(c in char){return c;}}",
+        "fn f(s:string[len:1])->string{if(s in string[len:1..2]){return s;}}",
+        r#"fn f(s:string)->string[len:1]{if(s in string[len:1] && s in string[prefix:"a"]){return s;}return "a";}"#,
         "fn f(n:int)->int[0]{if(0==n){return n;}return 0;}",
         "fn f(n:int)->int[0]{if(n!=0){return 0;}return n;}",
         "fn f(n:int)->int[0..9]{if(!(n in int[0..9])){return 0;}return n;}",
@@ -54,7 +59,10 @@ fn guards_survive_only_on_the_corresponding_edges() {
 fn failing_calls_and_independent_diagnostics_keep_their_sites() {
     let source = "/* 海 */ fn f(n:int)->int{return f(lost);f();}fn main(){}";
     let errors = check_all(source.as_bytes()).unwrap_err();
-    assert_eq!(errors, validate_declarations(source.as_bytes()).unwrap_err());
+    assert_eq!(
+        errors,
+        validate_declarations(source.as_bytes()).unwrap_err()
+    );
     let lost = source.find("lost").unwrap();
     let call = source.find("f()").unwrap();
     let actual = errors.iter().map(|e| (e.code, e.span)).collect::<Vec<_>>();
