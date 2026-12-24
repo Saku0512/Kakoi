@@ -25,6 +25,16 @@ def check_diagnostic(diagnostic, source, code="ConstraintViolation", span=None):
             diagnostic)
 
 
+def check_arity_text(result, source, label, start, end):
+    # The single-line fixture uses one-based byte columns. Excerpts, notes
+    # and hints are indented, while each primary diagnostic starts at column 1.
+    headers = [line for line in result.stderr.decode("utf-8").splitlines()
+               if line and not line.startswith("  ")]
+    prefix = "エラー " if label == "バイト" else ""
+    expected = f"{source}:1:{start + 1}: {prefix}WrongArity [{label} {start}..{end}]: "
+    require(len(headers) == 1 and headers[0].startswith(expected), result)
+
+
 def function_tools(driver, run):
     # Write only to the external work directory. Keep the installed tree intact.
     source = Path.cwd() / "関数 fragment.koi"
@@ -63,8 +73,8 @@ def function_tools(driver, run):
     for lang, label in (("en", "bytes"), ("ja", "バイト")):
         args = (driver, "check", "--declarations", source, "--lang", lang)
         text = run(*args, status=1)
-        marker = f"WrongArity [{label} {start}..{end}]".encode()
-        require(not text.stdout and marker in text.stderr, text)
+        require(not text.stdout, text)
+        check_arity_text(text, source, label, start, end)
         record = run(*args, flag, status=1)
         require(not record.stdout and record.stderr == diagnostic.stderr, record)
     rejected = run(*fmt, flag, status=1)
@@ -76,8 +86,8 @@ def function_tools(driver, run):
 
     # Reject the bad submission without losing the previous definition.
     session = run(driver, "repl", data=formatted + bad + b"twice(21)\n", status=1)
-    require(session.stdout == b"42\n" and f"WrongArity [bytes {start}..{end}]".encode() in session.stderr,
-            session)
+    require(session.stdout == b"42\n", session)
+    check_arity_text(session, "<repl>", "bytes", start, end)
 
 
 def exercise(prefix, target):
