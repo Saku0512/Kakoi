@@ -96,6 +96,11 @@ def candidate(doc):
             and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}",
                                     "receipts": "${{ needs.native.outputs.receipts }}"},
             "required verification must include native qualification")
+    require(gate["steps"][0].get("env") == {
+        "SCOPE": "${{ needs.scope.result }}", "MODE": "${{ needs.scope.outputs.mode }}",
+        "EVIDENCE": "${{ needs.evidence.result }}", "VERIFIED_MODE": "${{ needs.evidence.outputs.mode }}",
+        "NATIVE": "${{ needs.native.result }}", "NATIVE_SHA": "${{ needs.native.outputs.checked_sha }}",
+    }, "incorrect candidate gate inputs")
     guard = verify["steps"][0]
     require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
             and verify.get("needs") == "security" and verify.get("if") == "${{ !cancelled() }}"
@@ -184,6 +189,30 @@ def secret_reference(value):
                for expr in re.findall(r"\$\{\{(.*?)\}\}", value, re.DOTALL))
 
 
+def native_outputs(doc, slots):
+    jobs = doc["jobs"]
+    env = {"DESKTOP": "${{ needs.apple_windows.result }}", "LINUX": "${{ needs.linux_hosts.result }}"}
+    for job in ("apple_windows", "linux_hosts"):
+        keys = [SLOTS[target] for target in slots if slots[target] == job]
+        expected = {key: "${{ steps.archive.outputs." + key + " }}" for key in keys}
+        require(jobs[job].get("outputs") == expected, "incorrect archive output")
+        for key in keys:
+            env[key.upper()] = "${{ needs." + job + ".outputs." + key + " }}"
+    complete = jobs["complete"]
+    gate = complete["steps"][0]
+    require(gate.get("id") == "all" and "if" not in gate and gate.get("env") == env,
+            "incorrect native gate inputs")
+    for key in ("checked_sha", "receipts"):
+        require(complete["outputs"].get(key) == "${{ steps.all.outputs." + key + " }}"
+                and doc["on"]["workflow_call"]["outputs"].get(key, {}).get("value") ==
+                "${{ jobs.complete.outputs." + key + " }}", "incorrect native gate output")
+    validate = complete["steps"][-1]
+    require(validate.get("if") == "inputs.transfer"
+            and validate.get("env") == {"KAKOI_NATIVE_RECEIPTS": "${{ steps.all.outputs.receipts }}"}
+            and validate.get("run") == "python3 -B scripts/native_release.py",
+            "missing native transfer validation")
+
+
 def workflow(name, doc):
     require(not secret_reference(doc.get("env", {})), "no workflow-wide secret injection")
     defaults = doc.get("permissions")
@@ -210,9 +239,7 @@ def workflow(name, doc):
     if name == "portability.yml":
         jobs = doc["jobs"]
         require(jobs["complete"].get("needs") == ["apple_windows", "linux_hosts"]
-                and jobs["complete"].get("if") == "${{ !cancelled() }}"
-                and doc["on"]["workflow_call"]["outputs"]["checked_sha"]["value"] ==
-                "${{ jobs.complete.outputs.checked_sha }}", "missing native result")
+                and jobs["complete"].get("if") == "${{ !cancelled() }}", "missing native result")
         slots = {}
         for key in ("apple_windows", "linux_hosts"):
             entries = jobs[key]["strategy"]["matrix"]["include"]
@@ -231,13 +258,17 @@ def workflow(name, doc):
             archive = steps["archive"]
             build = steps.get("build", archive)
             smoke = steps.get("smoke", archive)
+            condition = ("success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'"
+                         if key == "apple_windows" else None)
             require("if" not in jobs[key] and "if" not in build and "if" not in smoke
+                    and archive.get("if") == condition
                     and "cargo test --locked --workspace" in build["run"].splitlines()
                     and "tests/platform_smoke.py target/release" in smoke["run"]
                     and "tests/native_distribution.py target/release" in archive["run"]
                     and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
                     "native source and archive checks are required")
         require(set(slots) == set(SLOTS), "incomplete native matrix")
+        native_outputs(doc, slots)
     if name == "candidate.yml":
         candidate(doc)
     if name == "cleanup.yml":
