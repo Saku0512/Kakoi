@@ -86,7 +86,8 @@ def candidate(doc):
     verify = jobs["evidence"]
     gate = jobs["verify"]
     require(jobs.get("native") == {"needs": "scope", "if": "needs.scope.outputs.mode != 'docs'",
-                                   "uses": "./.github/workflows/portability.yml"}
+                                   "uses": "./.github/workflows/portability.yml",
+                                   "with": {"transfer": "${{ needs.scope.outputs.transfer == 'true' }}"}}
             and gate.get("needs") == ["scope", "evidence", "native"]
             and gate.get("if") == "${{ !cancelled() }}"
             and len(gate["steps"]) == 1 and "if" not in gate["steps"][0]
@@ -198,11 +199,14 @@ def workflow(name, doc):
                 "${{ jobs.complete.outputs.checked_sha }}", "missing native result")
         for key in ("apple_windows", "linux_hosts"):
             steps = {s["id"]: s for s in jobs[key]["steps"] if "id" in s}
-            require("if" not in jobs[key] and "if" not in steps["build"] and "if" not in steps["smoke"]
-                    and "cargo test --locked --workspace" in steps["build"]["run"].splitlines()
-                    and "tests/platform_smoke.py target/release" in steps["smoke"]["run"]
-                    and "tests/native_distribution.py target/release" in steps["archive"]["run"]
-                    and steps["archive"]["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
+            archive = steps["archive"]
+            build = steps.get("build", archive)
+            smoke = steps.get("smoke", archive)
+            require("if" not in jobs[key] and "if" not in build and "if" not in smoke
+                    and "cargo test --locked --workspace" in build["run"].splitlines()
+                    and "tests/platform_smoke.py target/release" in smoke["run"]
+                    and "tests/native_distribution.py target/release" in archive["run"]
+                    and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
                     "native source and archive checks are required")
     if name == "candidate.yml":
         candidate(doc)

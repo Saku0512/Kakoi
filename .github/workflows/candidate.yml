@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
+      transfer: ${{ steps.scope.outputs.transfer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,11 +31,20 @@ jobs:
       - id: scope
         env:
           DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 -B scripts/ci_scope.py
+        run: |
+          python3 -B scripts/ci_scope.py
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || {
+            [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            ! git diff --quiet "$DIFF_BASE" HEAD -- .github/workflows/{candidate,portability}.yml scripts/{release,native_release,provenance}.py
+          }; then
+            echo "transfer=true" >> "$GITHUB_OUTPUT"
+          fi
   native:
     needs: scope
     if: needs.scope.outputs.mode != 'docs'
     uses: ./.github/workflows/portability.yml
+    with:
+      transfer: ${{ needs.scope.outputs.transfer == 'true' }}
   evidence:
     needs: security
     if: ${{ !cancelled() }}

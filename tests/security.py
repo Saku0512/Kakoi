@@ -298,17 +298,23 @@ class Workflows(unittest.TestCase):
                 self.assertEqual(len(keys), len(jobs[job]["strategy"]["matrix"]["include"]))
                 for key in keys:
                     self.assertEqual(step["env"][key.upper()], "${{ needs." + job + ".outputs." + key + " }}")
-                    valid[key.upper()] = sha
+                    valid[key.upper()] = sha + ":" + "d" * 64
             self.assertEqual(len(valid), 11)
             for key, value in [(None, None)] + [
                 (key, bad) for key in step["env"] for bad in ("", "b" * 40, "skipped", "failure")
             ]:
                 output.write_text("")
                 env = {**valid, key: value} if key else valid
-                result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env)
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], env={**env, "PATH": os.environ["PATH"]})
                 with self.subTest(key=key, value=value):
                     self.assertEqual(result.returncode == 0, key is None)
-                    self.assertEqual(output.read_text(), f"checked_sha={sha}\n" if not key else "")
+                    if key:
+                        self.assertEqual(output.read_text(), "")
+                    else:
+                        receipts, revision = output.read_text().splitlines()
+                        self.assertEqual(revision, f"checked_sha={sha}")
+                        self.assertEqual(json.loads(receipts.removeprefix("receipts=")),
+                                         {k.lower(): valid[k] for k in step["env"] if k not in ("DESKTOP", "LINUX")})
 
     def test_candidate_requires_matching_native_or_explicit_docs_scope(self):
         gate = self.candidate["jobs"]["verify"]["steps"][0]

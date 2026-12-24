@@ -1,7 +1,14 @@
 name: Native qualification
 on:
   workflow_call:
+    inputs:
+      transfer:
+        type: boolean
+        default: false
     outputs:
+      receipts:
+        description: Digests of the exact files tested on each host
+        value: ${{ jobs.complete.outputs.receipts }}
       checked_sha:
         description: Revision exercised on all seven native targets
         value: ${{ jobs.complete.outputs.checked_sha }}
@@ -103,7 +110,16 @@ jobs:
         if: success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'
         env:
           KAKOI_EXPECT_TARGET: ${{ matrix.target }}
+          KAKOI_STAGE: ${{ runner.temp }}/delivery/packages
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/native_distribution.py target/release
+      - name: Transfer the tested native package
+        if: inputs.transfer && steps.archive.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/delivery/packages/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
   linux_hosts:
     strategy:
@@ -128,50 +144,50 @@ jobs:
       musl_x64: ${{ steps.archive.outputs.musl_x64 }}
       musl_arm: ${{ steps.archive.outputs.musl_arm }}
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.image }}
     steps:
-      - name: Install checkout tools on Debian
-        if: matrix.image == 'debian:13'
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git python3 cargo rustc rustfmt gcc libc6-dev llvm-19
-      - name: Install checkout tools on Alpine
-        if: matrix.image == 'alpine:3.23'
-        run: apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19 binutils
-      - if: matrix.runner != 'ubuntu-24.04-arm' || matrix.image != 'alpine:3.23'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Checkout Alpine ARM without a JavaScript action
-        if: matrix.runner == 'ubuntu-24.04-arm' && matrix.image == 'alpine:3.23'
+      # Run JavaScript actions on the host, including for Alpine ARM64.
+      # All build, test and packaging commands stay inside the native image.
+      - name: Build, exercise and qualify the installed Linux package
+        id: archive
+        env:
+          KAKOI_EXPECT_TARGET: ${{ matrix.target }}
+          IMAGE: ${{ matrix.image }}
         run: |
-          git init .
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git remote add origin https://github.com/${{ github.repository }}.git
-          git fetch --depth=1 origin "$GITHUB_SHA"
-          git checkout --detach FETCH_HEAD
-      - name: Record Linux libc and linker baseline
-        run: |
+          mkdir "$RUNNER_TEMP/delivery"
+          docker run --rm -i -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -v "$RUNNER_TEMP/delivery:/delivery" -e GITHUB_SHA -e KAKOI_EXPECT_TARGET \
+            -e GITHUB_OUTPUT=/delivery/receipt -e KAKOI_STAGE=/delivery/packages \
+            "$IMAGE" sh -eu <<'BUILD'
+          if test -f /etc/alpine-release; then
+            apk add --no-cache ca-certificates git python3 cargo rust rustfmt gcc musl-dev llvm19 binutils
+          else
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates git python3 cargo rustc rustfmt gcc libc6-dev llvm-19
+          fi
+          git config --global --add safe.directory /src
           cat /etc/os-release
           ldd --version || true
           cc --version
           ld --version | head -n 1
           rustc -vV
-      - name: Test and build the native workspace
-        run: |
           cargo fmt --all -- --check
           cargo test --locked --workspace
           cargo build --locked --workspace --release
-        id: build
-      - name: Smoke test the installed native commands
-        id: smoke
-        run: python3 -B tests/platform_smoke.py target/release
-      - name: Build and verify the target distribution
-        id: archive
-        if: success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'
-        env:
-          KAKOI_EXPECT_TARGET: ${{ matrix.target }}
-        run: python3 -B tests/native_distribution.py target/release
+          python3 -B tests/platform_smoke.py target/release
+          python3 -B tests/native_distribution.py target/release
+          BUILD
+          cat "$RUNNER_TEMP/delivery/receipt" >> "$GITHUB_OUTPUT"
+      - name: Transfer the tested native package
+        if: inputs.transfer && steps.archive.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/delivery/packages/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
   complete:
     needs: [apple_windows, linux_hosts]
@@ -179,6 +195,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       checked_sha: ${{ steps.all.outputs.checked_sha }}
+      receipts: ${{ steps.all.outputs.receipts }}
     steps:
       - id: all
         env:
@@ -195,7 +212,23 @@ jobs:
           test "$DESKTOP" = success
           test "$LINUX" = success
           test -n "$GITHUB_SHA"
-          for revision in "$INTEL" "$APPLE" "$WINDOWS" "$GNU_X64" "$GNU_ARM" "$MUSL_X64" "$MUSL_ARM"; do
-            test "$revision" = "$GITHUB_SHA"
+          for key in INTEL APPLE WINDOWS GNU_X64 GNU_ARM MUSL_X64 MUSL_ARM; do
+            [[ "${!key}" =~ ^${GITHUB_SHA}:[a-f0-9]{64}$ ]]
           done
+          receipts=$(python3 -c 'import json, os, sys; print(json.dumps({k.lower(): os.environ[k] for k in sys.argv[1:]}))' INTEL APPLE WINDOWS GNU_X64 GNU_ARM MUSL_X64 MUSL_ARM)
+          echo "receipts=$receipts" >> "$GITHUB_OUTPUT"
           echo "checked_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - if: inputs.transfer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: inputs.transfer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-${{ github.sha }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/native
+      - name: Validate every transferred package against its test receipt
+        if: inputs.transfer
+        env:
+          KAKOI_NATIVE_RECEIPTS: ${{ steps.all.outputs.receipts }}
+        run: python3 -B scripts/native_release.py
