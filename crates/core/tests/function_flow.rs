@@ -1,0 +1,170 @@
+use kakoi_core::{
+    Span, check_all,
+    ir::{Edge, Inst, Program, Step, Type, Value},
+    validate_declarations,
+};
+
+#[test]
+fn open_guards_cannot_hide_a_strict_write() {
+    for body in [
+        "fn f(n:int)->int[0]{if(n>0){return n;}return 0;}",
+        "fn f(n:int){if(n>0){}else{let x:int[1]=n;}}",
+        "fn f(n:int){if(n+1>0){var x:int[1]=1;x=n;}}",
+        "fn f(n:int){for(i in int[1]){if(i<n){f2(n);}}}fn f2(x:int[0]){}",
+        "fn f(n:int,x:int[0]){if(n>0){f(n-1,n);}}",
+        "fn f(n:int){if(n>0 && test(n)){return;}}fn test(x:int[0])->bool{return true;}",
+        "fn f(n:int){if(id(n)>0){let x:int[0]=n;}}fn id(n:int)->int{return n;}",
+        "fn f(s:string,n:int){if(s==\"海\"){let x:int[0]=n;}}",
+        "fn f(c:char,n:int){if(c in char['a']){let x:int[0]=n;}}",
+        "fn f(s:string)->string[len:1]{if(s in string[len:2]){return s;}return \"a\";}",
+        "fn f(s:string,t:string)->string[len:1]{if(s in string[len:1]){return t;}return \"a\";}",
+        "fn f(n:int){if(id(n) in int[0]){let x:int[0]=n;}}fn id(x:int)->int{return x;}",
+    ] {
+        let source = format!("{body}fn main(){{}}");
+        let errors = validate_declarations(body.as_bytes()).unwrap_err();
+        assert_eq!(errors, check_all(source.as_bytes()).unwrap_err(), "{body}");
+        assert_eq!(errors.len(), 1, "{body}: {errors:?}");
+        assert_eq!(errors[0].code, "MissingEvidence", "{body}");
+        assert_eq!(errors[0].phase, 7, "{body}");
+    }
+}
+
+#[test]
+fn guards_survive_only_on_the_corresponding_edges() {
+    for body in [
+        "fn f(n:int)->int[0]{if(0==n){return n;}return 0;}",
+        "fn f(n:int)->int[0]{if(n!=0){return 0;}return n;}",
+        "fn f(n:int)->int[0..9]{if(!(n in int[0..9])){return 0;}return n;}",
+        "fn f(n:int){if(n in int[0..9] && test(n)){return;}}fn test(x:int[0..9])->bool{return true;}",
+        "fn f(n:int)->int{var x=n;for(i in int[1..2]){x+=i;}return x;}",
+        "type D=int[0..9]=>wrap;fn f(n:int)->int[0..9]{let d:D=n;return base(d);}",
+        r"type N=int \ int[0];fn f(n:N)->int{if(base(n)!=0){return 1;}}",
+        "fn f(s:string)->string[len:1]{if(s in string[len:1]){return s;}return \"a\";}",
+        "fn f(c:char)->char['a']{if(c in char['a']){return c;}return 'a';}",
+        "fn f(n:int)->int{if(n>0){return g(n);}return 0;}fn g(n:int)->int{return f(n);}",
+    ] {
+        validate_declarations(body.as_bytes()).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        let source = format!("{body}fn main(){{}}");
+        let program = check_all(source.as_bytes()).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        program.verify_source(&source).unwrap();
+    }
+}
+
+#[test]
+fn failing_calls_and_independent_diagnostics_keep_their_sites() {
+    let source = "/* 海 */ fn f(n:int)->int{return f(lost);f();}fn main(){}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert_eq!(errors, validate_declarations(source.as_bytes()).unwrap_err());
+    let lost = source.find("lost").unwrap();
+    let call = source.find("f()").unwrap();
+    let actual = errors.iter().map(|e| (e.code, e.span)).collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            ("UnknownName", Span(lost, lost + 4)),
+            ("WrongArity", Span(call, call + 1)),
+        ]
+    );
+}
+
+#[test]
+fn nested_returns_keep_their_spans_and_a_single_call_site() {
+    let source = "fn main(){print(f(7));}fn f(n:int)->int[0..9]{
+        for(i in int[1..100000000000000000000]){for(j in int[1]){
+            if(n in int[0..9]){return n;}else{return 0;}
+        }}}";
+    let program = check_all(source.as_bytes()).unwrap();
+    program.verify_source(source).unwrap();
+    let mut calls = 0;
+    let mut returns = vec![];
+    for step in &program.0 {
+        match step.inst {
+            Inst::Call { .. } => {
+                assert_eq!(step.ty, Some(Type::Int));
+                calls += 1;
+            }
+            Inst::Return(Some(_)) => returns.push(step.span.0),
+            _ => {}
+        }
+    }
+    returns.sort_unstable();
+    assert_eq!(calls, 1);
+    let first = source.find("return").unwrap();
+    let last = source.rfind("return").unwrap();
+    assert_eq!(returns, [first, last]);
+    let mut output = vec![];
+    program.interpret(&mut output).unwrap();
+    assert_eq!(output, b"7\n");
+}
+
+fn forward_call() -> Program {
+    let step = |inst, ty| Step {
+        span: Span(0, 1),
+        ty,
+        inst,
+    };
+    let function = |name: &str, parameters, result| {
+        step(
+            Inst::Function {
+                name: name.into(),
+                parameters,
+                result,
+            },
+            None,
+        )
+    };
+    let int = Some(Type::Int);
+    Program(vec![
+        function("main", vec![], None),
+        step(Inst::Block, None),
+        step(Inst::Const(Value::Int(1.into())), int),
+        step(
+            Inst::Call {
+                function: 1,
+                args: vec![2],
+            },
+            int,
+        ),
+        step(Inst::Return(None), None),
+        function("id", vec![Type::Int], int),
+        step(Inst::Block, None),
+        step(Inst::Param, int),
+        step(Inst::Return(Some(7)), None),
+    ])
+}
+
+#[test]
+fn reject_malformed_kir_before_execution() {
+    forward_call().verify().unwrap();
+    for case in 0..8 {
+        let mut program = forward_call();
+        let steps = &mut program.0;
+        match case {
+            0 => steps[3].ty = Some(Type::Bool),
+            1 => steps[7].ty = Some(Type::Bool),
+            2 => steps[8].inst = Inst::Return(Some(2)),
+            3 => steps[8].inst = Inst::Return(None),
+            4 => {
+                steps.pop();
+            }
+            5 => {
+                steps[4].inst = Inst::Jump(Edge {
+                    target: 6,
+                    args: vec![2],
+                });
+            }
+            6 | 7 => {
+                let Inst::Call { function, args } = &mut steps[3].inst else {
+                    unreachable!()
+                };
+                if case == 6 {
+                    *function = usize::MAX;
+                } else {
+                    args.clear();
+                }
+            }
+            _ => unreachable!(),
+        }
+        assert!(program.verify().is_err(), "case {case}");
+    }
+}

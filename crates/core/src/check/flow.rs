@@ -13,9 +13,30 @@ enum Fact {
     Int(Arc<IntegerSet>),
     Exact(Value),
     Either,
+    // A valid char/string, optionally refined by a direct membership test.
+    Text(Option<usize>),
 }
 type Values = Vec<Option<Fact>>;
+fn nonempty(set: &IntegerSet) -> bool {
+    set.inverted() || set.minimum().is_some()
+}
+
 impl Fact {
+    // None is reserved for a failed prerequisite, never an open signature.
+    fn declared(domain: &Domain) -> Self {
+        match domain.ty {
+            Type::Bool => Self::Either,
+            Type::Char | Type::String => Self::Text(None),
+            Type::Int => Self::Int(
+                domain
+                    .bounds
+                    .clone()
+                    .filter(|set| nonempty(set))
+                    .unwrap_or_else(|| Arc::new(IntegerSet::all())),
+            ),
+        }
+    }
+
     fn exact(v: Value) -> Self {
         match v {
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
@@ -81,6 +102,7 @@ struct Flow<'c, 'a> {
     suspended: usize,
     ranks: Vec<u32>,
     invalid: HashSet<Span>,
+    witnesses: HashMap<usize, Domain<'a>>,
     metadata: HashMap<Span, Option<Fact>>,
     closed: HashSet<(Span, &'static str)>,
 }
@@ -97,16 +119,7 @@ pub(super) fn function_body<'a>(
     let mut path = Path::default();
     path.frames.push(BTreeMap::new());
     for (param, domain) in parameters.iter().zip(domains) {
-        let fact = match domain {
-            Some(d) if d.ty == Type::Bool => Some(Fact::Either),
-            Some(d) if d.ty == Type::Int => d
-                .bounds
-                .clone()
-                .filter(|s| s.minimum().is_some())
-                .map(Fact::Int),
-            _ => None,
-        };
-        path.bind(param.name.0, fact);
+        path.bind(param.name.0, domain.as_ref().map(Fact::declared));
     }
     let mut flow = new_flow(c);
     Ok(!flow.block(body, vec![path], None)?.is_empty())
@@ -114,6 +127,7 @@ pub(super) fn function_body<'a>(
 
 fn new_flow<'c, 'a>(c: &'c mut Checker<'a>) -> Flow<'c, 'a> {
     Flow {
+        witnesses: HashMap::new(),
         metadata: HashMap::new(),
         invalid: c
             .errors
@@ -480,6 +494,10 @@ impl<'a> Flow<'_, 'a> {
                             for path in &paths {
                                 for &key in &writes {
                                     if let Some(Fact::Int(input)) = path.get(key) {
+                                        if input.inverted() {
+                                            self.cost(*at, input.cost())?;
+                                            continue;
+                                        }
                                         let lo = input.minimum().unwrap();
                                         self.c.charge_integer(*at, lo)?;
                                         let hi = input.maximum().unwrap();
@@ -623,14 +641,7 @@ impl<'a> Flow<'_, 'a> {
                     self.enclosing = outer;
                 }
                 if let Some(result) = result {
-                    let fact = result.and_then(|d| match d.ty {
-                        Type::Int => d
-                            .bounds
-                            .filter(|set| set.minimum().is_some())
-                            .map(Fact::Int),
-                        Type::Bool => Some(Fact::Either),
-                        Type::Char | Type::String => None,
-                    });
+                    let fact = result.as_ref().map(Fact::declared);
                     paths
                         .iter()
                         .map(|path| if path.stopped { None } else { fact.clone() })
@@ -690,6 +701,13 @@ impl<'a> Flow<'_, 'a> {
                 out.push(None);
                 continue;
             }
+            // No finite hull exists. Keep both guard outcomes feasible
+            // until a membership test or a correction supplies bounds.
+            if a.inverted() || b.inverted() {
+                self.cost(at, a.cost() + b.cost())?;
+                out.push(Some(Fact::Int(Arc::new(IntegerSet::all()))));
+                continue;
+            }
             let set = self.arithmetic(at, op, &a, &b)?;
             self.c.charge_integer(at, set.minimum().unwrap())?;
             self.c.charge_integer(at, &set.maximum().unwrap())?;
@@ -720,7 +738,8 @@ impl<'a> Flow<'_, 'a> {
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
-        let unknown = self.c.proof_sites.contains(&at)
+        let needs_proof = self.c.proof_sites.contains(&at);
+        let mut unknown = needs_proof
             && values
                 .iter()
                 .zip(paths.iter())
@@ -736,11 +755,15 @@ impl<'a> Flow<'_, 'a> {
                     };
                     self.cost(at, input.cost() + target.cost())?;
                     if let Some(kind) = d.correction {
-                        *input = Arc::new(numbers::image(kind, input, target));
+                        *input = if input.inverted() {
+                            Arc::clone(target)
+                        } else {
+                            Arc::new(numbers::image(kind, input, target))
+                        };
                         continue;
                     }
-                    let inside = input.intersection(target).minimum().is_some();
-                    let outside = input.difference(target).minimum().is_some();
+                    let inside = nonempty(&input.intersection(target));
+                    let outside = nonempty(&input.difference(target));
                     if outside && failure.is_none() {
                         let actual =
                             if input.contiguous() && input.minimum() == input.maximum().as_ref() {
@@ -758,6 +781,16 @@ impl<'a> Flow<'_, 'a> {
                         );
                     }
                     (inside, outside)
+                }
+                Fact::Text(site) if needs_proof && !path.stopped && !path.failed => {
+                    if let Some(source) = site.and_then(|key| self.witnesses.get(&key)) {
+                        if d.guaranteed_by(source, at, &mut self.c.budget)? {
+                            good = true;
+                            continue;
+                        }
+                    }
+                    unknown = true;
+                    continue;
                 }
                 Fact::Exact(v) if v.ty() == d.ty => {
                     let invalid = match v {
@@ -806,7 +839,7 @@ impl<'a> Flow<'_, 'a> {
             debug_assert!(inside || outside);
         }
         if let Some(mut error) = failure {
-            if good {
+            if good || unknown {
                 error.code = DiagnosticCode::MissingEvidence.name();
                 error.message = format!("cannot prove that every candidate satisfies '{}'", name.0);
             }
