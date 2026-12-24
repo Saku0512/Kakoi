@@ -217,11 +217,9 @@ fn signatures_require_a_complete_parameter_list_and_result() {
             reject(&sig[..t.span.1], "SyntaxError", "");
         }
     }
-    reject(
-        "fn helper(a:int) -> bool {return true;}",
-        "UnsupportedCore",
-        "helper",
-    );
+    let fragment = "fn helper(a:int) -> bool {return true;}";
+    assert!(kakoi_core::validate_declarations(fragment.as_bytes()).is_ok());
+    reject(fragment, "InvalidEntry", "");
 }
 
 #[test]

@@ -11,6 +11,7 @@ import tempfile
 
 from diagnostic_cases import DIAGNOSTIC_CASES
 from expanded_cases import expanded
+from function_cases import EXECUTION, SHARED
 from scalar import diagnostics
 from scalar_cases import CASES, Case
 
@@ -31,11 +32,12 @@ EXPANDED_NAMES = (
     "clamp-negative", "bounce-positive", "guarded-draw-negative",
     "loop-diagnostics-negative", "integer-draw-negative",
     "boolean-draw-positive", "characters-positive", "utf8-bytes-negative",
+    *(row.name for row in SHARED),
 )
 
 
 def expanded_inventory():
-    rows = list(expanded())
+    rows = [*expanded(), *SHARED]
     cases = {row.name: row for row in rows}
     if len(cases) != len(rows) or any(name not in cases for name in EXPANDED_NAMES):
         raise ValueError("missing or duplicate expanded shared fixture")
@@ -61,12 +63,17 @@ def inventory():
             *expanded_inventory()]
     if len({row.name for row in rows}) != len(rows):
         raise ValueError("duplicate fixture name")
-    if any((row.mode, row.extensions) != ("executable", ()) for row in rows):
+    if any(row.mode not in ("executable", "fragment") or row.extensions for row in rows):
         raise ValueError("unmapped language profile")
     digest = fingerprint(rows)
     if digest != json.loads(BASELINE.read_text("utf-8"))["inventory_sha256"]:
         raise ValueError(f"review changes to shared fixture inventory (SHA-256 {digest})")
     return rows
+
+
+def judgment(i, row):
+    mode = "true" if row.mode == "fragment" else "false"
+    return f"summary {mode} input{i}"
 
 
 def generate(rows, path):
@@ -76,16 +83,16 @@ Require Import Verdicts Modules Checking.
 Import ListNotations.
 Open Scope string_scope.
 Set Printing Width 10000.
-Definition summary s :=
-  match check03 Executable core None s with
-  | Ready _ => "accept"
+Definition summary (fragment : bool) s :=
+  match check03 (if fragment then Fragment else Executable) core None s with
+  | Ready _ => if fragment then "unexpected-executable" else "accept"
   | Refused d span => stableCode (cause d) ++ " " ++ positionText span
   | Incomplete c span _ _ => stableCode c ++ " " ++ positionText span
-  | CheckedFragment => "unexpected-fragment"
+  | CheckedFragment => if fragment then "accept" else "unexpected-fragment"
   end.""")
         for i, row in enumerate(rows):
             emit_input(f"input{i}", row.source)
-            print(f'Eval vm_compute in ("{i}:" ++ summary input{i}).')
+            print(f'Eval vm_compute in ("{i}:" ++ {judgment(i, row)}).')
 
 
 def generate_obligations(rows, path):
@@ -103,7 +110,7 @@ Open Scope string_scope.""")
                 _, code, start, end = row.diagnostics[0]
                 summary = f"{code} [{start},{end})"
             name = row.name.replace("-", "_")
-            print(f'Example expanded_{name} : summary input{i} = "{summary}".')
+            print(f'Example expanded_{name} : {judgment(i, row)} = "{summary}".')
             print("Proof. vm_compute. reflexivity. Qed.")
 
 
@@ -134,7 +141,8 @@ def parse_coq(text, rows):
 def rust(row, directory):
     path = directory / "input.koi"
     path.write_bytes(row.source)
-    p = subprocess.run(["kakoi", "check", path.name, "--diagnostic-format=json"],
+    flags = ["--declarations"] if row.mode == "fragment" else []
+    p = subprocess.run(["kakoi", "check", *flags, path.name, "--diagnostic-format=json"],
                        cwd=directory, capture_output=True, timeout=30)
     if p.stdout or p.returncode not in (0, 1, 3, 4):
         raise ValueError(f"{row.name}: checker failed {p!r}")
@@ -163,7 +171,7 @@ def classify(r, c):
 
 def result(row, decision, records, coq):
     return {
-        "clause": row.clause, "bytes_hex": row.source.hex(),
+        "mode": row.mode, "clause": row.clause, "bytes_hex": row.source.hex(),
         "expected": [row.verdict, row.diagnostics],
         "expected_loop_rank": row.loop_rank,
         "rust": decision, "rust_diagnostics": records, "coq": coq,
@@ -174,7 +182,10 @@ def result(row, decision, records, coq):
 
 def report(rows, cases):
     counts = dict(Counter(r["comparison"] for r in cases.values()))
-    return {"mode": "executable", "extensions": [], "inventory_sha256": fingerprint(rows),
+    return {"modes": sorted({r.mode for r in rows}), "extensions": [],
+            "inventory_sha256": fingerprint(rows),
+            "execution_only": [r.name for r in EXECUTION],
+            "unproved": ["Rust compiler", "LLVM lowering", "runtime", "installed binaries"],
             "counts": counts, "cases": cases}
 
 
