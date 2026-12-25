@@ -449,7 +449,7 @@ class Conformance(unittest.TestCase):
             "print(coin,coin==Coin.Heads,coin in Alias,Alias::size,box.coin);}",
             encoding="utf-8",
         )
-        expected = b"Heads true true 2 Heads\\n"
+        expected = b"Heads true true 2 Heads\n"
         for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
