@@ -439,6 +439,21 @@ class Conformance(unittest.TestCase):
                 self.cli("kakoi", "check", self.src, status=3),
             )
 
+    def test_enum_execution_matches_interpreter_at_all_optimization_levels(self):
+        self.src.write_text(
+            "type Coin=enum {Heads,Tails};type Alias=Coin;"
+            "type Box=struct {coin:Coin;}"
+            "fn identity(value:Coin)->Coin{return value;}"
+            "fn main(){let coin:Coin=identity(Coin.Heads);"
+            "let box:Box={coin:coin};"
+            "print(coin,coin==Coin.Heads,coin in Alias,Alias::size,box.coin);}",
+            encoding="utf-8",
+        )
+        expected = b"Heads true true 2 Heads\\n"
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
     def test_parse_before_feature_and_entry_errors(self):
         self.assert_rejected("type T=string[pattern:/a/]", 1, "SyntaxError", "")
         self.assert_rejected("fn main(){if(true){print(1 & 2);}}",
