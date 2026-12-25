@@ -56,6 +56,24 @@ def path_entries(value):
     return [entry for entry in value.split(";") if entry]
 
 
+def apps_registration():
+    root = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, root) as parent:
+            matches = []
+            for index in range(winreg.QueryInfoKey(parent)[0]):
+                with winreg.OpenKey(parent, winreg.EnumKey(parent, index)) as entry:
+                    try:
+                        if winreg.QueryValueEx(entry, "DisplayName")[0] == "Kakoi":
+                            matches.append((winreg.QueryValueEx(entry, "DisplayVersion")[0],
+                                            winreg.QueryValueEx(entry, "UninstallString")[0]))
+                    except FileNotFoundError:
+                        continue
+            return matches
+    except FileNotFoundError:
+        return []
+
+
 def install_at(msi, destination):
     """Pass a Unicode directory property directly to the Windows Installer API."""
     log = Path(tempfile.gettempdir()) / f"kakoi-msi-{uuid.uuid4().hex}.log"
@@ -126,6 +144,10 @@ def main():
             run(*args)
             if not (default / "manifest.json").is_file():
                 raise AssertionError(f"default per-user MSI location missing: {default}")
+            registration = apps_registration()
+            if len(registration) != 1 or registration[0][0] != manifest["version"] or \
+                    "msiexec" not in registration[0][1].lower():
+                raise AssertionError(f"MSI is missing from the user Apps listing: {registration}")
             old_removal = subprocess.run(("msiexec", "/x", str(old_msi), "/qn", "/norestart"),
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          timeout=120)
@@ -134,6 +156,8 @@ def main():
             run(*args)
         finally:
             run("msiexec", "/x", str(msi), "/qn", "/norestart")
+        if apps_registration():
+            raise AssertionError("MSI uninstall left an Apps listing")
         custom_installed = False
         try:
             install_at(msi, destination)
