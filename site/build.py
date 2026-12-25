@@ -12,12 +12,12 @@ from urllib.parse import urlsplit, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTENT = ROOT / "site" / "content"
-PAGES = ("", "learn", "learn/clock", "reference", "reference/cli")
+PAGES = ("", "setup", "learn", "learn/clock", "reference", "reference/cli")
 LANGUAGES = ("en", "ja")
 LABELS = {
-    "en": {"": "Overview", "learn": "Learn", "learn/clock": "First program",
+    "en": {"": "Overview", "setup": "Install", "learn": "Learn", "learn/clock": "First program",
            "reference": "Reference", "reference/cli": "CLI commands"},
-    "ja": {"": "概要", "learn": "学ぶ", "learn/clock": "最初のプログラム",
+    "ja": {"": "概要", "setup": "インストール", "learn": "学ぶ", "learn/clock": "最初のプログラム",
            "reference": "リファレンス", "reference/cli": "CLI コマンド"},
 }
 TEXT = {

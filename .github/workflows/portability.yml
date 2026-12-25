@@ -119,6 +119,9 @@ jobs:
           KAKOI_EXPECT_TARGET: ${{ matrix.target }}
           KAKOI_STAGE: ${{ runner.temp }}/delivery/packages
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/native_distribution.py target/release
+      - name: Exercise the public one-liner against the qualified native archive
+        if: runner.os == 'macOS' && steps.archive.outcome == 'success'
+        run: python3 -B tests/public_native_install.py "$RUNNER_TEMP/delivery/packages"
       - name: Install pinned WiX tools
         if: runner.os == 'Windows' && steps.archive.outcome == 'success'
         shell: pwsh
@@ -215,6 +218,7 @@ jobs:
           cargo build --locked --workspace --release
           python3 -B tests/platform_smoke.py target/release
           python3 -B tests/native_distribution.py target/release
+          python3 -B tests/public_native_install.py "$KAKOI_STAGE"
           BUILD
           cat "$RUNNER_TEMP/delivery/receipt" >> "$GITHUB_OUTPUT"
       - name: Transfer the tested native package

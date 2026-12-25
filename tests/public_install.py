@@ -85,10 +85,15 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$MOCK_LOG"
 case "$url" in
+  https://saku0512.github.io/Kakoi/install.sh) cat "$MOCK_SCRIPT" ;;
   */releases/latest) printf 'https://github.com/Saku0512/Kakoi/releases/tag/%s' "${MOCK_LATEST:-v0.2.0}" ;;
   */releases/download/*)
     tag=${url#*/releases/download/}; name=${tag#*/}; tag=${tag%%/*}
     [ "$name" != "${MOCK_MISSING:-not-an-asset}" ] || exit 22
+    if [ "$name" = "${MOCK_TRUNCATE:-not-an-asset}" ]; then
+      dd if="$MOCK_RELEASES/$tag/$name" of="$output" bs=1 count=16 2>/dev/null
+      exit 23
+    fi
     cp "$MOCK_RELEASES/$tag/$name" "$output" ;;
   *) exit 22 ;;
 esac
@@ -113,8 +118,11 @@ class PublicInstaller(unittest.TestCase):
         mock_commands(self.mocks)
         self.prefix = self.root / "user 日本語" / ".local"
         self.log = self.root / "urls"
+        self.stage_root = self.root / "temporary downloads"
+        self.stage_root.mkdir()
         self.env = {**os.environ, "PATH": str(self.mocks) + os.pathsep + os.environ["PATH"],
                     "MOCK_RELEASES": str(self.assets), "MOCK_LOG": str(self.log),
+                    "MOCK_SCRIPT": str(SCRIPT), "TMPDIR": str(self.stage_root),
                     "KAKOI_INSTALL_PREFIX": str(self.prefix)}
 
     def run_install(self, *args, ok=True, **env):
@@ -128,6 +136,14 @@ class PublicInstaller(unittest.TestCase):
 
     def active(self):
         return (self.prefix / "opt/kakoi/current").read_text().strip()
+
+    def assert_prior_intact(self, selected, launcher):
+        self.assertEqual(self.active(), selected)
+        self.assertEqual((self.prefix / "bin/kakoi").read_bytes(), launcher)
+        self.assertEqual([p.name for p in (self.prefix / "opt/kakoi/versions").iterdir()],
+                         [selected])
+        self.assertFalse((self.prefix / "opt/kakoi/.install-lock").exists())
+        self.assertEqual(list(self.stage_root.iterdir()), [])
 
     def test_latest_pinned_install_repeat_rollback_and_uninstall(self):
         self.run_install("install", "v0.2.0")
@@ -152,18 +168,44 @@ class PublicInstaller(unittest.TestCase):
     def test_checksum_and_missing_download_preserve_prior_version(self):
         self.run_install("install", "v0.2.0")
         first = self.active()
+        launcher = (self.prefix / "bin/kakoi").read_bytes()
         self.run_install("install", "v0.2.1", ok=False, MOCK_MISSING="candidate.json")
-        self.assertEqual(self.active(), first)
+        self.assert_prior_intact(first, launcher)
         newer = self.assets / "v0.2.1"
         archive = next(newer.glob("*.tar.gz"))
         archive.write_bytes(archive.read_bytes() + b"tampered")
         self.run_install("install", "v0.2.1", ok=False)
-        self.assertEqual(self.active(), first)
+        self.assert_prior_intact(first, launcher)
+
+    def test_interrupted_download_and_stale_metadata_preserve_prior_version(self):
+        self.run_install("install", "v0.2.0")
+        first = self.active()
+        launcher = (self.prefix / "bin/kakoi").read_bytes()
+        newer = self.assets / "v0.2.1"
+        archive = next(newer.glob("*.tar.gz"))
+        self.run_install("install", "v0.2.1", ok=False, MOCK_TRUNCATE=archive.name)
+        self.assert_prior_intact(first, launcher)
+        metadata = next(newer.glob("*.dependencies.json"))
+        document = json.loads(metadata.read_bytes())
+        document["target"] = "aarch64-apple-darwin"
+        metadata.write_bytes(native_dist.json_bytes(document))
+        sums = newer / "SHA256SUMS"
+        original = sums.read_text("ascii")
+        from hashlib import sha256
+        sums.write_text(original.replace(
+            next(line for line in original.splitlines() if line.endswith("  " + metadata.name)),
+            f"{sha256(metadata.read_bytes()).hexdigest()}  {metadata.name}"), encoding="ascii")
+        self.run_install("install", "v0.2.1", ok=False)
+        self.assert_prior_intact(first, launcher)
 
     def test_pipe_usage_and_modified_existing_package(self):
-        result = subprocess.run(["sh"], input=SCRIPT.read_text(), env=self.env,
-                                text=True, capture_output=True, timeout=30)
+        result = subprocess.run(["sh", "-c",
+                                 "curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh"],
+                                env=self.env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines()[:2],
+                         ["https://saku0512.github.io/Kakoi/install.sh",
+                          "https://github.com/Saku0512/Kakoi/releases/latest"])
         active = self.active()
         package = self.prefix / "opt/kakoi/versions" / active
         (package / "examples/clock.koi").write_text("changed")

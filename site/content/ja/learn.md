@@ -4,15 +4,7 @@
 
 ## コンパイラを準備する
 
-Linux・macOS では[公開インストーラー](/Kakoi/install.sh)から公開済みの最新安定版を導入できます。
-
-```sh
-curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-kakoi doctor
-```
-
-ホストのアーキテクチャと Linux の libc を自動判定します。コンパイラには引き続き LLVM 19 とネイティブリンカが必要で、`kakoi doctor` で確認できます。特定リリースの固定、ロールバック、削除、導入先の変更は[ネイティブ導入ガイド](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/native_distribution.md#public-linux-and-macos-installer)を参照してください。ソースからビルドする場合は[導入手順](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#install-from-source)を参照してください。Windows MSI はコンパイラ v0.3.0 で予定しています。
+[インストールガイド](/Kakoi/ja/setup/)に公開 Linux・macOS one-liner、対応ホスト、外部ツール、予定している Windows MSI の手順があります。ソースからビルドする場合は[導入手順](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#install-from-source)を参照してください。
 
 ## 次に進む
 

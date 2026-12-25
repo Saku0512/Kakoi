@@ -2,6 +2,7 @@
 import ctypes
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,13 @@ def run(*command):
         log.unlink(missing_ok=True)
 
 
+def command_output(*command):
+    result = subprocess.run(command, capture_output=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError(f"{command!r}: {result.returncode}\n{result.stderr!r}")
+    return result.stdout
+
+
 def user_path():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
@@ -54,6 +62,28 @@ def user_path():
 
 def path_entries(value):
     return [entry for entry in value.split(";") if entry]
+
+
+def check_documented_checksum(msi):
+    sources = [(Path(__file__).resolve().parents[1] / "site/content" / lang / "setup.md")
+               .read_text("utf-8") for lang in ("en", "ja")]
+    snippets = [re.findall(r"```powershell\n(.*?)\n```", source, re.S) for source in sources]
+    if len(snippets[0]) != 1 or snippets[0] != snippets[1]:
+        raise AssertionError("bilingual MSI checksum commands differ")
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", snippets[0][0]],
+                            cwd=msi.parent, capture_output=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"documented MSI checksum check failed: {result.stderr!r}")
+    sidecar = msi.with_name(msi.name + ".sha256")
+    original = sidecar.read_bytes()
+    try:
+        sidecar.write_text("0" * 64 + "  " + msi.name + "\n", encoding="ascii")
+        changed = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", snippets[0][0]],
+                                 cwd=msi.parent, capture_output=True, timeout=30)
+        if changed.returncode == 0:
+            raise AssertionError("documented MSI checksum check accepted a changed checksum")
+    finally:
+        sidecar.write_bytes(original)
 
 
 def apps_registration():
@@ -112,6 +142,7 @@ def main():
         raise RuntimeError("MSI tests require Windows")
     output, package = map(Path, sys.argv[1:3])
     msi, _ = windows_msi.verify(output, package)
+    check_documented_checksum(msi)
     manifest = native_dist.verify(package, windows_msi.TARGET)
     with tempfile.TemporaryDirectory(prefix="kakoi-msi-") as tmp:
         default = Path(os.environ["LOCALAPPDATA"]) / "Saku0512" / "Kakoi"
@@ -133,6 +164,10 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             payload[relative] = path
+        older_banner = f"Kakoi MSI fixture {older}".encode()
+        stub = old_source / "older.rs"
+        stub.write_text(f'fn main() {{ println!("Kakoi MSI fixture {older}"); }}\n', encoding="utf-8")
+        run("rustc", "--edition=2021", str(stub), "-o", str(payload["bin/kakoi.exe"]))
         old_wxs = old_source / "older.wxs"
         old_wxs.write_text(windows_msi.wxs(payload, {"version": older}), encoding="utf-8")
         old_msi = old_source / "older.msi"
@@ -142,7 +177,11 @@ def main():
         args = ("msiexec", "/i", str(msi), "/qn", "/norestart", "ADDLOCAL=Core")
         try:
             run("msiexec", "/i", str(old_msi), "/qn", "/norestart", "ADDLOCAL=Core")
+            if command_output(str(default / "bin/kakoi.exe")).strip() != older_banner:
+                raise AssertionError("older MSI did not install its distinct compiler fixture")
             run(*args)
+            if manifest["version"].encode() not in command_output(str(default / "bin/kakoi.exe"), "--version"):
+                raise AssertionError("MSI upgrade did not replace the older compiler fixture")
             if not (default / "manifest.json").is_file():
                 raise AssertionError(f"default per-user MSI location missing: {default}")
             registration = apps_registration()
@@ -159,6 +198,24 @@ def main():
             run("msiexec", "/x", str(msi), "/qn", "/norestart")
         if apps_registration():
             raise AssertionError("MSI uninstall left an Apps listing")
+        older_restored = False
+        try:
+            run("msiexec", "/i", str(old_msi), "/qn", "/norestart", "ADDLOCAL=Core")
+            older_restored = True
+            registration = apps_registration()
+            if len(registration) != 1 or registration[0][0] != older:
+                raise AssertionError(f"older MSI could not be restored: {registration}")
+            for relative, path in payload.items():
+                actual = default / relative
+                if not actual.is_file() or actual.read_bytes() != path.read_bytes():
+                    raise AssertionError(f"restored MSI payload differs: {relative}")
+            if command_output(str(default / "bin/kakoi.exe")).strip() != older_banner:
+                raise AssertionError("MSI rollback did not restore the older compiler fixture")
+        finally:
+            if older_restored:
+                run("msiexec", "/x", str(old_msi), "/qn", "/norestart")
+        if apps_registration():
+            raise AssertionError("MSI rollback/uninstall left an Apps listing")
         custom_installed = False
         try:
             install_at(msi, destination)
@@ -169,7 +226,19 @@ def main():
                 actual = destination / relative
                 if not actual.is_file() or actual.read_bytes() != expected:
                     raise AssertionError(f"MSI payload differs from tested archive: {relative}")
-            run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
+            binary = str(destination / "bin" / "kakoi.exe")
+            clock = str(destination / "examples" / "clock.koi")
+            banner = command_output(binary, "--version")
+            if manifest["version"].encode() not in banner or windows_msi.TARGET.encode() not in banner:
+                raise AssertionError(f"installed MSI compiler identity differs: {banner!r}")
+            if b"Native link check passed" not in command_output(binary, "doctor"):
+                raise AssertionError("installed MSI doctor failed")
+            if command_output(binary, "run", clock, "-O0") != b"Saku 0\n":
+                raise AssertionError("installed MSI clock output differs")
+            built = Path(tmp) / "built 日本語.exe"
+            run(binary, "build", clock, "-O0", "-o", str(built))
+            if command_output(str(built)) != b"Saku 0\n":
+                raise AssertionError("MSI native build output differs")
             install_at(msi, destination)
             if sentinel.read_text() != "unrelated":
                 raise AssertionError("repeat MSI install removed unrelated files")

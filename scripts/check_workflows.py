@@ -352,6 +352,13 @@ def workflow(name, doc):
                         and any(s.get("with", {}).get("name") ==
                                 "installer-${{ github.sha }}-${{ github.run_attempt }}"
                                 for s in jobs[key]["steps"]), "Windows MSI must be qualified and transferred")
+                actual = next((s for s in jobs[key]["steps"] if s.get("name") ==
+                               "Exercise the public one-liner against the qualified native archive"), None)
+                require(actual is not None and actual.get("if") ==
+                        "runner.os == 'macOS' && steps.archive.outcome == 'success'"
+                        and actual.get("run") ==
+                        'python3 -B tests/public_native_install.py "$RUNNER_TEMP/delivery/packages"',
+                        "macOS public installer must exercise the tested native package")
                 public = next((s for s in jobs[key]["steps"]
                                if s.get("name") == "Test POSIX public installer on macOS"), None)
                 require(public is not None and public.get("if") == "runner.os == 'macOS'"
@@ -360,6 +367,9 @@ def workflow(name, doc):
             else:
                 require("python3 -B tests/public_install.py -v" in archive["run"].splitlines(),
                         "Linux native container must test the public installer")
+                require("python3 -B tests/public_native_install.py \"$KAKOI_STAGE\"" in
+                        archive["run"].splitlines(),
+                        "Linux native container must exercise the tested native package via the public installer")
         require(set(slots) == set(SLOTS), "incomplete native matrix")
         native_outputs(doc, slots)
     if name == "candidate.yml":
