@@ -203,8 +203,12 @@ impl Pending<'_, '_> {
             }
             Node::Apply(_, op, args) => self.site(*op).min(self.args(args)),
             Node::Membership(_, lhs, _) => self.expr(lhs),
-            Node::Select(value, _) => self.expr(value),
-            Node::Record(entries) => entries.iter().map(|(_, value)| self.expr(value)).min().unwrap_or(usize::MAX),
+            Node::Select(value, _, _) => self.expr(value),
+            Node::Record(entries) => entries
+                .iter()
+                .map(|(_, value)| self.expr(value))
+                .min()
+                .unwrap_or(usize::MAX),
             Node::Call(_, args) | Node::Unsupported(_, _, args) => self.args(args),
             _ => usize::MAX,
         };
@@ -691,10 +695,12 @@ impl<'a> Flow<'_, 'a> {
                 vec![None; paths.len()]
             }
             Node::Record(entries) => {
-                for (_, value) in entries { self.expr(value, paths)?; }
+                for (_, value) in entries {
+                    self.expr(value, paths)?;
+                }
                 vec![None; paths.len()]
             }
-            Node::Select(value, _) => {
+            Node::Select(value, _, _) => {
                 self.expr(value, paths)?;
                 vec![None; paths.len()]
             }
