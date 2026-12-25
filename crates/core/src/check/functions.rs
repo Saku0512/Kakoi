@@ -487,6 +487,7 @@ impl<'a> Returns<'a, '_> {
             ty,
             name: None,
             fields: None,
+            structure: None,
             bounds: None,
             text: Default::default(),
             correction: None,
@@ -508,7 +509,23 @@ impl<'a> Returns<'a, '_> {
         let same_outer = expected.ty == actual.ty
             || matches!((expected.ty, actual.ty), (Type::Record(_), Type::Record(_)))
                 && actual.name.is_none();
-        same_outer && actual.name.is_none_or(|n| expected.name == Some(n))
+        same_outer
+            && actual.name.is_none_or(|n| expected.name == Some(n))
+            && (matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)))
+                .then(|| Self::same_record_components(expected, actual))
+                .unwrap_or(true)
+    }
+
+    fn same_record_components(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
+        let (Some(want), Some(have)) = (expected.fields.as_ref(), actual.fields.as_ref()) else {
+            return false;
+        };
+        want.len() == have.len()
+            && want.iter().all(|(name, target)| {
+                have.iter()
+                    .find(|(key, _)| key == name)
+                    .is_some_and(|(_, source)| target.same_component(source))
+            })
     }
 
     fn membership_compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
@@ -795,6 +812,11 @@ impl<'a> Returns<'a, '_> {
                 let expected = self.ty(ty);
                 let mut valid = true;
                 if let (Some(actual), Some(expected)) = (&actual, &expected) {
+                    if matches!(actual.ty, Type::Record(_)) {
+                        self.scalar
+                            .record_membership_sources
+                            .insert(*at, actual.clone());
+                    }
                     if !Self::membership_compatible(expected, actual) {
                         self.errors.push(at.error(
                             DiagnosticCode::WrongType,

@@ -5,11 +5,39 @@ pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
     pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
+    pub(super) structure: Option<Arc<str>>,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
 impl Domain<'_> {
+    pub(super) fn same_component(&self, other: &Self) -> bool {
+        let same_type = self.ty == other.ty
+            || matches!((self.ty, other.ty), (Type::Record(_), Type::Record(_)))
+                && self.name.is_none()
+                && other.name.is_none();
+        if !same_type
+            || self.name != other.name
+            || self.structure != other.structure
+            || self.bounds != other.bounds
+            || !self.text.same_structure(&other.text)
+        {
+            return false;
+        }
+        match (self.fields.as_ref(), other.fields.as_ref()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(name, field)| {
+                        b.iter()
+                            .find(|(other, _)| other == name)
+                            .is_some_and(|(_, value)| field.same_component(value))
+                    })
+            }
+            _ => false,
+        }
+    }
+
     // A signature or local annotation is a valid source of evidence only if
     // every value it admits also satisfies this strict destination.
     pub(super) fn guaranteed_by(
@@ -95,6 +123,7 @@ pub(super) fn resolve<'a>(
         ty,
         name: None,
         fields: None,
+        structure: None,
         bounds: None,
         correction: None,
         text: Default::default(),
@@ -134,6 +163,28 @@ fn atom<'a>(
     let Some(mut d) = resolve(types, name)? else {
         return Ok(None);
     };
+    if let Some(constraint) = constraint {
+        let key = match constraint {
+            Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
+            Constraint::Text(_, rules) => {
+                let mut keys = rules
+                    .iter()
+                    .map(|rule| match rule.as_ref() {
+                        TextRule::Bytes(a, b) => format!("bytes:{a}:{b}"),
+                        TextRule::Len(a, b) => format!("len:{a}:{b}"),
+                        TextRule::Prefix(s) => format!("prefix:{s:?}"),
+                        TextRule::Suffix(s) => format!("suffix:{s:?}"),
+                    })
+                    .collect::<Vec<_>>();
+                keys.sort();
+                format!("text:{keys:?}")
+            }
+            _ => String::new(),
+        };
+        if !key.is_empty() {
+            d.structure = Some(format!("{};{key}", d.structure.as_deref().unwrap_or("")).into());
+        }
+    }
     let (span, ranges) = match constraint {
         None => return Ok(Some(d)),
         Some(Constraint::Invalid(at, reason)) => {
@@ -203,6 +254,15 @@ fn combine<'a>(
         ty: Type::Int,
         name: None,
         fields: None,
+        structure: Some(
+            format!(
+                "combine:{}:{}:{}",
+                op as u8,
+                a.structure.as_deref().unwrap_or(""),
+                b.structure.as_deref().unwrap_or("")
+            )
+            .into(),
+        ),
         correction: None,
         text: Default::default(),
         bounds: Some(Arc::new(set)),
@@ -271,6 +331,7 @@ pub(super) fn domain<'a>(
                     ty: Type::Record(at.0),
                     name: None,
                     fields: Some(Arc::new(fields)),
+                    structure: None,
                     bounds: None,
                     correction: None,
                     text: Default::default(),
@@ -542,6 +603,7 @@ impl<'a> Checker<'a> {
                     "membership requires compatible record fields",
                 ));
             };
+            self.record_membership_sources.insert(at, source.clone());
             if actual.len() != expected.len()
                 || expected.iter().any(|(name, field)| {
                     actual

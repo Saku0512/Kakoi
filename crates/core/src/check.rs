@@ -115,6 +115,7 @@ struct Checker<'a> {
     record_domains: HashMap<Reg, Domain<'a>>,
     selections: HashMap<Span, usize>,
     record_orders: HashMap<Span, Vec<usize>>,
+    record_membership_sources: HashMap<Span, Domain<'a>>,
     bits: u64,
 }
 impl<'a> Checker<'a> {
@@ -178,6 +179,7 @@ impl<'a> Checker<'a> {
                 ty: Type::Record(e.span.0),
                 name: None,
                 fields: Some(Arc::new(fields)),
+                structure: None,
                 bounds: None,
                 correction: None,
                 text: Default::default(),
@@ -270,7 +272,7 @@ impl<'a> Checker<'a> {
             else {
                 return Ok(value);
             };
-            if field.ty != actual.ty || field.name != actual.name {
+            if !field.same_component(actual) {
                 return Ok(value);
             }
             order.push(index);
@@ -362,6 +364,7 @@ impl<'a> Checker<'a> {
             record_domains: HashMap::new(),
             selections: HashMap::new(),
             record_orders: HashMap::new(),
+            record_membership_sources: HashMap::new(),
             bits: 0,
         }
     }
@@ -1212,6 +1215,7 @@ impl<'a> Checker<'a> {
                 ty: self.fact(v.id).ty(),
                 name: None,
                 fields: None,
+                structure: None,
                 bounds: None,
                 text: Default::default(),
                 correction: None,

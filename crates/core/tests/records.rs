@@ -1,3 +1,7 @@
+use kakoi_core::{
+    Span,
+    ir::{Inst, Program, Step, Type, Value},
+};
 use kakoi_core::{check, check_all};
 
 fn run(source: &str) -> Vec<u8> {
@@ -96,4 +100,87 @@ fn nested_records_pass_through_early_returns_and_correct_fields_again() {
         fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};
             let q=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}";
     assert_eq!(run(source), "0 海 true\n".as_bytes());
+}
+
+#[test]
+fn verifier_rejects_wrong_record_layout_and_field_index() {
+    let source = vec![
+        Step {
+            span: Span(0, 1),
+            ty: Some(Type::Int),
+            inst: Inst::Const(Value::Int(1.into())),
+        },
+        Step {
+            span: Span(0, 1),
+            ty: Some(Type::Record(9)),
+            inst: Inst::Record {
+                owner: 9,
+                fields: vec![0],
+                layout: vec![Type::Int],
+            },
+        },
+        Step {
+            span: Span(0, 1),
+            ty: Some(Type::Int),
+            inst: Inst::Field {
+                record: 1,
+                index: 0,
+                layout: vec![Type::Int],
+            },
+        },
+    ];
+    let mut p = Program(source);
+    assert!(p.verify().is_ok());
+    p.0[2].inst = Inst::Field {
+        record: 1,
+        index: 1,
+        layout: vec![Type::Int],
+    };
+    assert!(p.verify().is_err());
+    p.0[2].inst = Inst::Field {
+        record: 1,
+        index: 0,
+        layout: vec![Type::Bool],
+    };
+    assert!(p.verify().is_err());
+    p.0[1].inst = Inst::Record {
+        owner: 9,
+        fields: vec![0],
+        layout: vec![Type::Bool],
+    };
+    assert!(p.verify().is_err());
+}
+
+#[test]
+fn record_guard_evidence_expires_after_assignment() {
+    let source = "type Small=int[0..1];type Raw=struct{x:int;};type R=struct{x:Small;};
+        fn take(n:int){var raw:Raw={x:n};if(raw in R){raw={x:2};let r:R={x:raw.x};}}
+        fn main(){take(0);}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.code == "ConstraintViolation"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn record_membership_matches_fields_by_name_across_layouts() {
+    let source = "type Small=int[0..1];type Raw=struct{label:string;x:int;};
+        type R=struct{x:Small;label:string;};
+        fn take(n:int){let raw:Raw={x:n,label:\"海\"};
+            if(raw in R){let r:R={label:raw.label,x:raw.x};print(r.x,r.label);}}
+        fn main(){take(1);take(2);}";
+    assert_eq!(run(source), "1 海\n".as_bytes());
+}
+
+#[test]
+fn base_does_not_erase_field_type_invariance() {
+    for (left, right) in [("int[0..1]", "int[1..2]"), ("int[0..1|2..3]", "int[0..3]")] {
+        let source = format!(
+            "type A=struct{{x:{left};}};type B=struct{{x:{right};}};
+            fn main(){{let a:A={{x:1}};let b:B=base(a);print(b.x);}}"
+        );
+        let errors = check_all(source.as_bytes()).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "WrongType"), "{errors:?}");
+    }
 }

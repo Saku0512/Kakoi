@@ -72,6 +72,7 @@ impl<'a> Flow<'_, 'a> {
         at: Span,
         fact: &Fact,
         domain: &Domain<'a>,
+        source: Option<&Domain<'a>>,
     ) -> Result<(bool, bool, Fact)> {
         match (fact, domain.ty) {
             (Fact::Record(parts), Type::Record(_)) => {
@@ -83,16 +84,24 @@ impl<'a> Flow<'_, 'a> {
                 }
                 let mut yes = true;
                 let mut no = false;
-                let mut narrowed = Vec::with_capacity(parts.len());
-                for (part, (_, field)) in parts.iter().zip(fields.iter()) {
+                let mut narrowed = parts.clone();
+                for (name, field) in fields.iter() {
+                    let source_fields = source.and_then(|d| d.fields.as_ref());
+                    let index = source_fields
+                        .and_then(|fields| fields.iter().position(|(key, _)| key == name))
+                        .unwrap_or_else(|| fields.iter().position(|(key, _)| key == name).unwrap());
+                    let part = &parts[index];
+                    let source_field = source_fields
+                        .and_then(|fields| fields.get(index))
+                        .map(|(_, d)| d);
                     let (inside, outside, refined) = if let Some(part) = part {
-                        self.record_test(at, part, field)?
+                        self.record_test(at, part, field, source_field)?
                     } else {
                         (true, true, self.declared(at, field))
                     };
                     yes &= inside;
                     no |= outside;
-                    narrowed.push(Some(refined));
+                    narrowed[index] = Some(refined);
                 }
                 Ok((yes, no, Fact::Record(narrowed)))
             }
@@ -123,13 +132,25 @@ impl<'a> Flow<'_, 'a> {
             (Fact::Exact(Value::Bool(_)) | Fact::Either, Type::Bool) => {
                 Ok((true, false, fact.clone()))
             }
-            (Fact::Exact(Value::String(s)), Type::String) => {
+            (Fact::Exact(Value::Char(value)), Type::Char) => {
                 let inside = domain
-                    .text
-                    .check(s, domain.name, "in", at, &mut self.c.budget)
-                    .is_ok();
+                    .bounds
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&scalar_rank(*value)));
                 Ok((inside, !inside, fact.clone()))
             }
+            (Fact::Exact(Value::String(s)), Type::String) => {
+                let inside = match domain
+                    .text
+                    .check(s, domain.name, "in", at, &mut self.c.budget)
+                {
+                    Ok(()) => true,
+                    Err(error) if error.code == "ResourceLimit" => return Err(error),
+                    Err(_) => false,
+                };
+                Ok((inside, !inside, fact.clone()))
+            }
+            (Fact::Empty, _) => Ok((false, false, fact.clone())),
             (Fact::Text(sites), Type::String) => {
                 let rules = self.text_rules(sites, at)?;
                 let disjoint = rules.disjoint(&domain.text, at, &mut self.c.budget)?;
@@ -391,7 +412,9 @@ impl<'a> Flow<'_, 'a> {
                             Some(fact @ Fact::Record(_))
                                 if matches!(domain.ty, Type::Record(_)) =>
                             {
-                                let (yes, no, narrowed) = self.record_test(*at, &fact, &domain)?;
+                                let source = self.c.record_membership_sources.get(at).cloned();
+                                let (yes, no, narrowed) =
+                                    self.record_test(*at, &fact, &domain, source.as_ref())?;
                                 Test {
                                     yes,
                                     no,
