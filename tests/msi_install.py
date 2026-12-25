@@ -4,17 +4,37 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist
 import windows_msi
 
 
+def log_tail(path):
+    if path is None or not path.exists():
+        return ""
+    data = path.read_bytes()
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+    return data.decode(encoding, errors="replace")[-4000:]
+
+
 def run(*command):
     print("MSI qualification:", command[0], command[1:3], flush=True)
-    result = subprocess.run(command, text=True, capture_output=True, timeout=180)
+    log = None
+    if command[0] == "msiexec":
+        log = Path(tempfile.gettempdir()) / f"kakoi-msi-{uuid.uuid4().hex}.log"
+        command = (*command, "/L*v", str(log))
+    try:
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=120)
+    except subprocess.TimeoutExpired:
+        print(log_tail(log), flush=True)
+        raise
     if result.returncode not in (0, 3010):
-        raise RuntimeError(f"{command!r}: {result.returncode}\n{result.stdout}\n{result.stderr}")
+        raise RuntimeError(f"{command!r}: {result.returncode}\n{log_tail(log)}")
+    if log is not None:
+        log.unlink(missing_ok=True)
 
 
 def main():
@@ -51,10 +71,12 @@ def main():
             "-out", str(old_msi), str(old_wxs))
         args = ("msiexec", "/i", str(msi), "/qn", "/norestart",
                 f"INSTALLFOLDER={destination}", "ADDLOCAL=Core")
+        installed = False
         try:
             run("msiexec", "/i", str(old_msi), "/qn", "/norestart",
                 f"INSTALLFOLDER={destination}", "ADDLOCAL=Core")
             run(*args)
+            installed = True
             for relative in (*manifest["files"], "manifest.json"):
                 expected = contents[relative]
                 actual = destination / relative
@@ -62,12 +84,14 @@ def main():
                     raise AssertionError(f"MSI payload differs from tested archive: {relative}")
             run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
             old_removal = subprocess.run(("msiexec", "/x", str(old_msi), "/qn", "/norestart"),
-                                         capture_output=True, timeout=180)
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                         timeout=120)
             if old_removal.returncode != 1605:
                 raise AssertionError(f"older MSI remains registered: {old_removal.returncode}")
             run(*args)
         finally:
-            run("msiexec", "/x", str(msi), "/qn", "/norestart")
+            if installed:
+                run("msiexec", "/x", str(msi), "/qn", "/norestart")
         if any((destination / name).exists() for name in manifest["files"]):
             raise AssertionError("MSI uninstall left installed files")
         if sentinel.read_text() != "unrelated":
