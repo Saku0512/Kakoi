@@ -27,3 +27,21 @@ fn duplicate_and_unknown_enum_variants_are_rejected() {
     let errors = check_all(unknown.as_bytes()).unwrap_err();
     assert!(errors.iter().any(|error| error.code == "UnknownName"));
 }
+
+#[test]
+fn unsupported_enum_metadata_has_stable_diagnostics_in_main_and_functions() {
+    let sources = [
+        "type Coin=enum {Heads,Tails};fn main(){print(Coin::min);}",
+        "type Coin=enum {Heads,Tails};fn inspect(){print(Coin::min);}fn main(){}",
+    ];
+    let diagnostics = sources.map(|source| {
+        let errors = check_all(source.as_bytes()).unwrap_err();
+        let error = errors
+            .iter()
+            .find(|error| error.message.contains("enum 'Coin' has no min metadata"))
+            .unwrap();
+        (error.code, error.message.as_str())
+    });
+    assert_eq!(diagnostics[0], diagnostics[1]);
+    assert_eq!(diagnostics[0], ("InvalidDomain", "enum 'Coin' has no min metadata"));
+}
