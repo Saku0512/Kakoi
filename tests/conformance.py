@@ -431,7 +431,7 @@ class Conformance(unittest.TestCase):
         status, ownership = programs()
         self.src.write_bytes(status)
         self.cli("kakoi", "check", self.src)
-        self.assertEqual(self.cli("kakoi", "run", self.src), b"ok\n7\n2\n")
+        self.assertEqual(self.cli("kakoi", "run", self.src), b"7\n2\n")
         with self.subTest(code=b"UnsupportedExtension"):
             self.src.write_bytes(ownership)
             self.assertIn(
