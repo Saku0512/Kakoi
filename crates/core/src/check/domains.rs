@@ -595,7 +595,11 @@ impl<'a> Checker<'a> {
                     pending: false,
                 });
             }
-            return self.unsupported(member.1, "enum metadata");
+            self.errors.push(member.1.error(
+                DiagnosticCode::InvalidDomain,
+                format!("enum '{}' has no {} metadata", name.0, member.0),
+            ));
+            return None;
         }
         if d.ty != Type::Int {
             return self.unsupported(member.1, "non-integer metadata");
