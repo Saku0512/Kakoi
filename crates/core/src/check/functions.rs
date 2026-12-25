@@ -317,7 +317,13 @@ impl<'a> Resolver<'a, '_> {
                 format!("unknown value '{name}'"),
             )
         };
-        self.errors.push(span.error(code, message));
+        if !self
+            .errors
+            .iter()
+            .any(|error| error.span == span && error.code == code.name())
+        {
+            self.errors.push(span.error(code, message));
+        }
     }
 
     fn call(&mut self, name: Name<'a>, args: &[Expr<'a>]) {
