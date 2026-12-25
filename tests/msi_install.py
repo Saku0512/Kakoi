@@ -164,6 +164,10 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             payload[relative] = path
+        older_banner = f"Kakoi MSI fixture {older}".encode()
+        stub = old_source / "older.rs"
+        stub.write_text(f'fn main() {{ println!("Kakoi MSI fixture {older}"); }}\n', encoding="utf-8")
+        run("rustc", "--edition=2021", str(stub), "-o", str(payload["bin/kakoi.exe"]))
         old_wxs = old_source / "older.wxs"
         old_wxs.write_text(windows_msi.wxs(payload, {"version": older}), encoding="utf-8")
         old_msi = old_source / "older.msi"
@@ -173,7 +177,11 @@ def main():
         args = ("msiexec", "/i", str(msi), "/qn", "/norestart", "ADDLOCAL=Core")
         try:
             run("msiexec", "/i", str(old_msi), "/qn", "/norestart", "ADDLOCAL=Core")
+            if command_output(str(default / "bin/kakoi.exe")).strip() != older_banner:
+                raise AssertionError("older MSI did not install its distinct compiler fixture")
             run(*args)
+            if manifest["version"].encode() not in command_output(str(default / "bin/kakoi.exe"), "--version"):
+                raise AssertionError("MSI upgrade did not replace the older compiler fixture")
             if not (default / "manifest.json").is_file():
                 raise AssertionError(f"default per-user MSI location missing: {default}")
             registration = apps_registration()
@@ -197,10 +205,12 @@ def main():
             registration = apps_registration()
             if len(registration) != 1 or registration[0][0] != older:
                 raise AssertionError(f"older MSI could not be restored: {registration}")
-            for relative, expected in contents.items():
+            for relative, path in payload.items():
                 actual = default / relative
-                if not actual.is_file() or actual.read_bytes() != expected:
+                if not actual.is_file() or actual.read_bytes() != path.read_bytes():
                     raise AssertionError(f"restored MSI payload differs: {relative}")
+            if command_output(str(default / "bin/kakoi.exe")).strip() != older_banner:
+                raise AssertionError("MSI rollback did not restore the older compiler fixture")
         finally:
             if older_restored:
                 run("msiexec", "/x", str(old_msi), "/qn", "/norestart")
