@@ -184,6 +184,32 @@ fn combine<'a>(
     })
 }
 
+fn references<'a>(types: &Types<'a>, expr: &TypeExpr<'a>, errors: &mut Vec<Diagnostic>) {
+    for part in &expr.0 {
+        match part {
+            TypePart::Atom(name, _) => {
+                if let Err(error) = resolve(types, *name) {
+                    if !errors
+                        .iter()
+                        .any(|previous| previous.code == error.code && previous.span == error.span)
+                    {
+                        errors.push(error);
+                    }
+                }
+            }
+            TypePart::Record(fields, _) => {
+                for field in fields {
+                    if let Some(ty) = &field.ty {
+                        references(types, ty, errors);
+                    }
+                }
+            }
+            TypePart::Array(element, _) => references(types, element, errors),
+            TypePart::Enum(..) | TypePart::Combine(..) => {}
+        }
+    }
+}
+
 pub(super) fn domain<'a>(
     types: &Types<'a>,
     expr: &TypeExpr<'a>,
@@ -199,8 +225,22 @@ pub(super) fn domain<'a>(
             TypePart::Atom(name, c) => {
                 record(errors, atom(types, *name, c.as_ref(), budget)).flatten()
             }
-            TypePart::Record(_, at) | TypePart::Enum(_, at) | TypePart::Array(_, at) => {
-                errors.push(at.gap("aggregate type execution"));
+            TypePart::Record(fields, at) => {
+                for field in fields {
+                    if let Some(ty) = &field.ty {
+                        references(types, ty, errors);
+                    }
+                }
+                errors.push(Span(at.0, at.0 + 6).gap("record type execution"));
+                None
+            }
+            TypePart::Enum(_, at) => {
+                errors.push(Span(at.0, at.0 + 4).gap("enum type execution"));
+                None
+            }
+            TypePart::Array(element, at) => {
+                references(types, element, errors);
+                errors.push(Span(at.0, at.0 + 5).gap("array type execution"));
                 None
             }
             TypePart::Combine(op, at) => {
@@ -257,17 +297,6 @@ pub(super) fn declarations<'a>(
         }
         index.insert(name, decl);
     }
-    if require_entry
-        && file.main.is_none()
-        && file.functions.is_empty()
-        && file.families.is_empty()
-        && !index.contains_key("main")
-    {
-        errors.push(
-            file.end
-                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
-        );
-    }
 
     // Multiple operands turn alias chains into a directed graph. Iterative
     // Kosaraju traversal keeps long forward-reference chains off the stack.
@@ -291,9 +320,18 @@ pub(super) fn declarations<'a>(
                 reverse[j].push(i);
             } else if !matches!(name.0, "int" | "bool" | "string" | "char" | "void")
                 && !other_scalar(name.0)
-                && !index.contains_key(name.0) && !invalid_types.contains(name.0) {
-                errors.push(name.1.error(DiagnosticCode::UnknownType,
-                    format!("unknown type '{}'", name.0)));
+                && !index.contains_key(name.0)
+                && !invalid_types.contains(name.0)
+                && !d
+                    .ty
+                    .0
+                    .iter()
+                    .any(|part| matches!(part, TypePart::Atom(direct, _) if direct.1 == name.1))
+            {
+                errors.push(name.1.error(
+                    DiagnosticCode::UnknownType,
+                    format!("unknown type '{}'", name.0),
+                ));
             }
         }
     }
@@ -377,6 +415,18 @@ pub(super) fn declarations<'a>(
             break;
         }
         types.entry(d.name.0).or_insert(ty);
+    }
+    if require_entry
+        && file.main.is_none()
+        && file.functions.is_empty()
+        && file.families.is_empty()
+        && !index.contains_key("main")
+        && !errors.iter().any(|e| e.code == "UnsupportedCore")
+    {
+        errors.push(
+            file.end
+                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
+        );
     }
     types
 }
