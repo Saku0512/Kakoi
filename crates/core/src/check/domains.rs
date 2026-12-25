@@ -184,27 +184,33 @@ fn combine<'a>(
     })
 }
 
-fn references<'a>(types: &Types<'a>, expr: &TypeExpr<'a>, errors: &mut Vec<Diagnostic>) {
+fn references<'a>(
+    types: &Types<'a>,
+    expr: &TypeExpr<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) {
+    if expr
+        .0
+        .iter()
+        .all(|part| matches!(part, TypePart::Atom(..) | TypePart::Combine(..)))
+    {
+        domain(types, expr, errors, budget);
+        return;
+    }
     for part in &expr.0 {
         match part {
-            TypePart::Atom(name, _) => {
-                if let Err(error) = resolve(types, *name) {
-                    if !errors
-                        .iter()
-                        .any(|previous| previous.code == error.code && previous.span == error.span)
-                    {
-                        errors.push(error);
-                    }
-                }
+            TypePart::Atom(name, constraint) => {
+                record(errors, atom(types, *name, constraint.as_ref(), budget));
             }
             TypePart::Record(fields, _) => {
                 for field in fields {
                     if let Some(ty) = &field.ty {
-                        references(types, ty, errors);
+                        references(types, ty, errors, budget);
                     }
                 }
             }
-            TypePart::Array(element, _) => references(types, element, errors),
+            TypePart::Array(element, _) => references(types, element, errors, budget),
             TypePart::Enum(..) | TypePart::Combine(..) => {}
         }
     }
@@ -228,7 +234,7 @@ pub(super) fn domain<'a>(
             TypePart::Record(fields, at) => {
                 for field in fields {
                     if let Some(ty) = &field.ty {
-                        references(types, ty, errors);
+                        references(types, ty, errors, budget);
                     }
                 }
                 errors.push(Span(at.0, at.0 + 6).gap("record type execution"));
@@ -239,7 +245,7 @@ pub(super) fn domain<'a>(
                 None
             }
             TypePart::Array(element, at) => {
-                references(types, element, errors);
+                references(types, element, errors, budget);
                 errors.push(Span(at.0, at.0 + 5).gap("array type execution"));
                 None
             }
