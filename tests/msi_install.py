@@ -21,7 +21,7 @@ def log_tail(path):
 
 
 def run(*command):
-    print("MSI qualification:", command[0], command[1:3], flush=True)
+    print("MSI qualification:", *(ascii(str(part)) for part in command[:3]), flush=True)
     log = None
     if command[0] == "msiexec":
         log = Path(tempfile.gettempdir()) / f"kakoi-msi-{uuid.uuid4().hex}.log"
@@ -30,11 +30,11 @@ def run(*command):
         result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=120)
     except subprocess.TimeoutExpired:
-        print(log_tail(log), flush=True)
+        print(ascii(log_tail(log)), flush=True)
         for probe in (("sc.exe", "query", "msiserver"),
                       ("tasklist", "/FI", "IMAGENAME eq msiexec.exe")):
             status = subprocess.run(probe, text=True, capture_output=True, timeout=15)
-            print(probe, status.stdout, status.stderr, flush=True)
+            print(probe, ascii(status.stdout), ascii(status.stderr), flush=True)
         raise
     if result.returncode not in (0, 3010):
         raise RuntimeError(f"{command!r}: {result.returncode}\n{log_tail(log)}")
@@ -51,7 +51,7 @@ def install_at(msi, destination):
         result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=120)
     except subprocess.TimeoutExpired:
-        print(log_tail(log), flush=True)
+        print(ascii(log_tail(log)), flush=True)
         raise
     if result.returncode not in (0, 3010):
         raise RuntimeError(f"Windows Installer API returned {result.returncode}\n{log_tail(log)}")
