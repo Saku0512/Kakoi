@@ -442,7 +442,7 @@ class Conformance(unittest.TestCase):
     def test_enum_execution_matches_interpreter_at_all_optimization_levels(self):
         self.src.write_text(
             "type Coin=enum {Heads,Tails};type Alias=Coin;"
-            "type Box=struct {coin:Coin;}"
+            "type Box=struct {coin:Coin;};"
             "fn identity(value:Coin)->Coin{return value;}"
             "fn main(){let coin:Coin=identity(Coin.Heads);"
             "let box:Box={coin:coin};"
