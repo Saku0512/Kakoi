@@ -181,6 +181,35 @@ class PublicInstaller(unittest.TestCase):
         self.assertTrue((package / "mine").exists())
         self.assertEqual(self.active(), active)
 
+    def test_simultaneous_install_does_not_nest_a_second_package(self):
+        barrier = self.root / "barrier"
+        barrier.mkdir()
+        mkdir = self.mocks / "mkdir"
+        mkdir.write_text('''#!/bin/sh
+case "$1" in */.install-lock)
+  touch "$MOCK_BARRIER/$$"
+  while [ "$(find "$MOCK_BARRIER" -type f | wc -l)" -lt 2 ]; do sleep 0.02; done
+  ;;
+esac
+exec /bin/mkdir "$@"
+''')
+        mkdir.chmod(0o755)
+        env = {**self.env, "MOCK_BARRIER": str(barrier)}
+        processes = [subprocess.Popen(["sh", str(SCRIPT), "install", "v0.2.0"],
+                                      env=env, text=True, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) for _ in range(2)]
+        results = [(process.returncode, stderr)
+                   for process in processes
+                   for _, stderr in [process.communicate(timeout=30)]]
+        self.assertEqual(sorted(code for code, _ in results), [0, 1], results)
+        versions = self.prefix / "opt/kakoi/versions"
+        self.assertFalse(list(versions.glob("*/package")))
+        self.assertEqual(subprocess.check_output([str(self.prefix / "bin/kakoi")], text=True),
+                         "kakoi fixture\n")
+        mkdir.unlink()
+        self.run_install("install", "v0.2.0")
+        self.run_install("uninstall")
+
     def test_unsupported_host_and_libc_fail_before_download(self):
         for args in ({"MOCK_ARCH": "mips64"}, {"MOCK_LIBC": "unknown"},
                      {"MOCK_SYSTEM": "FreeBSD"},

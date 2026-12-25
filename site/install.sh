@@ -12,11 +12,13 @@ bin=$prefix/bin
 temp=
 activation=
 stage=
+lock=
 fail() { printf 'Kakoi install: %s\n' "$*" >&2; exit 1; }
 cleanup() {
     if [ -n "$temp" ]; then rm -rf "$temp"; fi
     if [ -n "$activation" ]; then rm -rf "$activation"; fi
     if [ -n "$stage" ]; then rm -rf "$stage"; fi
+    if [ -n "$lock" ]; then rmdir "$lock"; fi
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -94,6 +96,15 @@ verify_hash() {
 download() {
     curl -fsSL --proto '=https' --tlsv1.2 -o "$temp/$1" "$repo/releases/download/$tag/$1" || fail "download failed: $1"
     [ -s "$temp/$1" ] || fail "empty download: $1"
+}
+
+lock_prefix() {
+    mkdir -p "$root"
+    lock=$root/.install-lock
+    if ! mkdir "$lock" 2>/dev/null; then
+        lock=
+        fail 'another installer is active or a stale .install-lock remains'
+    fi
 }
 
 verify_payload() {
@@ -191,6 +202,7 @@ target=$(host_target)
 temp=$(mktemp -d "${TMPDIR:-/tmp}/kakoi-bootstrap.XXXXXXXX") || fail 'cannot stage download'
 
 if [ "$action" = rollback ] || [ "$action" = uninstall ]; then
+    lock_prefix
     if [ "$#" -eq 2 ]; then wanted=$2
     else
         [ -f "$current" ] && [ ! -L "$current" ] || fail 'no active installation'
@@ -252,6 +264,7 @@ tar -tvzf "$temp/$archive" | awk 'substr($1,1,1) != "-" { bad=1 } END { exit bad
 mkdir "$temp/unpack"
 tar -xzf "$temp/$archive" -C "$temp/unpack" || fail 'archive extraction failed'
 verify_payload "$temp/unpack/$stem"
+lock_prefix
 mkdir -p "$versions"
 if [ -e "$versions/$stem" ] || [ -L "$versions/$stem" ]; then
     [ ! -L "$versions/$stem" ] || fail 'linked installed version'
