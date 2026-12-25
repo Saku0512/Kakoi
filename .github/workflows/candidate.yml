@@ -165,7 +165,8 @@ jobs:
             docs) test "$NATIVE" = skipped ;;
             native|full)
               test "$NATIVE" = success
-              test -n "$NATIVE_SHA" && test "$NATIVE_SHA" = "$GITHUB_SHA"
+              test -n "$NATIVE_SHA"
+              test "$NATIVE_SHA" = "$GITHUB_SHA"
               [[ "$INSTALLER_RECEIPT" =~ ^${GITHUB_SHA}:[a-f0-9]{64}$ ]]
               ;;
             *) exit 1 ;;
