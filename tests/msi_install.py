@@ -49,10 +49,6 @@ def main():
     manifest = native_dist.verify(package, windows_msi.TARGET)
     with tempfile.TemporaryDirectory(prefix="kakoi-msi-") as tmp:
         default = Path(os.environ["LOCALAPPDATA"]) / "Saku0512" / "Kakoi"
-        run("msiexec", "/i", str(msi), "/qn", "/norestart", "ADDLOCAL=Core")
-        if not (default / "manifest.json").is_file():
-            raise AssertionError(f"default per-user MSI location missing: {default}")
-        run("msiexec", "/x", str(msi), "/qn", "/norestart")
         destination = Path(tmp) / "Unicode 日本語 space" / "Kakoi"
         destination.parent.mkdir()
         sentinel = destination.parent / "other-project.txt"
@@ -78,20 +74,12 @@ def main():
         run("wix", "build", "-arch", "x64", "-pdbtype", "none",
             "-ext", "WixToolset.UI.wixext/6.0.2",
             "-out", str(old_msi), str(old_wxs))
-        args = ("msiexec", "/i", str(msi), "/qn", "/norestart",
-                f"INSTALLFOLDER={destination}", "ADDLOCAL=Core")
-        installed = False
+        args = ("msiexec", "/i", str(msi), "/qn", "/norestart", "ADDLOCAL=Core")
         try:
-            run("msiexec", "/i", str(old_msi), "/qn", "/norestart",
-                f"INSTALLFOLDER={destination}", "ADDLOCAL=Core")
+            run("msiexec", "/i", str(old_msi), "/qn", "/norestart", "ADDLOCAL=Core")
             run(*args)
-            installed = True
-            for relative in (*manifest["files"], "manifest.json"):
-                expected = contents[relative]
-                actual = destination / relative
-                if not actual.is_file() or actual.read_bytes() != expected:
-                    raise AssertionError(f"MSI payload differs from tested archive: {relative}")
-            run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
+            if not (default / "manifest.json").is_file():
+                raise AssertionError(f"default per-user MSI location missing: {default}")
             old_removal = subprocess.run(("msiexec", "/x", str(old_msi), "/qn", "/norestart"),
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          timeout=120)
@@ -99,8 +87,20 @@ def main():
                 raise AssertionError(f"older MSI remains registered: {old_removal.returncode}")
             run(*args)
         finally:
-            if installed:
-                run("msiexec", "/x", str(msi), "/qn", "/norestart")
+            run("msiexec", "/x", str(msi), "/qn", "/norestart")
+        custom_args = ("msiexec", "/i", str(msi), "/qn", "/norestart",
+                       f"INSTALLFOLDER={destination}", "ADDLOCAL=Core")
+        try:
+            run(*custom_args)
+            for relative in (*manifest["files"], "manifest.json"):
+                expected = contents[relative]
+                actual = destination / relative
+                if not actual.is_file() or actual.read_bytes() != expected:
+                    raise AssertionError(f"MSI payload differs from tested archive: {relative}")
+            run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
+            run(*custom_args)
+        finally:
+            run("msiexec", "/x", str(msi), "/qn", "/norestart")
         if any((destination / name).exists() for name in manifest["files"]):
             raise AssertionError("MSI uninstall left installed files")
         if sentinel.read_text() != "unrelated":
