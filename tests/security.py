@@ -335,6 +335,7 @@ class Workflows(unittest.TestCase):
     def test_candidate_cannot_substitute_other_results_for_native_checks(self):
         env = self.candidate["jobs"]["verify"]["steps"][0]["env"]
         for key, replacement in (("NATIVE", env["EVIDENCE"]), ("NATIVE_SHA", "${{ github.sha }}"),
+                                 ("SITE", env["EVIDENCE"]),
                                  ("EVIDENCE", env["SCOPE"]), ("SCOPE", env["EVIDENCE"]),
                                  ("MODE", env["VERIFIED_MODE"]), ("VERIFIED_MODE", env["MODE"])):
             with self.subTest(key=key), patch.dict(env, {key: replacement}), self.assertRaisesRegex(
@@ -345,6 +346,7 @@ class Workflows(unittest.TestCase):
         gate = self.candidate["jobs"]["verify"]["steps"][0]
         valid = dict(GITHUB_SHA="a" * 40, SCOPE="success", MODE="full", EVIDENCE="success",
                      VERIFIED_MODE="full", NATIVE="success", NATIVE_SHA="a" * 40,
+                     SITE="success",
                      GITHUB_EVENT_NAME="pull_request")
         docs = dict(MODE="docs", VERIFIED_MODE="docs", NATIVE="skipped", NATIVE_SHA="")
         for changes, ok in [
@@ -353,6 +355,7 @@ class Workflows(unittest.TestCase):
             (dict(**docs, GITHUB_EVENT_NAME="workflow_dispatch"), False),
             (dict(NATIVE="skipped"), False), (dict(NATIVE="failure"), False),
             (dict(NATIVE_SHA=""), False), (dict(NATIVE_SHA="b" * 40), False),
+            (dict(SITE="failure"), False), (dict(SITE="skipped"), False),
             (dict(SCOPE="skipped"), False), (dict(EVIDENCE="cancelled"), False),
             (dict(VERIFIED_MODE="docs"), False), (dict(MODE="", VERIFIED_MODE=""), False),
         ]:
@@ -424,7 +427,7 @@ class Workflows(unittest.TestCase):
 
     def test_checks_cannot_be_silently_removed(self):
         for filename, key in [("security.yml", "schedule"), ("security.yml", "workflow_call"),
-                              ("candidate.yml", "pull_request")]:
+                              ("candidate.yml", "pull_request"), ("docs-site.yml", "workflow_call")]:
             doc = policy.read(ROOT / ".github/workflows" / filename)
             if key == "pull_request":
                 doc["on"][key]["branches"] = ["main"]
@@ -432,6 +435,22 @@ class Workflows(unittest.TestCase):
                 del doc["on"][key]
             with self.subTest(key=key), self.assertRaises(ValueError):
                 policy.workflow(filename, doc)
+
+    def test_site_build_is_part_of_the_required_candidate_gate(self):
+        for change in ("missing job", "missing need", "missing check"):
+            doc = deepcopy(self.candidate)
+            if change == "missing job":
+                del doc["jobs"]["site"]
+            elif change == "missing need":
+                doc["jobs"]["verify"]["needs"].remove("site")
+            else:
+                doc["jobs"]["verify"]["steps"][0]["run"] = "exit 0"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                policy.workflow("candidate.yml", doc)
+        doc = policy.read(ROOT / ".github/workflows/docs-site.yml")
+        doc["jobs"]["build"]["steps"][2]["run"] = "exit 0"
+        with self.assertRaisesRegex(ValueError, "documentation build or preview was removed"):
+            policy.workflow("docs-site.yml", doc)
 
     def test_confirmation_records_only_the_checked_commit(self):
         security = policy.read(ROOT / ".github/workflows/security.yml")

@@ -1,9 +1,6 @@
 name: Documentation site
 on:
-  pull_request:
-    branches: [main, 'release/v*']
-  push:
-    branches: ['release/v*']
+  workflow_call: {}
 permissions:
   contents: read
 jobs:

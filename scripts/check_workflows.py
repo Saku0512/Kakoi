@@ -90,7 +90,8 @@ def candidate(doc):
     require(jobs.get("native") == {"needs": "scope", "if": "needs.scope.outputs.mode != 'docs'",
                                    "uses": "./.github/workflows/portability.yml",
                                    "with": {"transfer": "${{ needs.scope.outputs.transfer == 'true' }}"}}
-            and gate.get("needs") == ["scope", "evidence", "native"]
+            and jobs.get("site") == {"uses": "./.github/workflows/docs-site.yml"}
+            and gate.get("needs") == ["scope", "evidence", "native", "site"]
             and gate.get("if") == "${{ !cancelled() }}"
             and len(gate["steps"]) == 1 and "if" not in gate["steps"][0]
             and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}",
@@ -100,7 +101,10 @@ def candidate(doc):
         "SCOPE": "${{ needs.scope.result }}", "MODE": "${{ needs.scope.outputs.mode }}",
         "EVIDENCE": "${{ needs.evidence.result }}", "VERIFIED_MODE": "${{ needs.evidence.outputs.mode }}",
         "NATIVE": "${{ needs.native.result }}", "NATIVE_SHA": "${{ needs.native.outputs.checked_sha }}",
+        "SITE": "${{ needs.site.result }}",
     }, "incorrect candidate gate inputs")
+    require('test "$SITE" = success' in gate["steps"][0].get("run", "").splitlines(),
+            "candidate gate must require a successful documentation build")
     guard = verify["steps"][0]
     require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
             and verify.get("needs") == "security" and verify.get("if") == "${{ !cancelled() }}"
@@ -179,6 +183,27 @@ def security(doc):
             "security checks must complete before recording a revision")
 
 
+def documentation_site(doc):
+    require(doc["on"] == {"workflow_call": {}} and set(doc["jobs"]) == {"build"},
+            "documentation build must be called by the candidate gate")
+    job = doc["jobs"]["build"]
+    require("if" not in job and len(job["steps"]) == 4,
+            "documentation build must run and retain its preview")
+    first, install, build, preview = job["steps"]
+    checkout(first)
+    require("if" not in install and "if" not in build
+            and install.get("run", "").splitlines() == [
+                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+            and build.get("run", "").splitlines() == [
+                'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
+                "python3 -B tests/docs_site.py -v"]
+            and preview.get("if") == "github.event_name == 'pull_request'"
+            and preview.get("uses", "").startswith("actions/upload-artifact@")
+            and preview.get("with", {}).get("path") == "${{ runner.temp }}/kakoi-site/"
+            and preview["with"].get("if-no-files-found") == "error",
+            "documentation build or preview was removed")
+
+
 def secret_reference(value):
     """Inspect expression-bearing inputs, including step env and action inputs."""
     if isinstance(value, dict):
@@ -221,7 +246,8 @@ def workflow(name, doc):
         check_action(job)
         permissions = job.get("permissions", defaults)
         label = (name, job_id)
-        if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml", "portability.yml"}:
+        if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml", "portability.yml",
+                    "docs-site.yml"}:
             require_enforced(job, label)
         if label == ("candidate.yml", "publish"):
             require(permissions == ATTEST and job.get("if") == PUBLISH
@@ -271,6 +297,8 @@ def workflow(name, doc):
         native_outputs(doc, slots)
     if name == "candidate.yml":
         candidate(doc)
+    if name == "docs-site.yml":
+        documentation_site(doc)
     if name == "cleanup.yml":
         require(set(doc["jobs"]) == {"cleanup"}, "unexpected cleanup jobs")
     if name == "security.yml":
@@ -321,7 +349,8 @@ def audit(root=ROOT):
     dependencies(tomllib.loads((root / "deny.toml").read_text(encoding="utf-8")))
     directory = root / ".github/workflows"
     files = {p.name: p for p in directory.iterdir() if p.suffix.lower() in (".yaml", ".yml")}
-    require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml", "portability.yml"} <= files.keys(),
+    require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml", "portability.yml",
+             "docs-site.yml"} <= files.keys(),
             "missing workflow")
     for name, path in files.items():
         workflow(name, read(path))

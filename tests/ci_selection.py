@@ -18,7 +18,7 @@ class Selection(unittest.TestCase):
         for mode, files in [
             ("docs", {"ROADMAP.md", "docs/benchmarks.md"}),
             ("docs", {"site/build.py", "site/content/ja/learn.md", "site/style.css"}),
-            ("docs", {".github/workflows/docs-site.yml", "site/site.js"}),
+            ("full", {".github/workflows/docs-site.yml", "site/site.js"}),
             ("native", {"README.ja.md", "docs/tutorial.md", "docs/install.md"}),
             ("native", {"docs/guide.md", "docs/guide.ja.md", "docs/compatibility.md"}),
             ("full", {"scripts/walkthrough.py"}),

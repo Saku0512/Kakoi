@@ -21,7 +21,7 @@ NATIVE = {"Cargo.toml", "Cargo.lock", "tests/conformance.py", "tests/native.py",
 
 def site_input(path):
     # The dedicated site workflow builds and checks these files on each PR.
-    return path == ".github/workflows/docs-site.yml" or (
+    return (
         path.startswith("site/") and path.endswith((".md", ".py", ".css", ".js"))
     )
 
