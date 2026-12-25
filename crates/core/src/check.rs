@@ -586,6 +586,16 @@ impl<'a> Checker<'a> {
                 }
                 return self.unsupported(*span, feature);
             }
+            Node::Record(entries) => {
+                if self.recover_gaps {
+                    for (_, value) in entries { self.expr(value); }
+                }
+                return self.unsupported(e.span, "record literal");
+            }
+            Node::Select(value, _) => {
+                if self.recover_gaps { self.expr(value); }
+                return self.unsupported(e.span, "member selection");
+            }
             Node::Draw(at, ty) => {
                 let d = self.draw_domain(ty)?;
                 let (population, placeholder) = match d.ty {
@@ -740,7 +750,7 @@ impl<'a> Checker<'a> {
         // depends only on module types, never on the current rank. Reuse
         // normalized inline sets rather than sorting them on each visit.
         let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
-            unreachable!()
+            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
         };
         if let Some(d) = self.loop_domains.get(start) {
             return d.clone();
