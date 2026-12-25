@@ -44,7 +44,7 @@ def run(*command):
         log.unlink(missing_ok=True)
 
 
-def output(*command):
+def command_output(*command):
     result = subprocess.run(command, capture_output=True, timeout=90)
     if result.returncode:
         raise RuntimeError(f"{command!r}: {result.returncode}\n{result.stderr!r}")
@@ -192,16 +192,16 @@ def main():
                     raise AssertionError(f"MSI payload differs from tested archive: {relative}")
             binary = str(destination / "bin" / "kakoi.exe")
             clock = str(destination / "examples" / "clock.koi")
-            banner = output(binary, "--version")
+            banner = command_output(binary, "--version")
             if manifest["version"].encode() not in banner or windows_msi.TARGET.encode() not in banner:
                 raise AssertionError(f"installed MSI compiler identity differs: {banner!r}")
-            if b"Native link check passed" not in output(binary, "doctor"):
+            if b"Native link check passed" not in command_output(binary, "doctor"):
                 raise AssertionError("installed MSI doctor failed")
-            if output(binary, "run", clock, "-O0") != b"Saku 0\n":
+            if command_output(binary, "run", clock, "-O0") != b"Saku 0\n":
                 raise AssertionError("installed MSI clock output differs")
             built = Path(tmp) / "built 日本語.exe"
             run(binary, "build", clock, "-O0", "-o", str(built))
-            if output(str(built)) != b"Saku 0\n":
+            if command_output(str(built)) != b"Saku 0\n":
                 raise AssertionError("MSI native build output differs")
             install_at(msi, destination)
             if sentinel.read_text() != "unrelated":
