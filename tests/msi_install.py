@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import winreg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist
@@ -40,6 +41,19 @@ def run(*command):
         raise RuntimeError(f"{command!r}: {result.returncode}\n{log_tail(log)}")
     if log is not None:
         log.unlink(missing_ok=True)
+
+
+def user_path():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            value, _ = winreg.QueryValueEx(key, "Path")
+            return value
+    except FileNotFoundError:
+        return ""
+
+
+def path_entries(value):
+    return [entry for entry in value.split(";") if entry]
 
 
 def install_at(msi, destination):
@@ -84,8 +98,7 @@ def main():
         default = Path(os.environ["LOCALAPPDATA"]) / "Saku0512" / "Kakoi"
         destination = Path(tmp) / "Unicode 日本語 space" / "Kakoi"
         destination.parent.mkdir()
-        sentinel = destination.parent / "other-project.txt"
-        sentinel.write_text("unrelated")
+        sentinel = destination / "other-project.txt"
         contents = native_dist.archive_contents(package / (package.name + ".zip"),
                                                 package.name, windows_msi.TARGET)
         major, minor, patch = map(int, manifest["version"].split("."))
@@ -125,6 +138,7 @@ def main():
         try:
             install_at(msi, destination)
             custom_installed = True
+            sentinel.write_text("unrelated")
             for relative in (*manifest["files"], "manifest.json"):
                 expected = contents[relative]
                 actual = destination / relative
@@ -132,6 +146,8 @@ def main():
                     raise AssertionError(f"MSI payload differs from tested archive: {relative}")
             run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
             install_at(msi, destination)
+            if sentinel.read_text() != "unrelated":
+                raise AssertionError("repeat MSI install removed unrelated files")
         finally:
             if custom_installed:
                 run("msiexec", "/x", str(msi), "/qn", "/norestart")
@@ -139,7 +155,24 @@ def main():
             raise AssertionError("MSI uninstall left installed files")
         if sentinel.read_text() != "unrelated":
             raise AssertionError("MSI removed unrelated files")
-    print("Upgraded, repeated, and uninstalled the exact tested MSI payload")
+        before = path_entries(user_path())
+        selected_bin = str(default / "bin")
+        if selected_bin in before:
+            raise AssertionError("test user PATH already contains the Kakoi bin directory")
+        path_installed = False
+        try:
+            run("msiexec", "/i", str(msi), "/qn", "/norestart",
+                "ADDLOCAL=Core,PathFeature")
+            path_installed = True
+            selected = path_entries(user_path())
+            if selected.count(selected_bin) != 1 or any(entry not in selected for entry in before):
+                raise AssertionError("MSI did not append to the user PATH")
+        finally:
+            if path_installed:
+                run("msiexec", "/x", str(msi), "/qn", "/norestart")
+        if path_entries(user_path()) != before:
+            raise AssertionError("MSI uninstall did not restore the user PATH")
+    print("Upgraded, repeated, and uninstalled the exact tested MSI payload and PATH feature")
 
 
 if __name__ == "__main__":
