@@ -58,20 +58,21 @@ def path_entries(value):
 
 def apps_registration():
     root = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, root) as parent:
-            matches = []
-            for index in range(winreg.QueryInfoKey(parent)[0]):
-                with winreg.OpenKey(parent, winreg.EnumKey(parent, index)) as entry:
-                    try:
-                        if winreg.QueryValueEx(entry, "DisplayName")[0] == "Kakoi":
-                            matches.append((winreg.QueryValueEx(entry, "DisplayVersion")[0],
-                                            winreg.QueryValueEx(entry, "UninstallString")[0]))
-                    except FileNotFoundError:
-                        continue
-            return matches
-    except FileNotFoundError:
-        return []
+    matches = []
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, root) as parent:
+                for index in range(winreg.QueryInfoKey(parent)[0]):
+                    with winreg.OpenKey(parent, winreg.EnumKey(parent, index)) as entry:
+                        try:
+                            if winreg.QueryValueEx(entry, "DisplayName")[0] == "Kakoi":
+                                matches.append((winreg.QueryValueEx(entry, "DisplayVersion")[0],
+                                                winreg.QueryValueEx(entry, "UninstallString")[0]))
+                        except FileNotFoundError:
+                            continue
+        except FileNotFoundError:
+            continue
+    return matches
 
 
 def install_at(msi, destination):
