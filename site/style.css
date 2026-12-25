@@ -10,6 +10,8 @@ header { position: sticky; top: 0; z-index: 2; display: flex; justify-content: s
 header a { color: white; }
 header a:hover { color: #aee8de; }
 .brand { font-size: 1.35rem; font-weight: 800; text-decoration: none; letter-spacing: .02em; }
+.preview { margin: 0; padding: .5rem clamp(1rem, 4vw, 3rem); background: #fff1ce; color: #473500; font-weight: 700; }
+.welcome .preview { padding: .75rem 1rem; }
 .layout { display: grid; grid-template-columns: minmax(12rem, 15rem) minmax(0, 47rem) minmax(11rem, 14rem); grid-template-areas: "chapters content outline"; gap: clamp(1rem, 3vw, 3rem); max-width: 92rem; padding: 2rem clamp(1rem, 3vw, 3rem); margin: auto; }
 .chapters { grid-area: chapters; }
 .outline { grid-area: outline; }

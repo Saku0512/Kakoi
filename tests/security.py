@@ -452,6 +452,23 @@ class Workflows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "documentation build or preview was removed"):
             policy.workflow("docs-site.yml", doc)
 
+    def test_pages_preview_cannot_publish_a_pr_or_skip_its_build(self):
+        source = policy.read(ROOT / ".github/workflows/pages-preview.yml")
+        for change in ("pr trigger", "other branch", "skip build", "extra write", "unchecked artifact"):
+            doc = deepcopy(source)
+            if change == "pr trigger":
+                doc["on"]["pull_request"] = {"branches": ["release/v0.3.0"]}
+            elif change == "other branch":
+                doc["on"]["push"]["branches"] = ["release/v*"]
+            elif change == "skip build":
+                doc["jobs"]["deploy"]["needs"] = []
+            elif change == "extra write":
+                doc["jobs"]["build"]["permissions"] = {"contents": "write"}
+            else:
+                doc["jobs"]["build"]["steps"][2]["run"] = "exit 0"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                policy.workflow("pages-preview.yml", doc)
+
     def test_confirmation_records_only_the_checked_commit(self):
         security = policy.read(ROOT / ".github/workflows/security.yml")
         done = security["jobs"]["policy"]["steps"][-1]

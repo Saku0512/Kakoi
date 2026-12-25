@@ -23,10 +23,12 @@ LABELS = {
 TEXT = {
     "en": {"skip": "Skip to content", "menu": "Chapters", "outline": "On this page",
            "edit": "Edit this page", "previous": "Previous", "next": "Next",
-           "copy": "Copy", "copied": "Copied", "alternate": "日本語"},
+           "copy": "Copy", "copied": "Copied", "alternate": "日本語",
+           "preview": "Development preview · compiler v0.3.0 is not released"},
     "ja": {"skip": "本文へ", "menu": "章一覧", "outline": "このページの目次",
            "edit": "このページを編集", "previous": "前へ", "next": "次へ",
-           "copy": "コピー", "copied": "コピーしました", "alternate": "English"},
+           "copy": "コピー", "copied": "コピーしました", "alternate": "English",
+           "preview": "開発プレビュー · コンパイラ v0.3.0 は未リリースです"},
 }
 
 
@@ -122,6 +124,7 @@ def build(output: Path, base: str) -> None:
 <body><a class="skip" href="#content">{t['skip']}</a>
 <header><a class="brand" href="{url(base, lang, '')}">Kakoi</a>
 <nav aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, page)}">{t['alternate']}</a></nav></header>
+<p class="preview" role="status">{t['preview']}</p>
 <div class="layout"><nav class="chapters" aria-label="{t['menu']}">
 <details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>
 <aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
@@ -139,6 +142,7 @@ def build(output: Path, base: str) -> None:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Kakoi documentation</title><link rel="stylesheet" href="'
         + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
+        '<p class="preview">Development preview / 開発プレビュー · compiler v0.3.0 is not released / コンパイラ v0.3.0 は未リリースです</p>'
         '<p>Choose a language / 言語を選択</p><p><a href="' + url(base, "en", "")
         + '">English</a> · <a href="' + url(base, "ja", "")
         + '">日本語</a></p></main></body></html>', encoding="utf-8")

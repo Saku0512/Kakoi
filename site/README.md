@@ -15,4 +15,4 @@ python3 -B site/build.py --base / --output site/_build
 python3 -m http.server --directory site/_build 8000
 ```
 
-Open `http://localhost:8000/en/` or `/ja/`. The CI workflow builds with `/Kakoi/` and retains the output as a PR artifact. Deployment is reserved for the matching compiler release.
+Open `http://localhost:8000/en/` or `/ja/`. The CI workflow builds with `/Kakoi/` and retains the output as a PR artifact. A separate workflow publishes a clearly marked development preview from `release/v0.3.0` after checking the built pages. Pull requests never deploy. The preview label remains until the matching compiler release and full documentation have been qualified.

@@ -14,6 +14,8 @@ ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
+PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
+PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
 CLEANUP = ("github.run_attempt == '1' && github.event.pull_request.merge_commit_sha != '' && "
            "github.event.pull_request.merged == true && "
            "github.event.pull_request.head.repo.full_name == github.repository && "
@@ -204,6 +206,35 @@ def documentation_site(doc):
             "documentation build or preview was removed")
 
 
+def pages_preview(doc):
+    require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]}}
+            and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
+            and set(doc["jobs"]) == {"build", "deploy"},
+            "Pages preview must publish only the reviewed release branch")
+    build, deploy = doc["jobs"]["build"], doc["jobs"]["deploy"]
+    require("if" not in build and "permissions" not in build and len(build["steps"]) == 4,
+            "Pages build must run before deployment without write access")
+    first, install, render, upload = build["steps"]
+    checkout(first)
+    require("if" not in install and "if" not in render and "if" not in upload
+            and install.get("run", "").splitlines() == [
+                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+            and render.get("run", "").splitlines() == [
+                'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
+                "python3 -B tests/docs_site.py -v"]
+            and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
+            and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
+            "Pages artifact must contain the checked site")
+    require(deploy.get("needs") == "build" and deploy.get("if") == PAGES_PREVIEW
+            and deploy.get("environment") == {
+                "name": "github-pages", "url": "${{ steps.deployment.outputs.page_url }}"}
+            and deploy.get("permissions") == PAGES_PERMISSIONS
+            and deploy.get("steps") == [{
+                "id": "deployment",
+                "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"}],
+            "Pages write access must be isolated to the checked release deployment")
+
+
 def secret_reference(value):
     """Inspect expression-bearing inputs, including step env and action inputs."""
     if isinstance(value, dict):
@@ -247,12 +278,16 @@ def workflow(name, doc):
         permissions = job.get("permissions", defaults)
         label = (name, job_id)
         if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml", "portability.yml",
-                    "docs-site.yml"}:
+                    "docs-site.yml", "pages-preview.yml"}:
             require_enforced(job, label)
         if label == ("candidate.yml", "publish"):
             require(permissions == ATTEST and job.get("if") == PUBLISH
                     and job.get("needs") == "verify" and job.get("environment") == "compiler-release",
                     "publication requires approved main dispatch, successful verification and a tag")
+        elif label == ("pages-preview.yml", "deploy"):
+            require(permissions == PAGES_PERMISSIONS and job.get("if") == PAGES_PREVIEW
+                    and job.get("needs") == "build" and "secrets" not in job
+                    and not secret_reference(job), "Pages deployment must follow a checked release build")
         elif label == ("cleanup.yml", "cleanup"):
             cleanup(job, doc["on"], defaults)
         else:
@@ -299,6 +334,8 @@ def workflow(name, doc):
         candidate(doc)
     if name == "docs-site.yml":
         documentation_site(doc)
+    if name == "pages-preview.yml":
+        pages_preview(doc)
     if name == "cleanup.yml":
         require(set(doc["jobs"]) == {"cleanup"}, "unexpected cleanup jobs")
     if name == "security.yml":
@@ -350,7 +387,7 @@ def audit(root=ROOT):
     directory = root / ".github/workflows"
     files = {p.name: p for p in directory.iterdir() if p.suffix.lower() in (".yaml", ".yml")}
     require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml", "portability.yml",
-             "docs-site.yml"} <= files.keys(),
+             "docs-site.yml", "pages-preview.yml"} <= files.keys(),
             "missing workflow")
     for name, path in files.items():
         workflow(name, read(path))
