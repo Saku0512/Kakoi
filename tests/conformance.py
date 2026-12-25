@@ -454,6 +454,19 @@ class Conformance(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
 
+        self.src.write_text(
+            "type Coin=enum {Heads,Tails};fn main(){print(Coin.Unknown);}",
+            encoding="utf-8",
+        )
+        diagnostics = [
+            self.cli(
+                "kakoi", "run", self.src, mode, "--diagnostic-format=json", status=1
+            )
+            for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3")
+        ]
+        self.assertTrue(all(b'"code":"UnknownName"' in diagnostic for diagnostic in diagnostics))
+        self.assertTrue(all(diagnostic == diagnostics[0] for diagnostic in diagnostics[1:]))
+
     def test_parse_before_feature_and_entry_errors(self):
         self.assert_rejected("type T=string[pattern:/a/]", 1, "SyntaxError", "")
         self.assert_rejected("fn main(){if(true){print(1 & 2);}}",
