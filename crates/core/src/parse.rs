@@ -2,11 +2,11 @@ mod declarations;
 mod interactive;
 pub(crate) use interactive::interactive;
 mod types;
-use std::collections::HashMap;
 use crate::{
     BigInt, Diagnostic, DiagnosticCode, Kind, Result, Span, Token,
     ir::{Op, Type, Value},
 };
+use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub struct Name<'a>(pub &'a str, pub Span);
@@ -137,7 +137,7 @@ pub enum Node<'a> {
     Lit(Value),
     Unsupported(Span, &'static str, Vec<Expr<'a>>),
     Record(Vec<(Name<'a>, Expr<'a>)>),
-    Select(Box<Expr<'a>>, Name<'a>),
+    Select(Box<Expr<'a>>, Name<'a>, Span),
     Metadata(Name<'a>, Name<'a>),
     Membership(Span, Box<Expr<'a>>, TypeExpr<'a>),
     Read(Name<'a>),
@@ -156,6 +156,7 @@ struct Parser<'a> {
     // Type references never depend on value frames. Keep even the ones
     // inside a type expression whose domain cannot yet be represented.
     type_uses: Vec<Name<'a>>,
+    declaration_uses: bool,
     // Grammar failures propagate immediately. These later-phase diagnostics
     // must never prevent a syntax check of the remaining tokens.
     deferred: Option<Diagnostic>,
@@ -205,6 +206,7 @@ impl<'a> Parser<'a> {
             tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
             pos: 0,
             type_uses: vec![],
+            declaration_uses: false,
             deferred: None,
             recover_gaps: false,
             disabled: None,
@@ -544,7 +546,11 @@ impl<'a> Parser<'a> {
             "]"
         };
         if self.take(close) {
-            return Ok(if record { Node::Record(vec![]) } else { Node::Unsupported(self.tokens[self.pos - 1].span, "aggregate literal", vec![]) });
+            return Ok(if record {
+                Node::Record(vec![])
+            } else {
+                Node::Unsupported(self.tokens[self.pos - 1].span, "aggregate literal", vec![])
+            });
         }
         let mut entries = vec![];
         let mut first = HashMap::new();
@@ -553,22 +559,36 @@ impl<'a> Parser<'a> {
                 let field = self.name()?;
                 self.expect(":")?;
                 Some(field)
-            } else { None };
+            } else {
+                None
+            };
             let value = self.expr(0, depth + 1)?;
             if let Some(field) = field {
                 if let Some(prior) = first.insert(field.0, field.1) {
-                    self.defer(field.1.error(DiagnosticCode::DuplicateBinding,
-                        format!("duplicate record entry '{}'", field.0)).related(prior, "first entry"));
+                    self.defer(
+                        field
+                            .1
+                            .error(
+                                DiagnosticCode::DuplicateBinding,
+                                format!("duplicate record entry '{}'", field.0),
+                            )
+                            .related(prior, "first entry"),
+                    );
                 }
                 entries.push((field, value));
+            } else {
+                values.push(value);
             }
-            else { values.push(value); }
             if !self.take(",") {
                 break;
             }
         }
         self.expect(close)?;
-        Ok(if record { Node::Record(entries) } else { Node::Unsupported(self.tokens[self.pos - 1].span, "aggregate literal", values) })
+        Ok(if record {
+            Node::Record(entries)
+        } else {
+            Node::Unsupported(self.tokens[self.pos - 1].span, "aggregate literal", values)
+        })
     }
 
     fn odds(&mut self, depth: usize) -> Result<()> {
@@ -593,8 +613,14 @@ impl<'a> Parser<'a> {
     fn expression(&self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
         let height = match &node {
             Node::Membership(_, value, _) => 1 + value.height,
-            Node::Select(value, _) => 1 + value.height,
-            Node::Record(entries) => 1 + entries.iter().map(|(_, value)| value.height).max().unwrap_or(0),
+            Node::Select(value, _, _) => 1 + value.height,
+            Node::Record(entries) => {
+                1 + entries
+                    .iter()
+                    .map(|(_, value)| value.height)
+                    .max()
+                    .unwrap_or(0)
+            }
             Node::Call(_, args)
             | Node::Apply(_, _, args)
             | Node::Unsupported(_, _, args)
@@ -708,12 +734,15 @@ impl<'a> Parser<'a> {
                 let at = self.peek().span;
                 if self.take(".") {
                     let field = self.name()?;
-                    left = self.expression(t.span, Node::Select(Box::new(left), field))?;
+                    left = self.expression(t.span, Node::Select(Box::new(left), field, at))?;
                 } else {
                     self.expect("[")?;
                     let index = self.expr(0, depth + 1)?;
                     self.expect("]")?;
-                    left = self.expression(t.span, Node::Unsupported(at, "index selector", vec![left, index]))?;
+                    left = self.expression(
+                        t.span,
+                        Node::Unsupported(at, "index selector", vec![left, index]),
+                    )?;
                 }
             }
         }
@@ -859,20 +888,54 @@ mod function_tests {
     fn aggregates_keep_fields_variants_entries_selectors_and_byte_spans() {
         let source = "type Clock = struct { hour: int; name: string; }; // comment\ntype Status = enum { ok, failed, }; fn main() { let x = { hour: 7, name: \"é\" }; print(x.hour); print(Status.ok); }";
         let tokens = crate::scan(source.as_bytes()).unwrap();
-        assert!(tokens.iter().any(|token| token.kind == Kind::Trivia && token.raw == "// comment"));
+        assert!(
+            tokens
+                .iter()
+                .any(|token| token.kind == Kind::Trivia && token.raw == "// comment")
+        );
         let file = file(&tokens).unwrap();
         assert_eq!(file.decls.len(), 2);
-        let TypePart::Record(fields, _) = &file.decls[0].ty.0[0] else { panic!("record type lost") };
-        assert_eq!(fields.iter().map(|f| f.name.0).collect::<Vec<_>>(), ["hour", "name"]);
-        assert_eq!(fields[1].name.1, Span(source.find("name: string").unwrap(), source.find("name: string").unwrap() + 4));
-        let TypePart::Enum(variants, _) = &file.decls[1].ty.0[0] else { panic!("enum type lost") };
-        assert_eq!(variants.iter().map(|v| v.0).collect::<Vec<_>>(), ["ok", "failed"]);
-        let Stmt::Bind(_, _, _, literal) = &file.entries[0].body[0] else { panic!("literal lost") };
-        let Node::Record(entries) = &literal.node else { panic!("entry names lost") };
-        assert_eq!(entries[1].0.1, Span(source.find("name: \"é\"").unwrap(), source.find("name: \"é\"").unwrap() + 4));
+        let TypePart::Record(fields, _) = &file.decls[0].ty.0[0] else {
+            panic!("record type lost")
+        };
+        assert_eq!(
+            fields.iter().map(|f| f.name.0).collect::<Vec<_>>(),
+            ["hour", "name"]
+        );
+        assert_eq!(
+            fields[1].name.1,
+            Span(
+                source.find("name: string").unwrap(),
+                source.find("name: string").unwrap() + 4
+            )
+        );
+        let TypePart::Enum(variants, _) = &file.decls[1].ty.0[0] else {
+            panic!("enum type lost")
+        };
+        assert_eq!(
+            variants.iter().map(|v| v.0).collect::<Vec<_>>(),
+            ["ok", "failed"]
+        );
+        let Stmt::Bind(_, _, _, literal) = &file.entries[0].body[0] else {
+            panic!("literal lost")
+        };
+        let Node::Record(entries) = &literal.node else {
+            panic!("entry names lost")
+        };
+        assert_eq!(
+            entries[1].0.1,
+            Span(
+                source.find("name: \"é\"").unwrap(),
+                source.find("name: \"é\"").unwrap() + 4
+            )
+        );
         for (statement, base, field) in [(1, "x", "hour"), (2, "Status", "ok")] {
-            let Stmt::Call(_, args) = &file.entries[0].body[statement] else { panic!("call lost") };
-            let Node::Select(value, member) = &args[0].node else { panic!("selector lost") };
+            let Stmt::Call(_, args) = &file.entries[0].body[statement] else {
+                panic!("call lost")
+            };
+            let Node::Select(value, member, _) = &args[0].node else {
+                panic!("selector lost")
+            };
             assert_eq!(member.0, field);
             assert!(matches!(&value.node, Node::Read(Name(name, _)) if *name == base));
         }
