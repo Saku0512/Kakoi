@@ -933,11 +933,13 @@ mod function_tests {
             let Stmt::Call(_, args) = &file.entries[0].body[statement] else {
                 panic!("call lost")
             };
-            let Node::Select(value, member, _) = &args[0].node else {
+            let Node::Select(value, member, dot) = &args[0].node else {
                 panic!("selector lost")
             };
             assert_eq!(member.0, field);
             assert!(matches!(&value.node, Node::Read(Name(name, _)) if *name == base));
+            let start = source.find(&format!("{base}.{field}")).unwrap() + base.len();
+            assert_eq!(*dot, Span(start, start + 1));
         }
     }
 
@@ -950,6 +952,19 @@ mod function_tests {
         ] {
             let tokens = crate::scan(source.as_bytes()).unwrap();
             assert_eq!(file(&tokens).err().unwrap().code, "DuplicateBinding");
+        }
+    }
+
+    #[test]
+    fn malformed_aggregate_delimiters_and_members_report_syntax_errors() {
+        for source in [
+            "type R = struct { x: int; fn main() {}",
+            "type E = enum { ok, failed; fn main() {}",
+            "fn main() { let x = { a: 1; } ; }",
+            "fn main() { let x = { a: 1 }; print(x.); }",
+        ] {
+            let tokens = crate::scan(source.as_bytes()).unwrap();
+            assert_eq!(file(&tokens).err().unwrap().code, "SyntaxError", "{source}");
         }
     }
 }
