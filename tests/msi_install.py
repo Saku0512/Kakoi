@@ -1,4 +1,5 @@
 """Exercise the Windows MSI outside the source checkout."""
+import ctypes
 import os
 from pathlib import Path
 import subprocess
@@ -39,6 +40,38 @@ def run(*command):
         raise RuntimeError(f"{command!r}: {result.returncode}\n{log_tail(log)}")
     if log is not None:
         log.unlink(missing_ok=True)
+
+
+def install_at(msi, destination):
+    """Pass a Unicode directory property directly to the Windows Installer API."""
+    log = Path(tempfile.gettempdir()) / f"kakoi-msi-{uuid.uuid4().hex}.log"
+    print("MSI qualification: custom directory", str(destination), flush=True)
+    command = (sys.executable, __file__, "--api-install", str(msi), str(destination), str(log))
+    try:
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=120)
+    except subprocess.TimeoutExpired:
+        print(log_tail(log), flush=True)
+        raise
+    if result.returncode not in (0, 3010):
+        raise RuntimeError(f"Windows Installer API returned {result.returncode}\n{log_tail(log)}")
+    log.unlink(missing_ok=True)
+
+
+def api_install():
+    dll = ctypes.WinDLL("msi")
+    dll.MsiSetInternalUI.argtypes = (ctypes.c_uint, ctypes.c_void_p)
+    dll.MsiSetInternalUI.restype = ctypes.c_uint
+    dll.MsiEnableLogW.argtypes = (ctypes.c_uint, ctypes.c_wchar_p, ctypes.c_uint)
+    dll.MsiEnableLogW.restype = ctypes.c_uint
+    dll.MsiInstallProductW.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
+    dll.MsiInstallProductW.restype = ctypes.c_uint
+    dll.MsiSetInternalUI(2, None)  # INSTALLUILEVEL_NONE
+    status = dll.MsiEnableLogW(0x1fff, sys.argv[4], 0)
+    if status:
+        raise RuntimeError(f"MSI logging failed: {status}")
+    sys.exit(dll.MsiInstallProductW(sys.argv[2],
+             f'INSTALLFOLDER="{sys.argv[3]}" ADDLOCAL=Core REBOOT=ReallySuppress'))
 
 
 def main():
@@ -88,11 +121,9 @@ def main():
             run(*args)
         finally:
             run("msiexec", "/x", str(msi), "/qn", "/norestart")
-        custom_args = ("msiexec", "/i", str(msi), "/qn", "/norestart",
-                       f'INSTALLFOLDER="{destination}"', "ADDLOCAL=Core")
         custom_installed = False
         try:
-            run(*custom_args)
+            install_at(msi, destination)
             custom_installed = True
             for relative in (*manifest["files"], "manifest.json"):
                 expected = contents[relative]
@@ -100,7 +131,7 @@ def main():
                 if not actual.is_file() or actual.read_bytes() != expected:
                     raise AssertionError(f"MSI payload differs from tested archive: {relative}")
             run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
-            run(*custom_args)
+            install_at(msi, destination)
         finally:
             if custom_installed:
                 run("msiexec", "/x", str(msi), "/qn", "/norestart")
@@ -112,4 +143,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "--api-install":
+        api_install()
+    else:
+        main()
