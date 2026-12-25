@@ -6,7 +6,9 @@ impl<'a> Parser<'a> {
     pub(super) fn type_decl(&mut self) -> Result<Option<Decl<'a>>> {
         let name = self.name()?;
         self.expect("=")?;
-        let ty = self.ty()?;
+        let start = self.type_uses.len();
+        self.declaration_uses = true;
+        let ty = self.declared_type()?;
         self.predicate()?;
         let correction = if self.take("=>") {
             self.short_policy()?
@@ -24,9 +26,12 @@ impl<'a> Parser<'a> {
         };
         self.attributes()?;
         self.expect(";")?;
+        self.declaration_uses = false;
+        let dependencies = self.type_uses.split_off(start);
         Ok(ty.map(|ty| Decl {
             name,
             ty,
+            dependencies,
             correction,
         }))
     }

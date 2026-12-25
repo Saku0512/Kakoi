@@ -224,6 +224,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn aggregate_dependencies_reject_nested_cycles_before_execution() {
+        for source in [
+            "type A = struct { self: A; }; fn main() {}",
+            "type A = struct { field: array<B>; }; type B = A; fn main() {}",
+            "type A = string[chars: B]; type B = A; fn main() {}",
+        ] {
+            let diagnostics = check_all(source.as_bytes()).err().unwrap();
+            assert!(
+                diagnostics.iter().any(|d| d.code == "DependencyCycle"),
+                "{source}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn aggregate_names_resolve_forward_and_reject_unknown_or_colliding_names() {
+        let forward = "type R = struct { value: Later; }; type Later = int; fn main() {}";
+        assert!(validate_declarations(forward.as_bytes()).is_ok());
+        let diagnostics = check_all(forward.as_bytes()).err().unwrap();
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.code == "UnknownType" || d.code == "DependencyCycle"),
+            "{diagnostics:?}"
+        );
+        let unknown = "type R = struct { value: Missing; }; fn main() {}";
+        assert!(
+            check_all(unknown.as_bytes())
+                .err()
+                .unwrap()
+                .iter()
+                .any(|d| d.code == "UnknownType")
+        );
+        let collision = "type R = enum { a }; fn R() {} fn main() {}";
+        assert!(
+            check_all(collision.as_bytes())
+                .err()
+                .unwrap()
+                .iter()
+                .any(|d| d.code == "DuplicateBinding")
+        );
+    }
+
+    #[test]
+    fn nested_aggregate_constraints_are_checked_without_panicking() {
+        let constrained_array = "type R = struct { xs: array<int>[len: 1]; }; fn main() {}";
+        let errors = validate_declarations(constrained_array.as_bytes())
+            .err()
+            .expect("unsupported array constraint must be diagnosed");
+        assert!(
+            errors.iter().any(|e| e.code == "UnsupportedCore"),
+            "{errors:?}"
+        );
+
+        for source in [
+            "type R = struct { x: int['a']; }; fn main() {}",
+            "type R = struct { x: bool[1..3]; }; fn main() {}",
+            "type R = struct { x: array<bool[1..3]>; }; fn main() {}",
+        ] {
+            let errors = validate_declarations(source.as_bytes()).err().unwrap();
+            assert!(
+                errors.iter().any(|e| e.code == "InvalidDeclaration"),
+                "{source}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
     fn diagnostic_ties_compare_outer_then_inner_rank_before_code() {
         let error = |code, ranks: &[u32]| {
             let mut d = Span(10, 11).error(code, "").in_flow(true);

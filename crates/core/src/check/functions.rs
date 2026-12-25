@@ -317,7 +317,13 @@ impl<'a> Resolver<'a, '_> {
                 format!("unknown value '{name}'"),
             )
         };
-        self.errors.push(span.error(code, message));
+        if !self
+            .errors
+            .iter()
+            .any(|error| error.span == span && error.code == code.name())
+        {
+            self.errors.push(span.error(code, message));
+        }
     }
 
     fn call(&mut self, name: Name<'a>, args: &[Expr<'a>]) {
@@ -350,6 +356,17 @@ impl<'a> Resolver<'a, '_> {
             Node::Call(name, args) => self.call(*name, args),
             Node::Draw(..) | Node::Metadata(..) => {}
             Node::Membership(_, value, _) => self.expr(value),
+            Node::Record(entries) => {
+                for (_, value) in entries {
+                    self.expr(value);
+                }
+            }
+            Node::Select(value, _, _) => {
+                if !matches!(&value.node, Node::Read(name) if self.local(name.0).is_none() && self.types.contains_key(name.0))
+                {
+                    self.expr(value);
+                }
+            }
             Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
@@ -752,6 +769,21 @@ impl<'a> Returns<'a, '_> {
                     self.expr(arg);
                 }
                 self.errors.push(at.gap(feature));
+                None
+            }
+            Node::Record(entries) => {
+                for (_, value) in entries {
+                    self.expr(value);
+                }
+                self.errors
+                    .push(Span(expr.span.0, expr.span.0 + 1).gap("record literal"));
+                None
+            }
+            Node::Select(value, _, at) => {
+                if !matches!(&value.node, Node::Read(name) if self.types.contains_key(name.0)) {
+                    self.expr(value);
+                }
+                self.errors.push(at.gap("member selection"));
                 None
             }
             Node::Call(name, args) => self.call(*name, args, Some(expr.span)),

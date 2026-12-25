@@ -6,6 +6,7 @@ use crate::{
     BigInt, Diagnostic, DiagnosticCode, Kind, Result, Span, Token,
     ir::{Op, Type, Value},
 };
+use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub struct Name<'a>(pub &'a str, pub Span);
@@ -13,6 +14,9 @@ pub struct Name<'a>(pub &'a str, pub Span);
 pub struct TypeExpr<'a>(pub Vec<TypePart<'a>>);
 pub enum TypePart<'a> {
     Atom(Name<'a>, Option<Constraint>),
+    Record(Vec<Parameter<'a>>, Span),
+    Enum(Vec<Name<'a>>, Span),
+    Array(Box<TypeExpr<'a>>, Span),
     Combine(SetOp, Span),
 }
 pub enum TextRule {
@@ -22,6 +26,7 @@ pub enum TextRule {
     Suffix(std::sync::Arc<str>),
 }
 pub enum Constraint {
+    Unsupported(Span, &'static str),
     Text(Span, Vec<std::rc::Rc<TextRule>>),
     Bounds {
         span: Span,
@@ -66,6 +71,7 @@ impl Correction {
 pub struct Decl<'a> {
     pub name: Name<'a>,
     pub ty: TypeExpr<'a>,
+    pub dependencies: Vec<Name<'a>>,
     pub correction: Option<(Correction, Span)>,
 }
 pub struct Parameter<'a> {
@@ -130,6 +136,8 @@ pub enum Node<'a> {
     Draw(Span, TypeExpr<'a>),
     Lit(Value),
     Unsupported(Span, &'static str, Vec<Expr<'a>>),
+    Record(Vec<(Name<'a>, Expr<'a>)>),
+    Select(Box<Expr<'a>>, Name<'a>, Span),
     Metadata(Name<'a>, Name<'a>),
     Membership(Span, Box<Expr<'a>>, TypeExpr<'a>),
     Read(Name<'a>),
@@ -148,6 +156,7 @@ struct Parser<'a> {
     // Type references never depend on value frames. Keep even the ones
     // inside a type expression whose domain cannot yet be represented.
     type_uses: Vec<Name<'a>>,
+    declaration_uses: bool,
     // Grammar failures propagate immediately. These later-phase diagnostics
     // must never prevent a syntax check of the remaining tokens.
     deferred: Option<Diagnostic>,
@@ -197,6 +206,7 @@ impl<'a> Parser<'a> {
             tokens: tokens.iter().filter(|t| t.kind != Kind::Trivia).collect(),
             pos: 0,
             type_uses: vec![],
+            declaration_uses: false,
             deferred: None,
             recover_gaps: false,
             disabled: None,
@@ -524,9 +534,9 @@ impl<'a> Parser<'a> {
         }
         Ok(args)
     }
-    // Aggregate and extension syntax is checked, but no values are
-    // constructed. Only parenthesized draws may be followed by selectors.
-    fn aggregate(&mut self, depth: usize) -> Result<Vec<Expr<'a>>> {
+    // Keep entry names and byte spans so later passes can distinguish
+    // record fields from positional array elements.
+    fn aggregate(&mut self, depth: usize, start: Span) -> Result<Node<'a>> {
         let mut values = vec![];
         let record = self.take("{");
         let close = if record {
@@ -536,20 +546,49 @@ impl<'a> Parser<'a> {
             "]"
         };
         if self.take(close) {
-            return Ok(values);
+            return Ok(if record {
+                Node::Record(vec![])
+            } else {
+                Node::Unsupported(start, "aggregate literal", vec![])
+            });
         }
+        let mut entries = vec![];
+        let mut first = HashMap::new();
         loop {
-            if record {
-                self.name()?;
+            let field = if record {
+                let field = self.name()?;
                 self.expect(":")?;
+                Some(field)
+            } else {
+                None
+            };
+            let value = self.expr(0, depth + 1)?;
+            if let Some(field) = field {
+                if let Some(prior) = first.insert(field.0, field.1) {
+                    self.defer(
+                        field
+                            .1
+                            .error(
+                                DiagnosticCode::DuplicateBinding,
+                                format!("duplicate record entry '{}'", field.0),
+                            )
+                            .related(prior, "first entry"),
+                    );
+                }
+                entries.push((field, value));
+            } else {
+                values.push(value);
             }
-            values.push(self.expr(0, depth + 1)?);
             if !self.take(",") {
                 break;
             }
         }
         self.expect(close)?;
-        Ok(values)
+        Ok(if record {
+            Node::Record(entries)
+        } else {
+            Node::Unsupported(start, "aggregate literal", values)
+        })
     }
 
     fn odds(&mut self, depth: usize) -> Result<()> {
@@ -574,6 +613,14 @@ impl<'a> Parser<'a> {
     fn expression(&self, start: Span, node: Node<'a>) -> Result<Expr<'a>> {
         let height = match &node {
             Node::Membership(_, value, _) => 1 + value.height,
+            Node::Select(value, _, _) => 1 + value.height,
+            Node::Record(entries) => {
+                1 + entries
+                    .iter()
+                    .map(|(_, value)| value.height)
+                    .max()
+                    .unwrap_or(0)
+            }
             Node::Call(_, args)
             | Node::Apply(_, _, args)
             | Node::Unsupported(_, _, args)
@@ -630,9 +677,7 @@ impl<'a> Parser<'a> {
                     None => Node::Unsupported(t.span, "draw", vec![]),
                 }
             }
-            _ if matches!(t.raw, "[" | "{") => {
-                Node::Unsupported(t.span, "aggregate literal", self.aggregate(depth)?)
-            }
+            _ if matches!(t.raw, "[" | "{") => self.aggregate(depth, t.span)?,
             _ if t.raw == "odds" => {
                 self.odds(depth)?;
                 Node::Unsupported(t.span, "odds", vec![])
@@ -684,20 +729,22 @@ impl<'a> Parser<'a> {
             }
         };
         let mut left = self.expression(t.span, node)?;
-        if !draw && matches!(self.peek().raw, "[" | ".") {
-            let at = self.peek().span;
-            let mut operands = vec![left];
-            loop {
+        if !draw {
+            while matches!(self.peek().raw, "[" | ".") {
+                let at = self.peek().span;
                 if self.take(".") {
-                    self.name()?;
-                } else if self.take("[") {
-                    operands.push(self.expr(0, depth + 1)?);
-                    self.expect("]")?;
+                    let field = self.name()?;
+                    left = self.expression(t.span, Node::Select(Box::new(left), field, at))?;
                 } else {
-                    break;
+                    self.expect("[")?;
+                    let index = self.expr(0, depth + 1)?;
+                    self.expect("]")?;
+                    left = self.expression(
+                        t.span,
+                        Node::Unsupported(at, "index selector", vec![left, index]),
+                    )?;
                 }
             }
-            left = self.expression(t.span, Node::Unsupported(at, "selector", operands))?;
         }
         let mut comparison = false;
 
@@ -835,5 +882,99 @@ mod function_tests {
         assert!(matches!(&file.functions[1].result, ReturnType::Void));
         assert!(file.functions[2].body.is_none());
         assert_eq!(file.entries.len(), 1);
+    }
+
+    #[test]
+    fn aggregates_keep_fields_variants_entries_selectors_and_byte_spans() {
+        let source = "type Clock = struct { hour: int; name: string; }; // comment\ntype Status = enum { ok, failed, }; fn main() { let x = { hour: 7, name: \"é\" }; print(x.hour); print(Status.ok); }";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        assert!(
+            tokens
+                .iter()
+                .any(|token| token.kind == Kind::Trivia && token.raw == "// comment")
+        );
+        let file = file(&tokens).unwrap();
+        assert_eq!(file.decls.len(), 2);
+        let TypePart::Record(fields, _) = &file.decls[0].ty.0[0] else {
+            panic!("record type lost")
+        };
+        assert_eq!(
+            fields.iter().map(|f| f.name.0).collect::<Vec<_>>(),
+            ["hour", "name"]
+        );
+        assert_eq!(
+            fields[1].name.1,
+            Span(
+                source.find("name: string").unwrap(),
+                source.find("name: string").unwrap() + 4
+            )
+        );
+        let TypePart::Enum(variants, _) = &file.decls[1].ty.0[0] else {
+            panic!("enum type lost")
+        };
+        assert_eq!(
+            variants.iter().map(|v| v.0).collect::<Vec<_>>(),
+            ["ok", "failed"]
+        );
+        let Stmt::Bind(_, _, _, literal) = &file.entries[0].body[0] else {
+            panic!("literal lost")
+        };
+        let Node::Record(entries) = &literal.node else {
+            panic!("entry names lost")
+        };
+        assert_eq!(
+            entries[1].0.1,
+            Span(
+                source.find("name: \"é\"").unwrap(),
+                source.find("name: \"é\"").unwrap() + 4
+            )
+        );
+        for (statement, base, field) in [(1, "x", "hour"), (2, "Status", "ok")] {
+            let Stmt::Call(_, args) = &file.entries[0].body[statement] else {
+                panic!("call lost")
+            };
+            let Node::Select(value, member, dot) = &args[0].node else {
+                panic!("selector lost")
+            };
+            assert_eq!(member.0, field);
+            assert!(matches!(&value.node, Node::Read(Name(name, _)) if *name == base));
+            let start = source.find(&format!("{base}.{field}")).unwrap() + base.len();
+            assert_eq!(*dot, Span(start, start + 1));
+        }
+    }
+
+    #[test]
+    fn duplicate_aggregate_members_are_diagnosed() {
+        for source in [
+            "type R = struct { x: int; x: int; }; fn main() {}",
+            "type E = enum { x, x }; fn main() {}",
+            "fn main() { let r = { x: 1, x: 2 }; }",
+        ] {
+            let tokens = crate::scan(source.as_bytes()).unwrap();
+            assert_eq!(file(&tokens).err().unwrap().code, "DuplicateBinding");
+        }
+    }
+
+    #[test]
+    fn malformed_aggregate_delimiters_and_members_report_syntax_errors() {
+        for source in [
+            "type R = struct { x: int; fn main() {}",
+            "type E = enum { ok, failed; fn main() {}",
+            "fn main() { let x = { a: 1; } ; }",
+            "fn main() { let x = { a: 1 }; print(x.); }",
+        ] {
+            let tokens = crate::scan(source.as_bytes()).unwrap();
+            assert_eq!(file(&tokens).err().unwrap().code, "SyntaxError", "{source}");
+        }
+    }
+
+    #[test]
+    fn array_literal_gap_points_at_opening_bracket() {
+        for source in ["fn main() { print([]); }", "fn main() { print([1]); }"] {
+            let errors = crate::check_all(source.as_bytes()).err().unwrap();
+            let gap = errors.iter().find(|e| e.code == "UnsupportedCore").unwrap();
+            let at = source.find('[').unwrap();
+            assert_eq!(gap.span, Span(at, at + 1), "{source}: {errors:?}");
+        }
     }
 }

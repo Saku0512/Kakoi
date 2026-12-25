@@ -1,3 +1,4 @@
+mod aggregate;
 mod blocks;
 mod control;
 mod domains;
@@ -586,6 +587,20 @@ impl<'a> Checker<'a> {
                 }
                 return self.unsupported(*span, feature);
             }
+            Node::Record(entries) => {
+                if self.recover_gaps {
+                    for (_, value) in entries {
+                        self.expr(value);
+                    }
+                }
+                return self.unsupported(Span(e.span.0, e.span.0 + 1), "record literal");
+            }
+            Node::Select(value, _, at) => {
+                if self.recover_gaps {
+                    self.expr(value);
+                }
+                return self.unsupported(*at, "member selection");
+            }
             Node::Draw(at, ty) => {
                 let d = self.draw_domain(ty)?;
                 let (population, placeholder) = match d.ty {
@@ -740,7 +755,7 @@ impl<'a> Checker<'a> {
         // depends only on module types, never on the current rank. Reuse
         // normalized inline sets rather than sorting them on each visit.
         let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
-            unreachable!()
+            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
         };
         if let Some(d) = self.loop_domains.get(start) {
             return d.clone();
@@ -1091,6 +1106,7 @@ fn lower_module<'a>(
 
 pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    aggregate::validate(&file, &mut errors);
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
     let types = declarations(
@@ -1107,6 +1123,22 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
     if let Some(at) = budget.exhausted {
         errors.push(at.limit());
     }
+    // Declaration-only checks can accept a structurally valid aggregate
+    // schema. Values still require the later aggregate lowering work.
+    if file
+        .functions
+        .iter()
+        .all(|f| f.parameters.is_empty() && matches!(f.result, ReturnType::Void))
+        && file.entries.iter().all(|entry| entry.body.is_empty())
+    {
+        errors.retain(|error| {
+            !matches!(
+                error.message.as_str(),
+                "record type execution is outside the supported compiler subset"
+                    | "enum type execution is outside the supported compiler subset"
+            )
+        });
+    }
     let errors = ordered_diagnostics(errors);
     if errors.is_empty() {
         Ok(())
@@ -1120,6 +1152,7 @@ pub(crate) fn lower_with_exports(
     exports: Option<&mut Vec<Option<String>>>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    aggregate::validate(&file, &mut errors);
     let family_gap = file.family_gap.take();
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);

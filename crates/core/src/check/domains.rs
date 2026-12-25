@@ -58,6 +58,7 @@ pub(super) fn resolve<'a>(
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
+        _ if other_scalar(name) => return Err(span.gap(name)),
         _ => {
             return types.get(name).cloned().ok_or_else(|| {
                 span.error(
@@ -114,6 +115,7 @@ fn atom<'a>(
         Some(Constraint::Invalid(at, reason)) => {
             return Err(at.error(DiagnosticCode::InvalidDeclaration, *reason));
         }
+        Some(Constraint::Unsupported(at, feature)) => return Err(at.gap(feature)),
         Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
             return Err(at.gap("extended range"));
         }
@@ -182,6 +184,38 @@ fn combine<'a>(
     })
 }
 
+fn references<'a>(
+    types: &Types<'a>,
+    expr: &TypeExpr<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) {
+    if expr
+        .0
+        .iter()
+        .all(|part| matches!(part, TypePart::Atom(..) | TypePart::Combine(..)))
+    {
+        domain(types, expr, errors, budget);
+        return;
+    }
+    for part in &expr.0 {
+        match part {
+            TypePart::Atom(name, constraint) => {
+                record(errors, atom(types, *name, constraint.as_ref(), budget));
+            }
+            TypePart::Record(fields, _) => {
+                for field in fields {
+                    if let Some(ty) = &field.ty {
+                        references(types, ty, errors, budget);
+                    }
+                }
+            }
+            TypePart::Array(element, _) => references(types, element, errors, budget),
+            TypePart::Enum(..) | TypePart::Combine(..) => {}
+        }
+    }
+}
+
 pub(super) fn domain<'a>(
     types: &Types<'a>,
     expr: &TypeExpr<'a>,
@@ -196,6 +230,24 @@ pub(super) fn domain<'a>(
         let value = match part {
             TypePart::Atom(name, c) => {
                 record(errors, atom(types, *name, c.as_ref(), budget)).flatten()
+            }
+            TypePart::Record(fields, at) => {
+                for field in fields {
+                    if let Some(ty) = &field.ty {
+                        references(types, ty, errors, budget);
+                    }
+                }
+                errors.push(Span(at.0, at.0 + 6).gap("record type execution"));
+                None
+            }
+            TypePart::Enum(_, at) => {
+                errors.push(Span(at.0, at.0 + 4).gap("enum type execution"));
+                None
+            }
+            TypePart::Array(element, at) => {
+                references(types, element, errors, budget);
+                errors.push(Span(at.0, at.0 + 5).gap("array type execution"));
+                None
             }
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
@@ -251,17 +303,6 @@ pub(super) fn declarations<'a>(
         }
         index.insert(name, decl);
     }
-    if require_entry
-        && file.main.is_none()
-        && file.functions.is_empty()
-        && file.families.is_empty()
-        && !index.contains_key("main")
-    {
-        errors.push(
-            file.end
-                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
-        );
-    }
 
     // Multiple operands turn alias chains into a directed graph. Iterative
     // Kosaraju traversal keeps long forward-reference chains off the stack.
@@ -279,12 +320,24 @@ pub(super) fn declarations<'a>(
         if !ids.contains_key(d.name.0) {
             continue;
         }
-        for part in &d.ty.0 {
-            if let TypePart::Atom(name, _) = part {
-                if let Some(&j) = ids.get(name.0) {
-                    edges[i].push(j);
-                    reverse[j].push(i);
-                }
+        for name in &d.dependencies {
+            if let Some(&j) = ids.get(name.0) {
+                edges[i].push(j);
+                reverse[j].push(i);
+            } else if !matches!(name.0, "int" | "bool" | "string" | "char" | "void")
+                && !other_scalar(name.0)
+                && !index.contains_key(name.0)
+                && !invalid_types.contains(name.0)
+                && !d
+                    .ty
+                    .0
+                    .iter()
+                    .any(|part| matches!(part, TypePart::Atom(direct, _) if direct.1 == name.1))
+            {
+                errors.push(name.1.error(
+                    DiagnosticCode::UnknownType,
+                    format!("unknown type '{}'", name.0),
+                ));
             }
         }
     }
@@ -368,6 +421,18 @@ pub(super) fn declarations<'a>(
             break;
         }
         types.entry(d.name.0).or_insert(ty);
+    }
+    if require_entry
+        && file.main.is_none()
+        && file.functions.is_empty()
+        && file.families.is_empty()
+        && !index.contains_key("main")
+        && !errors.iter().any(|e| e.code == "UnsupportedCore")
+    {
+        errors.push(
+            file.end
+                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
+        );
     }
     types
 }
