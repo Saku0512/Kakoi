@@ -35,7 +35,7 @@ fn unsupported_enum_metadata_has_stable_diagnostics_in_main_and_functions() {
         "type Coin=enum {Heads,Tails};fn inspect(){print(Coin::min);}fn main(){}",
     ];
     let diagnostics = sources.map(|source| {
-        let errors = check_all(source.as_bytes()).unwrap_err();
+        let errors = check(source.as_bytes()).unwrap_err();
         let error = errors
             .iter()
             .find(|error| error.message.contains("enum 'Coin' has no min metadata"))
