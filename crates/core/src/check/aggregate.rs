@@ -6,6 +6,7 @@ use super::*;
 enum Shape<'a> {
     Record(Option<Span>, HashMap<&'a str, Shape<'a>>),
     Enum(Option<Span>, HashSet<&'a str>),
+    EnumValue(Span),
     Array(Box<Shape<'a>>),
     Scalar,
     Other,
@@ -157,7 +158,7 @@ impl<'a> Surface<'a, '_> {
                             Shape::Other
                         })
                     }
-                    Shape::Enum(_, variants) => {
+                    Shape::Enum(owner, variants) => {
                         if !type_receiver {
                             self.errors.push(member.1.error(
                                 DiagnosticCode::InvalidOperation,
@@ -169,6 +170,16 @@ impl<'a> Surface<'a, '_> {
                                 format!("unknown variant '{}'", member.0),
                             ));
                         }
+                        owner
+                            .filter(|_| type_receiver && variants.contains(member.0))
+                            .map_or(Shape::Other, Shape::EnumValue)
+                    }
+                    Shape::EnumValue(owner) => {
+                        let _ = owner;
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidOperation,
+                            "an enum value has no record fields",
+                        ));
                         Shape::Other
                     }
                     Shape::Array(_) | Shape::Scalar => {
@@ -245,8 +256,11 @@ impl<'a> Surface<'a, '_> {
                         self.frames.pop();
                     }
                 }
-                Stmt::For(_, name, _, body) => {
-                    self.frames.push(HashMap::from([(name.0, Shape::Other)]));
+                Stmt::For(_, name, domain, body) => {
+                    let shape = domain
+                        .as_ref()
+                        .map_or(Shape::Other, |ty| self.annotated(ty));
+                    self.frames.push(HashMap::from([(name.0, shape)]));
                     self.body(body);
                     self.frames.pop();
                 }
@@ -325,6 +339,33 @@ mod tests {
             })
             .collect::<HashSet<_>>();
         assert_eq!(identities.len(), 3);
+
+        let enum_source = "type A = enum { ok }; type B = A; fn main() {}";
+        let enum_tokens = crate::scan(enum_source.as_bytes()).unwrap();
+        let enum_file = crate::parse::file(&enum_tokens).unwrap();
+        let enum_surface = Surface {
+            decls: enum_file
+                .decls
+                .iter()
+                .map(|decl| (decl.name.0, decl))
+                .collect(),
+            functions: HashSet::new(),
+            frames: vec![],
+            errors: &mut errors,
+        };
+        let enum_owners = enum_file
+            .decls
+            .iter()
+            .map(|decl| {
+                let Shape::Enum(Some(owner), _) =
+                    enum_surface.annotated(&decl.ty).with_owner(decl.name.1)
+                else {
+                    panic!("lost enum identity")
+                };
+                owner
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(enum_owners.len(), 2);
     }
 
     #[test]
