@@ -53,7 +53,8 @@ def wxs(payload, manifest, license_rtf=None):
     vendor = element(standard, "Directory", Id="KakoiVendor", Name="Saku0512")
     install = element(vendor, "Directory", Id="INSTALLFOLDER", Name="Kakoi")
     dirs = {"": install}
-    core = element(package, "Feature", Id="Core", Title="Kakoi", Level="1", Absent="disallow")
+    core = element(package, "Feature", Id="Core", Title="Kakoi", Level="1",
+                   AllowAbsent="no", ConfigurableDirectory="INSTALLFOLDER")
     for index, path in enumerate(sorted(payload)):
         parts = Path(path).parts
         parent = ""
@@ -76,7 +77,7 @@ def wxs(payload, manifest, license_rtf=None):
     optional = element(package, "Feature", Id="PathFeature", Title="Add Kakoi to user PATH",
                        Description="Add the Kakoi bin directory to your user PATH", Level="2")
     element(optional, "ComponentRef", Id="UserPath")
-    ET.SubElement(package, f"{{{UI}}}WixUI", {"Id": "WixUI_Advanced",
+    ET.SubElement(package, f"{{{UI}}}WixUI", {"Id": "WixUI_FeatureTree",
                                                "InstallDirectory": "INSTALLFOLDER"})
     return ET.tostring(root, encoding="unicode", xml_declaration=True)
 

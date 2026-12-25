@@ -50,6 +50,9 @@ class WindowsInstallerAuthoring(unittest.TestCase):
                              len(payload) + 1)
             self.assertEqual(package.find(".//" + base + "Environment").attrib["Value"],
                              "[INSTALLFOLDER]bin")
+            self.assertEqual(package.find(base + "Feature").attrib["ConfigurableDirectory"],
+                             "INSTALLFOLDER")
+            self.assertEqual(package.find(base + "Feature").attrib["AllowAbsent"], "no")
             self.assertEqual([feature.attrib["Title"] for feature in package.findall(base + "Feature")],
                              ["Kakoi", "Add Kakoi to user PATH"])
             with self.assertRaisesRegex(ValueError, "three-part"):
