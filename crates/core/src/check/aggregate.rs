@@ -8,17 +8,47 @@ enum Shape<'a> {
     Enum(Option<Span>, HashSet<&'a str>),
     EnumValue(Span),
     Array(Box<Shape<'a>>),
-    Scalar,
+    Scalar(Option<Span>, Option<Type>),
     Other,
 }
 
 impl Shape<'_> {
     fn with_owner(mut self, owner: Span) -> Self {
         match &mut self {
-            Self::Record(id, _) | Self::Enum(id, _) => *id = Some(owner),
+            Self::Record(id, _) | Self::Enum(id, _) | Self::Scalar(id, _) => *id = Some(owner),
             _ => {}
         }
         self
+    }
+
+    fn same_component(&self, actual: &Self) -> bool {
+        match (self, actual) {
+            (Self::Scalar(a, at), Self::Scalar(b, bt)) => a == b && at == bt,
+            (Self::Record(a, af), Self::Record(b, bf)) => {
+                a == b && af.len() == bf.len() && af.iter().all(|(name, field)| {
+                    bf.iter().find(|(other, _)| name == other)
+                        .is_some_and(|(_, value)| field.same_component(value))
+                })
+            }
+            (Self::Enum(a, _), Self::Enum(b, _)) => a == b,
+            (Self::EnumValue(a), Self::EnumValue(b)) => a == b,
+            (Self::Array(a), Self::Array(b)) => a.same_component(b),
+            (Self::Other, _) | (_, Self::Other) => true,
+            _ => false,
+        }
+    }
+
+    fn accepts_completed(&self, actual: &Self) -> bool {
+        match (self, actual) {
+            (Self::Record(expected, fields), Self::Record(got, values)) => {
+                (got.is_none() || got == expected) && fields.len() == values.len()
+                    && fields.iter().all(|(name, field)| {
+                        values.iter().find(|(other, _)| name == other)
+                            .is_some_and(|(_, value)| field.same_component(value))
+                    })
+            }
+            _ => self.same_component(actual),
+        }
     }
 }
 
@@ -67,7 +97,13 @@ impl<'a> Surface<'a, '_> {
                         break if matches!(name.0, "int" | "bool" | "char" | "string")
                             || other_scalar(name.0)
                         {
-                            Shape::Scalar
+                            Shape::Scalar(owner, match name.0 {
+                                "int" => Some(Type::Int),
+                                "bool" => Some(Type::Bool),
+                                "char" => Some(Type::Char),
+                                "string" => Some(Type::String),
+                                _ => None,
+                            })
                         } else {
                             Shape::Other
                         };
@@ -122,6 +158,47 @@ impl<'a> Surface<'a, '_> {
                     format!("missing record field '{required}'"),
                 ));
             }
+        }
+    }
+
+    fn completed_write(&mut self, expected: &Shape<'a>, actual: &Shape<'a>, value: &Expr<'a>) {
+        if matches!(expected, Shape::Record(..) | Shape::Array(..))
+            && !matches!(value.node, Node::Record(..))
+            && !expected.accepts_completed(actual)
+        {
+            self.errors.push(value.span.error(
+                DiagnosticCode::WrongType,
+                "completed aggregate has incompatible component types",
+            ));
+        }
+    }
+
+    fn call(&mut self, name: Name<'a>, args: &[Expr<'a>]) -> Shape<'a> {
+        let actual = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+        if let Some(fun) = self.function_defs.get(name.0).copied() {
+            let expected = fun.parameters.iter().map(|p| {
+                p.ty.as_ref().map(|ty| self.annotated(ty))
+            }).collect::<Vec<_>>();
+            for ((arg, actual), shape) in args.iter().zip(&actual).zip(expected) {
+                if let Some(shape) = shape {
+                    self.record_fields(&shape, arg);
+                    self.completed_write(&shape, actual, arg);
+                }
+            }
+            if let ReturnType::Scalar(ty) = &fun.result {
+                self.annotated(ty)
+            } else {
+                Shape::Other
+            }
+        } else if let Some(decl) = self.decls.get(name.0).copied() {
+            let expected = self.annotated(&decl.ty).with_owner(decl.name.1);
+            if let [arg] = args {
+                self.record_fields(&expected, arg);
+                self.completed_write(&expected, &actual[0], arg);
+            }
+            expected
+        } else {
+            Shape::Other
         }
     }
 
@@ -213,7 +290,7 @@ impl<'a> Surface<'a, '_> {
                         ));
                         Shape::Other
                     }
-                    Shape::Array(_) | Shape::Scalar => {
+                    Shape::Array(_) | Shape::Scalar(..) => {
                         self.errors.push(member.1.error(
                             DiagnosticCode::InvalidOperation,
                             "member selection requires a record value or enum type",
@@ -232,34 +309,7 @@ impl<'a> Surface<'a, '_> {
                     Shape::Other
                 }
             }
-            Node::Call(name, args) => {
-                for arg in args {
-                    self.expr(arg);
-                }
-                if let Some(fun) = self.function_defs.get(name.0).copied() {
-                    let expected = fun.parameters.iter().map(|p| {
-                        p.ty.as_ref().map(|ty| self.annotated(ty))
-                    }).collect::<Vec<_>>();
-                    for (arg, shape) in args.iter().zip(expected) {
-                        if let Some(shape) = shape {
-                            self.record_fields(&shape, arg);
-                        }
-                    }
-                    if let ReturnType::Scalar(ty) = &fun.result {
-                        self.annotated(ty)
-                    } else {
-                        Shape::Other
-                    }
-                } else if let Some(decl) = self.decls.get(name.0).copied() {
-                    let expected = self.annotated(&decl.ty).with_owner(decl.name.1);
-                    if let [arg] = args {
-                        self.record_fields(&expected, arg);
-                    }
-                    expected
-                } else {
-                    Shape::Other
-                }
-            }
+            Node::Call(name, args) => self.call(*name, args),
             Node::Unsupported(_, _, args) | Node::Apply(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
@@ -279,7 +329,7 @@ impl<'a> Surface<'a, '_> {
                 Shape::Other
             }
             Node::Draw(..) | Node::Metadata(..) => Shape::Other,
-            Node::Lit(..) => Shape::Scalar,
+            Node::Lit(value) => Shape::Scalar(None, Some(value.ty())),
         }
     }
 
@@ -292,6 +342,7 @@ impl<'a> Surface<'a, '_> {
                         Annotation::Scalar(ty) => {
                             let expected = self.annotated(ty);
                             self.record_fields(&expected, value);
+                            self.completed_write(&expected, &inferred, value);
                             expected
                         }
                         _ => inferred,
@@ -299,21 +350,21 @@ impl<'a> Surface<'a, '_> {
                     self.frames.last_mut().unwrap().insert(name.0, shape);
                 }
                 Stmt::Set(name, _, value) => {
-                    self.expr(value);
+                    let actual = self.expr(value);
                     if let Some(expected) = self.local(name.0).cloned() {
                         self.record_fields(&expected, value);
+                        self.completed_write(&expected, &actual, value);
                     }
                 }
-                Stmt::Call(_, args) => {
-                    for arg in args {
-                        self.expr(arg);
-                    }
+                Stmt::Call(name, args) => {
+                    self.call(*name, args);
                 }
                 Stmt::Return(_, value) => {
                     if let Some(value) = value {
-                        self.expr(value);
+                        let actual = self.expr(value);
                         if let Some(expected) = self.return_shape.clone() {
                             self.record_fields(&expected, value);
+                            self.completed_write(&expected, &actual, value);
                         }
                     }
                 }
@@ -548,5 +599,15 @@ mod tests {
                 && &source[error.span.0..error.span.1] == fragment),
                 "{source}: {errors:?}");
         }
+    }
+
+    #[test]
+    fn completed_fields_are_invariant_across_bindings_and_calls() {
+        let source = "type Hour=int[0..23] => wrap; type Clock=struct {hour:Hour;}; \
+            fn consume(c:Clock) {} fn main(){let raw={hour:24};let c:Clock=raw;consume(raw);}";
+        let errors = crate::check_all(source.as_bytes()).err().unwrap();
+        assert!(errors.iter().any(|e| e.code == "WrongType"
+            && e.message == "completed aggregate has incompatible component types"
+            && &source[e.span.0..e.span.1] == "raw"), "{errors:?}");
     }
 }
