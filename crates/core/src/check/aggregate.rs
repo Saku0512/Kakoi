@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(Clone)]
 enum Shape<'a> {
-    Record(Option<Span>, HashMap<&'a str, Shape<'a>>),
+    Record(Option<Span>, Vec<(&'a str, Shape<'a>)>),
     Enum(Option<Span>, HashSet<&'a str>),
     EnumValue(Span),
     Array(Box<Shape<'a>>),
@@ -25,6 +25,8 @@ impl Shape<'_> {
 struct Surface<'a, 'b> {
     decls: HashMap<&'a str, &'b Decl<'a>>,
     functions: HashSet<&'a str>,
+    function_defs: HashMap<&'a str, &'b Function<'a>>,
+    return_shape: Option<Shape<'a>>,
     frames: Vec<HashMap<&'a str, Shape<'a>>>,
     errors: &'b mut Vec<Diagnostic>,
 }
@@ -94,6 +96,35 @@ impl<'a> Surface<'a, '_> {
         self.frames.iter().rev().find_map(|frame| frame.get(name))
     }
 
+    // A literal is checked against the destination's fields in declaration
+    // order, even when the source lists them in a different order. The
+    // parser has already reported duplicate entry names at their own spans.
+    fn record_fields(&mut self, expected: &Shape<'a>, value: &Expr<'a>) {
+        let (Shape::Record(_, fields), Node::Record(entries)) = (expected, &value.node) else {
+            return;
+        };
+        for (name, field) in entries {
+            if !fields.iter().any(|(required, _)| required == &name.0) {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::WrongType,
+                    format!("unknown record field '{}'", name.0),
+                ));
+            } else {
+                let shape = &fields.iter().find(|(required, _)| required == &name.0).unwrap().1;
+                self.record_fields(shape, field);
+            }
+        }
+        for (required, _) in fields {
+            if !entries.iter().any(|(name, _)| name.0 == *required) {
+                let end = Span(value.span.1 - 1, value.span.1);
+                self.errors.push(end.error(
+                    DiagnosticCode::WrongType,
+                    format!("missing record field '{required}'"),
+                ));
+            }
+        }
+    }
+
     fn expr(&mut self, expr: &Expr<'a>) -> Shape<'a> {
         match &expr.node {
             Node::Read(name) => self.local(name.0).cloned().unwrap_or(Shape::Other),
@@ -150,7 +181,7 @@ impl<'a> Surface<'a, '_> {
                 }
                 match receiver {
                     Shape::Record(_, fields) => {
-                        fields.get(member.0).cloned().unwrap_or_else(|| {
+                        fields.iter().find(|(name, _)| *name == member.0).map(|(_, shape)| shape.clone()).unwrap_or_else(|| {
                             self.errors.push(member.1.error(
                                 DiagnosticCode::UnknownName,
                                 format!("unknown field '{}'", member.0),
@@ -201,14 +232,44 @@ impl<'a> Surface<'a, '_> {
                     Shape::Other
                 }
             }
-            Node::Unsupported(_, _, args) | Node::Apply(_, _, args) | Node::Call(_, args) => {
+            Node::Call(name, args) => {
+                for arg in args {
+                    self.expr(arg);
+                }
+                if let Some(fun) = self.function_defs.get(name.0).copied() {
+                    let expected = fun.parameters.iter().map(|p| {
+                        p.ty.as_ref().map(|ty| self.annotated(ty))
+                    }).collect::<Vec<_>>();
+                    for (arg, shape) in args.iter().zip(expected) {
+                        if let Some(shape) = shape {
+                            self.record_fields(&shape, arg);
+                        }
+                    }
+                    if let ReturnType::Scalar(ty) = &fun.result {
+                        self.annotated(ty)
+                    } else {
+                        Shape::Other
+                    }
+                } else if let Some(decl) = self.decls.get(name.0).copied() {
+                    let expected = self.annotated(&decl.ty).with_owner(decl.name.1);
+                    if let [arg] = args {
+                        self.record_fields(&expected, arg);
+                    }
+                    expected
+                } else {
+                    Shape::Other
+                }
+            }
+            Node::Unsupported(_, _, args) | Node::Apply(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
                 }
                 Shape::Other
             }
-            Node::Membership(_, value, _) => {
+            Node::Membership(_, value, ty) => {
                 self.expr(value);
+                let expected = self.annotated(ty);
+                self.record_fields(&expected, value);
                 Shape::Other
             }
             Node::Logic { terms, .. } => {
@@ -228,13 +289,20 @@ impl<'a> Surface<'a, '_> {
                 Stmt::Bind(_, name, annotation, value) => {
                     let inferred = self.expr(value);
                     let shape = match annotation {
-                        Annotation::Scalar(ty) => self.annotated(ty),
+                        Annotation::Scalar(ty) => {
+                            let expected = self.annotated(ty);
+                            self.record_fields(&expected, value);
+                            expected
+                        }
                         _ => inferred,
                     };
                     self.frames.last_mut().unwrap().insert(name.0, shape);
                 }
-                Stmt::Set(_, _, value) => {
+                Stmt::Set(name, _, value) => {
                     self.expr(value);
+                    if let Some(expected) = self.local(name.0).cloned() {
+                        self.record_fields(&expected, value);
+                    }
                 }
                 Stmt::Call(_, args) => {
                     for arg in args {
@@ -244,6 +312,9 @@ impl<'a> Surface<'a, '_> {
                 Stmt::Return(_, value) => {
                     if let Some(value) = value {
                         self.expr(value);
+                        if let Some(expected) = self.return_shape.clone() {
+                            self.record_fields(&expected, value);
+                        }
                     }
                 }
                 Stmt::If(_, arms) => {
@@ -275,11 +346,17 @@ pub(super) fn validate(file: &File<'_>, errors: &mut Vec<Diagnostic>) {
     let mut surface = Surface {
         decls,
         functions,
+        function_defs: file.functions.iter().map(|fun| (fun.name.0, fun)).collect(),
+        return_shape: None,
         frames: vec![],
         errors,
     };
     for fun in &file.functions {
         if let Some(body) = &fun.body {
+            surface.return_shape = match &fun.result {
+                ReturnType::Scalar(ty) => Some(surface.annotated(ty)),
+                _ => None,
+            };
             surface.frames.push(
                 fun.parameters
                     .iter()
@@ -294,6 +371,7 @@ pub(super) fn validate(file: &File<'_>, errors: &mut Vec<Diagnostic>) {
             );
             surface.body(&body.body);
             surface.frames.pop();
+            surface.return_shape = None;
         }
     }
     for entry in &file.entries {
@@ -323,6 +401,8 @@ mod tests {
         let surface = Surface {
             decls: file.decls.iter().map(|decl| (decl.name.0, decl)).collect(),
             functions: file.functions.iter().map(|fun| fun.name.0).collect(),
+            function_defs: file.functions.iter().map(|fun| (fun.name.0, fun)).collect(),
+            return_shape: None,
             frames: vec![],
             errors: &mut errors,
         };
@@ -350,6 +430,8 @@ mod tests {
                 .map(|decl| (decl.name.0, decl))
                 .collect(),
             functions: HashSet::new(),
+            function_defs: HashMap::new(),
+            return_shape: None,
             frames: vec![],
             errors: &mut errors,
         };
@@ -447,5 +529,24 @@ mod tests {
             ),
             ("UnknownName", "Missing")
         );
+    }
+
+    #[test]
+    fn record_shape_errors_take_precedence_over_execution_gaps() {
+        for (source, message, fragment) in [
+            ("type R=struct {x:int; y:int;}; fn main(){let r:R={x:1};}",
+             "missing record field 'y'", "}"),
+            ("type R=struct {x:int;}; fn main(){let r:R={x:1, extra:2};}",
+             "unknown record field 'extra'", "extra"),
+            ("type Inner=struct {x:int;}; type R=struct {inner:Inner;}; \
+              fn main(){let r:R={inner:{other:1}};}",
+             "unknown record field 'other'", "other"),
+        ] {
+            let errors = crate::check_all(source.as_bytes()).err().unwrap();
+            assert!(errors.iter().any(|error| error.code == "WrongType"
+                && error.message == message
+                && &source[error.span.0..error.span.1] == fragment),
+                "{source}: {errors:?}");
+        }
     }
 }
