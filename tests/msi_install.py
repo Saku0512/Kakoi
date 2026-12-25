@@ -30,6 +30,10 @@ def run(*command):
                                 timeout=120)
     except subprocess.TimeoutExpired:
         print(log_tail(log), flush=True)
+        for probe in (("sc.exe", "query", "msiserver"),
+                      ("tasklist", "/FI", "IMAGENAME eq msiexec.exe")):
+            status = subprocess.run(probe, text=True, capture_output=True, timeout=15)
+            print(probe, status.stdout, status.stderr, flush=True)
         raise
     if result.returncode not in (0, 3010):
         raise RuntimeError(f"{command!r}: {result.returncode}\n{log_tail(log)}")
@@ -44,6 +48,11 @@ def main():
     msi, _ = windows_msi.verify(output, package)
     manifest = native_dist.verify(package, windows_msi.TARGET)
     with tempfile.TemporaryDirectory(prefix="kakoi-msi-") as tmp:
+        default = Path(os.environ["LOCALAPPDATA"]) / "Saku0512" / "Kakoi"
+        run("msiexec", "/i", str(msi), "/qn", "/norestart", "ADDLOCAL=Core")
+        if not (default / "manifest.json").is_file():
+            raise AssertionError(f"default per-user MSI location missing: {default}")
+        run("msiexec", "/x", str(msi), "/qn", "/norestart")
         destination = Path(tmp) / "Unicode 日本語 space" / "Kakoi"
         destination.parent.mkdir()
         sentinel = destination.parent / "other-project.txt"
