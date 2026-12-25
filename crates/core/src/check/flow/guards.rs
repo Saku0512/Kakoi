@@ -67,6 +67,100 @@ impl<'a> Test<'a> {
 }
 
 impl<'a> Flow<'_, 'a> {
+    fn record_test(
+        &mut self,
+        at: Span,
+        fact: &Fact,
+        domain: &Domain<'a>,
+        source: Option<&Domain<'a>>,
+    ) -> Result<(bool, bool, Fact)> {
+        match (fact, domain.ty) {
+            (Fact::Record(parts), Type::Record(_)) => {
+                let Some(fields) = domain.fields.as_ref() else {
+                    return Ok((true, true, fact.clone()));
+                };
+                if parts.len() != fields.len() {
+                    return Ok((false, true, fact.clone()));
+                }
+                let mut yes = true;
+                let mut no = false;
+                let mut narrowed = parts.clone();
+                for (name, field) in fields.iter() {
+                    let source_fields = source.and_then(|d| d.fields.as_ref());
+                    let index = source_fields
+                        .and_then(|fields| fields.iter().position(|(key, _)| key == name))
+                        .unwrap_or_else(|| fields.iter().position(|(key, _)| key == name).unwrap());
+                    let part = &parts[index];
+                    let source_field = source_fields
+                        .and_then(|fields| fields.get(index))
+                        .map(|(_, d)| d);
+                    let (inside, outside, refined) = if let Some(part) = part {
+                        self.record_test(at, part, field, source_field)?
+                    } else {
+                        (true, true, self.declared(at, field))
+                    };
+                    yes &= inside;
+                    no |= outside;
+                    narrowed[index] = Some(refined);
+                }
+                Ok((yes, no, Fact::Record(narrowed)))
+            }
+            (Fact::Int(source), Type::Int) => {
+                let Some(target) = domain.bounds.as_ref() else {
+                    return Ok((true, false, fact.clone()));
+                };
+                self.cost(at, source.cost() + target.cost())?;
+                let intersection = source.intersection(target);
+                Ok((
+                    nonempty(&intersection),
+                    nonempty(&source.difference(target)),
+                    Fact::Int(Arc::new(intersection)),
+                ))
+            }
+            (Fact::Char(source), Type::Char) => {
+                let Some(target) = domain.bounds.as_ref() else {
+                    return Ok((true, false, fact.clone()));
+                };
+                self.cost(at, source.cost() + target.cost())?;
+                let intersection = source.intersection(target);
+                Ok((
+                    nonempty(&intersection),
+                    nonempty(&source.difference(target)),
+                    Fact::Char(Arc::new(intersection)),
+                ))
+            }
+            (Fact::Exact(Value::Bool(_)) | Fact::Either, Type::Bool) => {
+                Ok((true, false, fact.clone()))
+            }
+            (Fact::Exact(Value::Char(value)), Type::Char) => {
+                let inside = domain
+                    .bounds
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&scalar_rank(*value)));
+                Ok((inside, !inside, fact.clone()))
+            }
+            (Fact::Exact(Value::String(s)), Type::String) => {
+                let inside = match domain
+                    .text
+                    .check(s, domain.name, "in", at, &mut self.c.budget)
+                {
+                    Ok(()) => true,
+                    Err(error) if error.code == "ResourceLimit" => return Err(error),
+                    Err(_) => false,
+                };
+                Ok((inside, !inside, fact.clone()))
+            }
+            (Fact::Empty, _) => Ok((false, false, fact.clone())),
+            (Fact::Text(sites), Type::String) => {
+                let rules = self.text_rules(sites, at)?;
+                let disjoint = rules.disjoint(&domain.text, at, &mut self.c.budget)?;
+                let implied = rules.implies(&domain.text, at, &mut self.c.budget)?;
+                Ok((!disjoint, !implied, self.declared(at, domain)))
+            }
+            _ => Ok((true, true, self.declared(at, domain))),
+        }
+    }
+
     // A cofinite operand reaches arbitrarily far in both directions.
     // Equality can still exclude a constant or pin a direct read to it.
     fn open_comparison(
@@ -314,6 +408,19 @@ impl<'a> Flow<'_, 'a> {
                                 if domain.ty == Type::Bool =>
                             {
                                 Test::known(true)
+                            }
+                            Some(fact @ Fact::Record(_))
+                                if matches!(domain.ty, Type::Record(_)) =>
+                            {
+                                let source = self.c.record_membership_sources.get(at).cloned();
+                                let (yes, no, narrowed) =
+                                    self.record_test(*at, &fact, &domain, source.as_ref())?;
+                                Test {
+                                    yes,
+                                    no,
+                                    update: binding(lhs)
+                                        .map(|key| (key, Some(narrowed), Some(fact))),
+                                }
                             }
                             _ => Test::default(),
                         })

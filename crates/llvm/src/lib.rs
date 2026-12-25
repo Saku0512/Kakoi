@@ -196,12 +196,40 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                     Type::Bool => 1,
                     Type::String => 2,
                     Type::Char => unreachable!("handled above"),
+                    Type::Record(_) => return Err("record constants require construction".into()),
                 };
                 global_bytes(&mut header, "lit", id, text.as_bytes());
                 writeln!(
                     body,
                     "  %r{id} = call i64 @koi_v1_literal(ptr @lit{id}, i64 {}, i8 zeroext {kind})",
                     text.len()
+                )
+                .unwrap();
+            }
+            Inst::Record { owner, fields, .. } => {
+                if declared.insert("record") {
+                    header.push_str("declare i64 @koi_v1_record(i64, i64)\n");
+                    if !ir.has_blocks() {
+                        header.push_str("declare void @koi_v1_stage(i64)\n");
+                    }
+                }
+                for reg in fields {
+                    writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+                }
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_record(i64 {owner}, i64 {})",
+                    fields.len()
+                )
+                .unwrap();
+            }
+            Inst::Field { record, index, .. } => {
+                if declared.insert("field") {
+                    header.push_str("declare i64 @koi_v1_field(i64, i64)\n");
+                }
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_field(i64 %r{record}, i64 {index})"
                 )
                 .unwrap();
             }

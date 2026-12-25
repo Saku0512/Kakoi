@@ -18,6 +18,7 @@ enum Fact {
     Char(Arc<IntegerSet>),
     // String rules witnessed on this path only.
     Text(TextSites),
+    Record(Vec<Option<Fact>>),
 }
 // Each site records whether the predicate held for this value.
 type TextSites = Arc<Vec<(usize, bool)>>;
@@ -30,6 +31,13 @@ impl Fact {
     fn exact(v: Value) -> Self {
         match v {
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
+            Value::Record(_, fields) => Self::Record(
+                fields
+                    .iter()
+                    .cloned()
+                    .map(|v| Some(Self::exact(v)))
+                    .collect(),
+            ),
             other => Self::Exact(other),
         }
     }
@@ -290,6 +298,18 @@ impl<'a> Flow<'_, 'a> {
                     .bounds
                     .clone()
                     .unwrap_or_else(|| Arc::new(IntegerSet::all())),
+            ),
+            Type::Record(_) => Fact::Record(
+                domain
+                    .fields
+                    .as_ref()
+                    .map(|fields| {
+                        fields
+                            .iter()
+                            .map(|(_, field)| Some(self.declared(at, field)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             ),
         }
     }
@@ -696,13 +716,51 @@ impl<'a> Flow<'_, 'a> {
             }
             Node::Record(entries) => {
                 for (_, value) in entries {
-                    self.expr(value, paths)?;
+                    let outer = self.enter_site(value.span);
+                    let mut values = self.expr(value, paths)?;
+                    if self.c.destinations.contains_key(&value.span) {
+                        self.write(value.span, &mut values, paths)?;
+                    }
+                    self.enclosing = outer;
+                    for (path, fact) in paths.iter_mut().zip(values) {
+                        path.saved.push(fact);
+                    }
                 }
-                vec![None; paths.len()]
+                let order = self.c.record_orders.get(&e.span);
+                paths
+                    .iter_mut()
+                    .map(|path| {
+                        let mut parts = (0..entries.len())
+                            .map(|_| path.saved.pop().unwrap())
+                            .collect::<Vec<_>>();
+                        parts.reverse();
+                        if path.stopped || parts.iter().any(Option::is_none) {
+                            None
+                        } else if let Some(order) = order {
+                            Some(Fact::Record(
+                                order
+                                    .iter()
+                                    .map(|&i| parts.get(i).cloned().flatten())
+                                    .collect(),
+                            ))
+                        } else {
+                            Some(Fact::Record(parts))
+                        }
+                    })
+                    .collect()
             }
             Node::Select(value, _, _) => {
-                self.expr(value, paths)?;
-                vec![None; paths.len()]
+                let values = self.expr(value, paths)?;
+                let index = self.c.selections.get(&e.span).copied();
+                values
+                    .into_iter()
+                    .map(|value| match (value, index) {
+                        (Some(Fact::Record(parts)), Some(index)) => {
+                            parts.get(index).cloned().flatten()
+                        }
+                        _ => None,
+                    })
+                    .collect()
             }
             Node::Apply(op, at, args)
                 if matches!(

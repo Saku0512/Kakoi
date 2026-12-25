@@ -6,7 +6,7 @@ use crate::{
     sampling::{Choices, Population},
 };
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     io::{self, Write},
     sync::Arc,
@@ -18,6 +18,7 @@ pub enum Type {
     Bool,
     Char,
     String,
+    Record(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
@@ -25,6 +26,7 @@ pub enum Value {
     Bool(bool),
     Char(char),
     String(Arc<str>),
+    Record(usize, Arc<[Value]>),
 }
 impl Value {
     pub fn ty(&self) -> Type {
@@ -33,6 +35,7 @@ impl Value {
             Self::Bool(_) => Type::Bool,
             Self::Char(_) => Type::Char,
             Self::String(_) => Type::String,
+            Self::Record(id, _) => Type::Record(*id),
         }
     }
 }
@@ -43,6 +46,16 @@ impl fmt::Display for Value {
             Self::Bool(b) => b.fmt(f),
             Self::Char(c) => c.fmt(f),
             Self::String(s) => s.fmt(f),
+            Self::Record(_, fields) => {
+                f.write_str("{")?;
+                for (index, field) in fields.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    field.fmt(f)?;
+                }
+                f.write_str("}")
+            }
         }
     }
 }
@@ -106,7 +119,8 @@ impl Op {
             (Not, [Bool]) | (Between, [Int, Int, Int]) | (Both | Either, [Bool, Bool]) => {
                 Some(Bool)
             }
-            (Eq | Ne | Lt | Le | Gt | Ge, [a, b]) if a == b => Some(Bool),
+            (Eq | Ne, [a, b]) if a == b => Some(Bool),
+            (Lt | Le | Gt | Ge, [a, b]) if a == b && !matches!(a, Type::Record(_)) => Some(Bool),
             _ => None,
         }
     }
@@ -203,6 +217,18 @@ pub enum Inst {
     Branch(Reg, Edge, Edge),
     Exit,
     Const(Value),
+    /// A copied aggregate owns its field values. Layout is checked by the
+    /// verifier at each creation, selection, call and control-flow edge.
+    Record {
+        owner: usize,
+        fields: Vec<Reg>,
+        layout: Vec<Type>,
+    },
+    Field {
+        record: Reg,
+        index: usize,
+        layout: Vec<Type>,
+    },
     /// One fresh choice when control reaches this instruction.
     Draw(Population),
     Apply(Op, Vec<Reg>),
@@ -334,6 +360,7 @@ impl Program {
             self.verify_blocks()?;
         }
         let mut block_start = 0;
+        let mut layouts: HashMap<usize, Vec<Type>> = HashMap::new();
         for (id, step) in self.0.iter().enumerate() {
             if matches!(step.inst, Inst::Block) {
                 block_start = id;
@@ -387,7 +414,52 @@ impl Program {
                     transfer(b)?;
                     None
                 }
-                Inst::Const(v) => Some(v.ty()),
+                Inst::Const(v) => {
+                    if let Value::Record(owner, fields) = v {
+                        let fields = fields.iter().map(Value::ty).collect::<Vec<_>>();
+                        if layouts
+                            .insert(*owner, fields.clone())
+                            .is_some_and(|old| old != fields)
+                        {
+                            return Err(fail());
+                        }
+                    }
+                    Some(v.ty())
+                }
+                Inst::Record {
+                    owner,
+                    fields,
+                    layout,
+                } => {
+                    if fields.len() != layout.len()
+                        || fields.iter().zip(layout).any(|(r, t)| input(r) != Ok(*t))
+                    {
+                        return Err(fail());
+                    }
+                    if layouts
+                        .insert(*owner, layout.clone())
+                        .is_some_and(|old| old != *layout)
+                    {
+                        return Err(fail());
+                    }
+                    Some(Type::Record(*owner))
+                }
+                Inst::Field {
+                    record,
+                    index,
+                    layout,
+                } => {
+                    let Type::Record(owner) = input(record)? else {
+                        return Err(fail());
+                    };
+                    if layouts
+                        .insert(owner, layout.clone())
+                        .is_some_and(|old| old != *layout)
+                    {
+                        return Err(fail());
+                    }
+                    Some(*layout.get(*index).ok_or_else(fail)?)
+                }
                 Inst::Draw(population) if population.valid() => Some(population.ty()),
                 Inst::Apply(op, args) => {
                     // No scalar operation takes more than three operands.
@@ -428,6 +500,7 @@ impl Program {
             .filter_map(|(i, step)| matches!(step.inst, Inst::Function { .. }).then_some(i))
             .collect::<Vec<_>>();
         let mut names = HashSet::new();
+        let mut layouts: HashMap<usize, Vec<Type>> = HashMap::new();
         let mut main = 0;
         for &start in &starts {
             let step = &self.0[start];
@@ -612,7 +685,52 @@ impl Program {
                         }
                         *result
                     }
-                    Inst::Const(value) => Some(value.ty()),
+                    Inst::Const(value) => {
+                        if let Value::Record(owner, fields) = value {
+                            let fields = fields.iter().map(Value::ty).collect::<Vec<_>>();
+                            if layouts
+                                .insert(*owner, fields.clone())
+                                .is_some_and(|old| old != fields)
+                            {
+                                return Err(fail());
+                            }
+                        }
+                        Some(value.ty())
+                    }
+                    Inst::Record {
+                        owner,
+                        fields,
+                        layout,
+                    } => {
+                        if fields.len() != layout.len()
+                            || fields.iter().zip(layout).any(|(r, t)| input(r) != Ok(*t))
+                        {
+                            return Err(fail());
+                        }
+                        if layouts
+                            .insert(*owner, layout.clone())
+                            .is_some_and(|old| old != *layout)
+                        {
+                            return Err(fail());
+                        }
+                        Some(Type::Record(*owner))
+                    }
+                    Inst::Field {
+                        record,
+                        index,
+                        layout,
+                    } => {
+                        let Type::Record(owner) = input(record)? else {
+                            return Err(fail());
+                        };
+                        if layouts
+                            .insert(owner, layout.clone())
+                            .is_some_and(|old| old != *layout)
+                        {
+                            return Err(fail());
+                        }
+                        Some(*layout.get(*index).ok_or_else(fail)?)
+                    }
                     Inst::Draw(population) if population.valid() => Some(population.ty()),
                     Inst::Apply(op, args) => {
                         let mut types = [Type::Int; 3];
@@ -717,6 +835,16 @@ impl Program {
                     continue;
                 }
                 Inst::Const(v) => Some(v.clone()),
+                Inst::Record { owner, fields, .. } => Some(Value::Record(
+                    *owner,
+                    fields.iter().map(get).cloned().collect::<Vec<_>>().into(),
+                )),
+                Inst::Field { record, index, .. } => {
+                    let Value::Record(_, fields) = get(record) else {
+                        unreachable!()
+                    };
+                    Some(fields[*index].clone())
+                }
                 Inst::Apply(..) | Inst::Draw(_) => {
                     let value = match &step.inst {
                         Inst::Apply(op, args) => op.eval(&args.iter().map(get).collect::<Vec<_>>()),
@@ -859,6 +987,16 @@ impl Program {
                     continue;
                 }
                 Inst::Const(value) => Some(value.clone()),
+                Inst::Record { owner, fields, .. } => Some(Value::Record(
+                    *owner,
+                    fields.iter().map(get).cloned().collect::<Vec<_>>().into(),
+                )),
+                Inst::Field { record, index, .. } => {
+                    let Value::Record(_, fields) = get(record) else {
+                        unreachable!()
+                    };
+                    Some(fields[*index].clone())
+                }
                 Inst::Apply(op, args) => match op.eval(&args.iter().map(get).collect::<Vec<_>>()) {
                     Ok(value) => Some(value),
                     Err(code) => {
@@ -962,6 +1100,18 @@ impl fmt::Display for Program {
                 }
                 Inst::Const(v) => {
                     write!(f, "const {v:?}")?;
+                    &[][..]
+                }
+                Inst::Record {
+                    owner,
+                    fields,
+                    layout,
+                } => {
+                    write!(f, "record {owner} {layout:?}")?;
+                    fields
+                }
+                Inst::Field { record, index, .. } => {
+                    write!(f, "field %{record} {index}")?;
                     &[][..]
                 }
                 Inst::Apply(op, args) => {

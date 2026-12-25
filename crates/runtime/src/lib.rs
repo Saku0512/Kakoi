@@ -68,6 +68,27 @@ pub extern "C" fn koi_v1_stage(id: u64) {
     INCOMING.with_borrow_mut(|next| next.push(value));
 }
 
+/// Transfer a staged ordered field list into a new owned record value.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_record(owner: u64, count: u64) -> u64 {
+    let fields = INCOMING.with_borrow_mut(std::mem::take);
+    if fields.len() != count as usize {
+        runtime_error("InternalError");
+    }
+    store(Value::Record(owner as usize, fields.into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_field(id: u64, index: u64) -> u64 {
+    let field = ARENA.with_borrow(|arena| {
+        let Value::Record(_, fields) = &arena[id as usize] else {
+            unreachable!("verified record selection")
+        };
+        fields[index as usize].clone()
+    });
+    store(field)
+}
+
 /// The first N handles in the new arena are its N parameters in order.
 /// Recycling both buffers bounds retained slots by block size, not trips.
 #[unsafe(no_mangle)]

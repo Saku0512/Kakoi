@@ -23,6 +23,24 @@ impl TextRule {
     }
 }
 impl TextRules {
+    pub(super) fn same_structure(&self, other: &Self) -> bool {
+        let keys = |rules: &Self| {
+            let mut keys = rules
+                .0
+                .iter()
+                .map(|rule| match rule.as_ref() {
+                    TextRule::Bytes(a, b) => format!("bytes:{a}:{b}"),
+                    TextRule::Len(a, b) => format!("len:{a}:{b}"),
+                    TextRule::Prefix(s) => format!("prefix:{s:?}"),
+                    TextRule::Suffix(s) => format!("suffix:{s:?}"),
+                })
+                .collect::<Vec<_>>();
+            keys.sort();
+            keys
+        };
+        keys(self) == keys(other)
+    }
+
     pub(super) fn implies(&self, required: &Self, at: Span, budget: &mut Budget) -> Result<bool> {
         for rule in required.0.iter() {
             budget.charge_domain(1, at)?;

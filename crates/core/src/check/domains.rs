@@ -4,11 +4,40 @@ use super::*;
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
+    pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
+    pub(super) structure: Option<Arc<str>>,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
 impl Domain<'_> {
+    pub(super) fn same_component(&self, other: &Self) -> bool {
+        let same_type = self.ty == other.ty
+            || matches!((self.ty, other.ty), (Type::Record(_), Type::Record(_)))
+                && self.name.is_none()
+                && other.name.is_none();
+        if !same_type
+            || self.name != other.name
+            || self.structure != other.structure
+            || self.bounds != other.bounds
+            || !self.text.same_structure(&other.text)
+        {
+            return false;
+        }
+        match (self.fields.as_ref(), other.fields.as_ref()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(name, field)| {
+                        b.iter()
+                            .find(|(other, _)| other == name)
+                            .is_some_and(|(_, value)| field.same_component(value))
+                    })
+            }
+            _ => false,
+        }
+    }
+
     // A signature or local annotation is a valid source of evidence only if
     // every value it admits also satisfies this strict destination.
     pub(super) fn guaranteed_by(
@@ -17,7 +46,11 @@ impl Domain<'_> {
         at: Span,
         budget: &mut Budget,
     ) -> Result<bool> {
-        if self.ty != actual.ty || actual.name.is_some() && actual.name != self.name {
+        let unnamed_record = matches!((self.ty, actual.ty), (Type::Record(_), Type::Record(_)))
+            && actual.name.is_none();
+        if !unnamed_record && self.ty != actual.ty
+            || actual.name.is_some() && actual.name != self.name
+        {
             return Ok(false);
         }
         if self.correction.is_some() {
@@ -37,6 +70,24 @@ impl Domain<'_> {
             }
             Type::String => actual.text.implies(&self.text, at, budget),
             Type::Bool => Ok(true),
+            Type::Record(_) => {
+                let Some((want, have)) = self.fields.as_ref().zip(actual.fields.as_ref()) else {
+                    return Ok(false);
+                };
+                if want.len() != have.len() {
+                    return Ok(false);
+                }
+                for ((name, expected), (other, source)) in want.iter().zip(have.iter()) {
+                    if name != other
+                        || expected.ty != source.ty
+                        || expected.name != source.name
+                        || !expected.guaranteed_by(source, at, budget)?
+                    {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
         }
     }
 }
@@ -71,6 +122,8 @@ pub(super) fn resolve<'a>(
     Ok(Some(Domain {
         ty,
         name: None,
+        fields: None,
+        structure: None,
         bounds: None,
         correction: None,
         text: Default::default(),
@@ -110,6 +163,28 @@ fn atom<'a>(
     let Some(mut d) = resolve(types, name)? else {
         return Ok(None);
     };
+    if let Some(constraint) = constraint {
+        let key = match constraint {
+            Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
+            Constraint::Text(_, rules) => {
+                let mut keys = rules
+                    .iter()
+                    .map(|rule| match rule.as_ref() {
+                        TextRule::Bytes(a, b) => format!("bytes:{a}:{b}"),
+                        TextRule::Len(a, b) => format!("len:{a}:{b}"),
+                        TextRule::Prefix(s) => format!("prefix:{s:?}"),
+                        TextRule::Suffix(s) => format!("suffix:{s:?}"),
+                    })
+                    .collect::<Vec<_>>();
+                keys.sort();
+                format!("text:{keys:?}")
+            }
+            _ => String::new(),
+        };
+        if !key.is_empty() {
+            d.structure = Some(format!("{};{key}", d.structure.as_deref().unwrap_or("")).into());
+        }
+    }
     let (span, ranges) = match constraint {
         None => return Ok(Some(d)),
         Some(Constraint::Invalid(at, reason)) => {
@@ -178,6 +253,16 @@ fn combine<'a>(
     Ok(Domain {
         ty: Type::Int,
         name: None,
+        fields: None,
+        structure: Some(
+            format!(
+                "combine:{}:{}:{}",
+                op as u8,
+                a.structure.as_deref().unwrap_or(""),
+                b.structure.as_deref().unwrap_or("")
+            )
+            .into(),
+        ),
         correction: None,
         text: Default::default(),
         bounds: Some(Arc::new(set)),
@@ -232,13 +317,25 @@ pub(super) fn domain<'a>(
                 record(errors, atom(types, *name, c.as_ref(), budget)).flatten()
             }
             TypePart::Record(fields, at) => {
-                for field in fields {
-                    if let Some(ty) = &field.ty {
-                        references(types, ty, errors, budget);
-                    }
-                }
-                errors.push(Span(at.0, at.0 + 6).gap("record type execution"));
-                None
+                let resolved = fields
+                    .iter()
+                    .map(|field| {
+                        field
+                            .ty
+                            .as_ref()
+                            .and_then(|ty| domain(types, ty, errors, budget))
+                            .map(|d| (field.name.0, d))
+                    })
+                    .collect::<Option<Vec<_>>>();
+                resolved.map(|fields| Domain {
+                    ty: Type::Record(at.0),
+                    name: None,
+                    fields: Some(Arc::new(fields)),
+                    structure: None,
+                    bounds: None,
+                    correction: None,
+                    text: Default::default(),
+                })
             }
             TypePart::Enum(_, at) => {
                 errors.push(Span(at.0, at.0 + 4).gap("enum type execution"));
@@ -269,6 +366,9 @@ fn declared<'a>(
 ) -> Option<Domain<'a>> {
     let mut ty = domain(types, &d.ty, errors, budget)?;
     ty.name = Some(d.name.0);
+    if matches!(ty.ty, Type::Record(_)) {
+        ty.ty = Type::Record(d.name.1.0);
+    }
     ty.correction = d.correction.map(|(kind, _)| kind);
     if let Some((kind, span)) = d.correction {
         if ty.ty != Type::Int || !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous) {
@@ -485,6 +585,99 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
+        if let Type::Record(_) = d.ty {
+            let source = self
+                .record_domains
+                .get(&v.id)
+                .cloned()
+                .or_else(|| v.name.and_then(|n| self.types.get(n).cloned().flatten()));
+            let (Some(source), Some(expected)) = (source, d.fields.as_ref()) else {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible record fields",
+                ));
+            };
+            let Some(actual) = source.fields.as_ref() else {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible record fields",
+                ));
+            };
+            self.record_membership_sources.insert(at, source.clone());
+            if actual.len() != expected.len()
+                || expected.iter().any(|(name, field)| {
+                    actual
+                        .iter()
+                        .find(|(key, _)| key == name)
+                        .is_none_or(|(_, source)| {
+                            source.ty != field.ty
+                                && !matches!(
+                                    (source.ty, field.ty),
+                                    (Type::Record(_), Type::Record(_))
+                                )
+                        })
+                })
+            {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible record fields",
+                ));
+            }
+            let layout = actual.iter().map(|(_, field)| field.ty).collect::<Vec<_>>();
+            let mut combined = None;
+            for (name, target) in expected.iter() {
+                let (index, (_, field)) = actual
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (key, _))| key == name)
+                    .unwrap();
+                let fact = match self.fact(v.id) {
+                    Value::Record(_, fields) => fields
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| Self::placeholder(field)),
+                    _ => Self::placeholder(field),
+                };
+                let id = self.push(
+                    at,
+                    Inst::Field {
+                        record: v.id,
+                        index,
+                        layout: layout.clone(),
+                    },
+                    Some(fact),
+                )?;
+                if matches!(field.ty, Type::Record(_)) {
+                    self.record_domains.insert(id, field.clone());
+                }
+                let test = self
+                    .membership(
+                        at,
+                        Candidate {
+                            id,
+                            name: field.name,
+                            pending: false,
+                            knowledge: v.knowledge,
+                        },
+                        target.clone(),
+                    )?
+                    .id;
+                combined = Some(match combined {
+                    None => test,
+                    Some(old) => self.apply(at, Op::Both, vec![old, test])?,
+                });
+            }
+            let id = match combined {
+                Some(id) => id,
+                None => self.constant(at, Value::Bool(true))?,
+            };
+            return Ok(Candidate {
+                id,
+                name: None,
+                pending: false,
+                knowledge: v.knowledge,
+            });
+        }
         if self.fact(v.id).ty() != d.ty {
             return Err(at.error(
                 DiagnosticCode::WrongType,
