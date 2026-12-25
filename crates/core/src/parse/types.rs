@@ -5,7 +5,10 @@ use super::{
     TypePart, other_scalar,
 };
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::scalar_rank};
-use std::{collections::{BTreeMap, HashMap}, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 enum Form<'a> {
     Scalar(TypeExpr<'a>),
@@ -122,7 +125,9 @@ impl<'a> Parser<'a> {
         let diagnostic = match self.type_expr(0)? {
             Form::Scalar(ty) => {
                 // This name already travels with its checked annotation.
-                if !keep_uses { self.type_uses.truncate(start); }
+                if !keep_uses && !self.declaration_uses {
+                    self.type_uses.truncate(start);
+                }
                 return Ok(Some(ty));
             }
             Form::Void(span) => {
@@ -139,7 +144,9 @@ impl<'a> Parser<'a> {
         let start = self.type_uses.len();
         match self.type_atom(0)? {
             Form::Scalar(ty) => {
-                self.type_uses.truncate(start);
+                if !self.declaration_uses {
+                    self.type_uses.truncate(start);
+                }
                 Ok(Some(ty))
             }
             Form::Void(at) => Ok(Some(TypeExpr::atom(Name("void", at)))),
@@ -193,25 +200,44 @@ impl<'a> Parser<'a> {
             while !self.take("}") {
                 let field = self.field(depth + 1)?;
                 if let Some(prior) = first.insert(field.name.0, field.name.1) {
-                    self.defer(field.name.1.error(DiagnosticCode::DuplicateBinding,
-                        format!("duplicate field '{}'", field.name.0)).related(prior, "first field"));
+                    self.defer(
+                        field
+                            .name
+                            .1
+                            .error(
+                                DiagnosticCode::DuplicateBinding,
+                                format!("duplicate field '{}'", field.name.0),
+                            )
+                            .related(prior, "first field"),
+                    );
                 }
                 fields.push(field);
                 self.expect(";")?;
             }
-            return Ok(Form::Scalar(TypeExpr(vec![TypePart::Record(fields,
-                Span(t.span.0, self.tokens[self.pos - 1].span.1))])));
+            return Ok(Form::Scalar(TypeExpr(vec![TypePart::Record(
+                fields,
+                Span(t.span.0, self.tokens[self.pos - 1].span.1),
+            )])));
         }
         if self.take("enum") {
             self.expect("{")?;
             let mut variants = vec![];
             let mut first = HashMap::new();
-            if self.peek().raw == "}" { return Err(self.syntax("expected enum variant")); }
+            if self.peek().raw == "}" {
+                return Err(self.syntax("expected enum variant"));
+            }
             loop {
                 let variant = self.name()?;
                 if let Some(prior) = first.insert(variant.0, variant.1) {
-                    self.defer(variant.1.error(DiagnosticCode::DuplicateBinding,
-                        format!("duplicate variant '{}'", variant.0)).related(prior, "first variant"));
+                    self.defer(
+                        variant
+                            .1
+                            .error(
+                                DiagnosticCode::DuplicateBinding,
+                                format!("duplicate variant '{}'", variant.0),
+                            )
+                            .related(prior, "first variant"),
+                    );
                 }
                 variants.push(variant);
                 if self.take("@") {
@@ -226,18 +252,24 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect("}")?;
-            return Ok(Form::Scalar(TypeExpr(vec![TypePart::Enum(variants,
-                Span(t.span.0, self.tokens[self.pos - 1].span.1))])));
+            return Ok(Form::Scalar(TypeExpr(vec![TypePart::Enum(
+                variants,
+                Span(t.span.0, self.tokens[self.pos - 1].span.1),
+            )])));
         }
         let mut form = if self.take("array") {
             self.expect("<")?;
             let element = self.type_expr(depth + 1)?;
             self.expect(">")?;
             match element {
-                Form::Scalar(ty) => Form::Scalar(TypeExpr(vec![TypePart::Array(Box::new(ty),
-                    Span(t.span.0, self.tokens[self.pos - 1].span.1))])),
-                Form::Void(at) => Form::Scalar(TypeExpr(vec![TypePart::Array(Box::new(TypeExpr::atom(Name("void", at))),
-                    Span(t.span.0, self.tokens[self.pos - 1].span.1))])),
+                Form::Scalar(ty) => Form::Scalar(TypeExpr(vec![TypePart::Array(
+                    Box::new(ty),
+                    Span(t.span.0, self.tokens[self.pos - 1].span.1),
+                )])),
+                Form::Void(at) => Form::Scalar(TypeExpr(vec![TypePart::Array(
+                    Box::new(TypeExpr::atom(Name("void", at))),
+                    Span(t.span.0, self.tokens[self.pos - 1].span.1),
+                )])),
                 Form::Unsupported(gap) => Form::Unsupported(gap),
             }
         } else if other_scalar(t.raw) {
@@ -279,7 +311,9 @@ impl<'a> Parser<'a> {
                     },
                     ParsedConstraint::Other => Constraint::Other(span),
                     ParsedConstraint::Text(rules) => Constraint::Text(span, rules),
-                    ParsedConstraint::Unsupported(gap) => Constraint::Unsupported(gap.span, "constraint"),
+                    ParsedConstraint::Unsupported(gap) => {
+                        Constraint::Unsupported(gap.span, "constraint")
+                    }
                 });
             } else if matches!(form, Form::Void(_)) {
                 form = Form::Scalar(TypeExpr::atom(Name("void", t.span)));
