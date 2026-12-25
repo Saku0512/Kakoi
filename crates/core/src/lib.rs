@@ -231,19 +231,40 @@ mod tests {
             "type A = string[chars: B]; type B = A; fn main() {}",
         ] {
             let diagnostics = check_all(source.as_bytes()).err().unwrap();
-            assert!(diagnostics.iter().any(|d| d.code == "DependencyCycle"), "{source}: {diagnostics:?}");
+            assert!(
+                diagnostics.iter().any(|d| d.code == "DependencyCycle"),
+                "{source}: {diagnostics:?}"
+            );
         }
     }
 
     #[test]
     fn aggregate_names_resolve_forward_and_reject_unknown_or_colliding_names() {
         let forward = "type R = struct { value: Later; }; type Later = int; fn main() {}";
+        assert!(validate_declarations(forward.as_bytes()).is_ok());
         let diagnostics = check_all(forward.as_bytes()).err().unwrap();
-        assert!(!diagnostics.iter().any(|d| d.code == "UnknownType" || d.code == "DependencyCycle"), "{diagnostics:?}");
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.code == "UnknownType" || d.code == "DependencyCycle"),
+            "{diagnostics:?}"
+        );
         let unknown = "type R = struct { value: Missing; }; fn main() {}";
-        assert!(check_all(unknown.as_bytes()).err().unwrap().iter().any(|d| d.code == "UnknownType"));
+        assert!(
+            check_all(unknown.as_bytes())
+                .err()
+                .unwrap()
+                .iter()
+                .any(|d| d.code == "UnknownType")
+        );
         let collision = "type R = enum { a }; fn R() {} fn main() {}";
-        assert!(check_all(collision.as_bytes()).err().unwrap().iter().any(|d| d.code == "DuplicateBinding"));
+        assert!(
+            check_all(collision.as_bytes())
+                .err()
+                .unwrap()
+                .iter()
+                .any(|d| d.code == "DuplicateBinding")
+        );
     }
 
     #[test]
