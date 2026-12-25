@@ -67,7 +67,8 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$MOCK_LOG"
 case "$url" in
-  https://saku0512.github.io/Kakoi/install.sh) cat "$MOCK_SCRIPT" ;;
+  https://saku0512.github.io/Kakoi/install.sh)
+    if [ -n "$output" ]; then cp "$MOCK_SCRIPT" "$output"; else cat "$MOCK_SCRIPT"; fi ;;
   https://github.com/Saku0512/Kakoi/releases/latest)
     printf 'https://github.com/Saku0512/Kakoi/releases/tag/%s' "$MOCK_TAG" ;;
   https://github.com/Saku0512/Kakoi/releases/download/*)
