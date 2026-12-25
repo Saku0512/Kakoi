@@ -45,6 +45,8 @@ jobs:
     uses: ./.github/workflows/portability.yml
     with:
       transfer: ${{ needs.scope.outputs.transfer == 'true' }}
+  site:
+    uses: ./.github/workflows/docs-site.yml
   evidence:
     needs: security
     if: ${{ !cancelled() }}
@@ -135,14 +137,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   verify:
-    needs: [scope, evidence, native]
+    needs: [scope, evidence, native, site]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     outputs:
       verified_sums: ${{ needs.evidence.outputs.verified_sums }}
       receipts: ${{ needs.native.outputs.receipts }}
     steps:
-      - name: Require matching candidate and native results
+      - name: Require matching candidate, native and site results
         env:
           SCOPE: ${{ needs.scope.result }}
           MODE: ${{ needs.scope.outputs.mode }}
@@ -150,9 +152,11 @@ jobs:
           VERIFIED_MODE: ${{ needs.evidence.outputs.mode }}
           NATIVE: ${{ needs.native.result }}
           NATIVE_SHA: ${{ needs.native.outputs.checked_sha }}
+          SITE: ${{ needs.site.result }}
         run: |
           test "$SCOPE" = success
           test "$EVIDENCE" = success
+          test "$SITE" = success
           test "$MODE" = "$VERIFIED_MODE"
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then test "$MODE" = full; fi
           case "$MODE" in
