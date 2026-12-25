@@ -114,6 +114,7 @@ import json, os, subprocess
 from pathlib import Path
 import provenance
 from native_release import SLOTS
+from native_install import digest
 
 root = Path(os.environ["KAKOI_ASSETS"])
 repo, sha = "Saku0512/Kakoi", os.environ["KAKOI_SHA"]
@@ -127,6 +128,21 @@ if (index["revision"] != sha or index["tag"] != os.environ["KAKOI_TAG"]
     raise SystemExit("Wrong candidate")
 for item in index["targets"].values():
     provenance.verify(root / item["archive"], root / item["sbom"], repo, sha, gh)
+posix = index["installers"]["posix"]
+windows = index["installers"]["windows_x64"]
+msi = root / windows["msi"]
+metadata = json.loads((root / windows["metadata"]).read_bytes())
+if (posix["sha256"] != digest(root / posix["script"])
+        or any(windows["sha256"][name] != digest(root / name)
+               for name in windows["sha256"])
+        or metadata["msi_sha256"] != digest(msi)
+        or metadata["archive_sha256"] != digest(root / metadata["archive"])
+        or metadata["revision"] != sha or metadata["version"] != index["compiler"]
+        or metadata["target"] != "x86_64-pc-windows-msvc"
+        or metadata["sbom"] != windows["sbom"]
+        or metadata["code_signing"] != windows["code_signing"]):
+    raise SystemExit("Wrong installer metadata")
+provenance.verified(msi, repo, sha, provenance.PROVENANCE, gh)
 PY
 )
 ```

@@ -107,7 +107,8 @@ def build(package_dir, output):
                                    encoding="utf-8")
             source.write_text(wxs(payload, manifest, license_rtf), encoding="utf-8")
             msi = output / name(package_dir.name)
-            subprocess.run(["wix", "build", "-arch", "x64", "-ext", "WixToolset.UI.wixext/6.0.2",
+            subprocess.run(["wix", "build", "-arch", "x64", "-pdbtype", "none",
+                            "-ext", "WixToolset.UI.wixext/6.0.2",
                             "-out", str(msi), str(source)], check=True)
             require(msi.is_file() and msi.stat().st_size > 0, "empty MSI")
             (output / (msi.name + ".sha256")).write_text(

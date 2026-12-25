@@ -154,6 +154,8 @@ def candidate(doc):
                 "publication must receive independent digests")
     require(preflight.get("id") == "preflight" and preflight["run"].splitlines() == [
                 "python3 -B scripts/release_policy.py",
+                "curl -fsSL --proto '=https' --tlsv1.2 --retry 3 https://saku0512.github.io/Kakoi/install.sh -o \"$RUNNER_TEMP/public-install.sh\"",
+                'cmp site/install.sh "$RUNNER_TEMP/public-install.sh"',
                 'python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"']
             and steps[-1].get("run") == 'python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"',
             "publication must validate before attestation and verify before release")

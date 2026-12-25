@@ -45,7 +45,8 @@ def main():
         old_wxs = old_source / "older.wxs"
         old_wxs.write_text(windows_msi.wxs(payload, {"version": older}), encoding="utf-8")
         old_msi = old_source / "older.msi"
-        run("wix", "build", "-arch", "x64", "-ext", "WixToolset.UI.wixext/6.0.2",
+        run("wix", "build", "-arch", "x64", "-pdbtype", "none",
+            "-ext", "WixToolset.UI.wixext/6.0.2",
             "-out", str(old_msi), str(old_wxs))
         args = ("msiexec", "/i", str(msi), "/qn", "/norestart",
                 f"INSTALLFOLDER={destination}", "ADDLOCAL=Core")
