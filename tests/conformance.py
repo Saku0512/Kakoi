@@ -464,7 +464,7 @@ class Conformance(unittest.TestCase):
             )
             for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3")
         ]
-        self.assertTrue(all(b'"code":"UnknownName"' in diagnostic for diagnostic in diagnostics))
+        self.assertTrue(all(json.loads(diagnostic)["code"] == "UnknownName" for diagnostic in diagnostics))
         self.assertTrue(all(diagnostic == diagnostics[0] for diagnostic in diagnostics[1:]))
 
     def test_parse_before_feature_and_entry_errors(self):
