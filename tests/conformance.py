@@ -429,11 +429,15 @@ class Conformance(unittest.TestCase):
 
     def test_other_complete_spec_programs(self):
         status, ownership = programs()
-        for source, code in [(status, b"UnsupportedCore"),
-                             (ownership, b"UnsupportedExtension")]:
-            with self.subTest(code=code):
-                self.src.write_bytes(source)
-                self.assertIn(code, self.cli("kakoi", "check", self.src, status=3))
+        self.src.write_bytes(status)
+        self.cli("kakoi", "check", self.src)
+        self.assertEqual(self.cli("kakoi", "run", self.src), b"ok\n7\n2\n")
+        with self.subTest(code=b"UnsupportedExtension"):
+            self.src.write_bytes(ownership)
+            self.assertIn(
+                b"UnsupportedExtension",
+                self.cli("kakoi", "check", self.src, status=3),
+            )
 
     def test_parse_before_feature_and_entry_errors(self):
         self.assert_rejected("type T=string[pattern:/a/]", 1, "SyntaxError", "")
