@@ -86,7 +86,7 @@ def build(output: Path, base: str) -> None:
     if not re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)*", base):
         raise ValueError("base must be an absolute directory URL, e.g. /Kakoi/")
     output.mkdir(parents=True, exist_ok=True)
-    for name in ("style.css", "site.js"):
+    for name in ("style.css", "site.js", "install.sh"):
         (output / name).write_bytes((ROOT / "site" / name).read_bytes())
     for lang in LANGUAGES:
         for i, page in enumerate(PAGES):

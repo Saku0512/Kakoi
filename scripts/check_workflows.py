@@ -198,7 +198,8 @@ def documentation_site(doc):
                 "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
             and build.get("run", "").splitlines() == [
                 'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
-                "python3 -B tests/docs_site.py -v"]
+                "python3 -B tests/docs_site.py -v",
+                "python3 -B tests/public_install.py -v"]
             and preview.get("if") == "github.event_name == 'pull_request'"
             and preview.get("uses", "").startswith("actions/upload-artifact@")
             and preview.get("with", {}).get("path") == "${{ runner.temp }}/kakoi-site/"
@@ -221,7 +222,8 @@ def pages_preview(doc):
                 "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
             and render.get("run", "").splitlines() == [
                 'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
-                "python3 -B tests/docs_site.py -v"]
+                "python3 -B tests/docs_site.py -v",
+                "python3 -B tests/public_install.py -v"]
             and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
             and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
             "Pages artifact must contain the checked site")
@@ -328,6 +330,15 @@ def workflow(name, doc):
                     and "tests/native_distribution.py target/release" in archive["run"]
                     and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
                     "native source and archive checks are required")
+            if key == "apple_windows":
+                public = next((s for s in jobs[key]["steps"]
+                               if s.get("name") == "Test POSIX public installer on macOS"), None)
+                require(public is not None and public.get("if") == "runner.os == 'macOS'"
+                        and public.get("run") == "python3 -B tests/public_install.py -v",
+                        "macOS public installer test is required")
+            else:
+                require("python3 -B tests/public_install.py -v" in archive["run"].splitlines(),
+                        "Linux native container must test the public installer")
         require(set(slots) == set(SLOTS), "incomplete native matrix")
         native_outputs(doc, slots)
     if name == "candidate.yml":

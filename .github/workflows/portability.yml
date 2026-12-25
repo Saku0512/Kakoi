@@ -102,6 +102,9 @@ jobs:
           cargo build --locked --workspace --release
         id: build
         shell: bash
+      - name: Test POSIX public installer on macOS
+        if: runner.os == 'macOS'
+        run: python3 -B tests/public_install.py -v
       - name: Smoke test the installed native commands
         id: smoke
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
@@ -175,6 +178,7 @@ jobs:
           rustc -vV
           cargo fmt --all -- --check
           cargo test --locked --workspace
+          python3 -B tests/public_install.py -v
           cargo build --locked --workspace --release
           python3 -B tests/platform_smoke.py target/release
           python3 -B tests/native_distribution.py target/release

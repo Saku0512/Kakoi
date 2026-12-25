@@ -1,18 +1,18 @@
 # Kakoi を学ぶ
 
-型によって午前0時の動きを決めるプログラムから始めます。以下はリポジトリのソース導入手順とサンプルを使います。未公開のインストーラーは必要ありません。
+型によって午前0時の動きを決めるプログラムから始めます。
 
 ## コンパイラを準備する
 
-[ソースからの導入手順](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#install-from-source)に Rust、LLVM、リンカの前提条件があります。このリポジトリを取得したディレクトリで実行します。
+Linux・macOS では[公開インストーラー](/Kakoi/install.sh)から公開済みの最新安定版を導入できます。
 
 ```sh
-sh scripts/install.sh
+curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 kakoi doctor
 ```
 
-最新の安定版を入れるスクリプトと Windows MSI はコンパイラ v0.3.0 の計画です。公開までは[リリース一覧](https://github.com/Saku0512/Kakoi/releases)から利用できる配布物を選んでください。
+ホストのアーキテクチャと Linux の libc を自動判定します。コンパイラには引き続き LLVM 19 とネイティブリンカが必要で、`kakoi doctor` で確認できます。特定リリースの固定、ロールバック、削除、導入先の変更は[ネイティブ導入ガイド](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/native_distribution.md#public-linux-and-macos-installer)を参照してください。ソースからビルドする場合は[導入手順](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#install-from-source)を参照してください。Windows MSI はコンパイラ v0.3.0 で予定しています。
 
 ## 次に進む
 
