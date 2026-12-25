@@ -231,6 +231,26 @@ exec /bin/mkdir "$@"
                                  MOCK_LIBC=libc, MOCK_RELEASES=str(assets),
                                  KAKOI_INSTALL_PREFIX=str(Path(tmp) / "prefix"))
 
+    def test_real_host_detection_and_native_shell_tools(self):
+        target = native_dist.installer.host_target()
+        assets = self.root / "native-releases"
+        release(assets, "v0.2.0", target=target)
+        commands = self.root / "curl-only"
+        commands.mkdir()
+        curl = commands / "curl"
+        curl.write_bytes((self.mocks / "curl").read_bytes())
+        curl.chmod(0o755)
+        prefix = self.root / "native-prefix"
+        result = subprocess.run(["sh", str(SCRIPT), "install", "v0.2.0"],
+                                env={**self.env, "PATH": str(commands) + os.pathsep + os.environ["PATH"],
+                                     "MOCK_RELEASES": str(assets),
+                                     "KAKOI_INSTALL_PREFIX": str(prefix)},
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((prefix / "opt/kakoi/current").read_text().strip().endswith("-" + target))
+        self.assertEqual(subprocess.check_output([str(prefix / "bin/kakoi")], text=True),
+                         "kakoi fixture\n")
+
 
 if __name__ == "__main__":
     unittest.main()

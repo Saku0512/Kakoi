@@ -330,6 +330,15 @@ def workflow(name, doc):
                     and "tests/native_distribution.py target/release" in archive["run"]
                     and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
                     "native source and archive checks are required")
+            if key == "apple_windows":
+                public = next((s for s in jobs[key]["steps"]
+                               if s.get("name") == "Test POSIX public installer on macOS"), None)
+                require(public is not None and public.get("if") == "runner.os == 'macOS'"
+                        and public.get("run") == "python3 -B tests/public_install.py -v",
+                        "macOS public installer test is required")
+            else:
+                require("python3 -B tests/public_install.py -v" in archive["run"].splitlines(),
+                        "Linux native container must test the public installer")
         require(set(slots) == set(SLOTS), "incomplete native matrix")
         native_outputs(doc, slots)
     if name == "candidate.yml":
