@@ -2,6 +2,7 @@
 import ctypes
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,13 @@ def run(*command):
         log.unlink(missing_ok=True)
 
 
+def output(*command):
+    result = subprocess.run(command, capture_output=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError(f"{command!r}: {result.returncode}\n{result.stderr!r}")
+    return result.stdout
+
+
 def user_path():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
@@ -54,6 +62,18 @@ def user_path():
 
 def path_entries(value):
     return [entry for entry in value.split(";") if entry]
+
+
+def check_documented_checksum(msi):
+    sources = [(Path(__file__).resolve().parents[1] / "site/content" / lang / "setup.md")
+               .read_text("utf-8") for lang in ("en", "ja")]
+    snippets = [re.findall(r"```powershell\n(.*?)\n```", source, re.S) for source in sources]
+    if len(snippets[0]) != 1 or snippets[0] != snippets[1]:
+        raise AssertionError("bilingual MSI checksum commands differ")
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", snippets[0][0]],
+                            cwd=msi.parent, capture_output=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"documented MSI checksum check failed: {result.stderr!r}")
 
 
 def apps_registration():
@@ -112,6 +132,7 @@ def main():
         raise RuntimeError("MSI tests require Windows")
     output, package = map(Path, sys.argv[1:3])
     msi, _ = windows_msi.verify(output, package)
+    check_documented_checksum(msi)
     manifest = native_dist.verify(package, windows_msi.TARGET)
     with tempfile.TemporaryDirectory(prefix="kakoi-msi-") as tmp:
         default = Path(os.environ["LOCALAPPDATA"]) / "Saku0512" / "Kakoi"
@@ -169,7 +190,19 @@ def main():
                 actual = destination / relative
                 if not actual.is_file() or actual.read_bytes() != expected:
                     raise AssertionError(f"MSI payload differs from tested archive: {relative}")
-            run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
+            binary = str(destination / "bin" / "kakoi.exe")
+            clock = str(destination / "examples" / "clock.koi")
+            banner = output(binary, "--version")
+            if manifest["version"].encode() not in banner or windows_msi.TARGET.encode() not in banner:
+                raise AssertionError(f"installed MSI compiler identity differs: {banner!r}")
+            if b"Native link check passed" not in output(binary, "doctor"):
+                raise AssertionError("installed MSI doctor failed")
+            if output(binary, "run", clock, "-O0") != b"Saku 0\n":
+                raise AssertionError("installed MSI clock output differs")
+            built = Path(tmp) / "built 日本語.exe"
+            run(binary, "build", clock, "-O0", "-o", str(built))
+            if output(str(built)) != b"Saku 0\n":
+                raise AssertionError("MSI native build output differs")
             install_at(msi, destination)
             if sentinel.read_text() != "unrelated":
                 raise AssertionError("repeat MSI install removed unrelated files")

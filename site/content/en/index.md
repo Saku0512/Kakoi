@@ -4,7 +4,7 @@ Kakoi is a statically typed language built around constrained values. This site 
 
 ## Choose a path
 
-**Learn** starts with a runnable clock program. **Reference** gives direct access to commands and the language specification. Use the chapter list to move between topics.
+**Install** lists the supported hosts and installation steps. **Learn** starts with a runnable clock program. **Reference** gives direct access to commands and the language specification. Use the chapter list to move between topics.
 
 ## Versions
 

@@ -1,12 +1,17 @@
 """Integration checks for the bilingual, nested GitHub Pages output."""
 
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site"))
 import build
+
+
+def commands(source, language):
+    return re.findall(r"```" + language + r"\n(.*?)\n```", source, re.S)
 
 
 class DocumentationSite(unittest.TestCase):
@@ -38,6 +43,36 @@ class DocumentationSite(unittest.TestCase):
                 'href="/Kakoi/en/learn/clock/"', 'href="/Kakoi/en/missing/"', 1), "utf-8")
             with self.assertRaisesRegex(ValueError, "broken site link"):
                 build.check(output, "/Kakoi/")
+
+    def test_bilingual_setup_and_exercised_commands(self):
+        pages = [(build.CONTENT / lang / "setup.md").read_text("utf-8")
+                 for lang in build.LANGUAGES]
+        for target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+                       "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl",
+                       "x86_64-apple-darwin", "aarch64-apple-darwin",
+                       "x86_64-pc-windows-msvc"):
+            for page in pages:
+                self.assertIn(f"`{target}`", page)
+        for language in ("sh", "powershell"):
+            self.assertEqual(commands(pages[0], language), commands(pages[1], language))
+        self.assertEqual(commands(pages[0], "sh"), [
+            'curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh\n'
+            'export PATH="$HOME/.local/bin:$PATH"\nkakoi --version\nkakoi doctor',
+            'curl -fsSL https://saku0512.github.io/Kakoi/install.sh -o install.sh\n'
+            'sh install.sh install v0.2.0',
+            'sh install.sh rollback v0.2.0\nsh install.sh uninstall v0.2.0',
+        ])
+        self.assertEqual(len(commands(pages[0], "powershell")), 1)
+        for page in pages:
+            self.assertIn("LLVM 19", page)
+            self.assertIn(".msi.sha256", page)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for lang in build.LANGUAGES:
+                html = (output / lang / "setup/index.html").read_text("utf-8")
+                self.assertIn('href="/Kakoi/install.sh"', html)
+                self.assertIn("x86_64-pc-windows-msvc", html)
 
 
 if __name__ == "__main__":
