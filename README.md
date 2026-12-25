@@ -4,7 +4,7 @@
 
 # Kakoi
 
-English · [日本語](README.ja.md) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
+English · [日本語](README.ja.md) · [Documentation preview](https://saku0512.github.io/Kakoi/en/) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
 
 Kakoi is a statically typed programming language. A type defines which values it accepts and what happens when a result falls outside its bounds.
 

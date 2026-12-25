@@ -40,7 +40,7 @@ The compiler milestones from v0.3.0 onward describe planned capabilities. Each r
 
 ## Documentation on GitHub Pages
 
-Launch the official Kakoi documentation with [v0.3.0](#v030) at the planned project URL `https://saku0512.github.io/Kakoi/`. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
+Publish a clearly marked development preview early at `https://saku0512.github.io/Kakoi/` from the reviewed `release/v0.3.0` branch. Qualify the completed documentation and remove the preview label when the matching [v0.3.0](#v030) release is published. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
 
 Give readers two starting points. **Learn** takes a new user from installation to a running program. **Reference** lets a developer look up a rule, command or diagnostic without reading the tutorial first.
 
@@ -55,7 +55,7 @@ Use a searchable chapter sidebar, an on-page outline with stable heading links, 
 
 ### Publication and maintenance
 
-- Build and check previews on pull requests. Verify the site against the release candidate before tagging. Deploy the verified site through the Pages workflow when the matching release is published. Check the site under `/Kakoi/`, including direct visits to nested URLs, assets, search results and language links.
+- Build and check previews on pull requests without deployment. Deploy the checked development site only from `release/v0.3.0`, and verify live paths, assets and language links. Before tagging, verify the full site against the release candidate, including search and installer instructions, then publish the release-qualified site. Check direct visits to nested URLs under `/Kakoi/`.
 - Display the compiler version and language edition separately. Keep a URL for each documented release from v0.3.0 onward. Point the default entry at the latest published release and keep older links working. Offer a version selector once two releases are available.
 - Require each user-visible change to update the relevant guide, reference, diagnostics and migration notes in both languages. Run executable examples with the matching compiler and compare output or expected diagnostic codes. Check links and search in each language before publishing.
 - Extend the tutorial as the compiler grows. Add multi-file projects and tests in [v0.6.0](#v060), data import in [v0.10.0](#v0100), packages and SQLite in [v0.11.0](#v0110), and the reservation service across [v0.13.0](#v0130)–[v0.15.0](#v0150). Integrate generated API documentation in [v0.16.0](#v0160) and the deployment guide in [v0.17.0](#v0170).

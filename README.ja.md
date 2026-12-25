@@ -4,7 +4,7 @@
 
 # Kakoi
 
-[English](README.md) · 日本語 · [言語仕様書 v0.3.0（英語）](docs/language-specification.md) · [コンパイラのロードマップ（英語）](ROADMAP.md) · [脆弱性の非公開報告](SECURITY.ja.md)
+[English](README.md) · 日本語 · [ドキュメントの開発プレビュー](https://saku0512.github.io/Kakoi/ja/) · [言語仕様書 v0.3.0（英語）](docs/language-specification.md) · [コンパイラのロードマップ（英語）](ROADMAP.md) · [脆弱性の非公開報告](SECURITY.ja.md)
 
 Kakoi（カコイ）は、静的型付けプログラミング言語です。型ごとに、値が満たすべき条件と、計算結果がその範囲を外れたときの振る舞いを定義できます。
 

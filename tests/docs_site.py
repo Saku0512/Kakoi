@@ -14,6 +14,8 @@ class DocumentationSite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build.build(output, "/Kakoi/")
+            self.assertIn('Development preview / 開発プレビュー',
+                          (output / "index.html").read_text("utf-8"))
             for lang, other in (("en", "ja"), ("ja", "en")):
                 for page in build.PAGES:
                     html = (output / lang / page / "index.html").read_text("utf-8")
@@ -23,6 +25,7 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn('aria-current="page"', html)
                     self.assertIn('href="/Kakoi/style.css"', html)
                     self.assertIn('/edit/release/v0.3.0/site/content/', html)
+                    self.assertIn(f'<p class="preview" role="status">{build.TEXT[lang]["preview"]}</p>', html)
 
     def test_invalid_site_links_fail_the_build(self):
         with tempfile.TemporaryDirectory() as tmp:
