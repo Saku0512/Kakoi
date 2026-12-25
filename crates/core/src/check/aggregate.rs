@@ -23,6 +23,7 @@ impl Shape<'_> {
 
 struct Surface<'a, 'b> {
     decls: HashMap<&'a str, &'b Decl<'a>>,
+    functions: HashSet<&'a str>,
     frames: Vec<HashMap<&'a str, Shape<'a>>>,
     errors: &'b mut Vec<Diagnostic>,
 }
@@ -106,10 +107,32 @@ impl<'a> Surface<'a, '_> {
                 let mut type_receiver = false;
                 let receiver = if let Node::Read(name) = &value.node {
                     if self.local(name.0).is_none() {
-                        self.decls.get(name.0).map(|decl| {
+                        let declared = self.decls.get(name.0).map(|decl| {
                             type_receiver = true;
                             self.annotated(&decl.ty).with_owner(decl.name.1)
-                        })
+                        });
+                        if declared.is_none() {
+                            let (code, message) =
+                                if self.functions.contains(name.0) || name.0 == "print" {
+                                    (
+                                        DiagnosticCode::InvalidOperation,
+                                        format!("function '{}' is not a record value", name.0),
+                                    )
+                                } else {
+                                    (
+                                        DiagnosticCode::UnknownName,
+                                        format!("unknown value '{}'", name.0),
+                                    )
+                                };
+                            if !self
+                                .errors
+                                .iter()
+                                .any(|e| e.span == name.1 && e.code == code.name())
+                            {
+                                self.errors.push(name.1.error(code, message));
+                            }
+                        }
+                        declared
                     } else {
                         None
                     }
@@ -234,8 +257,10 @@ impl<'a> Surface<'a, '_> {
 
 pub(super) fn validate(file: &File<'_>, errors: &mut Vec<Diagnostic>) {
     let decls = file.decls.iter().map(|decl| (decl.name.0, decl)).collect();
+    let functions = file.functions.iter().map(|fun| fun.name.0).collect();
     let mut surface = Surface {
         decls,
+        functions,
         frames: vec![],
         errors,
     };
@@ -283,6 +308,7 @@ mod tests {
         let mut errors = vec![];
         let surface = Surface {
             decls: file.decls.iter().map(|decl| (decl.name.0, decl)).collect(),
+            functions: file.functions.iter().map(|fun| fun.name.0).collect(),
             frames: vec![],
             errors: &mut errors,
         };
@@ -368,6 +394,17 @@ mod tests {
                 .iter()
                 .any(|e| e.code == "InvalidOperation" && &scalar[e.span.0..e.span.1] == "nope"),
             "{errors:?}"
+        );
+
+        let unresolved = "fn main(){print(Missing.field);}";
+        let errors = crate::check_all(unresolved.as_bytes()).err().unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            (
+                errors[0].code,
+                &unresolved[errors[0].span.0..errors[0].span.1]
+            ),
+            ("UnknownName", "Missing")
         );
     }
 }
