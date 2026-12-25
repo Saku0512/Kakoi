@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler [v0.1.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.1.0) is published for x86-64 GNU/Linux. That [release](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md) supports the initial single-function language, including branches, finite integer loops and draws, constrained scalar values, characters and strings, CLI tools and the seeded [five-turn demo](https://github.com/Saku0512/Kakoi/blob/v0.1.0/examples/battle.koi). [v0.2.0 tracking issue #91](https://github.com/Saku0512/Kakoi/issues/91) covers reusable functions and seven native targets. See [release verification](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/release.md) and the [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.2.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.2.0) is published for seven Linux, macOS and Windows targets with reusable functions, recursion and early returns. The [release tracker #91](https://github.com/Saku0512/Kakoi/issues/91) records that milestone. Native archives currently require a matching download, Python 3.11+ for installation and external LLVM/linker tools for native builds. See the [native distribution guide](docs/native_distribution.md), [release verification](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/release.md) and [compiler changelog](CHANGELOG.md).
 
 ## What v1.0.0 must deliver
 
@@ -18,7 +18,7 @@ The deployment target is one server handling concurrent requests, with a reverse
 | --- | --- | --- |
 | [v0.1.0](#v010) | Build native programs with branches, loops and finite integer draws | Replay a five-turn battle from a seed |
 | [v0.2.0](#v020) | Write reusable functions and use native distributions on seven Linux, macOS and Windows targets | Sum 129 ranks in a function and run the installed example on each target |
-| [v0.3.0](#v030) | Model a reservation and learn Kakoi on [GitHub Pages](#documentation-on-github-pages) | Follow the bilingual tutorial and reject an invalid interval |
+| [v0.3.0](#v030) | Model a reservation, install from a one-line command on Linux/macOS or an MSI on Windows, and learn Kakoi on [GitHub Pages](#documentation-on-github-pages) | Install on all seven targets, follow the bilingual tutorial and reject an invalid interval |
 | [v0.4.0](#v040) | Calculate charges and validate batches | Check a price using rationals and reject duplicate room IDs |
 | [v0.5.0](#v050) | Simulate and replay choices | Replay the specification's five-turn battle and verify exact odds |
 | [v0.6.0](#v060) | Create, share and test modules | Build two programs around one reservation library |
@@ -46,7 +46,7 @@ Give readers two starting points. **Learn** takes a new user from installation t
 
 | Section | What readers can do at launch |
 | --- | --- |
-| Overview and setup | Choose a supported platform, install the compiler, run `kakoi doctor` and execute a first `.koi` program. |
+| Overview and setup | Choose a supported platform, use the v0.3.0 release-pinned shell installer or Windows MSI, run `kakoi doctor` and execute a first `.koi` program. Link the manual archive path for verification and recovery. |
 | Tutorial | Follow the [English](docs/guide.md) or [Japanese](docs/guide.ja.md) clock and dice examples, then validate a reservation. Show source, commands, expected output and a mistake to fix. |
 | Language | Look up variables, control flow, functions, nominal types, ranges, boundary policies, records and `where`. Link each topic to its specification rule and show which compiler versions support it. |
 | CLI and diagnostics | Find commands by task or search by diagnostic code. Pair each [failing example](docs/tutorial.md) with a correction and its expected result. |
@@ -210,12 +210,20 @@ Group related issues into multi-issue PRs. Establish shared platform abstraction
 
 ## v0.3.0
 
-### Reservation types and the first documentation site
+### Reservation types, straightforward installation and the first documentation site
 
 Model one request using nominal room and user IDs, a constrained name and a record containing start and end minutes. Implement structs, field access, simple enums, Unicode character sets, string patterns and pure `where` predicates over scalars and records. Check fields before cross-field rules. Extend `in` and guard narrowing to records.
 
+**Installation deliverable** · Publish a version-pinned HTTPS `install.sh` for `curl -fsSL .../v0.3.0/install.sh | bash` on the four Linux and two macOS targets, and a double-clickable `Kakoi-0.3.0-x86_64.msi` for Windows x86-64. Both install the matching compiler and runtime without requiring Python or a source checkout. Keep the seven verified native archives and their metadata available for manual installation; LLVM 19 and platform linker/SDK prerequisites remain external and must be explained by `kakoi doctor` and the setup guide.
+
+- Detect OS, architecture and Linux GNU/musl ABI before selecting an archive. Fetch the matching files from the protected v0.3.0 release, verify the expected filename and SHA-256 against the published manifest, and reject missing, truncated, mismatched or unsupported downloads before changing an installation. Publish the script as a reviewed, checksummed release asset from the same release workflow and document both the one-line command and a download-then-inspect alternative. Do not silently switch to `latest` or run an unverified archive.
+- Install per user by default, without `sudo`, with a versioned directory and an explicit command on `PATH`. Make repeat installation, upgrades, rollback and removal predictable; preserve an existing working version on failure. Avoid mixing target files or leaving a half-installed command. Document shell profile changes and non-interactive use.
+- Build the Windows MSI from the same qualified `x86_64-pc-windows-msvc` package. Include the compiler, runtime, examples, license and notices; expose an install directory and PATH choice, show the installed version in Windows Apps, and support clean uninstall and a newer-version upgrade without Python. Record the MSI's checksum, SBOM/provenance and signing status alongside the archive. Do not imply that unsigned packages are signed or suppress platform warnings.
+- Run the published install paths on clean Linux GNU/musl, Intel/Apple Silicon macOS and Windows x86-64 machines. Check a path with spaces and Unicode, `kakoi --version`, `doctor`, the clock, a native build, repeat install, interrupted download, tampered checksum, upgrade and uninstall. Require all installer assets and their checks before publishing the release. The English/Japanese Pages setup guides must show the exact commands and external prerequisites for each platform.
+
 - [ ] Accept a valid half-open interval within one day. Reject reversed and zero-length intervals, an invalid room name and a user ID passed as a room ID. Report the offending field or record rule.
 - [ ] Demonstrate a failing constant at compile time and a dynamic choice checked by a guard. Verify that membership observes the original input even when the destination has a correction policy.
+- [ ] From a clean account on each of the seven targets, use only the documented v0.3.0 shell command or MSI to install and run the clock and `kakoi doctor`; verify native compilation after installing the stated external toolchain. Repeat with failed, changed and interrupted downloads, then upgrade and uninstall without damaging the prior version.
 - [ ] Qualify the [GitHub Pages site](#documentation-on-github-pages) for release. Starting at either language's landing page, install Kakoi, run the clock, find `where` via search and correct a rejected reservation using the linked diagnostic page.
 
 ## v0.4.0
