@@ -58,6 +58,7 @@ pub(super) fn resolve<'a>(
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
+        _ if other_scalar(name) => return Err(span.gap(name)),
         _ => {
             return types.get(name).cloned().ok_or_else(|| {
                 span.error(
@@ -114,6 +115,7 @@ fn atom<'a>(
         Some(Constraint::Invalid(at, reason)) => {
             return Err(at.error(DiagnosticCode::InvalidDeclaration, *reason));
         }
+        Some(Constraint::Unsupported(at, feature)) => return Err(at.gap(feature)),
         Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
             return Err(at.gap("extended range"));
         }
@@ -197,6 +199,10 @@ pub(super) fn domain<'a>(
             TypePart::Atom(name, c) => {
                 record(errors, atom(types, *name, c.as_ref(), budget)).flatten()
             }
+            TypePart::Record(_, at) | TypePart::Enum(_, at) | TypePart::Array(_, at) => {
+                errors.push(at.gap("aggregate type execution"));
+                None
+            }
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
@@ -279,12 +285,15 @@ pub(super) fn declarations<'a>(
         if !ids.contains_key(d.name.0) {
             continue;
         }
-        for part in &d.ty.0 {
-            if let TypePart::Atom(name, _) = part {
-                if let Some(&j) = ids.get(name.0) {
-                    edges[i].push(j);
-                    reverse[j].push(i);
-                }
+        for name in &d.dependencies {
+            if let Some(&j) = ids.get(name.0) {
+                edges[i].push(j);
+                reverse[j].push(i);
+            } else if !matches!(name.0, "int" | "bool" | "string" | "char" | "void")
+                && !other_scalar(name.0)
+                && !index.contains_key(name.0) && !invalid_types.contains(name.0) {
+                errors.push(name.1.error(DiagnosticCode::UnknownType,
+                    format!("unknown type '{}'", name.0)));
             }
         }
     }
