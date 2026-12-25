@@ -350,6 +350,10 @@ impl<'a> Resolver<'a, '_> {
             Node::Call(name, args) => self.call(*name, args),
             Node::Draw(..) | Node::Metadata(..) => {}
             Node::Membership(_, value, _) => self.expr(value),
+            Node::Record(entries) => {
+                for (_, value) in entries { self.expr(value); }
+            }
+            Node::Select(value, _) => self.expr(value),
             Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
@@ -752,6 +756,16 @@ impl<'a> Returns<'a, '_> {
                     self.expr(arg);
                 }
                 self.errors.push(at.gap(feature));
+                None
+            }
+            Node::Record(entries) => {
+                for (_, value) in entries { self.expr(value); }
+                self.errors.push(expr.span.gap("record literal"));
+                None
+            }
+            Node::Select(value, _) => {
+                self.expr(value);
+                self.errors.push(expr.span.gap("member selection"));
                 None
             }
             Node::Call(name, args) => self.call(*name, args, Some(expr.span)),
