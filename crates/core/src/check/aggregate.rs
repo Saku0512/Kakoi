@@ -7,6 +7,7 @@ enum Shape<'a> {
     Record(Option<Span>, HashMap<&'a str, Shape<'a>>),
     Enum(Option<Span>, HashSet<&'a str>),
     Array(Box<Shape<'a>>),
+    Scalar,
     Other,
 }
 
@@ -59,7 +60,13 @@ impl<'a> Surface<'a, '_> {
                 }
                 TypePart::Atom(name, _) => {
                     let Some(decl) = self.decls.get(name.0) else {
-                        break Shape::Other;
+                        break if matches!(name.0, "int" | "bool" | "char" | "string")
+                            || other_scalar(name.0)
+                        {
+                            Shape::Scalar
+                        } else {
+                            Shape::Other
+                        };
                     };
                     if !visited.insert(name.0) {
                         break Shape::Other;
@@ -128,7 +135,12 @@ impl<'a> Surface<'a, '_> {
                         })
                     }
                     Shape::Enum(_, variants) => {
-                        if !variants.contains(member.0) {
+                        if !type_receiver {
+                            self.errors.push(member.1.error(
+                                DiagnosticCode::InvalidOperation,
+                                "an enum value has no record fields",
+                            ));
+                        } else if !variants.contains(member.0) {
                             self.errors.push(member.1.error(
                                 DiagnosticCode::UnknownName,
                                 format!("unknown variant '{}'", member.0),
@@ -136,7 +148,14 @@ impl<'a> Surface<'a, '_> {
                         }
                         Shape::Other
                     }
-                    Shape::Array(_) | Shape::Other => Shape::Other,
+                    Shape::Array(_) | Shape::Scalar => {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidOperation,
+                            "member selection requires a record value or enum type",
+                        ));
+                        Shape::Other
+                    }
+                    Shape::Other => Shape::Other,
                 }
             }
             Node::Unsupported(_, "index selector", operands) if operands.len() == 2 => {
@@ -164,7 +183,8 @@ impl<'a> Surface<'a, '_> {
                 }
                 Shape::Other
             }
-            Node::Draw(..) | Node::Lit(..) | Node::Metadata(..) => Shape::Other,
+            Node::Draw(..) | Node::Metadata(..) => Shape::Other,
+            Node::Lit(..) => Shape::Scalar,
         }
     }
 
@@ -329,6 +349,24 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.code == "UnknownName" && &shadowed[e.span.0..e.span.1] == "ok"),
+            "{errors:?}"
+        );
+
+        let enum_value = "type Status=enum { ok }; fn main(){let s:Status=Status.ok;print(s.ok);}";
+        let errors = crate::check_all(enum_value.as_bytes()).err().unwrap();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "InvalidOperation" && &enum_value[e.span.0..e.span.1] == "ok"),
+            "{errors:?}"
+        );
+
+        let scalar = "fn main(){let x=7;print(x.nope);}";
+        let errors = crate::check_all(scalar.as_bytes()).err().unwrap();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "InvalidOperation" && &scalar[e.span.0..e.span.1] == "nope"),
             "{errors:?}"
         );
     }
