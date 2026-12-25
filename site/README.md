@@ -8,7 +8,7 @@ Install Pandoc and build locally:
 python3 -B site/build.py
 ```
 
-The output in `site/_build` is ready for the GitHub Pages project path `/Kakoi/`. To preview from the root of a local server instead, use:
+The output in `site/_build` is ready for the GitHub Pages project path `/Kakoi/`, including the POSIX installer at `/Kakoi/install.sh`. To preview from the root of a local server instead, use:
 
 ```sh
 python3 -B site/build.py --base / --output site/_build

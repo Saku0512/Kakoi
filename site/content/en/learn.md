@@ -1,18 +1,18 @@
 # Learn Kakoi
 
-Start with a program whose type determines what happens at midnight. The steps below use the repository's source installation and examples; they do not require an unpublished installer.
+Start with a program whose type determines what happens at midnight.
 
 ## Prepare the compiler
 
-Follow the [source installation guide](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#install-from-source). It lists Rust, LLVM and linker prerequisites. In a checkout of this repository, run:
+On Linux or macOS, install the latest published stable release with the [public installer](/Kakoi/install.sh):
 
 ```sh
-sh scripts/install.sh
+curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 kakoi doctor
 ```
 
-The installer for the latest stable release and the Windows MSI are planned for compiler v0.3.0. Until they are published, use the [release list](https://github.com/Saku0512/Kakoi/releases) to choose an available build.
+This selects the host architecture and Linux libc automatically. The compiler still needs LLVM 19 and a native linker; `kakoi doctor` checks them. For a fixed release, rollback, removal, and alternate installation path, see the [native installation guide](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/native_distribution.md#public-linux-and-macos-installer). To build from source instead, follow the [source installation guide](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#install-from-source). The Windows MSI is planned for compiler v0.3.0.
 
 ## Next step
 

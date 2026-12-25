@@ -2,7 +2,7 @@
 
 Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. The v0.2.0 candidate reports compiler version 0.2.0; the revision suffix identifies the exact tested build. Publication requires the approved main commit and the protected release workflow.
 
-Choose the archive matching the machine. The installer requires Python 3.11+; Kakoi itself does not. The package includes `bin/kakoi`, `bin/kakoic`, the matching static runtime under `lib/kakoi`, examples, license/notice, and a manifest. Extract and install in a new, versioned directory outside the source checkout. Do not mix files from different triples or versions.
+Choose the archive matching the machine. The manual archive installer requires Python 3.11+; the public Linux/macOS installer and Kakoi itself do not. The package includes `bin/kakoi`, `bin/kakoic`, the matching static runtime under `lib/kakoi`, examples, license/notice, and a manifest. Extract and install in a new, versioned directory outside the source checkout. Do not mix files from different triples or versions.
 
 | Target triple | External LLVM tools | Native linker and headers/SDK | Runtime dependencies |
 | --- | --- | --- | --- |
@@ -16,7 +16,26 @@ Choose the archive matching the machine. The installer requires Python 3.11+; Ka
 
 Set `KAKOI_LLVM_BIN` to the LLVM `bin` directory if the tools are not on `PATH`; set `CC` when the native C linker is not found. `kakoi doctor` verifies the tools and native link. The `dependencies.json` alongside **each** archive records that target's external requirements, actual Rust toolchain host, locked Cargo license inventory, archive SHA-256, notice SHA-256 and SBOM SHA-256. Alpine's Rust host may use the `alpine` vendor while Kakoi reports the matching `unknown-linux-musl` target. The SPDX 2.3 SBOM records the archive and file hashes. The notice names the target, and its bytes are checked against `dependencies.json`. Neither LLVM nor the SDK/linker/system libraries are bundled.
 
-## Linux and macOS
+## Public Linux and macOS installer
+
+The project site serves a POSIX `install.sh` that selects the architecture and, on Linux, GNU or musl libc. It resolves the latest published stable tag once, downloads assets only from that tag, and verifies the release checksums, archive metadata, and extracted files before activation. It installs into `$HOME/.local/opt/kakoi/versions` and puts managed launchers in `$HOME/.local/bin`. It needs `curl`, `tar`, `awk`, and `sha256sum` (or `shasum`); no Python, Bash, jq, sudo, or interactive input is required.
+
+```sh
+curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+kakoi doctor
+```
+
+For a reproducible installation, save the same script first and pin a release tag. The version is read from the published asset name, while the full revision and selected target must match its metadata:
+
+```sh
+curl -fsSL https://saku0512.github.io/Kakoi/install.sh -o install.sh
+sh install.sh install v0.2.0
+```
+
+To activate an already installed version, run `sh install.sh rollback v0.2.0`. To remove an installed version, run `sh install.sh uninstall v0.2.0`; omitting the version removes the active one. Removal checks the package manifest and refuses modified files. Set `KAKOI_INSTALL_PREFIX` to an absolute directory to use an alternate user-owned prefix. A failed download or checksum does not replace the active version. Running the same install again keeps the same version active.
+
+## Manual Linux and macOS archive installation
 
 Run this block from the directory containing the five matching files. Replace the values with the actual archive stem and a fresh destination. Stop if the block fails; activate only after `doctor` and the clock succeed. `sha256sum` is available on Linux; on macOS use `shasum -a 256` instead.
 

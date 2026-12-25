@@ -14,6 +14,8 @@ class DocumentationSite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build.build(output, "/Kakoi/")
+            self.assertEqual((output / "install.sh").read_bytes(),
+                             (build.ROOT / "site" / "install.sh").read_bytes())
             self.assertIn('Development preview / 開発プレビュー',
                           (output / "index.html").read_text("utf-8"))
             for lang, other in (("en", "ja"), ("ja", "en")):

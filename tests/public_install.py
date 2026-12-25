@@ -1,0 +1,204 @@
+"""Run the published POSIX bootstrap against sealed local release fixtures."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import native_dist
+
+REVISION = "a" * 40
+TARGET = "x86_64-unknown-linux-gnu"
+SCRIPT = ROOT / "site/install.sh"
+FILES = {
+    "bin/kakoi": b"#!/bin/sh\necho kakoi fixture\n",
+    "bin/kakoic": b"#!/bin/sh\necho kakoic fixture\n",
+    "lib/kakoi/libkakoi_runtime.a": b"runtime",
+    "LICENSE": b"license",
+    "NOTICES.md": b"notices",
+    "INSTALL.md": b"instructions",
+    "install.py": b"manual recovery",
+    "examples/clock.koi": b"clock",
+    "examples/battle.koi": b"battle",
+    "examples/sum.koi": b"sum",
+    "examples/functions.koi": b"functions",
+}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def release(base, tag, target=TARGET, revision=REVISION):
+    directory = base / tag
+    directory.mkdir(parents=True)
+    stem = native_dist.archive_name(tag[1:], target, revision)
+    payload = {**FILES, "manifest.json": native_dist.json_bytes({
+        "schema": 1, "version": tag[1:], "target": target, "revision": revision,
+        "files": {name: digest(data) for name, data in FILES.items()},
+    })}
+    archive_name = stem + ".tar.gz"
+    archive = native_dist.archive_bytes(stem, target, payload)
+    assets = {
+        archive_name: archive,
+        stem + ".sha256": f"{digest(archive)}  {archive_name}\n".encode(),
+        stem + ".dependencies.json": native_dist.json_bytes({
+            "schema": 1, "target": target, "version": tag[1:],
+            "revision": revision, "archive_sha256": digest(archive),
+        }),
+        "candidate.json": native_dist.json_bytes({
+            "schema": 2, "tag": tag, "compiler": tag[1:], "revision": revision,
+        }),
+    }
+    assets["SHA256SUMS"] = "".join(
+        f"{digest(data)}  {name}\n" for name, data in sorted(assets.items())
+    ).encode()
+    for name, data in assets.items():
+        (directory / name).write_bytes(data)
+    return directory
+
+
+def mock_commands(path):
+    commands = {
+        "uname": '''#!/bin/sh
+case "$1" in -s) echo "${MOCK_SYSTEM:-Linux}";; -m) echo "${MOCK_ARCH:-x86_64}";; esac
+''',
+        "getconf": '''#!/bin/sh
+case "${MOCK_LIBC:-gnu}" in gnu) echo 'glibc 2.40';; *) exit 1;; esac
+''',
+        "ldd": '''#!/bin/sh
+case "${MOCK_LIBC:-gnu}" in gnu) echo 'ldd (GNU libc)';; musl) echo 'musl libc';; *) exit 1;; esac
+''',
+        "curl": '''#!/bin/sh
+output=
+url=
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) output=$2; shift 2;; -w) shift 2;; --proto|--tlsv1.2) shift; if [ "$1" = '=https' ]; then shift; fi;; -*) shift;; *) url=$1; shift;; esac
+done
+printf '%s\\n' "$url" >> "$MOCK_LOG"
+case "$url" in
+  */releases/latest) printf 'https://github.com/Saku0512/Kakoi/releases/tag/%s' "${MOCK_LATEST:-v0.2.0}" ;;
+  */releases/download/*)
+    tag=${url#*/releases/download/}; name=${tag#*/}; tag=${tag%%/*}
+    [ "$name" != "${MOCK_MISSING:-not-an-asset}" ] || exit 22
+    cp "$MOCK_RELEASES/$tag/$name" "$output" ;;
+  *) exit 22 ;;
+esac
+''',
+    }
+    for name, content in commands.items():
+        file = path / name
+        file.write_text(content)
+        file.chmod(0o755)
+
+
+class PublicInstaller(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.assets = self.root / "releases"
+        release(self.assets, "v0.2.0")
+        release(self.assets, "v0.2.1", revision="b" * 40)
+        self.mocks = self.root / "commands"
+        self.mocks.mkdir()
+        mock_commands(self.mocks)
+        self.prefix = self.root / "user 日本語" / ".local"
+        self.log = self.root / "urls"
+        self.env = {**os.environ, "PATH": str(self.mocks) + os.pathsep + os.environ["PATH"],
+                    "MOCK_RELEASES": str(self.assets), "MOCK_LOG": str(self.log),
+                    "KAKOI_INSTALL_PREFIX": str(self.prefix)}
+
+    def run_install(self, *args, ok=True, **env):
+        result = subprocess.run(["sh", str(SCRIPT), *args], env={**self.env, **env},
+                                text=True, capture_output=True, timeout=30)
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        return result
+
+    def active(self):
+        return (self.prefix / "opt/kakoi/current").read_text().strip()
+
+    def test_latest_pinned_install_repeat_rollback_and_uninstall(self):
+        self.run_install("install", "v0.2.0")
+        first = self.active()
+        self.assertEqual(subprocess.check_output([str(self.prefix / "bin/kakoi")], text=True),
+                         "kakoi fixture\n")
+        self.run_install("install", "v0.2.0")
+        self.assertEqual(self.active(), first)
+        self.run_install(MOCK_LATEST="v0.2.1")
+        self.assertNotEqual(self.active(), first)
+        self.assertEqual(self.log.read_text().count("/releases/latest"), 1)
+        self.assertTrue(all("/v0.2.1/" in url for url in
+                            self.log.read_text().splitlines()[-5:]))
+        self.run_install("rollback", "v0.2.0")
+        self.assertEqual(self.active(), first)
+        self.run_install("uninstall", "v0.2.1")
+        self.assertEqual(self.active(), first)
+        self.run_install("uninstall")
+        self.assertFalse((self.prefix / "opt/kakoi/current").exists())
+        self.assertFalse((self.prefix / "bin/kakoi").exists())
+
+    def test_checksum_and_missing_download_preserve_prior_version(self):
+        self.run_install("install", "v0.2.0")
+        first = self.active()
+        self.run_install("install", "v0.2.1", ok=False, MOCK_MISSING="candidate.json")
+        self.assertEqual(self.active(), first)
+        newer = self.assets / "v0.2.1"
+        archive = next(newer.glob("*.tar.gz"))
+        archive.write_bytes(archive.read_bytes() + b"tampered")
+        self.run_install("install", "v0.2.1", ok=False)
+        self.assertEqual(self.active(), first)
+
+    def test_pipe_usage_and_modified_existing_package(self):
+        result = subprocess.run(["sh"], input=SCRIPT.read_text(), env=self.env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        active = self.active()
+        package = self.prefix / "opt/kakoi/versions" / active
+        (package / "examples/clock.koi").write_text("changed")
+        self.run_install("install", "v0.2.0", ok=False)
+        self.assertEqual(self.active(), active)
+        self.run_install("uninstall", ok=False)
+        self.assertEqual(self.active(), active)
+
+    def test_extra_package_directory_is_not_removed(self):
+        self.run_install("install", "v0.2.0")
+        active = self.active()
+        package = self.prefix / "opt/kakoi/versions" / active
+        (package / "mine").mkdir()
+        self.run_install("uninstall", ok=False)
+        self.assertTrue((package / "mine").exists())
+        self.assertEqual(self.active(), active)
+
+    def test_unsupported_host_and_libc_fail_before_download(self):
+        for args in ({"MOCK_ARCH": "mips64"}, {"MOCK_LIBC": "unknown"},
+                     {"MOCK_SYSTEM": "FreeBSD"},
+                     {"KAKOI_INSTALL_PREFIX": "///"}):
+            with self.subTest(args=args):
+                self.run_install(ok=False, **args)
+                self.assertFalse(self.log.exists())
+
+    def test_other_supported_target_selection(self):
+        for system, arch, libc, target in (
+            ("Linux", "aarch64", "musl", "aarch64-unknown-linux-musl"),
+            ("Darwin", "arm64", "gnu", "aarch64-apple-darwin"),
+            ("Darwin", "x86_64", "gnu", "x86_64-apple-darwin"),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                assets = Path(tmp) / "releases"
+                release(assets, "v0.2.0", target=target)
+                self.run_install("install", "v0.2.0", MOCK_SYSTEM=system, MOCK_ARCH=arch,
+                                 MOCK_LIBC=libc, MOCK_RELEASES=str(assets),
+                                 KAKOI_INSTALL_PREFIX=str(Path(tmp) / "prefix"))
+
+
+if __name__ == "__main__":
+    unittest.main()
