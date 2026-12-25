@@ -25,10 +25,13 @@ impl Shape<'_> {
         match (self, actual) {
             (Self::Scalar(a, at), Self::Scalar(b, bt)) => a == b && at == bt,
             (Self::Record(a, af), Self::Record(b, bf)) => {
-                a == b && af.len() == bf.len() && af.iter().all(|(name, field)| {
-                    bf.iter().find(|(other, _)| name == other)
-                        .is_some_and(|(_, value)| field.same_component(value))
-                })
+                a == b
+                    && af.len() == bf.len()
+                    && af.iter().all(|(name, field)| {
+                        bf.iter()
+                            .find(|(other, _)| name == other)
+                            .is_some_and(|(_, value)| field.same_component(value))
+                    })
             }
             (Self::Enum(a, _), Self::Enum(b, _)) => a == b,
             (Self::EnumValue(a), Self::EnumValue(b)) => a == b,
@@ -41,9 +44,12 @@ impl Shape<'_> {
     fn accepts_completed(&self, actual: &Self) -> bool {
         match (self, actual) {
             (Self::Record(expected, fields), Self::Record(got, values)) => {
-                (got.is_none() || got == expected) && fields.len() == values.len()
+                (got.is_none() || got == expected)
+                    && fields.len() == values.len()
                     && fields.iter().all(|(name, field)| {
-                        values.iter().find(|(other, _)| name == other)
+                        values
+                            .iter()
+                            .find(|(other, _)| name == other)
                             .is_some_and(|(_, value)| field.same_component(value))
                     })
             }
@@ -97,13 +103,16 @@ impl<'a> Surface<'a, '_> {
                         break if matches!(name.0, "int" | "bool" | "char" | "string")
                             || other_scalar(name.0)
                         {
-                            Shape::Scalar(owner, match name.0 {
-                                "int" => Some(Type::Int),
-                                "bool" => Some(Type::Bool),
-                                "char" => Some(Type::Char),
-                                "string" => Some(Type::String),
-                                _ => None,
-                            })
+                            Shape::Scalar(
+                                owner,
+                                match name.0 {
+                                    "int" => Some(Type::Int),
+                                    "bool" => Some(Type::Bool),
+                                    "char" => Some(Type::Char),
+                                    "string" => Some(Type::String),
+                                    _ => None,
+                                },
+                            )
                         } else {
                             Shape::Other
                         };
@@ -146,7 +155,11 @@ impl<'a> Surface<'a, '_> {
                     format!("unknown record field '{}'", name.0),
                 ));
             } else {
-                let shape = &fields.iter().find(|(required, _)| required == &name.0).unwrap().1;
+                let shape = &fields
+                    .iter()
+                    .find(|(required, _)| required == &name.0)
+                    .unwrap()
+                    .1;
                 self.record_fields(shape, field);
             }
         }
@@ -176,9 +189,11 @@ impl<'a> Surface<'a, '_> {
     fn call(&mut self, name: Name<'a>, args: &[Expr<'a>]) -> Shape<'a> {
         let actual = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
         if let Some(fun) = self.function_defs.get(name.0).copied() {
-            let expected = fun.parameters.iter().map(|p| {
-                p.ty.as_ref().map(|ty| self.annotated(ty))
-            }).collect::<Vec<_>>();
+            let expected = fun
+                .parameters
+                .iter()
+                .map(|p| p.ty.as_ref().map(|ty| self.annotated(ty)))
+                .collect::<Vec<_>>();
             for ((arg, actual), shape) in args.iter().zip(&actual).zip(expected) {
                 if let Some(shape) = shape {
                     self.record_fields(&shape, arg);
@@ -257,15 +272,17 @@ impl<'a> Surface<'a, '_> {
                     return Shape::Other;
                 }
                 match receiver {
-                    Shape::Record(_, fields) => {
-                        fields.iter().find(|(name, _)| *name == member.0).map(|(_, shape)| shape.clone()).unwrap_or_else(|| {
+                    Shape::Record(_, fields) => fields
+                        .iter()
+                        .find(|(name, _)| *name == member.0)
+                        .map(|(_, shape)| shape.clone())
+                        .unwrap_or_else(|| {
                             self.errors.push(member.1.error(
                                 DiagnosticCode::UnknownName,
                                 format!("unknown field '{}'", member.0),
                             ));
                             Shape::Other
-                        })
-                    }
+                        }),
                     Shape::Enum(owner, variants) => {
                         if !type_receiver {
                             self.errors.push(member.1.error(
@@ -585,19 +602,30 @@ mod tests {
     #[test]
     fn record_shape_errors_take_precedence_over_execution_gaps() {
         for (source, message, fragment) in [
-            ("type R=struct {x:int; y:int;}; fn main(){let r:R={x:1};}",
-             "missing record field 'y'", "}"),
-            ("type R=struct {x:int;}; fn main(){let r:R={x:1, extra:2};}",
-             "unknown record field 'extra'", "extra"),
-            ("type Inner=struct {x:int;}; type R=struct {inner:Inner;}; \
+            (
+                "type R=struct {x:int; y:int;}; fn main(){let r:R={x:1};}",
+                "missing record field 'y'",
+                "}",
+            ),
+            (
+                "type R=struct {x:int;}; fn main(){let r:R={x:1, extra:2};}",
+                "unknown record field 'extra'",
+                "extra",
+            ),
+            (
+                "type Inner=struct {x:int;}; type R=struct {inner:Inner;}; \
               fn main(){let r:R={inner:{other:1}};}",
-             "unknown record field 'other'", "other"),
+                "unknown record field 'other'",
+                "other",
+            ),
         ] {
             let errors = crate::check_all(source.as_bytes()).err().unwrap();
-            assert!(errors.iter().any(|error| error.code == "WrongType"
-                && error.message == message
-                && &source[error.span.0..error.span.1] == fragment),
-                "{source}: {errors:?}");
+            assert!(
+                errors.iter().any(|error| error.code == "WrongType"
+                    && error.message == message
+                    && &source[error.span.0..error.span.1] == fragment),
+                "{source}: {errors:?}"
+            );
         }
     }
 
@@ -606,8 +634,11 @@ mod tests {
         let source = "type Hour=int[0..23] => wrap; type Clock=struct {hour:Hour;}; \
             fn consume(c:Clock) {} fn main(){let raw={hour:24};let c:Clock=raw;consume(raw);}";
         let errors = crate::check_all(source.as_bytes()).err().unwrap();
-        assert!(errors.iter().any(|e| e.code == "WrongType"
-            && e.message == "completed aggregate has incompatible component types"
-            && &source[e.span.0..e.span.1] == "raw"), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.code == "WrongType"
+                && e.message == "completed aggregate has incompatible component types"
+                && &source[e.span.0..e.span.1] == "raw"),
+            "{errors:?}"
+        );
     }
 }
