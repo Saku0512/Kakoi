@@ -74,6 +74,16 @@ def check_documented_checksum(msi):
                             cwd=msi.parent, capture_output=True, timeout=30)
     if result.returncode:
         raise RuntimeError(f"documented MSI checksum check failed: {result.stderr!r}")
+    sidecar = msi.with_name(msi.name + ".sha256")
+    original = sidecar.read_bytes()
+    try:
+        sidecar.write_text("0" * 64 + "  " + msi.name + "\n", encoding="ascii")
+        changed = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", snippets[0][0]],
+                                 cwd=msi.parent, capture_output=True, timeout=30)
+        if changed.returncode == 0:
+            raise AssertionError("documented MSI checksum check accepted a changed checksum")
+    finally:
+        sidecar.write_bytes(original)
 
 
 def apps_registration():
@@ -180,6 +190,22 @@ def main():
             run("msiexec", "/x", str(msi), "/qn", "/norestart")
         if apps_registration():
             raise AssertionError("MSI uninstall left an Apps listing")
+        older_restored = False
+        try:
+            run("msiexec", "/i", str(old_msi), "/qn", "/norestart", "ADDLOCAL=Core")
+            older_restored = True
+            registration = apps_registration()
+            if len(registration) != 1 or registration[0][0] != older:
+                raise AssertionError(f"older MSI could not be restored: {registration}")
+            for relative, expected in contents.items():
+                actual = default / relative
+                if not actual.is_file() or actual.read_bytes() != expected:
+                    raise AssertionError(f"restored MSI payload differs: {relative}")
+        finally:
+            if older_restored:
+                run("msiexec", "/x", str(old_msi), "/qn", "/norestart")
+        if apps_registration():
+            raise AssertionError("MSI rollback/uninstall left an Apps listing")
         custom_installed = False
         try:
             install_at(msi, destination)

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import native_dist
 import native_install
+from public_install import release as fixture_release
 
 SITE = "https://saku0512.github.io/Kakoi/install.sh"
 ONE_LINER = f"curl -fsSL {SITE} | sh"
@@ -50,6 +51,11 @@ def main(package_root):
             f"{native_install.digest(path)}  {path.name}\n"
             for path in sorted(assets.iterdir()) if path.is_file()
         ), encoding="ascii")
+        older_tag = "v0.0.0"
+        require(tag != older_tag, "native upgrade fixture needs an older version")
+        older_revision = "0" * 40
+        fixture_release(assets.parent, older_tag, target, older_revision)
+        older_selected = native_dist.archive_name("0.0.0", target, older_revision)
         commands = work / "commands"
         commands.mkdir()
         curl = commands / "curl"
@@ -120,7 +126,27 @@ esac
         run(["sh", "install.sh", "install", tag], env, outside)
         require((prefix / "opt/kakoi/current").read_text("utf-8").strip() == selected,
                 "repeat install changed the active package")
+        run(["sh", "install.sh", "install", older_tag], env, outside)
+        require((prefix / "opt/kakoi/current").read_text("utf-8").strip() == older_selected,
+                "older fixture did not activate")
+        require(run([str(binary)], env, outside).stdout == b"kakoi fixture\n",
+                "older launcher did not select the older package")
+        run(["sh", "-c", ONE_LINER], env, outside)
+        require((prefix / "opt/kakoi/current").read_text("utf-8").strip() == selected,
+                "upgrade did not reactivate the qualified native package")
+        require(run([str(binary), "--version"], env, outside).stdout.decode("utf-8") == banner,
+                "upgrade did not select the qualified compiler")
+        run(["sh", "install.sh", "rollback", older_tag], env, outside)
+        require((prefix / "opt/kakoi/current").read_text("utf-8").strip() == older_selected,
+                "rollback did not activate the older package")
+        require(run([str(binary)], env, outside).stdout == b"kakoi fixture\n",
+                "rollback did not switch the launcher")
         run(["sh", "install.sh", "rollback", tag], env, outside)
+        require(run([str(binary), "--version"], env, outside).stdout.decode("utf-8") == banner,
+                "reactivation did not restore the qualified compiler")
+        run(["sh", "install.sh", "uninstall", older_tag], env, outside)
+        require(not (prefix / "opt/kakoi/versions" / older_selected).exists(),
+                "older package remains after uninstall")
         run(["sh", "install.sh", "uninstall", tag], env, outside)
         require(not (prefix / "bin/kakoi").exists() and
                 not (prefix / "opt/kakoi/versions" / selected).exists(),
