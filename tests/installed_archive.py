@@ -236,6 +236,23 @@ def recursive_choices(driver, run):
                 and short.stderr == b"Kakoi runtime error: ChoiceExhausted\n", short)
 
 
+def records(driver, run):
+    source = Path.cwd() / "記録 海.koi"
+    source.write_text(
+        "type Hour=int[0..23]=>wrap;type Clock=struct{hour:Hour;label:string;};"
+        "type Dash=struct{clock:Clock;ready:bool;};"
+        "fn select(p:Dash, b:bool)->Dash{if(b){return p;}"
+        "return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}"
+        "fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};"
+        "let q=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
+        encoding="utf-8",
+    )
+    run(driver, "check", source)
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", source, mode)
+        require(result.stdout == "0 海 true\n".encode() and not result.stderr, result)
+
+
 def exercise(prefix, target):
     suffix = ".exe" if os.name == "nt" else ""
     driver = prefix / "bin" / ("kakoi" + suffix)
@@ -264,6 +281,7 @@ def exercise(prefix, target):
     call_frames(driver, run)
     guarded_calls(driver, run)
     recursive_choices(driver, run)
+    records(driver, run)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

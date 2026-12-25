@@ -67,6 +67,79 @@ impl<'a> Test<'a> {
 }
 
 impl<'a> Flow<'_, 'a> {
+    fn record_test(
+        &mut self,
+        at: Span,
+        fact: &Fact,
+        domain: &Domain<'a>,
+    ) -> Result<(bool, bool, Fact)> {
+        match (fact, domain.ty) {
+            (Fact::Record(parts), Type::Record(_)) => {
+                let Some(fields) = domain.fields.as_ref() else {
+                    return Ok((true, true, fact.clone()));
+                };
+                if parts.len() != fields.len() {
+                    return Ok((false, true, fact.clone()));
+                }
+                let mut yes = true;
+                let mut no = false;
+                let mut narrowed = Vec::with_capacity(parts.len());
+                for (part, (_, field)) in parts.iter().zip(fields.iter()) {
+                    let (inside, outside, refined) = if let Some(part) = part {
+                        self.record_test(at, part, field)?
+                    } else {
+                        (true, true, self.declared(at, field))
+                    };
+                    yes &= inside;
+                    no |= outside;
+                    narrowed.push(Some(refined));
+                }
+                Ok((yes, no, Fact::Record(narrowed)))
+            }
+            (Fact::Int(source), Type::Int) => {
+                let Some(target) = domain.bounds.as_ref() else {
+                    return Ok((true, false, fact.clone()));
+                };
+                self.cost(at, source.cost() + target.cost())?;
+                let intersection = source.intersection(target);
+                Ok((
+                    nonempty(&intersection),
+                    nonempty(&source.difference(target)),
+                    Fact::Int(Arc::new(intersection)),
+                ))
+            }
+            (Fact::Char(source), Type::Char) => {
+                let Some(target) = domain.bounds.as_ref() else {
+                    return Ok((true, false, fact.clone()));
+                };
+                self.cost(at, source.cost() + target.cost())?;
+                let intersection = source.intersection(target);
+                Ok((
+                    nonempty(&intersection),
+                    nonempty(&source.difference(target)),
+                    Fact::Char(Arc::new(intersection)),
+                ))
+            }
+            (Fact::Exact(Value::Bool(_)) | Fact::Either, Type::Bool) => {
+                Ok((true, false, fact.clone()))
+            }
+            (Fact::Exact(Value::String(s)), Type::String) => {
+                let inside = domain
+                    .text
+                    .check(s, domain.name, "in", at, &mut self.c.budget)
+                    .is_ok();
+                Ok((inside, !inside, fact.clone()))
+            }
+            (Fact::Text(sites), Type::String) => {
+                let rules = self.text_rules(sites, at)?;
+                let disjoint = rules.disjoint(&domain.text, at, &mut self.c.budget)?;
+                let implied = rules.implies(&domain.text, at, &mut self.c.budget)?;
+                Ok((!disjoint, !implied, self.declared(at, domain)))
+            }
+            _ => Ok((true, true, self.declared(at, domain))),
+        }
+    }
+
     // A cofinite operand reaches arbitrarily far in both directions.
     // Equality can still exclude a constant or pin a direct read to it.
     fn open_comparison(
@@ -314,6 +387,17 @@ impl<'a> Flow<'_, 'a> {
                                 if domain.ty == Type::Bool =>
                             {
                                 Test::known(true)
+                            }
+                            Some(fact @ Fact::Record(_))
+                                if matches!(domain.ty, Type::Record(_)) =>
+                            {
+                                let (yes, no, narrowed) = self.record_test(*at, &fact, &domain)?;
+                                Test {
+                                    yes,
+                                    no,
+                                    update: binding(lhs)
+                                        .map(|key| (key, Some(narrowed), Some(fact))),
+                                }
                             }
                             _ => Test::default(),
                         })

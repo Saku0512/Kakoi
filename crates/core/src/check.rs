@@ -112,9 +112,216 @@ struct Checker<'a> {
     // A draw has a type placeholder here. The flow pass owns its payload
     // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
+    record_domains: HashMap<Reg, Domain<'a>>,
+    selections: HashMap<Span, usize>,
+    record_orders: HashMap<Span, Vec<usize>>,
     bits: u64,
 }
 impl<'a> Checker<'a> {
+    fn placeholder(domain: &Domain<'a>) -> Value {
+        match domain.ty {
+            Type::Int => Value::Int(BigInt::ZERO),
+            Type::Bool => Value::Bool(false),
+            Type::Char => Value::Char('\0'),
+            Type::String => Value::String("".into()),
+            Type::Record(owner) => Value::Record(
+                owner,
+                domain
+                    .fields
+                    .as_ref()
+                    .map(|fields| {
+                        fields
+                            .iter()
+                            .map(|(_, field)| Self::placeholder(field))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+                    .into(),
+            ),
+        }
+    }
+
+    fn record_literal(
+        &mut self,
+        e: &Expr<'a>,
+        expected: Option<&Domain<'a>>,
+    ) -> Option<Candidate<'a>> {
+        let Node::Record(entries) = &e.node else {
+            return self.expr(e);
+        };
+        let values = entries
+            .iter()
+            .map(|(name, value)| {
+                let field = expected
+                    .and_then(|d| d.fields.as_ref())
+                    .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
+                    .map(|(_, field)| field);
+                if matches!(value.node, Node::Record(..)) && field.is_some() {
+                    self.record_literal(value, field)
+                } else {
+                    self.expr(value)
+                }
+            })
+            .collect::<Vec<_>>();
+        let domain = if let Some(expected) = expected {
+            if !matches!(expected.ty, Type::Record(_)) {
+                return None;
+            }
+            expected.clone()
+        } else {
+            let fields = entries
+                .iter()
+                .zip(&values)
+                .map(|((name, _), value)| Some((name.0, self.infer((*value)?)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Domain {
+                ty: Type::Record(e.span.0),
+                name: None,
+                fields: Some(Arc::new(fields)),
+                bounds: None,
+                correction: None,
+                text: Default::default(),
+            }
+        };
+        let fields = domain.fields.as_ref()?;
+        self.record_orders.insert(
+            e.span,
+            fields
+                .iter()
+                .map(|(name, _)| {
+                    entries
+                        .iter()
+                        .position(|(entry, _)| entry.0 == *name)
+                        .unwrap_or(usize::MAX)
+                })
+                .collect(),
+        );
+        let mut regs = Vec::with_capacity(fields.len());
+        let mut knowledge = Knowledge::Constant;
+        for (name, field) in fields.iter() {
+            let Some((index, (_, value))) = entries
+                .iter()
+                .enumerate()
+                .find(|(_, (entry, _))| entry.0 == *name)
+            else {
+                return None;
+            };
+            let candidate = values[index]?;
+            let result = self.write(Name(*name, value.span), field, candidate);
+            let checked = record(&mut self.errors, result)?;
+            knowledge = knowledge.max(checked.knowledge);
+            regs.push(checked.id);
+        }
+        if entries.len() != fields.len() {
+            return None;
+        }
+        let owner = match domain.ty {
+            Type::Record(owner) => owner,
+            _ => unreachable!(),
+        };
+        let layout = fields.iter().map(|(_, field)| field.ty).collect();
+        let fact = Value::Record(
+            owner,
+            regs.iter()
+                .map(|&id| self.fact(id).clone())
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        let result = self.push(
+            e.span,
+            Inst::Record {
+                owner,
+                fields: regs,
+                layout,
+            },
+            Some(fact),
+        );
+        let id = record(&mut self.errors, result)?;
+        self.record_domains.insert(id, domain.clone());
+        Some(Candidate {
+            id,
+            name: domain.name,
+            pending: false,
+            knowledge,
+        })
+    }
+
+    fn retag_record(
+        &mut self,
+        at: Span,
+        destination: &Domain<'a>,
+        value: Candidate<'a>,
+    ) -> Result<Candidate<'a>> {
+        let Some(source) = self.record_domains.get(&value.id).cloned() else {
+            return Ok(value);
+        };
+        let (Some(want), Some(have)) = (destination.fields.as_ref(), source.fields.as_ref()) else {
+            return Ok(value);
+        };
+        if value.name.is_some() || want.len() != have.len() {
+            return Ok(value);
+        }
+        let mut order = Vec::with_capacity(want.len());
+        for (name, field) in want.iter() {
+            let Some((index, (_, actual))) = have
+                .iter()
+                .enumerate()
+                .find(|(_, (other, _))| other == name)
+            else {
+                return Ok(value);
+            };
+            if field.ty != actual.ty || field.name != actual.name {
+                return Ok(value);
+            }
+            order.push(index);
+        }
+        let Type::Record(owner) = destination.ty else {
+            return Ok(value);
+        };
+        let source_layout = have.iter().map(|(_, d)| d.ty).collect::<Vec<_>>();
+        let mut fields = Vec::with_capacity(order.len());
+        for index in order {
+            let fact = match self.fact(value.id) {
+                Value::Record(_, values) => values[index].clone(),
+                _ => Self::placeholder(&have[index].1),
+            };
+            fields.push(self.push(
+                at,
+                Inst::Field {
+                    record: value.id,
+                    index,
+                    layout: source_layout.clone(),
+                },
+                Some(fact),
+            )?);
+        }
+        let fact = Value::Record(
+            owner,
+            fields
+                .iter()
+                .map(|&id| self.fact(id).clone())
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        let layout = want.iter().map(|(_, d)| d.ty).collect();
+        let id = self.push(
+            at,
+            Inst::Record {
+                owner,
+                fields,
+                layout,
+            },
+            Some(fact),
+        )?;
+        self.record_domains.insert(id, destination.clone());
+        Ok(Candidate {
+            id,
+            name: destination.name,
+            pending: false,
+            knowledge: value.knowledge,
+        })
+    }
+
     fn new(
         types: Types<'a>,
         functions: HashMap<&'a str, Option<Span>>,
@@ -152,6 +359,9 @@ impl<'a> Checker<'a> {
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
+            record_domains: HashMap::new(),
+            selections: HashMap::new(),
+            record_orders: HashMap::new(),
             bits: 0,
         }
     }
@@ -271,6 +481,15 @@ impl<'a> Checker<'a> {
         d: &Domain<'a>,
         v: Candidate<'a>,
     ) -> Result<Candidate<'a>> {
+        let v = if matches!(
+            (d.ty, self.fact(v.id).ty()),
+            (Type::Record(_), Type::Record(_))
+        ) && d.ty != self.fact(v.id).ty()
+        {
+            self.retag_record(span, d, v)?
+        } else {
+            v
+        };
         let mut id = v.id;
         let value = self.facts[id].as_ref().unwrap();
         if d.ty != value.ty() || v.name.is_some() && v.name != d.name {
@@ -280,6 +499,7 @@ impl<'a> Checker<'a> {
                     Type::Bool => "bool",
                     Type::String => "string",
                     Type::Char => "char",
+                    Type::Record(_) => "record",
                 };
                 name.map_or_else(|| base.into(), |n| format!("{n} ({base})"))
             };
@@ -411,7 +631,22 @@ impl<'a> Checker<'a> {
         args: &[Expr<'a>],
         used: bool,
     ) -> Option<Candidate<'a>> {
-        let values = self.operands(args);
+        let signature = self.call_sigs.get(name).cloned();
+        let values = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arg)| {
+                let expected = signature
+                    .as_ref()
+                    .and_then(|sig| sig.parameters.get(i))
+                    .map(|(_, d)| d);
+                if matches!(arg.node, Node::Record(..)) && expected.is_some() {
+                    self.record_literal(arg, expected)
+                } else {
+                    self.expr(arg)
+                }
+            })
+            .collect::<Vec<_>>();
         if let Some(local) = self.locals.get(name) {
             if local.mutable.is_some() {
                 self.errors.push(span.error(
@@ -456,14 +691,12 @@ impl<'a> Checker<'a> {
                     args: inputs,
                 };
                 if let Some(result) = sig.result {
-                    let fact = match result.ty {
-                        Type::Int => Value::Int(BigInt::ZERO),
-                        Type::Bool => Value::Bool(false),
-                        Type::Char => Value::Char('\0'),
-                        Type::String => Value::String("".into()),
-                    };
+                    let fact = Self::placeholder(&result);
                     let pushed = self.push(span, inst, Some(fact));
                     let id = record(&mut self.errors, pushed)?;
+                    if matches!(result.ty, Type::Record(_)) {
+                        self.record_domains.insert(id, result.clone());
+                    }
                     return Some(Candidate {
                         id,
                         name: result.name,
@@ -588,18 +821,52 @@ impl<'a> Checker<'a> {
                 return self.unsupported(*span, feature);
             }
             Node::Record(entries) => {
-                if self.recover_gaps {
-                    for (_, value) in entries {
-                        self.expr(value);
-                    }
-                }
-                return self.unsupported(Span(e.span.0, e.span.0 + 1), "record literal");
+                let _ = entries;
+                return self.record_literal(e, None);
             }
-            Node::Select(value, _, at) => {
-                if self.recover_gaps {
-                    self.expr(value);
+            Node::Select(value, member, at) => {
+                let receiver = self.expr(value)?;
+                let domain = self.record_domains.get(&receiver.id).cloned().or_else(|| {
+                    receiver
+                        .name
+                        .and_then(|name| self.types.get(name).cloned().flatten())
+                });
+                let Some(domain) = domain else {
+                    return self.unsupported(*at, "member selection");
+                };
+                let Some(fields) = domain.fields.as_ref() else {
+                    return self.unsupported(*at, "member selection");
+                };
+                let Some(index) = fields.iter().position(|(name, _)| *name == member.0) else {
+                    return None;
+                };
+                self.selections.insert(e.span, index);
+                let selected = fields[index].1.clone();
+                let layout = fields.iter().map(|(_, field)| field.ty).collect();
+                let fact = if let Value::Record(_, values) = self.fact(receiver.id) {
+                    values[index].clone()
+                } else {
+                    Self::placeholder(&selected)
+                };
+                let result = self.push(
+                    e.span,
+                    Inst::Field {
+                        record: receiver.id,
+                        index,
+                        layout,
+                    },
+                    Some(fact),
+                );
+                let id = record(&mut self.errors, result)?;
+                if matches!(selected.ty, Type::Record(_)) {
+                    self.record_domains.insert(id, selected.clone());
                 }
-                return self.unsupported(*at, "member selection");
+                return Some(Candidate {
+                    id,
+                    name: selected.name,
+                    pending: false,
+                    knowledge: receiver.knowledge,
+                });
             }
             Node::Draw(at, ty) => {
                 let d = self.draw_domain(ty)?;
@@ -788,7 +1055,14 @@ impl<'a> Checker<'a> {
                 if self.module {
                     let value = result
                         .as_ref()
-                        .and_then(|expr| self.expr(expr))
+                        .and_then(|expr| {
+                            let domain = self.return_domain.clone();
+                            if matches!(expr.node, Node::Record(..)) {
+                                self.record_literal(expr, domain.as_ref())
+                            } else {
+                                self.expr(expr)
+                            }
+                        })
                         .and_then(|v| {
                             if let Some(domain) = self.return_domain.clone() {
                                 let done = self.write(
@@ -820,12 +1094,20 @@ impl<'a> Checker<'a> {
             }
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
                 let before = self.errors.len();
-                let candidate = self.expr(expr);
+                let annotated = match annotation {
+                    Annotation::Scalar(ty) => self.domain(ty),
+                    _ => None,
+                };
+                let candidate = if matches!(expr.node, Node::Record(..)) {
+                    self.record_literal(expr, annotated.as_ref())
+                } else {
+                    self.expr(expr)
+                };
                 let valid_kind = !matches!(annotation, Annotation::Scalar(_))
                     && self.recover_gaps
                     && self.errors.len() == before;
                 let domain = match annotation {
-                    Annotation::Scalar(ty) => self.domain(ty),
+                    Annotation::Scalar(_) => annotated,
                     Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
                     Annotation::Unsupported => None,
                 };
@@ -850,7 +1132,15 @@ impl<'a> Checker<'a> {
                 if self.loop_site.is_some() && !self.skipped {
                     self.reached_writes.insert(dest.1, self.ranks);
                 }
-                let rhs = self.expr(expr);
+                let expected = self
+                    .locals
+                    .get(dest.0)
+                    .and_then(|local| local.domain.clone());
+                let rhs = if matches!(expr.node, Node::Record(..)) {
+                    self.record_literal(expr, expected.as_ref())
+                } else {
+                    self.expr(expr)
+                };
                 let Some(local) = self.locals.get_mut(dest.0) else {
                     self.missing_local(*dest);
                     return;
@@ -915,9 +1205,13 @@ impl<'a> Checker<'a> {
     fn infer(&self, v: Candidate<'a>) -> Option<Domain<'a>> {
         match v.name {
             Some(n) => self.types[n].clone(),
+            None if self.record_domains.contains_key(&v.id) => {
+                self.record_domains.get(&v.id).cloned()
+            }
             None => Some(Domain {
                 ty: self.fact(v.id).ty(),
                 name: None,
+                fields: None,
                 bounds: None,
                 text: Default::default(),
                 correction: None,
@@ -1001,14 +1295,12 @@ fn lower_module<'a>(
         c.call_sigs = signatures.clone();
         c.locals.0.push(HashMap::new());
         for &(name, ref d) in &signature.parameters {
-            let fact = match d.ty {
-                Type::Int => Value::Int(BigInt::ZERO),
-                Type::Bool => Value::Bool(false),
-                Type::Char => Value::Char('\0'),
-                Type::String => Value::String("".into()),
-            };
+            let fact = Checker::placeholder(d);
             let pushed = c.push(name.1, Inst::Param, Some(fact));
             if let Some(id) = record(&mut c.errors, pushed) {
+                if matches!(d.ty, Type::Record(_)) {
+                    c.record_domains.insert(id, d.clone());
+                }
                 c.locals.insert(
                     name.0,
                     Local {
@@ -1087,11 +1379,15 @@ fn lower_module<'a>(
                     remap(yes);
                     remap(no);
                 }
-                Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
+                Inst::Apply(_, args)
+                | Inst::Print(args)
+                | Inst::Call { args, .. }
+                | Inst::Record { fields: args, .. } => {
                     for reg in args {
                         *reg += offset;
                     }
                 }
+                Inst::Field { record, .. } => *record += offset,
                 Inst::Return(Some(reg)) => *reg += offset,
                 _ => {}
             }

@@ -486,6 +486,7 @@ impl<'a> Returns<'a, '_> {
         Domain {
             ty,
             name: None,
+            fields: None,
             bounds: None,
             text: Default::default(),
             correction: None,
@@ -504,7 +505,28 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
-        expected.ty == actual.ty && actual.name.is_none_or(|n| expected.name == Some(n))
+        let same_outer = expected.ty == actual.ty
+            || matches!((expected.ty, actual.ty), (Type::Record(_), Type::Record(_)))
+                && actual.name.is_none();
+        same_outer && actual.name.is_none_or(|n| expected.name == Some(n))
+    }
+
+    fn membership_compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
+        match (expected.ty, actual.ty) {
+            (Type::Record(_), Type::Record(_)) => {
+                let (Some(want), Some(have)) = (expected.fields.as_ref(), actual.fields.as_ref())
+                else {
+                    return false;
+                };
+                want.len() == have.len()
+                    && want.iter().all(|(name, d)| {
+                        have.iter()
+                            .find(|(other, _)| other == name)
+                            .is_some_and(|(_, source)| Self::membership_compatible(d, source))
+                    })
+            }
+            (want, have) => want == have,
+        }
     }
 
     fn require(&mut self, span: Span, expected: &Domain<'a>, actual: &Domain<'a>) {
@@ -525,7 +547,21 @@ impl<'a> Returns<'a, '_> {
         args: &[Expr<'a>],
         site: Option<Span>,
     ) -> Option<Domain<'a>> {
-        let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+        let parameters = self
+            .names
+            .get(name.0)
+            .map(|&index| self.signatures[index].parameters.clone());
+        let values = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let expected = parameters
+                    .as_ref()
+                    .and_then(|p| p.get(i))
+                    .and_then(Option::as_ref);
+                self.expr_context(arg, expected)
+            })
+            .collect::<Vec<_>>();
         if self.local(name.0).is_some() {
             return None;
         }
@@ -672,6 +708,14 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn expr(&mut self, expr: &Expr<'a>) -> Option<Domain<'a>> {
+        self.expr_context(expr, None)
+    }
+
+    fn expr_context(
+        &mut self,
+        expr: &Expr<'a>,
+        context: Option<&Domain<'a>>,
+    ) -> Option<Domain<'a>> {
         if self.scalar.budget.exhausted.is_some() {
             return None;
         }
@@ -751,7 +795,7 @@ impl<'a> Returns<'a, '_> {
                 let expected = self.ty(ty);
                 let mut valid = true;
                 if let (Some(actual), Some(expected)) = (&actual, &expected) {
-                    if actual.ty != expected.ty {
+                    if !Self::membership_compatible(expected, actual) {
                         self.errors.push(at.error(
                             DiagnosticCode::WrongType,
                             "membership requires compatible base types",
@@ -772,19 +816,72 @@ impl<'a> Returns<'a, '_> {
                 None
             }
             Node::Record(entries) => {
-                for (_, value) in entries {
-                    self.expr(value);
+                let fields = entries
+                    .iter()
+                    .map(|(name, value)| {
+                        let expected = context
+                            .and_then(|d| d.fields.as_ref())
+                            .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
+                            .map(|(_, domain)| domain);
+                        let actual = self.expr_context(value, expected);
+                        if let (Some(expected), Some(actual)) = (expected, &actual) {
+                            self.require(value.span, expected, actual);
+                            if Self::compatible(expected, actual) {
+                                self.write(
+                                    Name(name.0, value.span),
+                                    expected,
+                                    value.span,
+                                    Some(actual),
+                                );
+                            }
+                        }
+                        actual.map(|d| (name.0, d))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let mut result = Self::plain(Type::Record(expr.span.0));
+                result.fields = Some(Arc::new(fields));
+                if let Some(expected) = context.filter(|d| matches!(d.ty, Type::Record(_))) {
+                    if let Some(want) = expected.fields.as_ref() {
+                        self.scalar.record_orders.insert(
+                            expr.span,
+                            want.iter()
+                                .map(|(name, _)| {
+                                    entries
+                                        .iter()
+                                        .position(|(entry, _)| entry.0 == *name)
+                                        .unwrap_or(usize::MAX)
+                                })
+                                .collect(),
+                        );
+                    }
+                    result.ty = expected.ty;
+                    result.name = expected.name;
+                    result.fields = expected.fields.clone();
                 }
-                self.errors
-                    .push(Span(expr.span.0, expr.span.0 + 1).gap("record literal"));
-                None
+                Some(result)
             }
-            Node::Select(value, _, at) => {
-                if !matches!(&value.node, Node::Read(name) if self.types.contains_key(name.0)) {
-                    self.expr(value);
-                }
-                self.errors.push(at.gap("member selection"));
-                None
+            Node::Select(value, member, at) => {
+                let parent = self.expr(value)?;
+                let Some(fields) = parent.fields else {
+                    self.errors.push(at.error(
+                        DiagnosticCode::WrongType,
+                        "member selection requires a record",
+                    ));
+                    return None;
+                };
+                let Some((index, (_, field))) = fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (name, _))| *name == member.0)
+                else {
+                    self.errors.push(member.1.error(
+                        DiagnosticCode::UnknownName,
+                        format!("unknown field '{}'", member.0),
+                    ));
+                    return None;
+                };
+                self.scalar.selections.insert(expr.span, index);
+                Some(field.clone())
             }
             Node::Call(name, args) => self.call(*name, args, Some(expr.span)),
             Node::Apply(op, at, args) => {
@@ -898,7 +995,10 @@ impl<'a> Returns<'a, '_> {
         for stmt in body {
             match stmt {
                 Stmt::Return(at, value) => {
-                    let actual = value.as_ref().and_then(|value| self.expr(value));
+                    let expected = self.result.clone();
+                    let actual = value
+                        .as_ref()
+                        .and_then(|value| self.expr_context(value, expected.as_ref()));
                     match (self.nonvoid, value, self.result.clone(), actual) {
                         (false, Some(value), _, Some(_)) => self.errors.push(value.span.error(
                             DiagnosticCode::WrongType,
@@ -924,9 +1024,13 @@ impl<'a> Returns<'a, '_> {
                     returned = true;
                 }
                 Stmt::Bind(mutable, name, annotation, value) => {
-                    let actual = self.expr(value);
-                    let declared = match annotation {
+                    let annotation_domain = match annotation {
                         Annotation::Scalar(ty) => self.ty(ty),
+                        _ => None,
+                    };
+                    let actual = self.expr_context(value, annotation_domain.as_ref());
+                    let declared = match annotation {
+                        Annotation::Scalar(_) => annotation_domain,
                         Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
                             Some(n) => self.types.get(n).cloned().flatten(),
                             None if *mutable => Some(Self::plain(d.ty)),
@@ -949,8 +1053,8 @@ impl<'a> Returns<'a, '_> {
                     self.bind(*name, declared.filter(|_| written.is_some()), constant);
                 }
                 Stmt::Set(name, op, value) => {
-                    let actual = self.expr(value);
                     let expected = self.local(name.0).flatten().map(|b| b.domain);
+                    let actual = self.expr_context(value, expected.as_ref());
                     if let (Some(expected), Some(actual)) = (expected, actual) {
                         if let Some((op, at)) = op {
                             let result = op.result(&[expected.ty, actual.ty]);

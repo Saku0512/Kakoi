@@ -8,14 +8,14 @@ enum Shape<'a> {
     Enum(Option<Span>, HashSet<&'a str>),
     EnumValue(Span),
     Array(Box<Shape<'a>>),
-    Scalar(Option<Span>, Option<Type>),
+    Scalar(Option<Span>, Option<Type>, Vec<String>),
     Other,
 }
 
 impl Shape<'_> {
     fn with_owner(mut self, owner: Span) -> Self {
         match &mut self {
-            Self::Record(id, _) | Self::Enum(id, _) | Self::Scalar(id, _) => *id = Some(owner),
+            Self::Record(id, _) | Self::Enum(id, _) | Self::Scalar(id, _, _) => *id = Some(owner),
             _ => {}
         }
         self
@@ -23,7 +23,7 @@ impl Shape<'_> {
 
     fn same_component(&self, actual: &Self) -> bool {
         match (self, actual) {
-            (Self::Scalar(a, at), Self::Scalar(b, bt)) => a == b && at == bt,
+            (Self::Scalar(a, at, ac), Self::Scalar(b, bt, bc)) => a == b && at == bt && ac == bc,
             (Self::Record(a, af), Self::Record(b, bf)) => {
                 a == b
                     && af.len() == bf.len()
@@ -68,9 +68,36 @@ struct Surface<'a, 'b> {
 }
 
 impl<'a> Surface<'a, '_> {
+    fn constraint_key(constraint: &Constraint) -> String {
+        match constraint {
+            Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
+            Constraint::Text(_, rules) => {
+                let mut keys = rules
+                    .iter()
+                    .map(|rule| match rule.as_ref() {
+                        TextRule::Bytes(a, b) => format!("bytes:{a}:{b}"),
+                        TextRule::Len(a, b) => format!("len:{a}:{b}"),
+                        TextRule::Prefix(value) => format!("prefix:{value:?}"),
+                        TextRule::Suffix(value) => format!("suffix:{value:?}"),
+                    })
+                    .collect::<Vec<_>>();
+                keys.sort();
+                format!("text:{keys:?}")
+            }
+            Constraint::Extended {
+                base, unbounded, ..
+            } => format!("extended:{base:?}:{unbounded}"),
+            Constraint::Other(_) => "other".into(),
+            Constraint::Invalid(_, reason) | Constraint::Unsupported(_, reason) => {
+                reason.to_string()
+            }
+        }
+    }
+
     fn shape(&self, ty: &TypeExpr<'a>, visited: &mut HashSet<&'a str>) -> Shape<'a> {
         let mut current = ty;
         let mut owner = None;
+        let mut refinements = Vec::new();
         let mut inserted = vec![];
         let shape = loop {
             let [part] = current.0.as_slice() else {
@@ -98,7 +125,10 @@ impl<'a> Surface<'a, '_> {
                 TypePart::Array(element, _) => {
                     break Shape::Array(Box::new(self.shape(element, visited)));
                 }
-                TypePart::Atom(name, _) => {
+                TypePart::Atom(name, constraint) => {
+                    if let Some(constraint) = constraint {
+                        refinements.push(Self::constraint_key(constraint));
+                    }
                     let Some(decl) = self.decls.get(name.0) else {
                         break if matches!(name.0, "int" | "bool" | "char" | "string")
                             || other_scalar(name.0)
@@ -112,6 +142,7 @@ impl<'a> Surface<'a, '_> {
                                     "string" => Some(Type::String),
                                     _ => None,
                                 },
+                                refinements,
                             )
                         } else {
                             Shape::Other
@@ -346,7 +377,7 @@ impl<'a> Surface<'a, '_> {
                 Shape::Other
             }
             Node::Draw(..) | Node::Metadata(..) => Shape::Other,
-            Node::Lit(value) => Shape::Scalar(None, Some(value.ty())),
+            Node::Lit(value) => Shape::Scalar(None, Some(value.ty()), vec![]),
         }
     }
 
@@ -458,6 +489,25 @@ pub(super) fn validate(file: &File<'_>, errors: &mut Vec<Diagnostic>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_component_refinements_are_invariant() {
+        let source = "type A=struct{x:int[0..1];};type B=struct{x:int[1..2];};";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let file = crate::parse::file(&tokens).unwrap();
+        let mut errors = vec![];
+        let surface = Surface {
+            decls: file.decls.iter().map(|d| (d.name.0, d)).collect(),
+            functions: HashSet::new(),
+            function_defs: HashMap::new(),
+            return_shape: None,
+            frames: vec![],
+            errors: &mut errors,
+        };
+        let a = surface.annotated(&file.decls[0].ty);
+        let b = surface.annotated(&file.decls[1].ty);
+        assert!(!a.same_component(&b));
+    }
 
     #[test]
     fn nominal_owners_remain_distinct_across_equal_shapes_and_aliases() {

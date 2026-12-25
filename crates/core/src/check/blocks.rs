@@ -28,11 +28,15 @@ fn finish_with(mut ir: Program, function: bool) -> Result<Program> {
         let at = ir.0.first().map_or(Span(0, 1), |step| step.span);
         for step in &mut ir.0 {
             match &mut step.inst {
-                Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
+                Inst::Apply(_, args)
+                | Inst::Print(args)
+                | Inst::Call { args, .. }
+                | Inst::Record { fields: args, .. } => {
                     for reg in args {
                         *reg += 1;
                     }
                 }
+                Inst::Field { record, .. } => *record += 1,
                 Inst::Return(Some(reg)) => *reg += 1,
                 Inst::Jump(edge) => {
                     edge.target += 1;
@@ -98,8 +102,12 @@ fn finish_with(mut ir: Program, function: bool) -> Result<Program> {
                     transfer(no)?;
                     needed.insert(*cond);
                 }
-                Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
-                    needed.extend(args)
+                Inst::Apply(_, args)
+                | Inst::Print(args)
+                | Inst::Call { args, .. }
+                | Inst::Record { fields: args, .. } => needed.extend(args),
+                Inst::Field { record, .. } => {
+                    needed.insert(*record);
                 }
                 Inst::Return(Some(reg)) => {
                     needed.insert(*reg);
@@ -157,11 +165,15 @@ fn finish_with(mut ir: Program, function: bool) -> Result<Program> {
                 remap(yes);
                 remap(no);
             }
-            Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
+            Inst::Apply(_, args)
+            | Inst::Print(args)
+            | Inst::Call { args, .. }
+            | Inst::Record { fields: args, .. } => {
                 for i in args {
                     *i = regs[*i];
                 }
             }
+            Inst::Field { record, .. } => *record = regs[*record],
             Inst::Return(Some(reg)) => *reg = regs[*reg],
             _ => {}
         }

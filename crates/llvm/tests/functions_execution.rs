@@ -15,3 +15,17 @@ fn llvm_declares_forward_and_mutual_calls_with_restored_frames() {
     assert!(llvm.contains("call i64 @kakoi_fn1()"));
     assert!(llvm.contains("define i32 @main()"));
 }
+
+#[test]
+fn llvm_owns_nested_record_fields_across_calls_and_returns() {
+    let src = "type Inner=struct {text:string;};type Outer=struct {inner:Inner;};
+        fn copy(p:Outer)->Outer{return {inner:{text:p.inner.text}};}
+        fn main(){let r:Outer={inner:{text:\"海\"}};print(copy(r).inner.text);}";
+    let program = check_all(src.as_bytes()).unwrap();
+    program.verify_source(src).unwrap();
+    let llvm = kakoi_llvm::lower(&program).unwrap();
+    assert!(llvm.contains("declare i64 @koi_v1_record(i64, i64)"));
+    assert!(llvm.contains("declare i64 @koi_v1_field(i64, i64)"));
+    assert!(llvm.contains("call void @koi_v1_stage(i64"));
+    assert!(llvm.contains("call i64 @koi_v1_call_leave(i64"));
+}

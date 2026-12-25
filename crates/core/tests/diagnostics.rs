@@ -75,11 +75,7 @@ fn pattern_remains_contextual() {
         "InvalidEntry",
         "main",
     );
-    reject(
-        "fn main(){print({a:1,pattern: /* note */ 2});}",
-        "UnsupportedCore",
-        "{",
-    );
+    check(b"fn main(){print({a:1,pattern: /* note */ 2});}").unwrap();
 }
 
 #[test]
@@ -274,7 +270,6 @@ fn validate_disabled_syntax_and_contextual_policies() {
 fn well_formed_features_still_stop_before_lowering() {
     for src in [
         "fn main(){let a=[1,2];print(a[1]);}",
-        "fn main(){let p={left:1,right:2};}",
         "type T=int[1];fn main(){print((?T)[1],2?int[1..3]);}",
         "fn main(){for(i in bool){print(i);}}",
         "type T=int where { value > 0 } {underflow => 1; overflow => wrap;};",
@@ -288,6 +283,7 @@ fn well_formed_features_still_stop_before_lowering() {
             "{src}"
         )
     }
+    assert!(check(b"fn main(){let p={left:1,right:2};}").is_ok());
     assert!(check(b"fn helper(x:int)->int{return x;}fn main(){}").is_ok());
     for src in [
         "type T=int @expires(10s) @writes(2);",
