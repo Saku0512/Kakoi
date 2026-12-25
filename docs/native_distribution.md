@@ -65,6 +65,10 @@ The uninstall command refuses a directory containing added or modified files. A 
 
 ## Windows PowerShell
 
+For the v0.3.0 candidate, download the `kakoi-VERSION+gREVISION-x86_64-pc-windows-msvc.msi` and its `.msi.sha256` sidecar from the **same published release**. Compare `(Get-FileHash -Algorithm SHA256 .\kakoi-VERSION+gREVISION-x86_64-pc-windows-msvc.msi).Hash.ToLowerInvariant()` with the digest in the sidecar before double-clicking the MSI. The installer needs no Python. It installs per user under `%LOCALAPPDATA%\Saku0512\Kakoi` by default; the feature customization dialog offers a directory choice and optional user PATH feature. Windows Apps lists Kakoi and can remove it. A newer compiler version upgrades the installed version; MSI removal deletes its own files and leaves unrelated files alone. External LLVM 19, MSVC tools and Windows SDK remain prerequisites for native compilation.
+
+The MSI metadata explicitly records `code_signing: unsigned`. Windows may show an unknown-publisher or Microsoft Defender SmartScreen warning for an unsigned downloaded MSI; inspect the checksum and source release before deciding whether to run it. Do not treat a release attestation as an Authenticode signature. These MSI instructions apply only after the v0.3.0 release publishes the asset; the currently published v0.2.0 release uses the archive instructions below.
+
 Run this in the directory containing the `.zip` and four matching metadata files. Set `$name` to the exact `x86_64-pc-windows-msvc` archive stem. Python 3.11+ is only needed for installation and removal. `Expand-Archive` creates the named subdirectory. The installer rejects other host targets, existing destinations and changed package bytes.
 
 ```powershell

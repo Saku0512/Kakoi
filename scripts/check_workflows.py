@@ -97,12 +97,14 @@ def candidate(doc):
             and gate.get("if") == "${{ !cancelled() }}"
             and len(gate["steps"]) == 1 and "if" not in gate["steps"][0]
             and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}",
-                                    "receipts": "${{ needs.native.outputs.receipts }}"},
+                                    "receipts": "${{ needs.native.outputs.receipts }}",
+                                    "installer_receipt": "${{ needs.native.outputs.installer_receipt }}"},
             "required verification must include native qualification")
     require(gate["steps"][0].get("env") == {
         "SCOPE": "${{ needs.scope.result }}", "MODE": "${{ needs.scope.outputs.mode }}",
         "EVIDENCE": "${{ needs.evidence.result }}", "VERIFIED_MODE": "${{ needs.evidence.outputs.mode }}",
         "NATIVE": "${{ needs.native.result }}", "NATIVE_SHA": "${{ needs.native.outputs.checked_sha }}",
+        "INSTALLER_RECEIPT": "${{ needs.native.outputs.installer_receipt }}",
         "SITE": "${{ needs.site.result }}",
     }, "incorrect candidate gate inputs")
     require('test "$SITE" = success' in gate["steps"][0].get("run", "").splitlines(),
@@ -132,23 +134,28 @@ def candidate(doc):
     publish = jobs["publish"]
     steps = publish["steps"]
     checkout(steps[0])
-    require(len(steps) == 8 + len(SLOTS) and all("if" not in step for step in steps)
+    require(len(steps) == 10 + len(SLOTS) and all("if" not in step for step in steps)
             and steps[1]["uses"].startswith("actions/download-artifact@")
             and steps[1]["with"] == {"name": "distribution-${{ github.sha }}-${{ github.run_attempt }}",
                                      "path": "${{ runner.temp }}/candidate"}
             and steps[2]["uses"].startswith("actions/download-artifact@")
             and steps[2]["with"] == {"pattern": "native-${{ github.sha }}-${{ github.run_attempt }}-*",
-                                     "path": "${{ runner.temp }}/native"},
+                                     "path": "${{ runner.temp }}/native"}
+            and steps[3]["with"] == {"name": "installer-${{ github.sha }}-${{ github.run_attempt }}",
+                                     "path": "${{ runner.temp }}/installer"},
             "expected both verified transfers")
-    preflight = steps[4]
+    preflight = steps[5]
     for step in (preflight, steps[-1]):
         require(step.get("env") == {"TAG": "${{ inputs.publish_tag }}",
                                     "KAKOI_NATIVE_RECEIPTS": "${{ needs.verify.outputs.receipts }}",
+                                    "KAKOI_INSTALLER_RECEIPT": "${{ needs.verify.outputs.installer_receipt }}",
                                     "KAKOI_VERIFIED_SUMS": "${{ needs.verify.outputs.verified_sums }}",
                                     "GH_TOKEN": "${{ github.token }}"},
                 "publication must receive independent digests")
     require(preflight.get("id") == "preflight" and preflight["run"].splitlines() == [
                 "python3 -B scripts/release_policy.py",
+                "curl -fsSL --proto '=https' --tlsv1.2 --retry 3 https://saku0512.github.io/Kakoi/install.sh -o \"$RUNNER_TEMP/public-install.sh\"",
+                'cmp site/install.sh "$RUNNER_TEMP/public-install.sh"',
                 'python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"']
             and steps[-1].get("run") == 'python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"',
             "publication must validate before attestation and verify before release")
@@ -157,8 +164,9 @@ def candidate(doc):
     for key in SLOTS.values():
         expected.append({"subject-path": "${{ steps.preflight.outputs." + key + " }}",
                          "sbom-path": "${{ steps.preflight.outputs." + key + "_sbom }}"})
-    require(all(step.get("uses") == ATTEST_ACTION for step in steps[5:-1])
-            and [step.get("with") for step in steps[5:-1]] == expected,
+    expected.append({"subject-path": "${{ steps.preflight.outputs.msi }}"})
+    require(all(step.get("uses") == ATTEST_ACTION for step in steps[6:-1])
+            and [step.get("with") for step in steps[6:-1]] == expected,
             "publication provenance path changed")
 
 
@@ -189,7 +197,7 @@ def documentation_site(doc):
     require(doc["on"] == {"workflow_call": {}} and set(doc["jobs"]) == {"build"},
             "documentation build must be called by the candidate gate")
     job = doc["jobs"]["build"]
-    require("if" not in job and len(job["steps"]) == 4,
+    require("if" not in job and job.get("timeout-minutes") == "30" and len(job["steps"]) == 4,
             "documentation build must run and retain its preview")
     first, install, build, preview = job["steps"]
     checkout(first)
@@ -213,7 +221,8 @@ def pages_preview(doc):
             and set(doc["jobs"]) == {"build", "deploy"},
             "Pages preview must publish only the reviewed release branch")
     build, deploy = doc["jobs"]["build"], doc["jobs"]["deploy"]
-    require("if" not in build and "permissions" not in build and len(build["steps"]) == 4,
+    require("if" not in build and "permissions" not in build
+            and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
             "Pages build must run before deployment without write access")
     first, install, render, upload = build["steps"]
     checkout(first)
@@ -253,20 +262,24 @@ def native_outputs(doc, slots):
     for job in ("apple_windows", "linux_hosts"):
         keys = [SLOTS[target] for target in slots if slots[target] == job]
         expected = {key: "${{ steps.archive.outputs." + key + " }}" for key in keys}
+        if job == "apple_windows":
+            expected["installer_receipt"] = "${{ steps.installer.outputs.receipt }}"
         require(jobs[job].get("outputs") == expected, "incorrect archive output")
         for key in keys:
             env[key.upper()] = "${{ needs." + job + ".outputs." + key + " }}"
     complete = jobs["complete"]
+    env["INSTALLER"] = "${{ needs.apple_windows.outputs.installer_receipt }}"
     gate = complete["steps"][0]
     require(gate.get("id") == "all" and "if" not in gate and gate.get("env") == env,
             "incorrect native gate inputs")
-    for key in ("checked_sha", "receipts"):
+    for key in ("checked_sha", "receipts", "installer_receipt"):
         require(complete["outputs"].get(key) == "${{ steps.all.outputs." + key + " }}"
                 and doc["on"]["workflow_call"]["outputs"].get(key, {}).get("value") ==
                 "${{ jobs.complete.outputs." + key + " }}", "incorrect native gate output")
     validate = complete["steps"][-1]
     require(validate.get("if") == "inputs.transfer"
-            and validate.get("env") == {"KAKOI_NATIVE_RECEIPTS": "${{ steps.all.outputs.receipts }}"}
+            and validate.get("env") == {"KAKOI_NATIVE_RECEIPTS": "${{ steps.all.outputs.receipts }}",
+                                        "KAKOI_INSTALLER_RECEIPT": "${{ steps.all.outputs.installer_receipt }}"}
             and validate.get("run") == "python3 -B scripts/native_release.py",
             "missing native transfer validation")
 
@@ -310,7 +323,9 @@ def workflow(name, doc):
                 target = row["target"]
                 require(target not in slots and target in SLOTS, "unexpected native slot")
                 slots[target] = key
-            transfer = jobs[key]["steps"][-1]
+            transfer = next((s for s in jobs[key]["steps"]
+                             if s.get("with", {}).get("name") ==
+                             "native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}"), {})
             require(transfer.get("uses", "").startswith("actions/upload-artifact@")
                     and transfer.get("if") == "inputs.transfer && steps.archive.outcome == 'success'"
                     and transfer["with"]["if-no-files-found"] == "error"
@@ -331,6 +346,12 @@ def workflow(name, doc):
                     and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
                     "native source and archive checks are required")
             if key == "apple_windows":
+                installer = steps.get("installer")
+                require(installer is not None and "tests/msi_install.py" in installer.get("run", "")
+                        and installer.get("if") == "runner.os == 'Windows' && steps.archive.outcome == 'success'"
+                        and any(s.get("with", {}).get("name") ==
+                                "installer-${{ github.sha }}-${{ github.run_attempt }}"
+                                for s in jobs[key]["steps"]), "Windows MSI must be qualified and transferred")
                 public = next((s for s in jobs[key]["steps"]
                                if s.get("name") == "Test POSIX public installer on macOS"), None)
                 require(public is not None and public.get("if") == "runner.os == 'macOS'"

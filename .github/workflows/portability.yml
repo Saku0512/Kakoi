@@ -12,6 +12,9 @@ on:
       checked_sha:
         description: Revision exercised on all seven native targets
         value: ${{ jobs.complete.outputs.checked_sha }}
+      installer_receipt:
+        description: Digest of the tested Windows installer transfer
+        value: ${{ jobs.complete.outputs.installer_receipt }}
 permissions:
   contents: read
 jobs:
@@ -30,6 +33,7 @@ jobs:
       intel: ${{ steps.archive.outputs.intel }}
       apple: ${{ steps.archive.outputs.apple }}
       windows: ${{ steps.archive.outputs.windows }}
+      installer_receipt: ${{ steps.installer.outputs.receipt }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,12 +119,41 @@ jobs:
           KAKOI_EXPECT_TARGET: ${{ matrix.target }}
           KAKOI_STAGE: ${{ runner.temp }}/delivery/packages
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/native_distribution.py target/release
+      - name: Install pinned WiX tools
+        if: runner.os == 'Windows' && steps.archive.outcome == 'success'
+        shell: pwsh
+        run: |
+          dotnet tool install wix --version 6.0.2 --tool-path "$env:RUNNER_TEMP\wix-bin"
+          "$env:RUNNER_TEMP\wix-bin" >> $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP\wix-bin\wix.exe" extension add WixToolset.UI.wixext/6.0.2 --global
+      - name: Build and check Windows MSI from the tested archive
+        id: installer
+        if: runner.os == 'Windows' && steps.archive.outcome == 'success'
+        shell: pwsh
+        run: |
+          $package = Get-ChildItem "$env:RUNNER_TEMP\delivery\packages" -Directory -ErrorAction Stop | Select-Object -First 1
+          if (-not $package) { throw 'Missing native package' }
+          python -B scripts/windows_msi.py $package.FullName "$env:RUNNER_TEMP\delivery\installer"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/msi_install.py "$env:RUNNER_TEMP\delivery\installer" $package.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = python -B scripts/windows_msi_receipt.py "$env:RUNNER_TEMP\delivery\installer"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "receipt=$env:GITHUB_SHA`:$digest" >> $env:GITHUB_OUTPUT
       - name: Transfer the tested native package
         if: inputs.transfer && steps.archive.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
           path: ${{ runner.temp }}/delivery/packages/
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
+      - name: Transfer the tested Windows installer
+        if: inputs.transfer && steps.installer.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/delivery/installer/
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
@@ -200,6 +233,7 @@ jobs:
     outputs:
       checked_sha: ${{ steps.all.outputs.checked_sha }}
       receipts: ${{ steps.all.outputs.receipts }}
+      installer_receipt: ${{ steps.all.outputs.installer_receipt }}
     steps:
       - id: all
         env:
@@ -208,6 +242,7 @@ jobs:
           INTEL: ${{ needs.apple_windows.outputs.intel }}
           APPLE: ${{ needs.apple_windows.outputs.apple }}
           WINDOWS: ${{ needs.apple_windows.outputs.windows }}
+          INSTALLER: ${{ needs.apple_windows.outputs.installer_receipt }}
           GNU_X64: ${{ needs.linux_hosts.outputs.gnu_x64 }}
           GNU_ARM: ${{ needs.linux_hosts.outputs.gnu_arm }}
           MUSL_X64: ${{ needs.linux_hosts.outputs.musl_x64 }}
@@ -219,8 +254,10 @@ jobs:
           for key in INTEL APPLE WINDOWS GNU_X64 GNU_ARM MUSL_X64 MUSL_ARM; do
             [[ "${!key}" =~ ^${GITHUB_SHA}:[a-f0-9]{64}$ ]]
           done
+          [[ "$INSTALLER" =~ ^${GITHUB_SHA}:[a-f0-9]{64}$ ]]
           receipts=$(python3 -c 'import json, os, sys; print(json.dumps({k.lower(): os.environ[k] for k in sys.argv[1:]}))' INTEL APPLE WINDOWS GNU_X64 GNU_ARM MUSL_X64 MUSL_ARM)
           echo "receipts=$receipts" >> "$GITHUB_OUTPUT"
+          echo "installer_receipt=$INSTALLER" >> "$GITHUB_OUTPUT"
           echo "checked_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - if: inputs.transfer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -231,8 +268,14 @@ jobs:
         with:
           pattern: native-${{ github.sha }}-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/native
+      - if: inputs.transfer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installer
       - name: Validate every transferred package against its test receipt
         if: inputs.transfer
         env:
           KAKOI_NATIVE_RECEIPTS: ${{ steps.all.outputs.receipts }}
+          KAKOI_INSTALLER_RECEIPT: ${{ steps.all.outputs.installer_receipt }}
         run: python3 -B scripts/native_release.py

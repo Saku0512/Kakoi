@@ -187,8 +187,13 @@ class PublicInstaller(unittest.TestCase):
         mkdir = self.mocks / "mkdir"
         mkdir.write_text('''#!/bin/sh
 case "$1" in */.install-lock)
-  touch "$MOCK_BARRIER/$$"
-  while [ "$(find "$MOCK_BARRIER" -type f | wc -l)" -lt 2 ]; do sleep 0.02; done
+  touch "$MOCK_BARRIER/start-$$"
+  while [ "$(find "$MOCK_BARRIER" -name 'start-*' | wc -l)" -lt 2 ]; do sleep 0.02; done
+  /bin/mkdir "$@"
+  status=$?
+  touch "$MOCK_BARRIER/done-$$"
+  while [ "$(find "$MOCK_BARRIER" -name 'done-*' | wc -l)" -lt 2 ]; do sleep 0.02; done
+  exit "$status"
   ;;
 esac
 exec /bin/mkdir "$@"

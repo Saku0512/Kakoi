@@ -95,13 +95,13 @@ If an existing policy conflicts, review it in Settings. Rerunning the command fi
 
 1. The release maintainer reviews the candidate, checks the [MIT license](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md) against the exact dependencies and Rust toolchain used for distribution. Review the [notes](RELEASE_NOTES.md) and [limits](KNOWN_LIMITS.md). Verify the compiler version in Cargo.toml, Cargo.lock and the packaged guide before the release PR. Merge `release/vX.Y.Z` into main only after verification.
 2. Verify the [GitHub release controls](#github-release-controls) before enabling releases. A maintainer creates a protected compiler tag `vX.Y.Z` at the approved main revision. Specification tags use `spec-vX.Y.Z` and never publish compiler builds.
-3. Dispatch **Compiler candidate** on main with that tag. A blank tag verifies only. Each native job hashes the five package files before and after the installation test. The read-only gate rechecks all seven transfers against their receipts. A failed or skipped build, missing result, expired transfer, wrong revision or changed file blocks publication. Job outputs carry receipts and the separate Debian bundle checksum digest. Transfers are specific to this run and attempt.
-4. After approval, only the protected publisher receives write and signing permissions. It checks live refs, the checkout, absence of a previous release or draft, proof evidence, all receipts and target metadata. It builds a fresh public inventory without rebuilding binaries. It signs the inventory subjects and checksum manifest, attaches seven SPDX predicates and verifies provenance and SBOM bindings against the authorized workflow and main commit. It checks the stable release title, notes and prerelease flag against the tested candidate. It records the private draft ID and checks every uploaded asset ID, size and SHA-256 digest before and after downloading and comparing all bytes. Missing digests or changed IDs stop publication. It rechecks the tag and main and publishes that draft by ID in a single PATCH. GitHub does not combine those checks and publication in one transaction. Keep other writers off the draft and refs during this step.
+3. Dispatch **Compiler candidate** on main with that tag. A blank tag verifies only. Each native job hashes the five package files before and after the installation test. Windows builds the MSI from the exact tested archive and exercises its per-user installation and removal. The read-only gate rechecks all seven transfers and the separate MSI transfer against their receipts. A failed or skipped build, missing result, expired transfer, wrong revision or changed file blocks publication. Job outputs carry receipts and the separate Debian bundle checksum digest. Transfers are specific to this run and attempt.
+4. After approval, only the protected publisher receives write and signing permissions. It checks live refs, the checkout, absence of a previous release or draft, proof evidence, all receipts and target metadata. It builds a fresh public inventory of seven packages, the MSI and its sidecars, and the reviewed `install.sh` without rebuilding binaries. It attests the inventory subjects and checksum manifest, attaches seven SPDX predicates and verifies provenance for all eight binary assets against the authorized workflow and main commit. The MSI metadata binds it to the Windows archive SBOM; it is unsigned unless the metadata explicitly changes in a reviewed release. It checks the stable release title, notes and prerelease flag against the tested candidate. It records the private draft ID and checks every uploaded asset ID, size and SHA-256 digest before and after downloading and comparing all bytes. Missing digests or changed IDs stop publication. It rechecks the tag and main and publishes that draft by ID in a single PATCH. GitHub does not combine those checks and publication in one transaction. Keep other writers off the draft and refs during this step.
 5. If validation fails, inspect the evidence and resolve any incomplete draft explicitly before rerunning the entire workflow. Never overwrite published assets or move a released tag. Use a new patch release for corrections.
 
 ## Verify a native release
 
-Download all assets from the approved tag into a fresh directory. Expect five files per target (archive, checksum, SPDX document, dependency inventory and notices), six Debian evidence files, notes, limits, `candidate.json` and `SHA256SUMS`. The schema 2 index records the tag, full revision, per-target SHA-256 values and digest-specific GitHub attestation links. Use the approved commit independently of the downloaded index.
+Download all assets from the approved tag into a fresh directory. Expect five files per target (archive, checksum, SPDX document, dependency inventory and notices), the MSI, MSI checksum, MSI metadata, `install.sh`, six Debian evidence files, notes, limits, `candidate.json` and `SHA256SUMS`. The schema 2 index records the tag, full revision, per-target and installer SHA-256 values and digest-specific GitHub attestation links. Use the approved commit independently of the downloaded index.
 
 From a trusted checkout at that commit, set `assets` to the absolute download directory, `sha` to the full commit and `tag` to the compiler tag. With Python 3.11+, GitHub CLI and GNU coreutils, verify before extraction.
 
@@ -114,6 +114,7 @@ import json, os, subprocess
 from pathlib import Path
 import provenance
 from native_release import SLOTS
+from native_install import digest
 
 root = Path(os.environ["KAKOI_ASSETS"])
 repo, sha = "Saku0512/Kakoi", os.environ["KAKOI_SHA"]
@@ -127,6 +128,21 @@ if (index["revision"] != sha or index["tag"] != os.environ["KAKOI_TAG"]
     raise SystemExit("Wrong candidate")
 for item in index["targets"].values():
     provenance.verify(root / item["archive"], root / item["sbom"], repo, sha, gh)
+posix = index["installers"]["posix"]
+windows = index["installers"]["windows_x64"]
+msi = root / windows["msi"]
+metadata = json.loads((root / windows["metadata"]).read_bytes())
+if (posix["sha256"] != digest(root / posix["script"])
+        or any(windows["sha256"][name] != digest(root / name)
+               for name in windows["sha256"])
+        or metadata["msi_sha256"] != digest(msi)
+        or metadata["archive_sha256"] != digest(root / metadata["archive"])
+        or metadata["revision"] != sha or metadata["version"] != index["compiler"]
+        or metadata["target"] != "x86_64-pc-windows-msvc"
+        or metadata["sbom"] != windows["sbom"]
+        or metadata["code_signing"] != windows["code_signing"]):
+    raise SystemExit("Wrong installer metadata")
+provenance.verified(msi, repo, sha, provenance.PROVENANCE, gh)
 PY
 )
 ```

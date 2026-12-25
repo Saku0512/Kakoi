@@ -310,12 +310,13 @@ class Workflows(unittest.TestCase):
             output = Path(tmp) / "output"
             valid = dict(GITHUB_SHA=sha, GITHUB_OUTPUT=str(output), DESKTOP="success", LINUX="success")
             for job in ("apple_windows", "linux_hosts"):
-                keys = jobs[job]["outputs"]
+                keys = {k: v for k, v in jobs[job]["outputs"].items() if k != "installer_receipt"}
                 self.assertEqual(len(keys), len(jobs[job]["strategy"]["matrix"]["include"]))
                 for key in keys:
                     self.assertEqual(step["env"][key.upper()], "${{ needs." + job + ".outputs." + key + " }}")
                     valid[key.upper()] = sha + ":" + f"{len(valid):064x}"
             self.assertEqual(len(valid), 11)
+            valid["INSTALLER"] = sha + ":" + "e" * 64
             for key, value in [(None, None)] + [
                 (key, bad) for key in step["env"] for bad in ("", "b" * 40, "skipped", "failure")
             ]:
@@ -327,10 +328,12 @@ class Workflows(unittest.TestCase):
                     if key:
                         self.assertEqual(output.read_text(), "")
                     else:
-                        receipts, revision = output.read_text().splitlines()
+                        receipts, installer, revision = output.read_text().splitlines()
                         self.assertEqual(revision, f"checked_sha={sha}")
+                        self.assertEqual(installer, f"installer_receipt={valid['INSTALLER']}")
                         self.assertEqual(json.loads(receipts.removeprefix("receipts=")),
-                                         {k.lower(): valid[k] for k in step["env"] if k not in ("DESKTOP", "LINUX")})
+                                         {k.lower(): valid[k] for k in step["env"]
+                                          if k not in ("DESKTOP", "LINUX", "INSTALLER")})
 
     def test_candidate_cannot_substitute_other_results_for_native_checks(self):
         env = self.candidate["jobs"]["verify"]["steps"][0]["env"]
@@ -346,6 +349,7 @@ class Workflows(unittest.TestCase):
         gate = self.candidate["jobs"]["verify"]["steps"][0]
         valid = dict(GITHUB_SHA="a" * 40, SCOPE="success", MODE="full", EVIDENCE="success",
                      VERIFIED_MODE="full", NATIVE="success", NATIVE_SHA="a" * 40,
+                     INSTALLER_RECEIPT="a" * 40 + ":" + "b" * 64,
                      SITE="success",
                      GITHUB_EVENT_NAME="pull_request")
         docs = dict(MODE="docs", VERIFIED_MODE="docs", NATIVE="skipped", NATIVE_SHA="")
@@ -365,10 +369,10 @@ class Workflows(unittest.TestCase):
 
     def test_release_needs_every_sbom_and_receipt(self):
         steps = self.candidate["jobs"]["publish"]["steps"]
-        for step in steps[5:-1]:
+        for step in steps[6:-1]:
             with patch.dict(step["with"], {"subject-path": "another-archive"}), self.assertRaises(ValueError):
                 policy.workflow("candidate.yml", self.candidate)
-        for step in (steps[4], steps[-1]):
+        for step in (steps[5], steps[-1]):
             with patch.dict(step["env"], {"KAKOI_NATIVE_RECEIPTS": ""}), self.assertRaises(ValueError):
                 policy.workflow("candidate.yml", self.candidate)
         doc = policy.read(ROOT / ".github/workflows/portability.yml")
