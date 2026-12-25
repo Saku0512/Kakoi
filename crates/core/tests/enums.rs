@@ -42,6 +42,7 @@ fn unsupported_enum_metadata_has_stable_diagnostics_in_main_and_functions() {
             .unwrap();
         (error.code, error.message.as_str())
     });
+    assert_eq!(diagnostics[0], diagnostics[1]);
     assert_eq!(
         diagnostics[0],
         ("InvalidDomain", "enum 'Coin' has no min metadata")
