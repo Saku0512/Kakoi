@@ -11,7 +11,8 @@ import windows_msi
 
 
 def run(*command):
-    result = subprocess.run(command, text=True, capture_output=True)
+    print("MSI qualification:", command[0], command[1:3], flush=True)
+    result = subprocess.run(command, text=True, capture_output=True, timeout=180)
     if result.returncode not in (0, 3010):
         raise RuntimeError(f"{command!r}: {result.returncode}\n{result.stdout}\n{result.stderr}")
 
@@ -61,7 +62,7 @@ def main():
                     raise AssertionError(f"MSI payload differs from tested archive: {relative}")
             run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
             old_removal = subprocess.run(("msiexec", "/x", str(old_msi), "/qn", "/norestart"),
-                                         capture_output=True)
+                                         capture_output=True, timeout=180)
             if old_removal.returncode != 1605:
                 raise AssertionError(f"older MSI remains registered: {old_removal.returncode}")
             run(*args)
