@@ -29,3 +29,17 @@ fn llvm_owns_nested_record_fields_across_calls_and_returns() {
     assert!(llvm.contains("call void @koi_v1_stage(i64"));
     assert!(llvm.contains("call i64 @koi_v1_call_leave(i64"));
 }
+
+#[test]
+fn llvm_lowers_enum_variants_through_calls_and_records() {
+    let src = "type Coin=enum {Heads,Tails};type Box=struct {coin:Coin;};
+        fn identity(value:Coin)->Coin{return value;}
+        fn main(){let value:Coin=identity(Coin.Heads);let box:Box={coin:value};print(box.coin);}";
+    let program = check_all(src.as_bytes()).unwrap();
+    program.verify_source(src).unwrap();
+    let llvm = kakoi_llvm::lower(&program).unwrap();
+    assert!(llvm.contains("declare i64 @koi_v1_enum(i64, ptr, i64)"));
+    assert!(llvm.contains("call i64 @koi_v1_enum(i64"));
+    assert!(llvm.contains("call i64 @koi_v1_record(i64"));
+    assert!(llvm.contains("call i64 @kakoi_fn1()"));
+}
