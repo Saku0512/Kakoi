@@ -197,7 +197,7 @@ def documentation_site(doc):
     require(doc["on"] == {"workflow_call": {}} and set(doc["jobs"]) == {"build"},
             "documentation build must be called by the candidate gate")
     job = doc["jobs"]["build"]
-    require("if" not in job and len(job["steps"]) == 4,
+    require("if" not in job and job.get("timeout-minutes") == "30" and len(job["steps"]) == 4,
             "documentation build must run and retain its preview")
     first, install, build, preview = job["steps"]
     checkout(first)
@@ -221,7 +221,8 @@ def pages_preview(doc):
             and set(doc["jobs"]) == {"build", "deploy"},
             "Pages preview must publish only the reviewed release branch")
     build, deploy = doc["jobs"]["build"], doc["jobs"]["deploy"]
-    require("if" not in build and "permissions" not in build and len(build["steps"]) == 4,
+    require("if" not in build and "permissions" not in build
+            and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
             "Pages build must run before deployment without write access")
     first, install, render, upload = build["steps"]
     checkout(first)
