@@ -71,7 +71,7 @@ hash_file() {
 # This parser accepts only a single, simple quoted value. It never evaluates data.
 field() {
     awk -v key="\"$2\":" '
-        $1 == key {
+        substr($0, 1, length(key) + 2) == "  " key {
             if (++n != 1 || NF != 2 || $2 !~ /^"[A-Za-z0-9._:+-]+",?$/) exit 2
             value=$2; sub(/^"/, "", value); sub(/",?$/, "", value)
         }

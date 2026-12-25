@@ -48,8 +48,11 @@ def release(base, tag, target=TARGET, revision=REVISION):
         archive_name: archive,
         stem + ".sha256": f"{digest(archive)}  {archive_name}\n".encode(),
         stem + ".dependencies.json": native_dist.json_bytes({
-            "schema": 1, "target": target, "version": tag[1:],
+            "schema": 1, "name": stem, "target": target, "version": tag[1:],
             "revision": revision, "archive_sha256": digest(archive),
+            "cargo": [{"name": "example", "version": "1.0.0", "license": "MIT",
+                       "copyright": "fixture", "source_sha256": "a" * 64,
+                       "scope": "normal"}],
         }),
         "candidate.json": native_dist.json_bytes({
             "schema": 2, "tag": tag, "compiler": tag[1:], "revision": revision,
