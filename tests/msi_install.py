@@ -45,7 +45,7 @@ def run(*command):
 def install_at(msi, destination):
     """Pass a Unicode directory property directly to the Windows Installer API."""
     log = Path(tempfile.gettempdir()) / f"kakoi-msi-{uuid.uuid4().hex}.log"
-    print("MSI qualification: custom directory", str(destination), flush=True)
+    print("MSI qualification: custom directory", ascii(str(destination)), flush=True)
     command = (sys.executable, __file__, "--api-install", str(msi), str(destination), str(log))
     try:
         result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
