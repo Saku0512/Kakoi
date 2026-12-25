@@ -536,7 +536,7 @@ impl<'a> Parser<'a> {
     }
     // Keep entry names and byte spans so later passes can distinguish
     // record fields from positional array elements.
-    fn aggregate(&mut self, depth: usize) -> Result<Node<'a>> {
+    fn aggregate(&mut self, depth: usize, start: Span) -> Result<Node<'a>> {
         let mut values = vec![];
         let record = self.take("{");
         let close = if record {
@@ -549,7 +549,7 @@ impl<'a> Parser<'a> {
             return Ok(if record {
                 Node::Record(vec![])
             } else {
-                Node::Unsupported(self.tokens[self.pos - 1].span, "aggregate literal", vec![])
+                Node::Unsupported(start, "aggregate literal", vec![])
             });
         }
         let mut entries = vec![];
@@ -587,7 +587,7 @@ impl<'a> Parser<'a> {
         Ok(if record {
             Node::Record(entries)
         } else {
-            Node::Unsupported(self.tokens[self.pos - 1].span, "aggregate literal", values)
+            Node::Unsupported(start, "aggregate literal", values)
         })
     }
 
@@ -677,7 +677,7 @@ impl<'a> Parser<'a> {
                     None => Node::Unsupported(t.span, "draw", vec![]),
                 }
             }
-            _ if matches!(t.raw, "[" | "{") => self.aggregate(depth)?,
+            _ if matches!(t.raw, "[" | "{") => self.aggregate(depth, t.span)?,
             _ if t.raw == "odds" => {
                 self.odds(depth)?;
                 Node::Unsupported(t.span, "odds", vec![])
@@ -965,6 +965,16 @@ mod function_tests {
         ] {
             let tokens = crate::scan(source.as_bytes()).unwrap();
             assert_eq!(file(&tokens).err().unwrap().code, "SyntaxError", "{source}");
+        }
+    }
+
+    #[test]
+    fn array_literal_gap_points_at_opening_bracket() {
+        for source in ["fn main() { print([]); }", "fn main() { print([1]); }"] {
+            let errors = crate::check_all(source.as_bytes()).err().unwrap();
+            let gap = errors.iter().find(|e| e.code == "UnsupportedCore").unwrap();
+            let at = source.find('[').unwrap();
+            assert_eq!(gap.span, Span(at, at + 1), "{source}: {errors:?}");
         }
     }
 }
