@@ -22,6 +22,38 @@ import package
 import release
 import native_release as native
 import native_dist as dist
+import windows_msi
+
+
+class WindowsInstallerAuthoring(unittest.TestCase):
+    def test_versioned_payload_and_per_user_upgrade(self):
+        with tempfile.TemporaryDirectory() as root:
+            payload = {}
+            for filename in ("bin/kakoi.exe", "bin/kakoic.exe", "LICENSE", "NOTICES.md",
+                             "manifest.json", "examples/clock.koi"):
+                path = Path(root) / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(filename)
+                payload[filename] = path
+            xml = windows_msi.wxs(payload, {"version": "0.3.0"})
+            from xml.etree import ElementTree as ET
+            base = "{" + windows_msi.XMLNS + "}"
+            tree = ET.fromstring(xml)
+            package = tree.find(base + "Package")
+            self.assertEqual(package.attrib["Scope"], "perUser")
+            self.assertEqual(package.attrib["Version"], "0.3.0")
+            self.assertEqual(package.attrib["UpgradeCode"], windows_msi.UPGRADE_CODE)
+            self.assertEqual(package.find(base + "MajorUpgrade").attrib["Schedule"],
+                             "afterInstallInitialize")
+            self.assertEqual(len(list(package.iter(base + "File"))), len(payload))
+            self.assertEqual(len(set(node.attrib["Guid"] for node in package.iter(base + "Component"))),
+                             len(payload) + 1)
+            self.assertEqual(package.find(".//" + base + "Environment").attrib["Value"],
+                             "[INSTALLFOLDER]bin")
+            self.assertEqual([feature.attrib["Title"] for feature in package.findall(base + "Feature")],
+                             ["Kakoi", "Add Kakoi to user PATH"])
+            with self.assertRaisesRegex(ValueError, "three-part"):
+                windows_msi.wxs(payload, {"version": "0.3.0-dev"})
 import sbom
 import provenance
 import release_policy as policy
@@ -592,6 +624,18 @@ class Release(unittest.TestCase):
                 package_dir = dist.build(directory, products)
                 receipts[key] = self.sha + ":" + native.receipt(package_dir)
         self.env["KAKOI_NATIVE_RECEIPTS"] = json.dumps(receipts)
+        self.installer = self.root / "installer"
+        self.installer.mkdir()
+        win_dir = self.native / f"native-{self.sha}-2-{windows_msi.TARGET}"
+        package_dir = next(win_dir.iterdir())
+        msi = self.installer / windows_msi.name(package_dir.name)
+        msi.write_bytes(b"fixture MSI bytes")
+        (self.installer / (msi.name + ".sha256")).write_text(
+            f"{native.digest(msi)}  {msi.name}\n")
+        archive = package_dir / (package_dir.name + ".zip")
+        (self.installer / (msi.name + ".json")).write_bytes(dist.json_bytes(
+            windows_msi.metadata(msi, archive, dist.verify(package_dir, windows_msi.TARGET))))
+        self.env["KAKOI_INSTALLER_RECEIPT"] = self.sha + ":" + native.receipt(self.installer)
         self.files, self.pairs = release.preflight(self.out, self.tag, self.env, self.gh, stage=True)
 
     def prepare(self):
@@ -694,7 +738,7 @@ class Release(unittest.TestCase):
                 self.assertTrue(record["attestations"][file.name].endswith("sha256:" + native.digest(file)))
         self.assertEqual(set(index["targets"]), set(dist.SYSTEM))
         verifications = [c for c in self.calls if c[:2] == ("attestation", "verify")]
-        self.assertEqual(len(verifications), 22)
+        self.assertEqual(len(verifications), 23)
         for args in verifications:
             for flag, value in (("--repo", "example/kakoi"),
                                 ("--signer-workflow", "example/kakoi/.github/workflows/candidate.yml"),
@@ -703,9 +747,11 @@ class Release(unittest.TestCase):
                 self.assertEqual(args[args.index(flag) + 1], value)
         self.assertEqual([c[c.index("--predicate-type") + 1] for c in verifications],
                          [provenance.PROVENANCE] +
-                         [provenance.PROVENANCE, provenance.PROVENANCE, provenance.SBOM] * 7)
+                         [provenance.PROVENANCE, provenance.PROVENANCE, provenance.SBOM] * 7 +
+                         [provenance.PROVENANCE])
         self.assertEqual({Path(c[2]) for c in verifications},
-                         {p for pair in self.pairs.values() for p in pair} | {self.files[-1]})
+                         {p for pair in self.pairs.values() for p in pair} |
+                         {self.files[-1], next(p for p in self.files if p.suffix == ".msi")})
         self.assertEqual(self.calls[-1], ("api", "--method", "PATCH",
                                           "repos/example/kakoi/releases/42", "-F", "draft=false"))
 
@@ -779,6 +825,20 @@ class Release(unittest.TestCase):
         self.reject(GITHUB_RUN_ATTEMPT="3")
         self.reject(KAKOI_NATIVE_RECEIPTS="{}")
         (self.native / "extra").mkdir()
+        self.reject()
+
+    def test_installer_receipt_and_metadata_are_mandatory(self):
+        self.reject(KAKOI_INSTALLER_RECEIPT="")
+        for path in self.installer.iterdir():
+            original = path.read_bytes()
+            path.write_bytes(original + b"x")
+            self.reject()
+            path.write_bytes(original)
+        extra = self.installer / "unexpected"
+        extra.write_bytes(b"x")
+        self.reject()
+        extra.unlink()
+        self.installer.rename(self.root / "missing-installer")
         self.reject()
 
     def test_full_revision_and_tested_manifest_are_bound(self):
