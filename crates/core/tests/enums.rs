@@ -40,11 +40,11 @@ fn unsupported_enum_metadata_has_stable_diagnostics_in_main_and_functions() {
             .iter()
             .find(|error| error.message.contains("enum 'Coin' has no min metadata"))
             .unwrap();
-        (error.code, error.message.as_str())
+        (error.code, error.message.clone())
     });
     assert_eq!(diagnostics[0], diagnostics[1]);
     assert_eq!(
         diagnostics[0],
-        ("InvalidDomain", "enum 'Coin' has no min metadata")
+        ("InvalidDomain", String::from("enum 'Coin' has no min metadata"))
     );
 }
