@@ -89,9 +89,11 @@ def main():
         finally:
             run("msiexec", "/x", str(msi), "/qn", "/norestart")
         custom_args = ("msiexec", "/i", str(msi), "/qn", "/norestart",
-                       f"INSTALLFOLDER={destination}", "ADDLOCAL=Core")
+                       f'INSTALLFOLDER="{destination}"', "ADDLOCAL=Core")
+        custom_installed = False
         try:
             run(*custom_args)
+            custom_installed = True
             for relative in (*manifest["files"], "manifest.json"):
                 expected = contents[relative]
                 actual = destination / relative
@@ -100,7 +102,8 @@ def main():
             run(str(destination / "bin" / "kakoi.exe"), "run", str(destination / "examples" / "clock.koi"))
             run(*custom_args)
         finally:
-            run("msiexec", "/x", str(msi), "/qn", "/norestart")
+            if custom_installed:
+                run("msiexec", "/x", str(msi), "/qn", "/norestart")
         if any((destination / name).exists() for name in manifest["files"]):
             raise AssertionError("MSI uninstall left installed files")
         if sentinel.read_text() != "unrelated":
