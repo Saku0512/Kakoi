@@ -5,6 +5,8 @@ pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
     pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
+    pub(super) variants: Option<Arc<Vec<&'a str>>>,
+    pub(super) enum_origin: Option<usize>,
     pub(super) structure: Option<Arc<str>>,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
@@ -19,6 +21,8 @@ impl Domain<'_> {
         if !same_type
             || self.name != other.name
             || self.structure != other.structure
+            || self.variants != other.variants
+            || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
             || !self.text.same_structure(&other.text)
         {
@@ -88,6 +92,7 @@ impl Domain<'_> {
                 }
                 Ok(true)
             }
+            Type::Enum(_) => Ok(self.enum_origin == actual.enum_origin),
         }
     }
 }
@@ -123,6 +128,8 @@ pub(super) fn resolve<'a>(
         ty,
         name: None,
         fields: None,
+        variants: None,
+        enum_origin: None,
         structure: None,
         bounds: None,
         correction: None,
@@ -254,6 +261,8 @@ fn combine<'a>(
         ty: Type::Int,
         name: None,
         fields: None,
+        variants: None,
+        enum_origin: None,
         structure: Some(
             format!(
                 "combine:{}:{}:{}",
@@ -331,15 +340,40 @@ pub(super) fn domain<'a>(
                     ty: Type::Record(at.0),
                     name: None,
                     fields: Some(Arc::new(fields)),
+                    variants: None,
+                    enum_origin: None,
                     structure: None,
                     bounds: None,
                     correction: None,
                     text: Default::default(),
                 })
             }
-            TypePart::Enum(_, at) => {
-                errors.push(Span(at.0, at.0 + 4).gap("enum type execution"));
-                None
+            TypePart::Enum(variants, at) => {
+                let mut seen = HashMap::new();
+                for variant in variants {
+                    if let Some(first) = seen.insert(variant.0, variant.1) {
+                        errors.push(
+                            variant
+                                .1
+                                .error(
+                                    DiagnosticCode::DuplicateBinding,
+                                    format!("duplicate enum variant '{}'", variant.0),
+                                )
+                                .related(first, "first variant"),
+                        );
+                    }
+                }
+                Some(Domain {
+                    ty: Type::Enum(at.0),
+                    name: None,
+                    fields: None,
+                    variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
+                    enum_origin: Some(at.0),
+                    structure: None,
+                    text: Default::default(),
+                    bounds: None,
+                    correction: None,
+                })
             }
             TypePart::Array(element, at) => {
                 references(types, element, errors, budget);
@@ -368,6 +402,9 @@ fn declared<'a>(
     ty.name = Some(d.name.0);
     if matches!(ty.ty, Type::Record(_)) {
         ty.ty = Type::Record(d.name.1.0);
+    }
+    if matches!(ty.ty, Type::Enum(_)) {
+        ty.ty = Type::Enum(d.name.1.0);
     }
     ty.correction = d.correction.map(|(kind, _)| kind);
     if let Some((kind, span)) = d.correction {
@@ -545,6 +582,21 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<Candidate<'a>> {
         let d = record(&mut self.errors, resolve(&self.types, name))??;
+        if let Type::Enum(_) = d.ty {
+            if member.0 == "size" {
+                let Some(size) = d.variants.as_ref().map(|variants| variants.len()) else {
+                    return self.unsupported(member.1, "enum metadata");
+                };
+                let result = self.constant(span, Value::Int(size.into()));
+                return Some(Candidate {
+                    id: record(&mut self.errors, result)?,
+                    name: None,
+                    knowledge: Knowledge::Constant,
+                    pending: false,
+                });
+            }
+            return self.unsupported(member.1, "enum metadata");
+        }
         if d.ty != Type::Int {
             return self.unsupported(member.1, "non-integer metadata");
         }
@@ -678,7 +730,11 @@ impl<'a> Checker<'a> {
                 knowledge: v.knowledge,
             });
         }
-        if self.fact(v.id).ty() != d.ty {
+        let same_enum_origin = matches!(d.ty, Type::Enum(_))
+            && v.name
+                .and_then(|name| self.types.get(name).cloned().flatten())
+                .is_some_and(|source| source.enum_origin == d.enum_origin);
+        if self.fact(v.id).ty() != d.ty && !same_enum_origin {
             return Err(at.error(
                 DiagnosticCode::WrongType,
                 "membership requires compatible base types",

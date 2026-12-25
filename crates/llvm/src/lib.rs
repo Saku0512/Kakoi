@@ -189,6 +189,18 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 )
                 .unwrap();
             }
+            Inst::Const(Value::Enum(owner, variant)) => {
+                if declared.insert("enum") {
+                    header.push_str("declare i64 @koi_v1_enum(i64, ptr, i64)\n");
+                }
+                global_bytes(&mut header, "lit", id, variant.as_bytes());
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_enum(i64 {owner}, ptr @lit{id}, i64 {})",
+                    variant.len()
+                )
+                .unwrap();
+            }
             Inst::Const(v) => {
                 let text = v.to_string();
                 let kind = match v.ty() {
@@ -197,6 +209,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                     Type::String => 2,
                     Type::Char => unreachable!("handled above"),
                     Type::Record(_) => return Err("record constants require construction".into()),
+                    Type::Enum(_) => unreachable!("handled above"),
                 };
                 global_bytes(&mut header, "lit", id, text.as_bytes());
                 writeln!(

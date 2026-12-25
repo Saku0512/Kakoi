@@ -19,6 +19,7 @@ pub enum Type {
     Char,
     String,
     Record(usize),
+    Enum(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
@@ -27,6 +28,7 @@ pub enum Value {
     Char(char),
     String(Arc<str>),
     Record(usize, Arc<[Value]>),
+    Enum(usize, Arc<str>),
 }
 impl Value {
     pub fn ty(&self) -> Type {
@@ -36,6 +38,7 @@ impl Value {
             Self::Char(_) => Type::Char,
             Self::String(_) => Type::String,
             Self::Record(id, _) => Type::Record(*id),
+            Self::Enum(id, _) => Type::Enum(*id),
         }
     }
 }
@@ -56,6 +59,7 @@ impl fmt::Display for Value {
                 }
                 f.write_str("}")
             }
+            Self::Enum(_, variant) => f.write_str(variant),
         }
     }
 }
