@@ -19,6 +19,13 @@ NATIVE = {"Cargo.toml", "Cargo.lock", "tests/conformance.py", "tests/native.py",
           "tests/release_checks.py"}
 
 
+def site_input(path):
+    # The dedicated site workflow builds and checks these files on each PR.
+    return path == ".github/workflows/docs-site.yml" or (
+        path.startswith("site/") and path.endswith((".md", ".py", ".css", ".js"))
+    )
+
+
 def native_input(path):
     return (path in NATIVE or
             (path.startswith("crates/") and path.endswith((".rs", "/Cargo.toml"))) or
@@ -29,7 +36,7 @@ def native_input(path):
 def classify(paths, event, base_ref):
     if not paths or event not in ("push", "pull_request"):
         return "full"
-    if paths <= PROSE:
+    if paths <= PROSE or all(p in PROSE or site_input(p) for p in paths):
         return "docs"
     if paths <= PROSE | CHECKED_DOCS:
         return "native"

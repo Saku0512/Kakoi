@@ -1,0 +1,39 @@
+"""Integration checks for the bilingual, nested GitHub Pages output."""
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site"))
+import build
+
+
+class DocumentationSite(unittest.TestCase):
+    def test_languages_and_nested_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for lang, other in (("en", "ja"), ("ja", "en")):
+                for page in build.PAGES:
+                    html = (output / lang / page / "index.html").read_text("utf-8")
+                    self.assertIn(f'<html lang="{lang}">', html)
+                    self.assertIn(f'hreflang="{other}" href="/Kakoi/{other}/{page + "/" if page else ""}"', html)
+                    self.assertIn('href="#content"', html)
+                    self.assertIn('aria-current="page"', html)
+                    self.assertIn('href="/Kakoi/style.css"', html)
+                    self.assertIn('/edit/release/v0.3.0/site/content/', html)
+
+    def test_invalid_site_links_fail_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            page = output / "en" / "learn" / "index.html"
+            page.write_text(page.read_text("utf-8").replace(
+                'href="/Kakoi/en/learn/clock/"', 'href="/Kakoi/en/missing/"', 1), "utf-8")
+            with self.assertRaisesRegex(ValueError, "broken site link"):
+                build.check(output, "/Kakoi/")
+
+
+if __name__ == "__main__":
+    unittest.main()

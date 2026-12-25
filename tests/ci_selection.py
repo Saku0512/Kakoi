@@ -17,6 +17,8 @@ class Selection(unittest.TestCase):
     def test_complete_input_sets(self):
         for mode, files in [
             ("docs", {"ROADMAP.md", "docs/benchmarks.md"}),
+            ("docs", {"site/build.py", "site/content/ja/learn.md", "site/style.css"}),
+            ("docs", {".github/workflows/docs-site.yml", "site/site.js"}),
             ("native", {"README.ja.md", "docs/tutorial.md", "docs/install.md"}),
             ("native", {"docs/guide.md", "docs/guide.ja.md", "docs/compatibility.md"}),
             ("full", {"scripts/walkthrough.py"}),
@@ -27,6 +29,7 @@ class Selection(unittest.TestCase):
             ("full", {"tests/scalar_cases.py"}), ("full", {"tests/diagnostic_cases.py"}),
             ("full", {"tests/coq-differences.json"}), ("full", {"scripts/check.sh"}),
             ("full", {".github/workflows/candidate.yml"}), ("full", {"unknown.md"}),
+            ("full", {"site/unknown.sh"}),
             ("full", set()),
         ]:
             with self.subTest(files=files):
