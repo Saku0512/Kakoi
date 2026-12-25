@@ -293,10 +293,7 @@ impl<'a> Parser<'a> {
             let constraint = self.constraint(depth)?;
             let span = Span(start, self.tokens[self.pos - 1].span.1);
             if let Form::Scalar(ty) = &mut form {
-                let TypePart::Atom(_, slot) = &mut ty.0[0] else {
-                    unreachable!()
-                };
-                *slot = Some(match constraint {
+                let constraint = match constraint {
                     ParsedConstraint::Bounds(base, ranges) => {
                         Constraint::Bounds { span, base, ranges }
                     }
@@ -314,7 +311,14 @@ impl<'a> Parser<'a> {
                     ParsedConstraint::Unsupported(gap) => {
                         Constraint::Unsupported(gap.span, "constraint")
                     }
-                });
+                };
+                if let TypePart::Atom(_, slot) = &mut ty.0[0] {
+                    *slot = Some(constraint);
+                } else if let Constraint::Invalid(at, reason) = constraint {
+                    self.defer(at.error(DiagnosticCode::InvalidDeclaration, reason));
+                } else {
+                    self.defer(span.gap("array constraint"));
+                }
             } else if matches!(form, Form::Void(_)) {
                 form = Form::Scalar(TypeExpr::atom(Name("void", t.span)));
             }
