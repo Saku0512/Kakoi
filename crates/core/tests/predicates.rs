@@ -46,6 +46,8 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
         "type T=int where ?bool;fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
         "type T=int[0..1] where helper(value);fn helper(x:int[0..1])->bool{print(x);return true;}fn main(){}",
+        "type Base=int[0];type T=Base where helper(value);fn helper(x:Base)->bool{print(x);return true;}fn main(){}",
+        "type T=struct{x:int;} where helper(value.x);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{if(x>0){print(x);}return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",

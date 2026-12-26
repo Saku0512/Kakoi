@@ -46,14 +46,22 @@ fn certainly_nonempty(ty: &TypeExpr<'_>) -> bool {
     matches!(ty.0.as_slice(), [TypePart::Atom(Name("int" | "char", _), Some(Constraint::Bounds { ranges, .. }))] if ranges.iter().any(|(lo, hi)| lo <= hi))
 }
 
-fn unrestricted_primitive(ty: &TypeExpr<'_>) -> bool {
-    matches!(
-        ty.0.as_slice(),
-        [TypePart::Atom(
-            Name("int" | "bool" | "char" | "string", _),
-            None
-        )]
-    )
+fn may_have_candidate(domain: &Domain<'_>) -> bool {
+    match domain.ty {
+        Type::Int | Type::Char => domain
+            .bounds
+            .as_deref()
+            .is_none_or(|set| set.inverted() || set.minimum().is_some()),
+        Type::Bool | Type::String => true,
+        Type::Record(_) => domain
+            .fields
+            .as_ref()
+            .is_some_and(|fields| fields.iter().all(|(_, field)| may_have_candidate(field))),
+        Type::Enum(_) => domain
+            .variants
+            .as_ref()
+            .is_some_and(|variants| !variants.is_empty()),
+    }
 }
 
 fn integer_bounds(types: &Types<'_>, ty: &TypeExpr<'_>) -> Option<(BigInt, BigInt)> {
@@ -505,7 +513,11 @@ pub(super) fn validate<'a>(
         let Some((at, _)) = &decl.predicate else {
             continue;
         };
-        if !unrestricted_primitive(&decl.ty) && !certainly_nonempty(&decl.ty) {
+        if !types
+            .get(decl.name.0)
+            .and_then(Option::as_ref)
+            .is_some_and(may_have_candidate)
+        {
             continue;
         }
         let Some(&root) = names.get(decl.name.0) else {
