@@ -174,6 +174,47 @@ fn record_membership_matches_fields_by_name_across_layouts() {
 }
 
 #[test]
+fn record_field_facts_survive_calls_and_short_circuit_branches() {
+    let source = "type Small=int[0..1];type Raw=struct{label:string;x:int;};
+        type Bounded=struct{x:Small;label:string;};
+        fn relay(value:Raw)->Raw{return value;}
+        fn inspect(n:int,choose:bool){
+            let raw:Raw=relay({label:\"x\",x:n});
+            if(choose && raw in Bounded){let x:Small=raw.x;print(x);}
+            if(!choose && raw in Bounded){let x:Small=raw.x;print(x);}
+        }
+        fn main(){inspect(1,true);inspect(0,false);inspect(2,true);}";
+    assert_eq!(run(source), b"1\n0\n");
+}
+
+#[test]
+fn record_membership_does_not_narrow_a_fresh_evaluation() {
+    let source = "type Small=int[0..1];type Raw=struct{x:int;};
+        type Bounded=struct{x:Small;};
+        fn make(n:int)->Raw{return {x:n};}
+        fn main(){let n=?int[0..2];
+            if(make(n) in Bounded){let x:Small=make(n).x;print(x);}}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.code == "MissingEvidence"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn simultaneous_record_field_failures_have_a_stable_source_order() {
+    for (entries, first_bad) in [("x:2,y:3", "2"), ("y:3,x:2", "3")] {
+        let source = format!(
+            "type Small=int[0..1];type R=struct{{x:Small;y:Small;}};
+            fn main(){{let r:R={{{entries}}};}}"
+        );
+        let error = check(source.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "ConstraintViolation", "{source}: {error:?}");
+        assert_eq!(&source[error.span.0..error.span.1], first_bad);
+    }
+}
+
+#[test]
 fn base_does_not_erase_field_type_invariance() {
     for (left, right) in [("int[0..1]", "int[1..2]"), ("int[0..1|2..3]", "int[0..3]")] {
         let source = format!(
