@@ -289,8 +289,9 @@ def closed_predicates(driver, run):
     source.write_text(
         "type Positive=int[0..10] where value>0;"
         "type Small=Positive[1..5] where value<5;"
-        "type R=struct{a:Small;b:int;} where value.a<value.b;"
-        "fn main(){let r:R={a:3,b:4};print(r.a,r.b);}", encoding="utf-8",
+        "type R=struct{a:int;b:int;} where value.a<value.b;"
+        "fn keep(raw:struct{a:int;b:int;}){if(raw in R){let r:R=raw;print(r.a,r.b);}}"
+        "fn main(){keep({a:3,b:4});keep({a:4,b:3});}", encoding="utf-8",
     )
     for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
         result = run(driver, "run", source, mode)
