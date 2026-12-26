@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site"))
@@ -70,6 +71,22 @@ class DocumentationSite(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "reports 0.3.0, expected 0.4.0"):
                 build.qualify_compiler(compiler, "v0.4.0")
 
+    def test_published_version_stays_qualified_when_next_preview_becomes_default(self):
+        release = {"content": build.CONTENT, "edition": "v0.3.0", "preview": True}
+        releases = {"v0.3.0": release, "v0.4.0": release}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(build, "COMPILER_VERSION", "v0.4.0"), \
+                patch.object(build, "PUBLISHED_COMPILER_VERSION", "v0.3.0"), \
+                patch.object(build, "DOCUMENTED_RELEASES", releases), \
+                patch.object(build, "DOCUMENTED_VERSIONS", tuple(releases)):
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            published = (output / "v0.3.0/en/index.html").read_text("utf-8")
+            preview = (output / "v0.4.0/en/index.html").read_text("utf-8")
+            self.assertNotIn('<p class="preview"', published)
+            self.assertIn('<p class="preview"', preview)
+            self.assertIn("compiler v0.4.0 is not released", preview)
+
     def test_languages_and_nested_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
@@ -91,7 +108,8 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn('aria-current="page"', html)
                     self.assertIn('href="/Kakoi/style.css"', html)
                     self.assertIn('/edit/release/v0.3.0/site/releases/v0.3.0/', html)
-                    self.assertIn(f'<p class="preview" role="status">{build.TEXT[lang]["preview"]}</p>', html)
+                    status = build.TEXT[lang]["preview"].format(version="v0.3.0")
+                    self.assertIn(f'<p class="preview" role="status">{status}</p>', html)
 
     def test_release_urls_preserve_unversioned_preview_links(self):
         with tempfile.TemporaryDirectory() as tmp:

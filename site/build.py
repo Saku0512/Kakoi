@@ -24,7 +24,6 @@ DOCUMENTED_RELEASES = {
     COMPILER_VERSION: {
         "content": RELEASES / COMPILER_VERSION,
         "edition": LANGUAGE_EDITION,
-        "preview": True,
     },
 }
 DOCUMENTED_VERSIONS = tuple(DOCUMENTED_RELEASES)
@@ -43,13 +42,13 @@ TEXT = {
            "copy": "Copy", "copied": "Copied", "alternate": "日本語",
            "search": "Search documentation", "search_results": "Search results",
            "compiler": "Compiler", "edition": "Language edition",
-           "preview": "Development preview · compiler v0.3.0 is not released"},
+           "preview": "Development preview · compiler {version} is not released"},
     "ja": {"skip": "本文へ", "menu": "章一覧", "outline": "このページの目次",
            "edit": "このページを編集", "previous": "前へ", "next": "次へ",
            "copy": "コピー", "copied": "コピーしました", "alternate": "English",
            "search": "ドキュメントを検索", "search_results": "検索結果",
            "compiler": "コンパイラ", "edition": "言語エディション",
-           "preview": "開発プレビュー · コンパイラ v0.3.0 は未リリースです"},
+           "preview": "開発プレビュー · コンパイラ {version} は未リリースです"},
 }
 
 
@@ -209,7 +208,8 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
             search = f'''<form class="search" role="search"><label for="search-{lang}">{t['search']}</label>
 <input id="search-{lang}" type="search" autocomplete="off"><div class="search-results" aria-label="{t['search_results']}" hidden></div></form>'''
             versions = version_selector(site_base, lang, page, DOCUMENTED_VERSIONS)
-            preview_html = f'<p class="preview" role="status">{t["preview"]}</p>' if preview else ""
+            preview_status = t["preview"].format(version=compiler_version)
+            preview_html = f'<p class="preview" role="status">{preview_status}</p>' if preview else ""
             page_html = f'''<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -285,12 +285,13 @@ def build(output: Path, base: str, published_version: str | None = None) -> None
         raise ValueError(f"undocumented compiler release: {published_version}")
     default_version = published_version or COMPILER_VERSION
     current = DOCUMENTED_RELEASES[default_version]
-    current_preview = current["preview"] if published_version is None else False
+    qualified_version = published_version or PUBLISHED_COMPILER_VERSION
+    current_preview = default_version != qualified_version
     build_pages(output, base, base, current["content"], default_version,
                 current["edition"], current_preview)
     write_default_root(output, base, published_version)
     for version, release in DOCUMENTED_RELEASES.items():
-        preview = release["preview"] and version != published_version
+        preview = version != qualified_version
         build_pages(output / version, f"{base}{version}/", base, release["content"],
                     version, release["edition"], preview)
     check(output, base)
