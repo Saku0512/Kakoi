@@ -17,7 +17,9 @@ PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/head
 PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
 PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' "
                  "&& github.event.release.prerelease == false")
-PAGES_DEPLOY = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE})"
+PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE})"
+PAGES_BUILD = "needs.publication.outputs.mode != 'none'"
+PAGES_DEPLOY = "needs.publication.outputs.mode != 'none' && needs.build.result == 'success'"
 PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
 CLEANUP = ("github.run_attempt == '1' && github.event.pull_request.merge_commit_sha != '' && "
            "github.event.pull_request.merged == true && "
@@ -223,10 +225,24 @@ def pages_preview(doc):
     require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]},
                           "release": {"types": ["published"]}}
             and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
-            and set(doc["jobs"]) == {"build", "deploy"},
+            and set(doc["jobs"]) == {"publication", "build", "deploy"},
             "Pages must publish only the reviewed branch or stable release event")
-    build, deploy = doc["jobs"]["build"], doc["jobs"]["deploy"]
-    require(build.get("if") == PAGES_DEPLOY and "permissions" not in build
+    publication, build, deploy = (doc["jobs"][name] for name in ("publication", "build", "deploy"))
+    require(publication.get("if") == PAGES_TRIGGER
+            and publication.get("outputs") == {"mode": "${{ steps.mode.outputs.mode }}"}
+            and "permissions" not in publication and len(publication.get("steps", [])) == 1,
+            "Pages publication state must gate preview deployment")
+    mode = publication["steps"][0]
+    require(mode.get("id") == "mode"
+            and mode.get("env") == {"GH_TOKEN": "${{ github.token }}"}
+            and 'https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.3.0' in
+            mode.get("run", "")
+            and 'echo "mode=release" >> "$GITHUB_OUTPUT"' in mode["run"]
+            and 'echo "mode=preview" >> "$GITHUB_OUTPUT"' in mode["run"]
+            and 'echo "mode=none" >> "$GITHUB_OUTPUT"' in mode["run"],
+            "Pages publication gate must distinguish preview, release and published state")
+    require(build.get("needs") == "publication" and build.get("if") == PAGES_BUILD
+            and "permissions" not in build
             and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
             "Pages build must run before deployment without write access")
     first, install, render, upload = build["steps"]
@@ -238,7 +254,7 @@ def pages_preview(doc):
             and install.get("run", "").splitlines() == [
                 "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
             and render.get("env") == {
-                "PUBLISHED_VERSION": "${{ github.event_name == 'release' && github.event.release.tag_name || '' }}"}
+                "PUBLISHED_VERSION": "${{ needs.publication.outputs.mode == 'release' && 'v0.3.0' || '' }}"}
             and render.get("run", "").splitlines() == [
                 "cargo build --locked -p kakoi-cli",
                 'if [ -n "$PUBLISHED_VERSION" ]; then',
@@ -251,7 +267,7 @@ def pages_preview(doc):
             and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
             and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
             "Pages artifact must contain the checked site")
-    require(deploy.get("needs") == "build" and deploy.get("if") == PAGES_DEPLOY
+    require(deploy.get("needs") == ["publication", "build"] and deploy.get("if") == PAGES_DEPLOY
             and deploy.get("environment") == {
                 "name": "github-pages", "url": "${{ steps.deployment.outputs.page_url }}"}
             and deploy.get("permissions") == PAGES_PERMISSIONS
@@ -316,7 +332,7 @@ def workflow(name, doc):
                     "publication requires approved main dispatch, successful verification and a tag")
         elif label == ("pages-preview.yml", "deploy"):
             require(permissions == PAGES_PERMISSIONS and job.get("if") == PAGES_DEPLOY
-                    and job.get("needs") == "build" and "secrets" not in job
+                    and job.get("needs") == ["publication", "build"] and "secrets" not in job
                     and not secret_reference(job), "Pages deployment must follow a checked release build")
         elif label == ("cleanup.yml", "cleanup"):
             cleanup(job, doc["on"], defaults)

@@ -10,8 +10,56 @@ concurrency:
   group: kakoi-pages
   cancel-in-progress: false
 jobs:
-  build:
+  publication:
     if: "(github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0') || (github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' && github.event.release.prerelease == false)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - id: mode
+        name: Select preview or stable publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          response="$RUNNER_TEMP/v0.3.0-release.json"
+          status=$(curl -sS --retry 3 --retry-all-errors -o "$response" -w '%{http_code}' \
+            -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.3.0")
+          if [ "$status" = 404 ]; then
+            echo "mode=preview" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          test "$status" = 200
+          result=0
+          python3 - "$response" <<'PY' || result=$?
+          import json
+          from pathlib import Path
+          import sys
+
+          release = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if release.get("tag_name") != "v0.3.0":
+              raise ValueError("release API returned the wrong tag")
+          if not isinstance(release.get("draft"), bool) or not isinstance(release.get("prerelease"), bool):
+              raise ValueError("release API omitted publication state")
+          if release["draft"] or release["prerelease"]:
+              raise SystemExit(10)
+          PY
+          case "$result" in
+            0) echo "mode=none" >> "$GITHUB_OUTPUT" ;;
+            10) echo "mode=preview" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$result" ;;
+          esac
+  build:
+    needs: publication
+    if: needs.publication.outputs.mode != 'none'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -25,7 +73,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends pandoc
       - name: Build and validate the project-path site
         env:
-          PUBLISHED_VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+          PUBLISHED_VERSION: ${{ needs.publication.outputs.mode == 'release' && 'v0.3.0' || '' }}
         run: |
           cargo build --locked -p kakoi-cli
           if [ -n "$PUBLISHED_VERSION" ]; then
@@ -40,8 +88,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/kakoi-site/
   deploy:
-    needs: build
-    if: "(github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0') || (github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' && github.event.release.prerelease == false)"
+    needs: [publication, build]
+    if: needs.publication.outputs.mode != 'none' && needs.build.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
