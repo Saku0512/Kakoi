@@ -1,6 +1,6 @@
 # Install Kakoi
 
-This is a development preview. Compiler v0.2.0 is the latest published release; compiler v0.3.0 is still in development. The POSIX installer selects the latest stable release. The Windows MSI will be available with v0.3.0, not with v0.2.0. Check the [release page](https://github.com/Saku0512/Kakoi/releases) for the actual assets before installing.
+This guide covers compiler v0.3.0. The POSIX installer always selects the latest stable release, so confirm that the [release page](https://github.com/Saku0512/Kakoi/releases) lists v0.3.0 before expecting that compiler. The v0.3.0 distribution also provides the Windows MSI described below. Use archives, installers and metadata only from the same release.
 
 ## Supported hosts and prerequisites {#prerequisites}
 
@@ -47,7 +47,7 @@ The uninstall command refuses modified or extra files within the managed package
 
 ## Windows x86-64 MSI (compiler v0.3.0) {#windows-msi}
 
-Once v0.3.0 is published, download its `kakoi-0.3.0+gREVISION-x86_64-pc-windows-msvc.msi` and matching `.msi.sha256` file from the **same release** into an otherwise empty directory. Check the MSI before opening it in PowerShell:
+When the v0.3.0 release page lists the assets, download `kakoi-0.3.0+gREVISION-x86_64-pc-windows-msvc.msi` and its matching `.msi.sha256` file from that **same release** into an otherwise empty directory. Check the MSI before opening it in PowerShell:
 
 ```powershell
 $msis = @(Get-ChildItem -LiteralPath . -Filter 'kakoi-*-x86_64-pc-windows-msvc.msi')

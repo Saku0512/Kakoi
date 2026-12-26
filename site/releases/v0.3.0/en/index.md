@@ -1,6 +1,6 @@
 # Kakoi documentation
 
-Kakoi is a statically typed language built around constrained values. This site is the documentation foundation for compiler v0.3.0. The compiler release is still in development; examples here use features already available in the v0.2.0 source.
+Kakoi is a statically typed language built around constrained values. This site documents compiler v0.3.0 against language edition v0.3.0. Every executable example is checked with the matching compiler revision before the release-qualified site is published.
 
 ## Choose a path {#choose-a-path}
 
@@ -8,4 +8,4 @@ Kakoi is a statically typed language built around constrained values. This site 
 
 ## Versions {#versions}
 
-The [language specification v0.3.0](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md) defines the language edition. The compiler has a separate version: v0.3.0 is the current development milestone. See [releases](https://github.com/Saku0512/Kakoi/releases) for published compiler builds.
+The [language specification v0.3.0](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md) defines the language edition. The compiler has a separate version; these pages record compiler v0.3.0. See [releases](https://github.com/Saku0512/Kakoi/releases) for published compiler builds.

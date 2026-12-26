@@ -1,6 +1,6 @@
 # Kakoi をインストールする
 
-このサイトは開発プレビューです。公開済みのコンパイラは v0.2.0 で、v0.3.0 は開発中です。POSIX インストーラーは公開済みの最新安定版を選びます。Windows MSI は v0.3.0 で公開する予定で、v0.2.0 にはありません。導入前に[リリース一覧](https://github.com/Saku0512/Kakoi/releases)で実際の配布物を確認してください。
+このガイドはコンパイラ v0.3.0 を対象にします。POSIX インストーラーは常に公開済みの最新安定版を選ぶため、v0.3.0 を使う場合は先に[リリース一覧](https://github.com/Saku0512/Kakoi/releases)へ v0.3.0 が掲載されていることを確認してください。v0.3.0 の配布物には後述の Windows MSI も含まれます。アーカイブ、インストーラー、メタデータは同じリリースのものだけを使います。
 
 ## 対応ホストと前提ツール {#prerequisites}
 
@@ -47,7 +47,7 @@ sh install.sh uninstall v0.2.0
 
 ## Windows x86-64 MSI（コンパイラ v0.3.0） {#windows-msi}
 
-v0.3.0 の公開後、**同じリリース**から `kakoi-0.3.0+gREVISION-x86_64-pc-windows-msvc.msi` と対応する `.msi.sha256` を空のディレクトリへ保存します。開く前に PowerShell で MSI を検証します。
+v0.3.0 のリリースページに配布物が掲載されたら、**同じリリース**から `kakoi-0.3.0+gREVISION-x86_64-pc-windows-msvc.msi` と対応する `.msi.sha256` を空のディレクトリへ保存します。開く前に PowerShell で MSI を検証します。
 
 ```powershell
 $msis = @(Get-ChildItem -LiteralPath . -Filter 'kakoi-*-x86_64-pc-windows-msvc.msi')

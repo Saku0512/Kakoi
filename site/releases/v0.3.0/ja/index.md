@@ -1,6 +1,6 @@
 # Kakoi ドキュメント
 
-Kakoi は値の制約を型で表す静的型付け言語です。このサイトはコンパイラ v0.3.0 向けドキュメントの基盤です。コンパイラのリリースは開発中で、ここに掲載する例は v0.2.0 のソースで使える機能を用います。
+Kakoi は値の制約を型で表す静的型付け言語です。このサイトは言語エディション v0.3.0 に対するコンパイラ v0.3.0 を説明します。実行可能な例はすべて、リリース適格化済みサイトを公開する前に同じ版のコンパイラで検査します。
 
 ## 読み始める {#choose-a-path}
 
@@ -8,4 +8,4 @@ Kakoi は値の制約を型で表す静的型付け言語です。このサイ�
 
 ## バージョン {#versions}
 
-[言語仕様 v0.3.0](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md)は言語のエディションです。コンパイラには別のバージョンがあり、v0.3.0 は現在の開発目標です。公開済みのコンパイラは[リリース一覧](https://github.com/Saku0512/Kakoi/releases)で確認できます。
+[言語仕様 v0.3.0](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md)は言語のエディションです。コンパイラには別のバージョンがあり、このページはコンパイラ v0.3.0 を記録します。公開済みのコンパイラは[リリース一覧](https://github.com/Saku0512/Kakoi/releases)で確認できます。

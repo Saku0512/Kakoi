@@ -39,6 +39,25 @@ class DocumentationSite(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "undocumented compiler release"):
                 build.build(Path(tmp), "/Kakoi/", published_version="v9.9.9")
 
+    def test_qualified_release_contains_no_stale_development_claims(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/", published_version="v0.3.0")
+            rendered = "\n".join(
+                (output / lang / page / "index.html").read_text("utf-8")
+                for lang in build.LANGUAGES
+                for page in ("", "setup")
+            )
+            for stale in (
+                "compiler v0.3.0 is still in development",
+                "This is a development preview",
+                "Once v0.3.0 is published",
+                "コンパイラのリリースは開発中",
+                "このサイトは開発プレビューです",
+                "v0.3.0 の公開後",
+            ):
+                self.assertNotIn(stale, rendered)
+
     def test_qualified_release_requires_matching_compiler(self):
         with tempfile.TemporaryDirectory() as tmp:
             compiler = Path(tmp) / "kakoi"
