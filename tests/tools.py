@@ -117,6 +117,34 @@ class Tools(unittest.TestCase):
                     self.assertEqual(self.cli("run", self.file, "--interpret")[0], b"9\n")
         self.cli("fmt", "--declarations", "--declarations", status=2)
 
+    def test_fmt_v03_aggregates_patterns_and_predicates(self):
+        raw = (
+            '/* 海 */type Status=enum{Pending,Confirmed};'
+            'type Name=string[pattern:/[A-Z][a-z]+/];'
+            'type R=struct{guest:Name;status:Status;start:int;end:int;}'
+            'where{/* keep */value.start<value.end};'
+            'fn main(){let raw="A //  B";'
+            'let r:R={status:Status.Confirmed,guest:"Alice",start:1,end:2};'
+            'print(raw,r.guest);}'
+        ).encode()
+        expected = (
+            '/* 海 */ type Status = enum { Pending, Confirmed };\n'
+            'type Name = string[pattern: /[A-Z][a-z]+/];\n'
+            'type R = struct { guest: Name; status: Status; start: int; end: int; } '
+            'where { /* keep */ value.start < value.end };\n\n'
+            'fn main() {\n'
+            '    let raw = "A //  B";\n'
+            '    let r: R = { status: Status.Confirmed, guest: "Alice", start: 1, end: 2 };\n'
+            '    print(raw, r.guest);\n'
+            '}\n'
+        ).encode()
+        formatted = self.cli("fmt", data=raw)[0]
+        self.assertEqual(formatted, expected)
+        self.assertEqual(self.cli("fmt", data=formatted)[0], expected)
+        self.cli("fmt", "--check", data=formatted)
+        self.file.write_bytes(formatted)
+        self.assertEqual(self.cli("run", self.file, "--interpret")[0], b"A //  B Alice\n")
+
     def test_function_fragment_diagnostics(self):
         prefix = "/* 海 */ ".encode()
         for code, src, token in [
@@ -290,13 +318,34 @@ d
 """
         self.assertEqual(self.cli("repl", data=script, ranks="4,1")[0], b"5\n42\n3\n5\n2\n")
 
-    def test_repl_predicate_gap_keeps_later_constraint_diagnostics(self):
+    def test_repl_predicate_declarations_keep_later_constraint_diagnostics(self):
         data = (b"type Bad=int where value>0;\n"
                 b"let n:int[0..1]=2;\nprint(7);\n")
         out, err = self.cli("repl", data=data, status=1)
         self.assertEqual(out, b"7\n")
-        self.assertIn(b"UnsupportedCore", err)
         self.assertIn(b"ConstraintViolation", err)
+        self.assertNotIn(b"UnsupportedCore", err)
+
+    def test_repl_recovers_after_rejected_reservation(self):
+        script = (
+            "type RoomId=int;\n"
+            "type UserId=int;\n"
+            "type GuestName=string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];\n"
+            "type Minute=int[0..1440];\n"
+            "type Status=enum{Pending,Confirmed};\n"
+            "type Reservation=struct{room:RoomId;user:UserId;guest:GuestName;"
+            "start:Minute;end:Minute;status:Status;} where {value.start<value.end};\n"
+            "let wrong:Reservation={room:UserId(7),user:RoomId(101),guest:\"Saku\","
+            "start:540,end:600,status:Status.Pending};\n"
+            "let confirmed:Reservation={room:RoomId(101),user:UserId(7),guest:\"Saku\","
+            "start:540,end:600,status:Status.Confirmed};\n"
+            "confirmed.room\n"
+            "confirmed.status\n"
+        ).encode()
+        out, err = self.cli("repl", data=script, status=1)
+        self.assertEqual(out, b"101\nConfirmed\n")
+        self.assertEqual(err.count(b"WrongType"), 1)
+        self.assertNotIn(b"unknown value 'confirmed'", err)
 
     def test_repl_rollback(self):
         script = b"""type T=int[0..3];

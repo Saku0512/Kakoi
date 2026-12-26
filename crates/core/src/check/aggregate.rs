@@ -380,6 +380,17 @@ impl<'a> Surface<'a, '_> {
                 Shape::Other
             }
             Node::Draw(..) | Node::Metadata(..) => Shape::Other,
+            Node::Lit(Value::Record(owner, _)) => self
+                .decls
+                .values()
+                .find(|decl| decl.name.1.0 == *owner)
+                .map(|decl| self.annotated(&decl.ty).with_owner(decl.name.1))
+                .unwrap_or(Shape::Other),
+            Node::Lit(Value::Enum(owner, _)) => self
+                .decls
+                .values()
+                .find(|decl| decl.name.1.0 == *owner)
+                .map_or(Shape::Other, |decl| Shape::EnumValue(decl.name.1)),
             Node::Lit(value) => Shape::Scalar(None, Some(value.ty()), vec![]),
         }
     }

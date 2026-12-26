@@ -1653,8 +1653,7 @@ pub(crate) fn lower_with_exports(
         &modules.invalid_types,
         true,
     );
-    let late_complete = predicate_late_checks_complete(&file, &types)
-        && (exports.is_none() || file.decls.iter().all(|decl| decl.predicate.is_none()));
+    let late_complete = predicate_late_checks_complete(&file, &types);
     if late_complete {
         errors.retain(|error| {
             !(error.code == "UnsupportedCore"

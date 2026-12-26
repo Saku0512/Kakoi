@@ -36,6 +36,72 @@ def check_text(result, source, label, start, end, code="WrongArity"):
     require(len(headers) == 1 and headers[0].startswith(expected), result)
 
 
+def reservations(driver, run, prefix):
+    examples = prefix / "examples"
+    accepted = examples / "reservation.koi"
+    expected = (
+        b"confirmed 101 7 Saku 540 600\n"
+        b"accepted 101 7 Saku 540 600\n"
+        b"rejected\n"
+        b"rejected\n"
+    )
+    run(driver, "fmt", "--check", accepted)
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", accepted, mode)
+        require(result.stdout == expected and not result.stderr, result)
+
+    rejected = {
+        "reservation-reversed.koi": "ConstraintViolation",
+        "reservation-empty.koi": "ConstraintViolation",
+        "reservation-name.koi": "ConstraintViolation",
+        "reservation-swapped-ids.koi": "WrongType",
+    }
+    flag = "--diagnostic-format=json"
+    for name, code in rejected.items():
+        source = examples / "rejected" / name
+        records = []
+        for declarations in ((), ("--declarations",)):
+            result = run(driver, "check", *declarations, source, flag, status=1)
+            parsed = [json.loads(line) for line in result.stderr.splitlines()]
+            require(parsed and parsed[0]["code"] == code and not result.stdout, result)
+            localized = run(
+                driver, "check", *declarations, source, "--lang", "ja", flag, status=1,
+            )
+            require(localized.stderr == result.stderr and not localized.stdout, localized)
+            records.append(parsed[0])
+        require(records[0]["code"] == records[1]["code"]
+                and records[0]["span"] == records[1]["span"], records)
+        english = run(driver, "check", source, "--lang", "en", status=1)
+        japanese = run(driver, "check", source, "--lang", "ja", status=1)
+        require(code.encode() in english.stderr and code.encode() in japanese.stderr
+                and b"\xe3\x82\xa8\xe3\x83\xa9\xe3\x83\xbc" in japanese.stderr,
+                (english, japanese))
+    for code in set(rejected.values()):
+        explanation = run(driver, "explain", code)
+        require(explanation.stdout.startswith(code.encode() + b"\n")
+                and b"Example: " in explanation.stdout and not explanation.stderr, explanation)
+
+    session = (
+        "type RoomId=int;\n"
+        "type UserId=int;\n"
+        "type GuestName=string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];\n"
+        "type Minute=int[0..1440];\n"
+        "type Status=enum{Pending,Confirmed};\n"
+        "type Reservation=struct{room:RoomId;user:UserId;guest:GuestName;"
+        "start:Minute;end:Minute;status:Status;} where {value.start<value.end};\n"
+        "let wrong:Reservation={room:UserId(7),user:RoomId(101),guest:\"Saku\","
+        "start:540,end:600,status:Status.Pending};\n"
+        "let confirmed:Reservation={room:RoomId(101),user:UserId(7),guest:\"Saku\","
+        "start:540,end:600,status:Status.Confirmed};\n"
+        "confirmed.room\n"
+        "confirmed.status\n"
+    ).encode()
+    recovered = run(driver, "repl", data=session, status=1)
+    require(recovered.stdout == b"101\nConfirmed\n"
+            and recovered.stderr.count(b"WrongType") == 1,
+            recovered)
+
+
 def function_tools(driver, run):
     # Write only to the external work directory. Keep the installed tree intact.
     source = Path.cwd() / "関数 fragment.koi"
@@ -329,6 +395,7 @@ def exercise(prefix, target):
     records(driver, run)
     string_constraints(driver, run)
     closed_predicates(driver, run)
+    reservations(driver, run, prefix)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

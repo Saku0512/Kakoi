@@ -1,4 +1,5 @@
 """Installed-tool checks for native selection, failure isolation and doctor."""
+import json
 import os
 from pathlib import Path
 import random
@@ -620,6 +621,39 @@ esac""")
                     reference = failed.stderr
                 else:
                     self.assertEqual(failed.stderr, reference)
+
+    def test_reservation_example_at_every_level(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        accepted = examples / "reservation.koi"
+        expected = (
+            b"confirmed 101 7 Saku 540 600\n"
+            b"accepted 101 7 Saku 540 600\n"
+            b"rejected\n"
+            b"rejected\n"
+        )
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", accepted, mode), expected)
+
+        rejected = {
+            "reservation-reversed.koi": "ConstraintViolation",
+            "reservation-empty.koi": "ConstraintViolation",
+            "reservation-name.koi": "ConstraintViolation",
+            "reservation-swapped-ids.koi": "WrongType",
+        }
+        for name, code in rejected.items():
+            source = examples / "rejected" / name
+            reference = None
+            for mode in ["--interpret", *LEVELS]:
+                with self.subTest(name=name, mode=mode):
+                    raw = self.cli(
+                        "kakoi", "run", source, mode, "--diagnostic-format=json", status=1,
+                    )
+                    self.assertEqual(json.loads(raw)["code"], code)
+                    if reference is None:
+                        reference = raw
+                    else:
+                        self.assertEqual(raw, reference)
 
     def test_characters_and_utf8_at_every_level(self):
         rows = [r"""

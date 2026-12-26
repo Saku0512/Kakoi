@@ -1,0 +1,21 @@
+type RoomId = int;
+type UserId = int;
+type GuestName = string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
+type Minute = int[0..1440];
+type Reservation = struct { room: RoomId; user: UserId; guest: GuestName; start: Minute; end: Minute; } where { value.start < value.end };
+type Request = struct { room: RoomId; user: UserId; guest: string; start: int; end: int; };
+
+fn admit(raw: Request) {
+    if (raw in Reservation) {
+        print("accepted", raw.room, raw.user, raw.guest, raw.start, raw.end);
+    } else {
+        print("rejected");
+    }
+}
+fn main() {
+    let confirmed: Reservation = { room: RoomId(101), user: UserId(7), guest: "Saku", start: 540, end: 600 };
+    print("confirmed", confirmed.room, confirmed.user, confirmed.guest, confirmed.start, confirmed.end);
+    admit({ room: RoomId(101), user: UserId(7), guest: "Saku", start: 540, end: 600 });
+    admit({ room: RoomId(101), user: UserId(7), guest: "Saku", start: 600, end: 600 });
+    admit({ room: RoomId(101), user: UserId(7), guest: "", start: 540, end: 600 });
+}
