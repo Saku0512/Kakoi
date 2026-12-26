@@ -169,7 +169,7 @@ pub(super) fn validate<'a>(
             ))
         })
         .collect();
-    predicates::validate(file, errors, &mut scalar.budget);
+    predicates::validate(file, types, errors, &mut scalar.budget);
     for decl in &file.decls {
         let Some((span, predicate)) = &decl.predicate else {
             continue;

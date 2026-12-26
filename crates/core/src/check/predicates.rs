@@ -56,20 +56,42 @@ fn unrestricted_primitive(ty: &TypeExpr<'_>) -> bool {
     )
 }
 
-fn integer_bounds(ty: &TypeExpr<'_>) -> Option<(BigInt, BigInt)> {
-    let [TypePart::Atom(Name("int", _), Some(Constraint::Bounds { ranges, .. }))] = ty.0.as_slice()
-    else {
+fn integer_bounds(types: &Types<'_>, ty: &TypeExpr<'_>) -> Option<(BigInt, BigInt)> {
+    let [TypePart::Atom(Name(name, _), constraint)] = ty.0.as_slice() else {
         return None;
     };
-    let mut nonempty = ranges.iter().filter(|(lo, hi)| lo <= hi);
-    let (first_lo, first_hi) = nonempty.next()?;
-    let mut lo = first_lo.clone();
-    let mut hi = first_hi.clone();
-    for (next_lo, next_hi) in nonempty {
-        lo = lo.min(next_lo.clone());
-        hi = hi.max(next_hi.clone());
+    let inherited = if *name == "int" {
+        None
+    } else {
+        let domain = types.get(name)?.as_ref()?;
+        if domain.ty != Type::Int {
+            return None;
+        }
+        domain.bounds.as_deref()
+    };
+    let refinement = match constraint {
+        Some(Constraint::Bounds {
+            base: Type::Int,
+            ranges,
+            ..
+        }) => Some(IntegerSet::from_intervals(ranges.clone())),
+        None => None,
+        _ => return None,
+    };
+    let combined;
+    let set = match (inherited, refinement.as_ref()) {
+        (Some(parent), Some(child)) => {
+            combined = parent.intersection(child);
+            &combined
+        }
+        (Some(parent), None) => parent,
+        (None, Some(child)) => child,
+        (None, None) => return None,
+    };
+    if set.inverted() {
+        return None;
     }
-    Some((lo, hi))
+    Some((set.minimum()?.clone(), set.maximum()?))
 }
 
 fn definitely_fails(expr: &Expr<'_>) -> bool {
@@ -377,7 +399,12 @@ impl<'a> Scanner<'a, '_> {
     }
 }
 
-pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget: &mut Budget) {
+pub(super) fn validate<'a>(
+    file: &File<'a>,
+    types: &Types<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) {
     if file.decls.iter().all(|decl| decl.predicate.is_none()) {
         return;
     }
@@ -415,7 +442,7 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
             names: &names,
             scopes: vec![HashSet::from(["value"])],
             integer_bounds: vec![
-                integer_bounds(&decl.ty)
+                integer_bounds(types, &decl.ty)
                     .map(|bounds| HashMap::from([("value", bounds)]))
                     .unwrap_or_default(),
             ],
@@ -450,7 +477,10 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
                     .parameters
                     .iter()
                     .filter_map(|parameter| {
-                        Some((parameter.name.0, integer_bounds(parameter.ty.as_ref()?)?))
+                        Some((
+                            parameter.name.0,
+                            integer_bounds(types, parameter.ty.as_ref()?)?,
+                        ))
                     })
                     .collect(),
             ],
@@ -927,7 +957,8 @@ mod tests {
         let file = crate::parse::file(&tokens).unwrap();
         let mut errors = vec![];
         let mut budget = Budget::default();
-        validate(&file, &mut errors, &mut budget);
+        let types = domains::declarations(&file, &mut errors, &mut budget, &HashSet::new(), false);
+        validate(&file, &types, &mut errors, &mut budget);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code, "InvalidEffect");
         assert_eq!(errors[0].related.len(), count + 1);
