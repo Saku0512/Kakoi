@@ -33,20 +33,20 @@ SHARED = (
         "Reservation qualification",
         REVERSED,
         "reject",
-        ((6, "ConstraintViolation", 251, 262),),
+        ((6, "ConstraintViolation", 266, 277),),
     ),
     Case(
         "reservation-name",
         "Reservation qualification",
         INVALID_NAME,
         "reject",
-        ((6, "ConstraintViolation", 251, 256),),
+        ((6, "ConstraintViolation", 266, 271),),
     ),
     Case(
         "reservation-swapped-ids",
         "Reservation qualification",
         SWAPPED_IDS,
         "reject",
-        ((5, "WrongType", 251, 255),),
+        ((5, "WrongType", 266, 270),),
     ),
 )
