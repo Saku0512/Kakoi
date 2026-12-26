@@ -17,6 +17,10 @@ fn pattern_membership_and_guarded_writes() {
         fn main(){print(valid("ab"),valid("abb"),valid("a"),valid("xabb"));guarded("abb");}"#,
         "true true false false\nabb\n",
     );
+    run(
+        r#"fn main(){print("a/b" in string[pattern:/a\/b/],"a\nb" in string[pattern:/a.b/]);}"#,
+        "true true\n",
+    );
 }
 
 #[test]
