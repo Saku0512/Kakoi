@@ -230,6 +230,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             }
         },
         ConstraintViolation => "値が指定された制約を満たしません。",
+        PredicateError => "必要な述語の評価中にエラーが発生しました。",
         MissingEvidence => "すべての候補が制約を満たすと証明できません。",
         UnsupportedCore => {
             let feature = match message.strip_suffix(" is outside the supported compiler subset") {
@@ -303,6 +304,13 @@ pub fn note(d: &Diagnostic, code: DiagnosticCode, index: usize) -> String {
         "first binding" => "最初の束縛",
         "immutable binding" => "変更できない束縛の宣言",
         "cycle member" => "循環に含まれる型",
+        "validation dependency" => "述語の検証に必要な依存先",
+        "cycle closes here" => "ここで依存関係が循環します",
+        "prohibited effect" => "ここに許可されない操作があります",
+        "predicate returned false" => "この述語が偽になりました",
+        message if message.starts_with("predicate operation failed:") => {
+            "述語内の演算に失敗しました"
+        }
         _ => "同じ位置で別の違反が発生しました。",
     }
     .into()

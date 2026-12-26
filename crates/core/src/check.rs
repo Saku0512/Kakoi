@@ -185,6 +185,7 @@ impl<'a> Checker<'a> {
                 enum_origin: None,
                 structure: None,
                 predicates: Default::default(),
+                post_predicate_constraints: false,
                 bounds: None,
                 correction: None,
                 text: Default::default(),
@@ -535,6 +536,15 @@ impl<'a> Checker<'a> {
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
         }
+        // The current flattened domain cannot yet replay constraints and
+        // corrections that follow an inherited predicate in source order.
+        if d.post_predicate_constraints || (!d.predicates.is_empty() && d.correction.is_some()) {
+            return Ok(Candidate {
+                name: d.name,
+                pending: false,
+                ..v
+            });
+        }
         // Type-only inputs still need an executable correction instruction.
         if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
             return Ok(Candidate {
@@ -585,6 +595,43 @@ impl<'a> Checker<'a> {
                     )
                     .with_evidence(dest, expected, actual)
                     .in_flow(flow));
+            }
+        }
+        if v.knowledge == Knowledge::Constant && !d.predicates.is_empty() {
+            let candidate = self.fact(id).clone();
+            for (predicate_at, predicate) in d.predicates.iter() {
+                match predicates::evaluate_closed(predicate, &candidate, d, &mut self.budget) {
+                    Ok(Some(true)) => {}
+                    Ok(Some(false)) => {
+                        let expected =
+                            format!("{} satisfying its predicate", d.name.unwrap_or("value"));
+                        let actual = match &candidate {
+                            Value::String(text) if text.len() > 128 => {
+                                format!("a string of {} UTF-8 bytes", text.len())
+                            }
+                            Value::String(text) => format!("{text:?}"),
+                            Value::Record(..) => "a record".into(),
+                            _ => candidate.to_string(),
+                        };
+                        return Err(span
+                            .error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{dest}' requires {expected}, got {actual}"),
+                            )
+                            .with_evidence(dest, expected, actual)
+                            .related(*predicate_at, "predicate returned false"));
+                    }
+                    Ok(None) => break,
+                    Err(error) if error.code == "ResourceLimit" => return Err(error),
+                    Err(error) => {
+                        return Err(span
+                            .error(
+                                DiagnosticCode::PredicateError,
+                                "predicate evaluation failed",
+                            )
+                            .related(error.span, &error.message));
+                    }
+                }
             }
         }
         Ok(Candidate {
@@ -1258,6 +1305,7 @@ impl<'a> Checker<'a> {
                 enum_origin: None,
                 structure: None,
                 predicates: Default::default(),
+                post_predicate_constraints: false,
                 bounds: None,
                 text: Default::default(),
                 correction: None,

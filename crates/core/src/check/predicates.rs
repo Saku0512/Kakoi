@@ -419,6 +419,155 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
     }
 }
 
+// Closed predicates can be decided without treating an unknown helper or
+// unimplemented operation as either true or false. The caller keeps the
+// implementation gap when this returns None.
+#[derive(Clone)]
+struct View<'d, 'a> {
+    value: Value,
+    domain: Option<&'d Domain<'a>>,
+}
+
+fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        let cost = match value {
+            Value::Int(n) => 1 + (n.bits() / 64) as usize,
+            Value::String(s) | Value::Enum(_, s) => 1 + s.len() / 8,
+            Value::Record(_, fields) => {
+                pending.extend(fields.iter());
+                1 + fields.len()
+            }
+            Value::Bool(_) | Value::Char(_) => 1,
+        };
+        budget.charge_domain(cost, at)?;
+    }
+    Ok(())
+}
+
+fn evaluate<'d, 'a>(
+    expr: &Expr<'a>,
+    candidate: &View<'d, 'a>,
+    budget: &mut Budget,
+) -> Result<Option<View<'d, 'a>>> {
+    budget.charge_domain(1, expr.span)?;
+    let plain = |value| {
+        Some(View {
+            value,
+            domain: None,
+        })
+    };
+    match &expr.node {
+        Node::Lit(value) => {
+            charge_value(value, expr.span, budget)?;
+            Ok(plain(value.clone()))
+        }
+        Node::Read(Name("value", _)) => {
+            charge_value(&candidate.value, expr.span, budget)?;
+            Ok(Some(candidate.clone()))
+        }
+        Node::Select(parent, field, _) => {
+            let Some(parent) = evaluate(parent, candidate, budget)? else {
+                return Ok(None);
+            };
+            let (Some(domain), Value::Record(_, values)) = (parent.domain, parent.value) else {
+                return Ok(None);
+            };
+            let Some(fields) = &domain.fields else {
+                return Ok(None);
+            };
+            let Some((index, (_, field_domain))) = fields
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _))| *name == field.0)
+            else {
+                return Ok(None);
+            };
+            Ok(values.get(index).cloned().map(|value| View {
+                value,
+                domain: Some(field_domain),
+            }))
+        }
+        Node::Apply(op, at, args) => {
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                let Some(value) = evaluate(arg, candidate, budget)? else {
+                    return Ok(None);
+                };
+                values.push(value.value);
+            }
+            if matches!(op, Op::Mul) {
+                let bits = values
+                    .iter()
+                    .filter_map(|value| match value {
+                        Value::Int(n) => Some(n.bits()),
+                        _ => None,
+                    })
+                    .sum::<u64>();
+                if bits > 1_048_576 {
+                    return Err(at.limit());
+                }
+            }
+            let refs = values.iter().collect::<Vec<_>>();
+            for value in &values {
+                charge_value(value, *at, budget)?;
+            }
+            let value = op.eval(&refs).map_err(|code| {
+                at.error(
+                    DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
+                    format!("predicate operation failed: {code}"),
+                )
+            })?;
+            if let Value::Int(n) = &value {
+                if n.bits() > 1_048_576 {
+                    return Err(at.limit());
+                }
+                budget.charge_domain(1 + (n.bits() / 64) as usize, *at)?;
+            }
+            Ok(plain(value))
+        }
+        Node::Logic { and, terms, .. } => {
+            for term in terms {
+                let Some(value) = evaluate(term, candidate, budget)? else {
+                    return Ok(None);
+                };
+                let Value::Bool(value) = value.value else {
+                    return Ok(None);
+                };
+                if value != *and {
+                    return Ok(plain(Value::Bool(value)));
+                }
+            }
+            Ok(plain(Value::Bool(*and)))
+        }
+        Node::Read(_)
+        | Node::Draw(..)
+        | Node::Call(..)
+        | Node::Membership(..)
+        | Node::Metadata(..)
+        | Node::Record(..)
+        | Node::Unsupported(..) => Ok(None),
+    }
+}
+
+pub(super) fn evaluate_closed<'a>(
+    expr: &Expr<'a>,
+    value: &Value,
+    domain: &Domain<'a>,
+    budget: &mut Budget,
+) -> Result<Option<bool>> {
+    let candidate = View {
+        value: value.clone(),
+        domain: Some(domain),
+    };
+    Ok(
+        evaluate(expr, &candidate, budget)?.and_then(|view| match view.value {
+            Value::Bool(result) => Some(result),
+            _ => None,
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

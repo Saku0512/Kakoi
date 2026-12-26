@@ -106,6 +106,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "fn main(){let hour:int[0..23]=23;print(hour);}",
             "代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。",
         ),
+        PredicateError => (
+            "A required predicate failed while it was evaluated. Check the underlying operation and supply a value for which it completes.",
+            "fn main(){let n=1;print(1/n);}",
+            "述語の中で失敗した演算を確認し、正常に評価できる値を使ってください。",
+        ),
         MissingReturn => (
             "A non-void function can reach its closing brace. Return a value on every reachable path. A void entry may end without returning a value.",
             "fn main(){}",

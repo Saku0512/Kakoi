@@ -9,6 +9,7 @@ pub(super) struct Domain<'a> {
     pub(super) enum_origin: Option<usize>,
     pub(super) structure: Option<Arc<str>>,
     pub(super) predicates: Rc<Vec<(Span, Rc<Expr<'a>>)>>,
+    pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
@@ -32,6 +33,7 @@ impl Domain<'_> {
             || self.variants != other.variants
             || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
+            || self.post_predicate_constraints != other.post_predicate_constraints
             || self
                 .predicates
                 .iter()
@@ -152,6 +154,7 @@ pub(super) fn resolve<'a>(
         enum_origin: None,
         structure: None,
         predicates: Default::default(),
+        post_predicate_constraints: false,
         bounds: None,
         correction: None,
         text: Default::default(),
@@ -204,6 +207,9 @@ fn atom<'a>(
     let Some(mut d) = resolve(types, name)? else {
         return Ok(None);
     };
+    if constraint.is_some() && !d.predicates.is_empty() {
+        d.post_predicate_constraints = true;
+    }
     if let Some(constraint) = constraint {
         let key = match constraint {
             Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
@@ -383,6 +389,9 @@ fn combine<'a>(
     at: Span,
     budget: &mut Budget,
 ) -> Result<Domain<'a>> {
+    if !a.predicates.is_empty() || !b.predicates.is_empty() {
+        return Err(at.gap("set expressions with predicates"));
+    }
     if a.ty != b.ty {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
     }
@@ -418,6 +427,7 @@ fn combine<'a>(
             .into(),
         ),
         predicates: Default::default(),
+        post_predicate_constraints: false,
         correction: None,
         text: Default::default(),
         bounds: Some(Arc::new(set)),
@@ -490,6 +500,7 @@ pub(super) fn domain<'a>(
                     enum_origin: None,
                     structure: None,
                     predicates: Default::default(),
+                    post_predicate_constraints: false,
                     bounds: None,
                     correction: None,
                     text: Default::default(),
@@ -518,6 +529,7 @@ pub(super) fn domain<'a>(
                     enum_origin: Some(at.0),
                     structure: None,
                     predicates: Default::default(),
+                    post_predicate_constraints: false,
                     text: Default::default(),
                     bounds: None,
                     correction: None,

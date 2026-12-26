@@ -104,3 +104,47 @@ fn a_definite_earlier_failure_does_not_invent_a_reachable_effect() {
     let source = "type T=int where helper(value);fn helper(x:int)->bool{let z=1/0;print(x);return true;}fn main(){}";
     assert_eq!(codes(source), ["ZeroDivisor"]);
 }
+
+#[test]
+fn closed_predicates_distinguish_false_from_evaluation_failure() {
+    assert_eq!(
+        codes("type Even=int where value%2==0;fn main(){let n:Even=3;}"),
+        ["ConstraintViolation"]
+    );
+    assert_eq!(
+        codes("type Inv=int where 1/value>0;fn main(){let n:Inv=0;}"),
+        ["PredicateError"]
+    );
+    assert_eq!(
+        codes("type T=int where true || 1/value>0;fn main(){let n:T=0;}"),
+        ["UnsupportedCore"]
+    );
+    assert_eq!(
+        codes("type T=int where false && 1/value>0;fn main(){let n:T=0;}"),
+        ["ConstraintViolation"]
+    );
+    assert_eq!(
+        codes(
+            "type T=int where helper(value);fn helper(x:int)->bool{return x>0;}fn main(){let n:T=0;}"
+        ),
+        ["UnsupportedCore"]
+    );
+}
+
+#[test]
+fn record_fields_are_checked_before_the_closed_record_predicate() {
+    let bad_predicate = "type R=struct{start:int[0..10];end:int[0..10];} where value.start<value.end;fn main(){let r:R={start:2,end:2};}";
+    assert_eq!(codes(bad_predicate), ["ConstraintViolation"]);
+    let bad_field = "type R=struct{start:int[0..10];end:int[0..10];} where value.start<value.end;fn main(){let r:R={start:20,end:1};}";
+    let errors = check_all(bad_field.as_bytes()).unwrap_err();
+    assert_eq!(errors[0].code, "ConstraintViolation");
+    assert_eq!(&bad_field[errors[0].span.0..errors[0].span.1], "20");
+}
+
+#[test]
+fn later_refinement_is_deferred_until_predicate_order_is_supported() {
+    let source = "type A=int where 1/value>0;type B=A[1..10];fn main(){let n:B=0;}";
+    assert_eq!(codes(source), ["UnsupportedCore"]);
+    let dynamic = "type A=int where 1/value>0;type B=A[1..10];fn f(x:int){let n:B=x;}fn main(){}";
+    assert_eq!(codes(dynamic), ["UnsupportedCore"]);
+}

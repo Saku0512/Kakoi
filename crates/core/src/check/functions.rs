@@ -530,6 +530,7 @@ impl<'a> Returns<'a, '_> {
             enum_origin: None,
             structure: None,
             predicates: Default::default(),
+            post_predicate_constraints: false,
             bounds: None,
             text: Default::default(),
             correction: None,
