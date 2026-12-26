@@ -290,6 +290,14 @@ d
 """
         self.assertEqual(self.cli("repl", data=script, ranks="4,1")[0], b"5\n42\n3\n5\n2\n")
 
+    def test_repl_predicate_gap_keeps_later_constraint_diagnostics(self):
+        data = (b"type Bad=int where value>0;\n"
+                b"let n:int[0..1]=2;\nprint(7);\n")
+        out, err = self.cli("repl", data=data, status=1)
+        self.assertEqual(out, b"7\n")
+        self.assertIn(b"UnsupportedCore", err)
+        self.assertIn(b"ConstraintViolation", err)
+
     def test_repl_rollback(self):
         script = b"""type T=int[0..3];
 var n=T(2);
