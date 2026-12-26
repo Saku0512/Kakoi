@@ -11,6 +11,7 @@ struct NodeInfo<'a> {
 struct Scanner<'a, 'b> {
     names: &'b HashMap<&'a str, usize>,
     scopes: Vec<HashSet<&'a str>>,
+    integer_bounds: Vec<HashMap<&'a str, (BigInt, BigInt)>>,
     // An operation is reachable when at least one normal path can execute it.
     // Only a specified constant decision or definite prior failure removes it.
     certain: bool,
@@ -55,6 +56,22 @@ fn unrestricted_primitive(ty: &TypeExpr<'_>) -> bool {
     )
 }
 
+fn integer_bounds(ty: &TypeExpr<'_>) -> Option<(BigInt, BigInt)> {
+    let [TypePart::Atom(Name("int", _), Some(Constraint::Bounds { ranges, .. }))] = ty.0.as_slice()
+    else {
+        return None;
+    };
+    let mut nonempty = ranges.iter().filter(|(lo, hi)| lo <= hi);
+    let (first_lo, first_hi) = nonempty.next()?;
+    let mut lo = first_lo.clone();
+    let mut hi = first_hi.clone();
+    for (next_lo, next_hi) in nonempty {
+        lo = lo.min(next_lo.clone());
+        hi = hi.max(next_hi.clone());
+    }
+    Some((lo, hi))
+}
+
 fn definitely_fails(expr: &Expr<'_>) -> bool {
     match &expr.node {
         Node::Apply(Op::Div | Op::Rem, _, args) => {
@@ -95,6 +112,60 @@ impl<'a> Scanner<'a, '_> {
     }
     fn name(&mut self, name: Name<'a>) {
         self.reference(name.0, name.1);
+    }
+
+    fn known_integer(&self, expr: &Expr<'a>) -> Option<(BigInt, BigInt)> {
+        match &expr.node {
+            Node::Lit(Value::Int(value)) => Some((value.clone(), value.clone())),
+            Node::Read(name) => self
+                .integer_bounds
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name.0).cloned()),
+            _ => None,
+        }
+    }
+
+    fn known_bool(&self, expr: &Expr<'a>) -> Option<bool> {
+        match &expr.node {
+            Node::Lit(Value::Bool(value)) => Some(*value),
+            Node::Apply(Op::Not, _, args) if args.len() == 1 => {
+                self.known_bool(&args[0]).map(|value| !value)
+            }
+            Node::Apply(op @ (Op::Eq | Op::Ne | Op::Gt | Op::Ge | Op::Lt | Op::Le), _, args)
+                if args.len() == 2 =>
+            {
+                let (a_lo, a_hi) = self.known_integer(&args[0])?;
+                let (b_lo, b_hi) = self.known_integer(&args[1])?;
+                match op {
+                    Op::Eq if a_lo == a_hi && b_lo == b_hi => Some(a_lo == b_lo),
+                    Op::Eq if a_hi < b_lo || b_hi < a_lo => Some(false),
+                    Op::Ne if a_lo == a_hi && b_lo == b_hi => Some(a_lo != b_lo),
+                    Op::Ne if a_hi < b_lo || b_hi < a_lo => Some(true),
+                    Op::Gt if a_lo > b_hi => Some(true),
+                    Op::Gt if a_hi <= b_lo => Some(false),
+                    Op::Ge if a_lo >= b_hi => Some(true),
+                    Op::Ge if a_hi < b_lo => Some(false),
+                    Op::Lt if a_hi < b_lo => Some(true),
+                    Op::Lt if a_lo >= b_hi => Some(false),
+                    Op::Le if a_hi <= b_lo => Some(true),
+                    Op::Le if a_lo > b_hi => Some(false),
+                    _ => None,
+                }
+            }
+            Node::Logic { and, terms, .. } => {
+                let mut unknown = false;
+                for term in terms {
+                    match self.known_bool(term) {
+                        Some(value) if value != *and => return Some(!and),
+                        None => unknown = true,
+                        _ => {}
+                    }
+                }
+                (!unknown).then_some(*and)
+            }
+            _ => known_bool(expr),
+        }
     }
 
     fn reference(&mut self, name: &str, at: Span) {
@@ -192,7 +263,7 @@ impl<'a> Scanner<'a, '_> {
             Node::Logic { and, terms, .. } => {
                 for term in terms {
                     self.expr(term);
-                    if known_bool(term).is_some_and(|value| value != *and) {
+                    if self.known_bool(term).is_some_and(|value| value != *and) {
                         break;
                     }
                 }
@@ -213,14 +284,29 @@ impl<'a> Scanner<'a, '_> {
                     break;
                 }
                 Stmt::Bind(_, name, annotation, value) => {
+                    let bounds = self.known_integer(value);
                     self.expr(value);
                     if let Annotation::Scalar(ty) = annotation {
                         self.ty(ty);
                     }
                     self.scopes.last_mut().unwrap().insert(name.0);
+                    if let Some(bounds) = bounds {
+                        self.integer_bounds
+                            .last_mut()
+                            .unwrap()
+                            .insert(name.0, bounds);
+                    }
                 }
                 Stmt::Set(name, _, value) => {
                     self.expr(value);
+                    if let Some(scope) = self
+                        .integer_bounds
+                        .iter_mut()
+                        .rev()
+                        .find(|scope| scope.contains_key(name.0))
+                    {
+                        scope.remove(name.0);
+                    }
                     if self.certain {
                         self.effects.push((name.1, "mutation"));
                     }
@@ -247,7 +333,9 @@ impl<'a> Scanner<'a, '_> {
                         let before = self.certain;
                         self.certain = before;
                         self.scopes.push(HashSet::from([name.0]));
+                        self.integer_bounds.push(HashMap::new());
                         self.statements(body);
+                        self.integer_bounds.pop();
                         self.scopes.pop();
                         let body_falls_through = self.certain;
                         let may_skip = !ty.as_ref().is_some_and(certainly_nonempty);
@@ -259,7 +347,10 @@ impl<'a> Scanner<'a, '_> {
                     let mut after = false;
                     for arm in arms {
                         self.certain = remaining;
-                        let known = arm.condition.as_ref().and_then(known_bool);
+                        let known = arm
+                            .condition
+                            .as_ref()
+                            .and_then(|expr| self.known_bool(expr));
                         if let Some(condition) = &arm.condition {
                             self.expr(condition);
                         }
@@ -267,7 +358,9 @@ impl<'a> Scanner<'a, '_> {
                         if known != Some(false) {
                             self.certain = condition_completed;
                             self.scopes.push(HashSet::new());
+                            self.integer_bounds.push(HashMap::new());
                             self.statements(&arm.body);
+                            self.integer_bounds.pop();
                             self.scopes.pop();
                             after |= self.certain;
                         }
@@ -314,20 +407,6 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
             index
         });
     }
-    let mut safe_follow = vec![false; nodes.len()];
-    for decl in &file.decls {
-        if let Some(&id) = names.get(decl.name.0) {
-            safe_follow[id] = unrestricted_primitive(&decl.ty);
-        }
-    }
-    for function in &file.functions {
-        if let Some(&id) = names.get(function.name.0) {
-            safe_follow[id] = function
-                .parameters
-                .iter()
-                .all(|parameter| parameter.ty.as_ref().is_some_and(unrestricted_primitive));
-        }
-    }
     for decl in &file.decls {
         let Some(&id) = names.get(decl.name.0) else {
             continue;
@@ -335,6 +414,11 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
         let mut scan = Scanner {
             names: &names,
             scopes: vec![HashSet::from(["value"])],
+            integer_bounds: vec![
+                integer_bounds(&decl.ty)
+                    .map(|bounds| HashMap::from([("value", bounds)]))
+                    .unwrap_or_default(),
+            ],
             certain: true,
             edges: vec![],
             effects: vec![],
@@ -359,6 +443,15 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
                     .parameters
                     .iter()
                     .map(|param| param.name.0)
+                    .collect(),
+            ],
+            integer_bounds: vec![
+                function
+                    .parameters
+                    .iter()
+                    .filter_map(|parameter| {
+                        Some((parameter.name.0, integer_bounds(parameter.ty.as_ref()?)?))
+                    })
                     .collect(),
             ],
             certain: true,
@@ -412,9 +505,6 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
             }
             if let Some(&(next, site)) = nodes[node].edges.get(edge) {
                 stack.push((node, edge + 1));
-                if !safe_follow[next] {
-                    continue;
-                }
                 let color = if marks[next].0 == epoch {
                     marks[next].1
                 } else {
@@ -518,6 +608,12 @@ pub(super) struct ClosedFunction<'a> {
 }
 
 pub(super) type ClosedFunctions<'a> = HashMap<&'a str, ClosedFunction<'a>>;
+
+enum ClosedControl<T> {
+    Continue,
+    Return(T),
+    Unknown,
+}
 
 fn closed_statements<'a>(statements: &[Stmt<'a>]) -> Vec<ClosedStmt<'a>> {
     statements
@@ -707,14 +803,17 @@ fn evaluate<'d, 'a>(
                 };
                 call_locals.insert(*parameter, value);
             }
-            evaluate_statements(
+            match evaluate_statements(
                 &function.body,
                 candidate,
                 functions,
                 &mut call_locals,
                 depth + 1,
                 budget,
-            )
+            )? {
+                ClosedControl::Return(value) => Ok(Some(value)),
+                ClosedControl::Continue | ClosedControl::Unknown => Ok(None),
+            }
         }
         ClosedExpr::Read(..) | ClosedExpr::Unsupported(..) => Ok(None),
     }
@@ -727,18 +826,23 @@ fn evaluate_statements<'d, 'a>(
     locals: &mut HashMap<&'a str, View<'d, 'a>>,
     depth: usize,
     budget: &mut Budget,
-) -> Result<Option<View<'d, 'a>>> {
+) -> Result<ClosedControl<View<'d, 'a>>> {
     for statement in statements {
         match statement {
             ClosedStmt::Bind(name, expr) => {
                 let Some(value) = evaluate(expr, candidate, functions, locals, depth, budget)?
                 else {
-                    return Ok(None);
+                    return Ok(ClosedControl::Unknown);
                 };
                 locals.insert(*name, value);
             }
             ClosedStmt::Return(expr) => {
-                return evaluate(expr, candidate, functions, locals, depth, budget);
+                return Ok(
+                    match evaluate(expr, candidate, functions, locals, depth, budget)? {
+                        Some(value) => ClosedControl::Return(value),
+                        None => ClosedControl::Unknown,
+                    },
+                );
             }
             ClosedStmt::If(arms) => {
                 for (condition, body) in arms {
@@ -748,31 +852,37 @@ fn evaluate_statements<'d, 'a>(
                             let Some(value) =
                                 evaluate(condition, candidate, functions, locals, depth, budget)?
                             else {
-                                return Ok(None);
+                                return Ok(ClosedControl::Unknown);
                             };
                             let Value::Bool(value) = value.value else {
-                                return Ok(None);
+                                return Ok(ClosedControl::Unknown);
                             };
                             value
                         }
                     };
                     if selected {
                         let mut arm_locals = locals.clone();
-                        return evaluate_statements(
+                        match evaluate_statements(
                             body,
                             candidate,
                             functions,
                             &mut arm_locals,
                             depth,
                             budget,
-                        );
+                        )? {
+                            ClosedControl::Return(value) => {
+                                return Ok(ClosedControl::Return(value));
+                            }
+                            ClosedControl::Unknown => return Ok(ClosedControl::Unknown),
+                            ClosedControl::Continue => break,
+                        }
                     }
                 }
             }
-            ClosedStmt::Unsupported => return Ok(None),
+            ClosedStmt::Unsupported => return Ok(ClosedControl::Unknown),
         }
     }
-    Ok(None)
+    Ok(ClosedControl::Continue)
 }
 
 pub(super) fn evaluate_closed<'a>(

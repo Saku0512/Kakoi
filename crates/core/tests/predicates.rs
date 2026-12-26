@@ -45,6 +45,7 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
     for source in [
         "type T=int where ?bool;fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
+        "type T=int[0..1] where helper(value);fn helper(x:int[0..1])->bool{print(x);return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{if(x>0){print(x);}return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",
@@ -151,6 +152,12 @@ fn closed_predicates_distinguish_false_from_evaluation_failure() {
     assert_eq!(
         codes(
             "type T=int where outer(value);fn outer(x:int)->bool{return inner(x);}fn inner(x:int)->bool{let y=x;if(y>0){return true;}return false;}fn main(){let n:T=0;}"
+        ),
+        ["ConstraintViolation"]
+    );
+    assert_eq!(
+        codes(
+            "type T=int where helper(value);fn helper(x:int)->bool{if(x>0){let y=x;}return false;}fn main(){let n:T=1;}"
         ),
         ["ConstraintViolation"]
     );
