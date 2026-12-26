@@ -1,7 +1,9 @@
-name: Pages development preview
+name: Pages documentation
 on:
   push:
     branches: [release/v0.3.0]
+  release:
+    types: [published]
 permissions:
   contents: read
 concurrency:
@@ -9,20 +11,28 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: "(github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0') || (github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' && github.event.release.prerelease == false)"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
           persist-credentials: false
       - name: Install static Markdown renderer
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pandoc
       - name: Build and validate the project-path site
+        env:
+          PUBLISHED_VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
         run: |
           cargo build --locked -p kakoi-cli
-          python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"
+          if [ -n "$PUBLISHED_VERSION" ]; then
+            python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site" --published-version "$PUBLISHED_VERSION" --compiler "$PWD/target/debug/kakoi"
+          else
+            python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"
+          fi
           PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v
           python3 -B tests/public_install.py -v
       - name: Upload checked Pages artifact
@@ -31,7 +41,7 @@ jobs:
           path: ${{ runner.temp }}/kakoi-site/
   deploy:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'
+    if: "(github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0') || (github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' && github.event.release.prerelease == false)"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:

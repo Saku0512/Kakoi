@@ -15,6 +15,9 @@ ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
 PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
+PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' "
+                 "&& github.event.release.prerelease == false")
+PAGES_DEPLOY = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE})"
 PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
 CLEANUP = ("github.run_attempt == '1' && github.event.pull_request.merge_commit_sha != '' && "
            "github.event.pull_request.merged == true && "
@@ -217,28 +220,38 @@ def documentation_site(doc):
 
 
 def pages_preview(doc):
-    require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]}}
+    require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]},
+                          "release": {"types": ["published"]}}
             and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
             and set(doc["jobs"]) == {"build", "deploy"},
-            "Pages preview must publish only the reviewed release branch")
+            "Pages must publish only the reviewed branch or stable release event")
     build, deploy = doc["jobs"]["build"], doc["jobs"]["deploy"]
-    require("if" not in build and "permissions" not in build
+    require(build.get("if") == PAGES_DEPLOY and "permissions" not in build
             and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
             "Pages build must run before deployment without write access")
     first, install, render, upload = build["steps"]
     checkout(first)
-    require("if" not in install and "if" not in render and "if" not in upload
+    require(first.get("with") == {
+                "ref": "${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}",
+                "persist-credentials": "false"}
+            and "if" not in install and "if" not in render and "if" not in upload
             and install.get("run", "").splitlines() == [
                 "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+            and render.get("env") == {
+                "PUBLISHED_VERSION": "${{ github.event_name == 'release' && github.event.release.tag_name || '' }}"}
             and render.get("run", "").splitlines() == [
                 "cargo build --locked -p kakoi-cli",
-                'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
+                'if [ -n "$PUBLISHED_VERSION" ]; then',
+                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site" --published-version "$PUBLISHED_VERSION" --compiler "$PWD/target/debug/kakoi"',
+                "else",
+                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
+                "fi",
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
             and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
             and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
             "Pages artifact must contain the checked site")
-    require(deploy.get("needs") == "build" and deploy.get("if") == PAGES_PREVIEW
+    require(deploy.get("needs") == "build" and deploy.get("if") == PAGES_DEPLOY
             and deploy.get("environment") == {
                 "name": "github-pages", "url": "${{ steps.deployment.outputs.page_url }}"}
             and deploy.get("permissions") == PAGES_PERMISSIONS
@@ -302,7 +315,7 @@ def workflow(name, doc):
                     and job.get("needs") == "verify" and job.get("environment") == "compiler-release",
                     "publication requires approved main dispatch, successful verification and a tag")
         elif label == ("pages-preview.yml", "deploy"):
-            require(permissions == PAGES_PERMISSIONS and job.get("if") == PAGES_PREVIEW
+            require(permissions == PAGES_PERMISSIONS and job.get("if") == PAGES_DEPLOY
                     and job.get("needs") == "build" and "secrets" not in job
                     and not secret_reference(job), "Pages deployment must follow a checked release build")
         elif label == ("cleanup.yml", "cleanup"):
