@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site"))
@@ -18,6 +19,74 @@ def commands(source, language):
 
 
 class DocumentationSite(unittest.TestCase):
+    def test_qualified_release_becomes_default_without_preview_banners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/", published_version="v0.3.0")
+            root = (output / "index.html").read_text("utf-8")
+            self.assertIn(
+                "Latest published compiler / 最新の公開済みコンパイラ: v0.3.0",
+                root,
+            )
+            self.assertIn('href="/Kakoi/en/"', root)
+            self.assertNotIn('class="preview"', root)
+            for prefix in (Path(), Path("v0.3.0")):
+                for lang in build.LANGUAGES:
+                    page = (output / prefix / lang / "index.html").read_text("utf-8")
+                    self.assertNotIn('<p class="preview"', page)
+
+    def test_qualified_release_rejects_unknown_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "undocumented compiler release"):
+                build.build(Path(tmp), "/Kakoi/", published_version="v9.9.9")
+
+    def test_qualified_release_contains_no_stale_development_claims(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/", published_version="v0.3.0")
+            rendered = "\n".join(
+                (output / lang / page / "index.html").read_text("utf-8")
+                for lang in build.LANGUAGES
+                for page in ("", "setup")
+            )
+            for stale in (
+                "compiler v0.3.0 is still in development",
+                "This is a development preview",
+                "Once v0.3.0 is published",
+                "コンパイラのリリースは開発中",
+                "このサイトは開発プレビューです",
+                "v0.3.0 の公開後",
+            ):
+                self.assertNotIn(stale, rendered)
+
+    def test_qualified_release_requires_matching_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = Path(tmp) / "kakoi"
+            compiler.write_text(
+                "#!/bin/sh\nprintf '%s\\n' 'kakoi 0.3.0 | Kakoi 0.3.0 (partial core)'\n",
+                encoding="utf-8",
+            )
+            compiler.chmod(0o755)
+            build.qualify_compiler(compiler, "v0.3.0")
+            with self.assertRaisesRegex(ValueError, "reports 0.3.0, expected 0.4.0"):
+                build.qualify_compiler(compiler, "v0.4.0")
+
+    def test_published_version_stays_qualified_when_next_preview_becomes_default(self):
+        release = {"content": build.CONTENT, "edition": "v0.3.0", "preview": True}
+        releases = {"v0.3.0": release, "v0.4.0": release}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(build, "COMPILER_VERSION", "v0.4.0"), \
+                patch.object(build, "PUBLISHED_COMPILER_VERSION", "v0.3.0"), \
+                patch.object(build, "DOCUMENTED_RELEASES", releases), \
+                patch.object(build, "DOCUMENTED_VERSIONS", tuple(releases)):
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            published = (output / "v0.3.0/en/index.html").read_text("utf-8")
+            preview = (output / "v0.4.0/en/index.html").read_text("utf-8")
+            self.assertNotIn('<p class="preview"', published)
+            self.assertIn('<p class="preview"', preview)
+            self.assertIn("compiler v0.4.0 is not released", preview)
+
     def test_languages_and_nested_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
@@ -39,7 +108,8 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn('aria-current="page"', html)
                     self.assertIn('href="/Kakoi/style.css"', html)
                     self.assertIn('/edit/release/v0.3.0/site/releases/v0.3.0/', html)
-                    self.assertIn(f'<p class="preview" role="status">{build.TEXT[lang]["preview"]}</p>', html)
+                    status = build.TEXT[lang]["preview"].format(version="v0.3.0")
+                    self.assertIn(f'<p class="preview" role="status">{status}</p>', html)
 
     def test_release_urls_preserve_unversioned_preview_links(self):
         with tempfile.TemporaryDirectory() as tmp:
