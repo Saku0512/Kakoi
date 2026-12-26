@@ -18,6 +18,39 @@ def commands(source, language):
 
 
 class DocumentationSite(unittest.TestCase):
+    def test_qualified_release_becomes_default_without_preview_banners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/", published_version="v0.3.0")
+            root = (output / "index.html").read_text("utf-8")
+            self.assertIn(
+                "Latest published compiler / 最新の公開済みコンパイラ: v0.3.0",
+                root,
+            )
+            self.assertIn('href="/Kakoi/en/"', root)
+            self.assertNotIn('class="preview"', root)
+            for prefix in (Path(), Path("v0.3.0")):
+                for lang in build.LANGUAGES:
+                    page = (output / prefix / lang / "index.html").read_text("utf-8")
+                    self.assertNotIn('<p class="preview"', page)
+
+    def test_qualified_release_rejects_unknown_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "undocumented compiler release"):
+                build.build(Path(tmp), "/Kakoi/", published_version="v9.9.9")
+
+    def test_qualified_release_requires_matching_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            compiler = Path(tmp) / "kakoi"
+            compiler.write_text(
+                "#!/bin/sh\nprintf '%s\\n' 'kakoi 0.3.0 | Kakoi 0.3.0 (partial core)'\n",
+                encoding="utf-8",
+            )
+            compiler.chmod(0o755)
+            build.qualify_compiler(compiler, "v0.3.0")
+            with self.assertRaisesRegex(ValueError, "reports 0.3.0, expected 0.4.0"):
+                build.qualify_compiler(compiler, "v0.4.0")
+
     def test_languages_and_nested_routes(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)

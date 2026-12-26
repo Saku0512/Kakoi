@@ -152,6 +152,18 @@ def version_selector(base: str, lang: str, page: str, versions: tuple[str, ...])
     return f'<nav class="versions" aria-label="{label}"><ul>{links}</ul></nav>'
 
 
+def qualify_compiler(compiler: Path, version: str) -> None:
+    result = subprocess.run(
+        [str(compiler), "--version"], check=True, capture_output=True, text=True,
+    )
+    match = re.match(r"^kakoi (\d+\.\d+\.\d+) \|", result.stdout)
+    if match is None:
+        raise ValueError("compiler returned an unrecognized version banner")
+    expected = version.removeprefix("v")
+    if match.group(1) != expected:
+        raise ValueError(f"compiler reports {match.group(1)}, expected {expected}")
+
+
 @cache
 def render(source: Path) -> str:
     result = subprocess.run(
@@ -244,33 +256,43 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
         + '">日本語</a></p></main></body></html>', encoding="utf-8")
 
 
-def write_default_root(output: Path, base: str) -> None:
-    tag = PUBLISHED_COMPILER_VERSION
-    repository = f"https://github.com/Saku0512/Kakoi/blob/{tag}/docs/"
+def write_default_root(output: Path, base: str, published_version: str | None = None) -> None:
+    tag = published_version or PUBLISHED_COMPILER_VERSION
+    if published_version is not None:
+        links = (f'<p><a href="{url(base, "en", "")}">English documentation</a> · '
+                 f'<a href="{url(base, "ja", "")}">日本語ドキュメント</a></p>')
+        preview = ""
+    else:
+        repository = f"https://github.com/Saku0512/Kakoi/blob/{tag}/docs/"
+        links = (f'<p><a href="{repository}guide.md">English documentation</a> · '
+                 f'<a href="{repository}guide.ja.md">日本語ドキュメント</a></p>')
+        preview = ('<p class="preview">Development preview / 開発プレビュー</p><p><a href="'
+                   + url(base, "en", "") + '">English v0.3.0 preview</a> · <a href="'
+                   + url(base, "ja", "") + '">日本語 v0.3.0 プレビュー</a></p>')
     (output / "index.html").write_text(
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Kakoi documentation</title><link rel="stylesheet" href="'
         + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
         f'<p>Latest published compiler / 最新の公開済みコンパイラ: {tag}</p>'
-        f'<p><a href="{repository}guide.md">English documentation</a> · '
-        f'<a href="{repository}guide.ja.md">日本語ドキュメント</a></p>'
-        '<p class="preview">Development preview / 開発プレビュー</p><p><a href="'
-        + url(base, "en", "") + '">English v0.3.0 preview</a> · <a href="'
-        + url(base, "ja", "")
-        + '">日本語 v0.3.0 プレビュー</a></p></main></body></html>', encoding="utf-8")
+        + links + preview + '</main></body></html>', encoding="utf-8")
 
 
-def build(output: Path, base: str) -> None:
+def build(output: Path, base: str, published_version: str | None = None) -> None:
     if not re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)*", base):
         raise ValueError("base must be an absolute directory URL, e.g. /Kakoi/")
-    current = DOCUMENTED_RELEASES[COMPILER_VERSION]
-    build_pages(output, base, base, current["content"], COMPILER_VERSION,
-                current["edition"], current["preview"])
-    write_default_root(output, base)
+    if published_version is not None and published_version not in DOCUMENTED_RELEASES:
+        raise ValueError(f"undocumented compiler release: {published_version}")
+    default_version = published_version or COMPILER_VERSION
+    current = DOCUMENTED_RELEASES[default_version]
+    current_preview = current["preview"] if published_version is None else False
+    build_pages(output, base, base, current["content"], default_version,
+                current["edition"], current_preview)
+    write_default_root(output, base, published_version)
     for version, release in DOCUMENTED_RELEASES.items():
+        preview = release["preview"] and version != published_version
         build_pages(output / version, f"{base}{version}/", base, release["content"],
-                    version, release["edition"], release["preview"])
+                    version, release["edition"], preview)
     check(output, base)
 
 
@@ -308,5 +330,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=ROOT / "site" / "_build")
     parser.add_argument("--base", default="/Kakoi/")
+    parser.add_argument("--published-version")
+    parser.add_argument("--compiler", type=Path)
     args = parser.parse_args()
-    build(args.output.resolve(), args.base)
+    if (args.published_version is None) != (args.compiler is None):
+        parser.error("--published-version and --compiler must be used together")
+    if args.published_version is not None:
+        qualify_compiler(args.compiler.resolve(), args.published_version)
+    build(args.output.resolve(), args.base, args.published_version)
