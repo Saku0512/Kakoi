@@ -539,6 +539,8 @@ impl<'a> Checker<'a> {
         if d.stages.has_predicates() {
             if d.correction.is_none() && v.knowledge == Knowledge::Constant {
                 self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())?;
+            } else {
+                self.defer_predicate(span)?;
             }
             return Ok(Candidate {
                 id,
@@ -607,6 +609,20 @@ impl<'a> Checker<'a> {
         })
     }
 
+    fn defer_predicate(&self, span: Span) -> Result<()> {
+        // The declaration-level gap already prevents lowering. When that gap
+        // was removed for the closed subset, an unresolved value must still
+        // stop compilation rather than be treated as a successful check.
+        if self.errors.iter().any(|error| {
+            error.code == "UnsupportedCore"
+                && error.message == "predicate is outside the supported compiler subset"
+        }) {
+            Ok(())
+        } else {
+            Err(span.gap("predicate evaluation"))
+        }
+    }
+
     fn check_predicate_stages(
         &mut self,
         Name(dest, span): Name<'a>,
@@ -620,7 +636,7 @@ impl<'a> Checker<'a> {
                     let measure = match &candidate {
                         Value::Int(n) => n.clone(),
                         Value::Char(c) => scalar_rank(*c),
-                        _ => return Ok(()),
+                        _ => return self.defer_predicate(span),
                     };
                     self.budget.charge_domain(set.cost(), span)?;
                     if !set.contains(&measure) {
@@ -639,7 +655,7 @@ impl<'a> Checker<'a> {
                 }
                 ValidationStage::Text(rules) => {
                     let Value::String(text) = &candidate else {
-                        return Ok(());
+                        return self.defer_predicate(span);
                     };
                     rules.check(text, d.name, dest, span, &mut self.budget)?;
                 }
@@ -665,7 +681,7 @@ impl<'a> Checker<'a> {
                                 .with_evidence(dest, expected, actual)
                                 .related(*predicate_at, "predicate returned false"));
                         }
-                        Ok(None) => return Ok(()),
+                        Ok(None) => return self.defer_predicate(span),
                         Err(error) if error.code == "ResourceLimit" => return Err(error),
                         Err(error) => {
                             return Err(span
@@ -1551,6 +1567,12 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
     );
     functions::validate(&file, &types, &modules, &mut errors, &mut budget, true);
     let late_complete = predicate_late_checks_complete(&file, &types);
+    if late_complete {
+        errors.retain(|error| {
+            !(error.code == "UnsupportedCore"
+                && error.message == "predicate is outside the supported compiler subset")
+        });
+    }
     if let Some(gap) = file.family_gap {
         errors.push(gap);
     }
@@ -1603,7 +1625,13 @@ pub(crate) fn lower_with_exports(
         &modules.invalid_types,
         true,
     );
-    let late_complete = predicate_late_checks_complete(&file, &types);
+    let late_complete = predicate_late_checks_complete(&file, &types) && exports.is_none();
+    if late_complete {
+        errors.retain(|error| {
+            !(error.code == "UnsupportedCore"
+                && error.message == "predicate is outside the supported compiler subset")
+        });
+    }
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
@@ -1733,6 +1761,25 @@ fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
                 .as_ref()
                 .is_none_or(|fields| fields.iter().all(|(_, field)| complete(field)))
     }
+    fn closed_program_expr(expr: &Expr<'_>, types: &Types<'_>) -> bool {
+        match &expr.node {
+            Node::Lit(_) | Node::Read(_) => true,
+            Node::Select(value, _, _) => closed_program_expr(value, types),
+            Node::Apply(_, _, args) | Node::Logic { terms: args, .. } => {
+                args.iter().all(|arg| closed_program_expr(arg, types))
+            }
+            Node::Record(fields) => fields
+                .iter()
+                .all(|(_, value)| closed_program_expr(value, types)),
+            Node::Call(Name(name, _), args) => {
+                (*name == "base"
+                    || matches!(*name, "int" | "bool" | "char" | "string")
+                    || types.contains_key(*name))
+                    && args.iter().all(|arg| closed_program_expr(arg, types))
+            }
+            _ => false,
+        }
+    }
     if file.decls.iter().all(|decl| decl.predicate.is_none()) {
         return true;
     }
@@ -1746,11 +1793,12 @@ fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
             .all(|function| function.name.0 == "main")
         && file.entries.iter().all(|entry| {
             entry.draw.is_none()
-                && entry.body.iter().all(|stmt| {
-                    matches!(
-                        stmt,
-                        Stmt::Bind(false, ..) | Stmt::Call(Name("print", _), _)
-                    )
+                && entry.body.iter().all(|stmt| match stmt {
+                    Stmt::Bind(false, _, _, value) => closed_program_expr(value, types),
+                    Stmt::Call(Name("print", _), args) => {
+                        args.iter().all(|arg| closed_program_expr(arg, types))
+                    }
+                    _ => false,
                 })
         })
         && types

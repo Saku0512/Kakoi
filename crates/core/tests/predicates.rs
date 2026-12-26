@@ -19,13 +19,9 @@ fn predicate_uses_candidate_type_and_requires_boolean_result() {
         codes("type T=int where value in Absent;fn main(){}"),
         ["UnknownType"]
     );
-    assert_eq!(
-        codes("type T=int where value < 10;fn main(){}"),
-        ["UnsupportedCore"]
-    );
-    assert_eq!(
-        codes("type T=struct{a:int;b:int;} where { value.a < value.b };fn main(){}"),
-        ["UnsupportedCore"]
+    assert!(check_all(b"type T=int where value < 10;fn main(){}").is_ok());
+    assert!(
+        check_all(b"type T=struct{a:int;b:int;} where { value.a < value.b };fn main(){}").is_ok()
     );
 }
 
@@ -116,18 +112,32 @@ fn closed_predicates_distinguish_false_from_evaluation_failure() {
         codes("type Inv=int where 1/value>0;fn main(){let n:Inv=0;}"),
         ["PredicateError"]
     );
-    assert_eq!(
-        codes("type T=int where true || 1/value>0;fn main(){let n:T=0;}"),
-        ["UnsupportedCore"]
-    );
+    assert!(check_all(b"type T=int where true || 1/value>0;fn main(){let n:T=0;}").is_ok());
     assert_eq!(
         codes("type T=int where false && 1/value>0;fn main(){let n:T=0;}"),
         ["ConstraintViolation"]
     );
+    let deferred = codes(
+        "type T=int where helper(value);fn helper(x:int)->bool{return x>0;}fn main(){let n:T=0;}",
+    );
+    assert!(!deferred.is_empty() && deferred.iter().all(|code| *code == "UnsupportedCore"));
+}
+
+#[test]
+fn closed_scalar_and_record_predicates_execute_after_static_validation() {
+    let source = "type Positive=int[0..10] where value>0;type Small=Positive[1..5] where value<5;type R=struct{a:Small;b:int;} where value.a<value.b;fn main(){let r:R={a:3,b:4};print(r.a,r.b);}";
+    let program = check_all(source.as_bytes()).unwrap();
+    program.verify_source(source).unwrap();
+    let mut out = Vec::new();
+    program.interpret(&mut out).unwrap();
+    assert_eq!(out, b"3 4\n");
+    assert!(validate_declarations(b"type Even=int where value%2==0;").is_ok());
     assert_eq!(
-        codes(
-            "type T=int where helper(value);fn helper(x:int)->bool{return x>0;}fn main(){let n:T=0;}"
-        ),
+        codes("type T=int where value>0;fn main(){var x=1;let n:T=x;}"),
+        ["UnsupportedCore"]
+    );
+    assert_eq!(
+        codes("type T=int where value>0;fn main(){print(1 in T);}"),
         ["UnsupportedCore"]
     );
 }
