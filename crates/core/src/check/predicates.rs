@@ -45,6 +45,16 @@ fn certainly_nonempty(ty: &TypeExpr<'_>) -> bool {
     matches!(ty.0.as_slice(), [TypePart::Atom(Name("int" | "char", _), Some(Constraint::Bounds { ranges, .. }))] if ranges.iter().any(|(lo, hi)| lo <= hi))
 }
 
+fn unrestricted_primitive(ty: &TypeExpr<'_>) -> bool {
+    matches!(
+        ty.0.as_slice(),
+        [TypePart::Atom(
+            Name("int" | "bool" | "char" | "string", _),
+            None
+        )]
+    )
+}
+
 fn may_return(body: &[Stmt<'_>]) -> bool {
     body.iter().any(|statement| match statement {
         Stmt::Return(..) => true,
@@ -52,6 +62,17 @@ fn may_return(body: &[Stmt<'_>]) -> bool {
         Stmt::For(_, _, _, body) => may_return(body),
         _ => false,
     })
+}
+
+// Until dynamic predicate execution and ordered refinements are implemented,
+// only this closed subset can supply a phase-six predicate verdict.
+pub(super) fn closed_subset(expr: &Expr<'_>) -> bool {
+    match &expr.node {
+        Node::Lit(_) | Node::Read(Name("value", _)) => true,
+        Node::Select(value, _, _) => closed_subset(value),
+        Node::Apply(_, _, args) | Node::Logic { terms: args, .. } => args.iter().all(closed_subset),
+        _ => false,
+    }
 }
 
 fn may_fail(expr: &Expr<'_>) -> bool {
@@ -207,9 +228,10 @@ impl<'a> Scanner<'a, '_> {
                 }
                 Stmt::Set(name, _, value) => {
                     self.expr(value);
-                    if self.certain {
-                        self.effects.push((name.1, "mutation"));
-                    }
+                    // Whether a write commits depends on its destination's
+                    // constraints. Defer this to the flow-aware pass.
+                    let _ = name;
+                    self.certain = false;
                 }
                 Stmt::Call(name, args) => {
                     for arg in args {
@@ -302,6 +324,20 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
             index
         });
     }
+    let mut safe_follow = vec![false; nodes.len()];
+    for decl in &file.decls {
+        if let Some(&id) = names.get(decl.name.0) {
+            safe_follow[id] = unrestricted_primitive(&decl.ty);
+        }
+    }
+    for function in &file.functions {
+        if let Some(&id) = names.get(function.name.0) {
+            safe_follow[id] = function
+                .parameters
+                .iter()
+                .all(|parameter| parameter.ty.as_ref().is_some_and(unrestricted_primitive));
+        }
+    }
     for decl in &file.decls {
         let Some(&id) = names.get(decl.name.0) else {
             continue;
@@ -356,6 +392,9 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
         let Some((at, _)) = &decl.predicate else {
             continue;
         };
+        if !unrestricted_primitive(&decl.ty) && !certainly_nonempty(&decl.ty) {
+            continue;
+        }
         let Some(&root) = names.get(decl.name.0) else {
             continue;
         };
@@ -383,6 +422,9 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
             }
             if let Some(&(next, site)) = nodes[node].edges.get(edge) {
                 stack.push((node, edge + 1));
+                if !safe_follow[next] {
+                    continue;
+                }
                 let color = if marks[next].0 == epoch {
                     marks[next].1
                 } else {

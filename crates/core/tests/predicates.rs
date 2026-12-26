@@ -46,7 +46,6 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
         "type T=int where ?bool;fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{return helper(x);}fn main(){}",
-        "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
         "type T=int where value in T;fn main(){}",
         "type T=char where \"a\" in string[chars:T];fn main(){}",
     ] {
@@ -69,6 +68,8 @@ fn statically_skipped_effects_do_not_create_validation_dependencies() {
         "type T=int where helper(value);fn helper(x:int)->bool{for(i in int[1..0]){print(i);}return true;}fn main(){}",
         "type T=int[0] where helper(value);fn helper(x:int[0])->bool{if(x!=0){print(x);}return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
+        "type T=int[1..0] where ?bool;fn main(){}",
     ] {
         assert_eq!(codes(source), ["UnsupportedCore"], "{source}");
     }
@@ -102,7 +103,7 @@ fn indirect_helper_cycle_reports_the_dependency_path() {
 #[test]
 fn a_definite_earlier_failure_does_not_invent_a_reachable_effect() {
     let source = "type T=int where helper(value);fn helper(x:int)->bool{let z=1/0;print(x);return true;}fn main(){}";
-    assert_eq!(codes(source), ["ZeroDivisor"]);
+    assert_eq!(codes(source), ["UnsupportedCore"]);
 }
 
 #[test]
@@ -147,4 +148,36 @@ fn later_refinement_is_deferred_until_predicate_order_is_supported() {
     assert_eq!(codes(source), ["UnsupportedCore"]);
     let dynamic = "type A=int where 1/value>0;type B=A[1..10];fn f(x:int){let n:B=x;}fn main(){}";
     assert_eq!(codes(dynamic), ["UnsupportedCore"]);
+    let nested = "type A=int where 1/value>0;type R=struct{a:A[1..10];} where value.a>0;fn main(){let r:R={a:0};}";
+    assert_eq!(codes(nested), ["UnsupportedCore"]);
+}
+
+#[test]
+fn predicate_membership_remains_deferred() {
+    assert_eq!(
+        codes("type Digit=int where value in int[0..9];fn main(){let n:Digit=11;}"),
+        ["UnsupportedCore"]
+    );
+    assert_eq!(
+        codes("type Digit=int where value in int[0..9];fn main(){let n:Digit=5;}"),
+        ["UnsupportedCore"]
+    );
+    assert_eq!(
+        codes("type S=string where value in string[pattern:/a+/];fn main(){let s:S=\"b\";}"),
+        ["UnsupportedCore"]
+    );
+    assert_eq!(
+        codes("type A=int where value>0;type B=int where value in A;fn main(){let n:B=0;}"),
+        ["UnsupportedCore"]
+    );
+}
+
+#[test]
+fn character_domains_with_unchecked_predicates_are_not_guessed() {
+    let source = "type C=char where value=='a';type S=string where !(value in string[chars:C]);fn main(){let s:S=\"b\";}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().all(|error| error.code == "UnsupportedCore"),
+        "{errors:?}"
+    );
 }

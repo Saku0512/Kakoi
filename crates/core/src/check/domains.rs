@@ -325,6 +325,9 @@ fn char_domain(
                             "chars requires a character domain",
                         ));
                     }
+                    if !domain.predicates.is_empty() || domain.post_predicate_constraints {
+                        return Err(at.gap("character domains with predicates"));
+                    }
                     domain.bounds.as_ref()
                 };
                 let mut set = parent.cloned().unwrap_or_else(|| {

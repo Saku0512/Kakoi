@@ -1510,6 +1510,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
         false,
     );
     functions::validate(&file, &types, &modules, &mut errors, &mut budget, true);
+    let late_complete = predicate_late_checks_complete(&file, &types);
     if let Some(gap) = file.family_gap {
         errors.push(gap);
     }
@@ -1531,6 +1532,9 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
                     | "enum type execution is outside the supported compiler subset"
             )
         });
+    }
+    if !late_complete {
+        errors.retain(|error| error.phase == 0 || error.phase < 6);
     }
     let errors = ordered_diagnostics(errors);
     if errors.is_empty() {
@@ -1559,6 +1563,7 @@ pub(crate) fn lower_with_exports(
         &modules.invalid_types,
         true,
     );
+    let late_complete = predicate_late_checks_complete(&file, &types);
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
@@ -1578,6 +1583,9 @@ pub(crate) fn lower_with_exports(
     }
     if session {
         if !errors.is_empty() {
+            if !late_complete {
+                errors.retain(|error| error.phase == 0 || error.phase < 6);
+            }
             return Err(ordered_diagnostics(errors));
         }
         // Add the private entry only after resolution. A stored function
@@ -1671,7 +1679,42 @@ pub(crate) fn lower_with_exports(
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
     }
+    if !late_complete {
+        c.errors.retain(|error| error.phase == 0 || error.phase < 6);
+    }
     Err(ordered_diagnostics(c.errors))
+}
+
+fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
+    fn complete(domain: &Domain<'_>) -> bool {
+        !domain.post_predicate_constraints
+            && (domain.predicates.is_empty() || domain.correction.is_none())
+            && domain
+                .fields
+                .as_ref()
+                .is_none_or(|fields| fields.iter().all(|(_, field)| complete(field)))
+    }
+    if file.decls.iter().all(|decl| decl.predicate.is_none()) {
+        return true;
+    }
+    file.decls
+        .iter()
+        .filter_map(|decl| decl.predicate.as_ref())
+        .all(|(_, expr)| predicates::closed_subset(expr))
+        && file
+            .functions
+            .iter()
+            .all(|function| function.name.0 == "main")
+        && file.entries.iter().all(|entry| {
+            entry.draw.is_none()
+                && entry.body.iter().all(|stmt| {
+                    matches!(
+                        stmt,
+                        Stmt::Bind(false, ..) | Stmt::Call(Name("print", _), _)
+                    )
+                })
+        })
+        && types.values().flatten().all(complete)
 }
 
 // Both modes retain distinct evidence for later ranks at the same site.
