@@ -26,6 +26,12 @@ fn pattern_membership_and_guarded_writes() {
 #[test]
 fn patterns_follow_condition_order_and_limits_are_incomplete() {
     run(
+        r#"type S=string[len:0,pattern:/a{999999999999999999999}/];
+        fn value()->string{return "x";}
+        fn main(){print(value() in S);}"#,
+        "false\\n",
+    );
+    run(
         r#"type S=string[bytes:1,pattern:/a{999999999999999999999}/];
         fn valid(s:string)->bool{return s in S;}
         fn main(){print(valid("xx"));}"#,
