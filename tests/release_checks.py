@@ -262,6 +262,9 @@ class Packaging(unittest.TestCase):
         }
         self.assertLessEqual(examples, set(package.GUIDE_FILES))
         self.assertLessEqual(examples, set(native_install.EXAMPLES))
+        installer = (package.ROOT / "site/install.sh").read_text("utf-8")
+        for name in examples:
+            self.assertIn(name, installer)
 
     def test_bilingual_walkthrough(self):
         for name in ("README.md", "README.ja.md"):

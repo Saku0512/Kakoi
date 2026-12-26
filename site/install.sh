@@ -123,11 +123,11 @@ verify_payload() {
             print hash, path
             n++
         }
-        END { if (n != 11 || inside) exit 2 }
+        END { if ((n != 11 && n != 16) || inside) exit 2 }
     ' "$package/manifest.json" > "$temp/files" || fail 'invalid package file manifest'
     while read -r expected path; do
         case $path in
-            bin/kakoi|bin/kakoic|lib/kakoi/libkakoi_runtime.a|LICENSE|NOTICES.md|INSTALL.md|install.py|examples/clock.koi|examples/battle.koi|examples/sum.koi|examples/functions.koi) ;;
+            bin/kakoi|bin/kakoic|lib/kakoi/libkakoi_runtime.a|LICENSE|NOTICES.md|INSTALL.md|install.py|examples/clock.koi|examples/battle.koi|examples/sum.koi|examples/functions.koi|examples/reservation.koi|examples/rejected/reservation-reversed.koi|examples/rejected/reservation-empty.koi|examples/rejected/reservation-name.koi|examples/rejected/reservation-swapped-ids.koi) ;;
             *) fail "unexpected package file: $path" ;;
         esac
         [ -f "$package/$path" ] && [ ! -L "$package/$path" ] || fail "missing package file: $path"
@@ -136,9 +136,13 @@ verify_payload() {
     find "$package" ! -type f ! -type d -print > "$temp/special"
     [ ! -s "$temp/special" ] || fail 'special or linked package files'
     find "$package" -type f -print > "$temp/inventory"
-    [ "$(wc -l < "$temp/inventory" | tr -d ' ')" -eq 12 ] || fail 'extra package files'
+    inventory_count=$(wc -l < "$temp/inventory" | tr -d ' ')
     find "$package" -type d -print > "$temp/directories"
-    [ "$(wc -l < "$temp/directories" | tr -d ' ')" -eq 5 ] || fail 'extra package directories'
+    directory_count=$(wc -l < "$temp/directories" | tr -d ' ')
+    case $inventory_count:$directory_count in
+        12:5|17:6) ;;
+        *) fail 'extra package files or directories' ;;
+    esac
 }
 
 launcher() {
@@ -253,11 +257,12 @@ verify_hash "$temp/SHA256SUMS" "$temp/$metadata" "$metadata"
 [ "$(field "$temp/$metadata" archive_sha256)" = "$(hash_file "$temp/$archive")" ] || fail 'metadata archive mismatch'
 
 tar -tzf "$temp/$archive" > "$temp/entries" || fail 'invalid archive'
-[ "$(wc -l < "$temp/entries" | tr -d ' ')" -eq 12 ] || fail 'wrong archive inventory'
+entry_count=$(wc -l < "$temp/entries" | tr -d ' ')
+case $entry_count in 12|17) ;; *) fail 'wrong archive inventory' ;; esac
 awk -v stem="$stem/" '
     { if (index($0, stem) != 1 || seen[$0]++) exit 2
       path=substr($0, length(stem)+1)
-      if (path !~ /^(bin\/(kakoi|kakoic)|lib\/kakoi\/libkakoi_runtime\.a|LICENSE|NOTICES\.md|INSTALL\.md|install\.py|manifest\.json|examples\/(clock|battle|sum|functions)\.koi)$/) exit 2
+      if (path !~ /^(bin\/(kakoi|kakoic)|lib\/kakoi\/libkakoi_runtime\.a|LICENSE|NOTICES\.md|INSTALL\.md|install\.py|manifest\.json|examples\/(clock|battle|sum|functions|reservation)\.koi|examples\/rejected\/reservation-(reversed|empty|name|swapped-ids)\.koi)$/) exit 2
     }
 ' "$temp/entries" || fail 'unsafe archive entries'
 tar -tvzf "$temp/$archive" | awk 'substr($1,1,1) != "-" { bad=1 } END { exit bad }' || fail 'archive contains non-regular entries'
