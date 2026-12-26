@@ -5,6 +5,7 @@ mod domains;
 mod flow;
 mod functions;
 mod loops;
+mod predicates;
 mod text;
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
 use crate::{integer_set::IntegerSet, sampling::Population};
@@ -183,6 +184,7 @@ impl<'a> Checker<'a> {
                 variants: None,
                 enum_origin: None,
                 structure: None,
+                predicates: Default::default(),
                 bounds: None,
                 correction: None,
                 text: Default::default(),
@@ -1255,6 +1257,7 @@ impl<'a> Checker<'a> {
                 variants: None,
                 enum_origin: None,
                 structure: None,
+                predicates: Default::default(),
                 bounds: None,
                 text: Default::default(),
                 correction: None,
@@ -1445,6 +1448,9 @@ fn lower_module<'a>(
 
 pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    if let Some((span, _)) = file.decls.iter().find_map(|decl| decl.predicate.as_ref()) {
+        errors.push(span.gap("predicate"));
+    }
     aggregate::validate(&file, &mut errors);
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
@@ -1491,6 +1497,9 @@ pub(crate) fn lower_with_exports(
     exports: Option<&mut Vec<Option<String>>>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    if let Some((span, _)) = file.decls.iter().find_map(|decl| decl.predicate.as_ref()) {
+        errors.push(span.gap("predicate"));
+    }
     aggregate::validate(&file, &mut errors);
     let family_gap = file.family_gap.take();
     let mut budget = Budget::default();

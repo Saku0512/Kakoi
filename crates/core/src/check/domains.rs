@@ -8,6 +8,7 @@ pub(super) struct Domain<'a> {
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
     pub(super) enum_origin: Option<usize>,
     pub(super) structure: Option<Arc<str>>,
+    pub(super) predicates: Rc<Vec<(Span, Rc<Expr<'a>>)>>,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
@@ -31,6 +32,11 @@ impl Domain<'_> {
             || self.variants != other.variants
             || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
+            || self
+                .predicates
+                .iter()
+                .map(|(at, _)| at)
+                .ne(other.predicates.iter().map(|(at, _)| at))
             || !self.text.same_structure(&other.text)
         {
             return false;
@@ -61,6 +67,13 @@ impl Domain<'_> {
             && actual.name.is_none();
         if !unnamed_record && self.ty != actual.ty
             || actual.name.is_some() && actual.name != self.name
+        {
+            return Ok(false);
+        }
+        if self
+            .predicates
+            .iter()
+            .any(|(at, _)| !actual.predicates.iter().any(|(other, _)| at == other))
         {
             return Ok(false);
         }
@@ -138,6 +151,7 @@ pub(super) fn resolve<'a>(
         variants: None,
         enum_origin: None,
         structure: None,
+        predicates: Default::default(),
         bounds: None,
         correction: None,
         text: Default::default(),
@@ -403,6 +417,7 @@ fn combine<'a>(
             )
             .into(),
         ),
+        predicates: Default::default(),
         correction: None,
         text: Default::default(),
         bounds: Some(Arc::new(set)),
@@ -474,6 +489,7 @@ pub(super) fn domain<'a>(
                     variants: None,
                     enum_origin: None,
                     structure: None,
+                    predicates: Default::default(),
                     bounds: None,
                     correction: None,
                     text: Default::default(),
@@ -501,6 +517,7 @@ pub(super) fn domain<'a>(
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
                     enum_origin: Some(at.0),
                     structure: None,
+                    predicates: Default::default(),
                     text: Default::default(),
                     bounds: None,
                     correction: None,
@@ -536,6 +553,9 @@ fn declared<'a>(
     }
     if matches!(ty.ty, Type::Enum(_)) {
         ty.ty = Type::Enum(d.name.1.0);
+    }
+    if let Some(predicate) = &d.predicate {
+        Rc::make_mut(&mut ty.predicates).push(predicate.clone());
     }
     ty.correction = d.correction.map(|(kind, _)| kind);
     if let Some((kind, span)) = d.correction {
@@ -962,5 +982,39 @@ impl<'a> Checker<'a> {
             knowledge: v.knowledge,
             pending: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod predicate_tests {
+    use super::*;
+
+    #[test]
+    fn refinements_retain_inherited_predicate_identity_and_order() {
+        let source = "type Positive=int where value>0;type Alias=Positive;type Small=Alias where value<10;fn main(){}";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let file = crate::parse::file(&tokens).unwrap();
+        let mut errors = vec![];
+        let modules = functions::register(&file, &mut errors);
+        let mut budget = Budget::default();
+        let types = declarations(
+            &file,
+            &mut errors,
+            &mut budget,
+            &modules.invalid_types,
+            true,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let positive = types["Positive"].as_ref().unwrap();
+        let alias = types["Alias"].as_ref().unwrap();
+        let small = types["Small"].as_ref().unwrap();
+        assert_eq!(positive.predicates.len(), 1);
+        assert_eq!(alias.predicates.len(), 1);
+        assert_eq!(small.predicates.len(), 2);
+        assert_eq!(positive.predicates[0].0, small.predicates[0].0);
+        assert_eq!(
+            &source[small.predicates[1].1.span.0..small.predicates[1].1.span.1],
+            "value<10"
+        );
     }
 }

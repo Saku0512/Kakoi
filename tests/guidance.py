@@ -31,6 +31,7 @@ SOURCES = {
     "WrongType": b"fn main(){let flag:bool=1;}",
     "InvalidOperation": b"fn main(){print(true+1);}",
     "InvalidPolicy": b"type T=int=>wrap;fn main(){}",
+    "InvalidEffect": b"type T=int where ?bool;fn main(){}",
     "ZeroDivisor": b"fn main(){print(1/0);}",
     "ConstraintViolation": b"fn main(){var hour:int[0..23]=24;}",
     "InvalidDomain": b"fn main(){print(?int);}",

@@ -79,7 +79,7 @@ source_codes! {
     UnsupportedExtension => 3,
     DuplicateBinding => 4, InvalidEntry => 4, UnknownType => 4, UnknownName => 4,
     DependencyCycle => 4, InvalidDeclaration => 4,
-    WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5,
+    WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5, InvalidEffect => 5,
     ZeroDivisor => 6, InvalidDomain => 6, ConstraintViolation => 6, MissingEvidence => 6,
     MissingReturn => 7,
     UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,

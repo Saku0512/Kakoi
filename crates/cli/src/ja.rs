@@ -214,6 +214,9 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             return format!("この型には演算子「{}」を適用できません。", name());
         }
         InvalidPolicy => return format!("「{}」には空でない整数の閉区間が一つ必要です。", name()),
+        InvalidEffect => {
+            "述語または補助関数に許可されない操作か、終了を証明できない依存関係があります。"
+        }
         ZeroDivisor => "除算または剰余の除数が 0 です。",
         InvalidDomain => match message {
             "a draw requires a finite nonempty integer domain" => {

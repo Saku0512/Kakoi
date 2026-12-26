@@ -86,6 +86,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "type Hour=int[0..23]=>wrap;fn main(){print(Hour(24));}",
             "空でない連続した整数の閉区間を指定するか、補正規則を外してください。",
         ),
+        InvalidEffect => (
+            "A validation predicate or helper uses an effect or a dependency whose termination is not established. Use pure terminating operations.",
+            "fn main(){let x=1;print(x);}",
+            "述語とその補助関数から抽選や入出力を除き、検証が終了するようにしてください。",
+        ),
         ZeroDivisor => (
             "Division or remainder has a zero divisor. Use a nonzero divisor. A divisor that is zero on only some paths can also fail at runtime.",
             "fn main(){let d=?int[0..2];if(d!=0){print(12/d);}}",
