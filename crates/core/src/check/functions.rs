@@ -168,6 +168,45 @@ pub(super) fn validate<'a>(
             ))
         })
         .collect();
+    predicates::validate(file, errors, &mut scalar.budget);
+    for decl in &file.decls {
+        let Some((span, predicate)) = &decl.predicate else {
+            continue;
+        };
+        let Some(base) = domain(types, &decl.ty, errors, &mut scalar.budget) else {
+            continue;
+        };
+        let value = Name("value", *span);
+        let mut scope = Resolver {
+            types,
+            functions: &modules.functions,
+            errors,
+            frames: vec![HashMap::new()],
+        };
+        scope.bind(value, false);
+        scope.expr(predicate);
+        let mut returns = Returns {
+            types,
+            names: &names,
+            signatures: &signatures,
+            errors: scope.errors,
+            scalar: &mut scalar,
+            closed: HashMap::new(),
+            frames: vec![HashMap::new()],
+            result: None,
+            nonvoid: false,
+        };
+        returns.bind(value, Some(base), None);
+        if let Some(result) = returns.expr(predicate) {
+            if result.ty != Type::Bool {
+                returns.errors.push(
+                    predicate
+                        .span
+                        .error(DiagnosticCode::WrongType, "predicate must return bool"),
+                );
+            }
+        }
+    }
     for (index, fun) in file.functions.iter().enumerate() {
         let Some(body) = &fun.body else { continue };
         gap.get_or_insert_with(|| fun.name.1.gap("user-defined function lowering"));
@@ -490,6 +529,8 @@ impl<'a> Returns<'a, '_> {
             variants: None,
             enum_origin: None,
             structure: None,
+            stages: Default::default(),
+            post_predicate_constraints: false,
             bounds: None,
             text: Default::default(),
             correction: None,

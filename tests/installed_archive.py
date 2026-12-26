@@ -284,6 +284,19 @@ def string_constraints(driver, run):
         require(not result.stdout and result.stderr == b"Kakoi runtime error: ResourceLimit\n", result)
 
 
+def closed_predicates(driver, run):
+    source = Path.cwd() / "closed-predicates.koi"
+    source.write_text(
+        "type Positive=int[0..10] where value>0;"
+        "type Small=Positive[1..5] where value<5;"
+        "type R=struct{a:Small;b:int;} where value.a<value.b;"
+        "fn main(){let r:R={a:3,b:4};print(r.a,r.b);}", encoding="utf-8",
+    )
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", source, mode)
+        require(result.stdout == b"3 4\n" and not result.stderr, result)
+
+
 def exercise(prefix, target):
     suffix = ".exe" if os.name == "nt" else ""
     driver = prefix / "bin" / ("kakoi" + suffix)
@@ -314,6 +327,7 @@ def exercise(prefix, target):
     recursive_choices(driver, run)
     records(driver, run)
     string_constraints(driver, run)
+    closed_predicates(driver, run)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

@@ -106,6 +106,7 @@ pub struct Decl<'a> {
     pub name: Name<'a>,
     pub ty: TypeExpr<'a>,
     pub dependencies: Vec<Name<'a>>,
+    pub predicate: Option<(Span, std::rc::Rc<Expr<'a>>)>,
     pub correction: Option<(Correction, Span)>,
 }
 pub struct Parameter<'a> {
@@ -879,6 +880,21 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod function_tests {
     use super::*;
+
+    #[test]
+    fn declaration_predicates_retain_expressions_and_keyword_spans() {
+        let source = "type Even = int where value % 2 == 0; type Pair = struct { a: int; b: int; } where { value.a < value.b }; fn main() {}";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let file = file(&tokens).unwrap();
+        let (first, even) = file.decls[0].predicate.as_ref().unwrap();
+        assert_eq!(&source[first.0..first.1], "where");
+        assert_eq!(&source[even.span.0..even.span.1], "value % 2 == 0");
+        assert!(matches!(&even.node, Node::Apply(Op::Eq, _, _)));
+        let (second, pair) = file.decls[1].predicate.as_ref().unwrap();
+        assert_eq!(&source[second.0..second.1], "where");
+        assert_eq!(&source[pair.span.0..pair.span.1], "value.a < value.b");
+        assert!(matches!(&pair.node, Node::Apply(Op::Lt, _, _)));
+    }
 
     #[test]
     fn function_ast_keeps_typed_parameters_nested_calls_and_returns() {

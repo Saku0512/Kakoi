@@ -1,6 +1,7 @@
 //! Recognize the complete declaration before reporting a feature gap.
-use super::{Correction, Decl, Node, Parser};
+use super::{Correction, Decl, Expr, Node, Parser};
 use crate::{Result, Span};
+use std::rc::Rc;
 
 impl<'a> Parser<'a> {
     pub(super) fn type_decl(&mut self) -> Result<Option<Decl<'a>>> {
@@ -9,7 +10,9 @@ impl<'a> Parser<'a> {
         let start = self.type_uses.len();
         self.declaration_uses = true;
         let ty = self.declared_type()?;
-        self.predicate()?;
+        let predicate_start = self.type_uses.len();
+        let predicate = self.predicate()?;
+        let predicate_end = self.type_uses.len();
         let correction = if self.take("=>") {
             self.short_policy()?
         } else {
@@ -27,11 +30,13 @@ impl<'a> Parser<'a> {
         self.attributes()?;
         self.expect(";")?;
         self.declaration_uses = false;
-        let dependencies = self.type_uses.split_off(start);
+        let mut dependencies = self.type_uses.split_off(start);
+        dependencies.drain(predicate_start - start..predicate_end - start);
         Ok(ty.map(|ty| Decl {
             name,
             ty,
             dependencies,
+            predicate,
             correction,
         }))
     }
@@ -52,17 +57,17 @@ impl<'a> Parser<'a> {
         Ok(name)
     }
 
-    fn predicate(&mut self) -> Result<()> {
+    fn predicate(&mut self) -> Result<Option<(Span, Rc<Expr<'a>>)>> {
         let token = self.peek();
         if self.take("where") {
-            self.defer(token.span.gap("predicate"));
             let braced = self.take("{");
-            self.expr(0, 0)?;
+            let expression = self.expr(0, 0)?;
             if braced {
                 self.expect("}")?;
             }
+            return Ok(Some((token.span, Rc::new(expression))));
         }
-        Ok(())
+        Ok(None)
     }
 
     fn short_policy(&mut self) -> Result<Option<(Correction, Span)>> {
