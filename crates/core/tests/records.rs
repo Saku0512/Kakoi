@@ -202,15 +202,15 @@ fn record_membership_does_not_narrow_a_fresh_evaluation() {
 }
 
 #[test]
-fn simultaneous_record_field_failures_have_a_stable_source_order() {
-    for (entries, first_bad) in [("x:2,y:3", "2"), ("y:3,x:2", "3")] {
+fn simultaneous_record_field_failures_follow_declaration_order() {
+    for entries in ["x:2,y:3", "y:3,x:2"] {
         let source = format!(
             "type Small=int[0..1];type R=struct{{x:Small;y:Small;}};
             fn main(){{let r:R={{{entries}}};}}"
         );
         let error = check(source.as_bytes()).unwrap_err();
         assert_eq!(error.code, "ConstraintViolation", "{source}: {error:?}");
-        assert_eq!(&source[error.span.0..error.span.1], first_bad);
+        assert_eq!(&source[error.span.0..error.span.1], "2");
     }
 }
 
