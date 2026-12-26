@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+from functools import cache
 from html import escape
 from html.parser import HTMLParser
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -12,22 +14,32 @@ from urllib.parse import urlsplit, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTENT = ROOT / "site" / "content"
-PAGES = ("", "setup", "learn", "learn/clock", "reference", "reference/cli")
+PAGES = ("", "setup", "learn", "learn/clock", "learn/reservation", "language",
+         "diagnostics", "reference", "reference/cli")
 LANGUAGES = ("en", "ja")
+COMPILER_VERSION = "v0.3.0"
+LANGUAGE_EDITION = "v0.3.0"
+DOCUMENTED_VERSIONS = (COMPILER_VERSION,)
 LABELS = {
     "en": {"": "Overview", "setup": "Install", "learn": "Learn", "learn/clock": "First program",
-           "reference": "Reference", "reference/cli": "CLI commands"},
+           "learn/reservation": "Reservation tutorial", "language": "Language",
+           "diagnostics": "Diagnostics", "reference": "Reference", "reference/cli": "CLI commands"},
     "ja": {"": "概要", "setup": "インストール", "learn": "学ぶ", "learn/clock": "最初のプログラム",
-           "reference": "リファレンス", "reference/cli": "CLI コマンド"},
+           "learn/reservation": "予約チュートリアル", "language": "言語",
+           "diagnostics": "診断", "reference": "リファレンス", "reference/cli": "CLI コマンド"},
 }
 TEXT = {
     "en": {"skip": "Skip to content", "menu": "Chapters", "outline": "On this page",
            "edit": "Edit this page", "previous": "Previous", "next": "Next",
            "copy": "Copy", "copied": "Copied", "alternate": "日本語",
+           "search": "Search documentation", "search_results": "Search results",
+           "compiler": "Compiler", "edition": "Language edition",
            "preview": "Development preview · compiler v0.3.0 is not released"},
     "ja": {"skip": "本文へ", "menu": "章一覧", "outline": "このページの目次",
            "edit": "このページを編集", "previous": "前へ", "next": "次へ",
            "copy": "コピー", "copied": "コピーしました", "alternate": "English",
+           "search": "ドキュメントを検索", "search_results": "検索結果",
+           "compiler": "コンパイラ", "edition": "言語エディション",
            "preview": "開発プレビュー · コンパイラ v0.3.0 は未リリースです"},
 }
 
@@ -70,29 +82,87 @@ class Links(HTMLParser):
             self.links.append(values["src"])
 
 
+class SearchSections(HTMLParser):
+    """Collect searchable text under each rendered heading."""
+
+    def __init__(self, page_url: str):
+        super().__init__()
+        self.page_url = page_url
+        self.entries: list[dict[str, str]] = []
+        self.anchor = ""
+        self.heading = ""
+        self.heading_level = 0
+        self.text: list[str] = []
+
+    def flush(self):
+        if self.heading:
+            suffix = f"#{self.anchor}" if self.anchor else ""
+            text = " ".join(" ".join(self.text).split())
+            self.entries.append({
+                "title": self.heading,
+                "url": self.page_url + suffix,
+                "text": f"{self.heading} {text}".strip(),
+            })
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("h1", "h2", "h3"):
+            self.flush()
+            self.anchor = "" if tag == "h1" else dict(attrs).get("id", "")
+            self.heading = ""
+            self.heading_level = int(tag[1])
+            self.text = []
+
+    def handle_data(self, data):
+        if self.heading_level:
+            self.heading += data
+        elif self.heading:
+            self.text.append(data)
+
+    def handle_endtag(self, tag):
+        if self.heading_level and tag == f"h{self.heading_level}":
+            self.heading = " ".join(self.heading.split())
+            self.heading_level = 0
+
+    def finish(self):
+        self.flush()
+        return self.entries
+
+
 def url(base: str, lang: str, page: str) -> str:
     return f"{base}{lang}/{page + '/' if page else ''}"
 
 
+def version_selector(base: str, lang: str, page: str, versions: tuple[str, ...]) -> str:
+    if len(versions) < 2:
+        return ""
+    label = "Compiler version" if lang == "en" else "コンパイラ版"
+    links = "".join(
+        f'<li><a href="{url(f"{base}{version}/", lang, page)}">{escape(version)}</a></li>'
+        for version in versions
+    )
+    return f'<nav class="versions" aria-label="{label}"><ul>{links}</ul></nav>'
+
+
+@cache
 def render(source: Path) -> str:
     result = subprocess.run(
-        ["pandoc", "--from=gfm", "--to=html5", "--wrap=none", str(source)],
+        ["pandoc", "--from=gfm+attributes", "--to=html5", "--wrap=none", str(source)],
         check=True, capture_output=True, text=True,
     )
     return result.stdout
 
 
-def build(output: Path, base: str) -> None:
-    if not re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)*", base):
-        raise ValueError("base must be an absolute directory URL, e.g. /Kakoi/")
+def build_pages(output: Path, base: str, site_base: str) -> None:
     output.mkdir(parents=True, exist_ok=True)
     for name in ("style.css", "site.js", "install.sh"):
         (output / name).write_bytes((ROOT / "site" / name).read_bytes())
     for lang in LANGUAGES:
+        search_entries = []
         for i, page in enumerate(PAGES):
             source = CONTENT / lang / (page or "index")
             source = source.with_suffix(".md")
             body = render(source)
+            body = body.replace('href="/Kakoi/', f'href="{base}')
             headings = Headings()
             headings.feed(body)
             t = TEXT[lang]
@@ -113,6 +183,9 @@ def build(output: Path, base: str) -> None:
                 if 0 <= j < len(PAGES)
             )
             edit = f"https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/{source.relative_to(ROOT).as_posix()}"
+            search = f'''<form class="search" role="search"><label for="search-{lang}">{t['search']}</label>
+<input id="search-{lang}" type="search" autocomplete="off"><div class="search-results" aria-label="{t['search_results']}" hidden></div></form>'''
+            versions = version_selector(site_base, lang, page, DOCUMENTED_VERSIONS)
             page_html = f'''<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -121,10 +194,11 @@ def build(output: Path, base: str) -> None:
 <link rel="alternate" hreflang="{other}" href="{url(base, other, page)}">
 <link rel="alternate" hreflang="{lang}" href="{url(base, lang, page)}">
 <script src="{base}site.js" defer></script></head>
-<body><a class="skip" href="#content">{t['skip']}</a>
+<body data-compiler-version="{COMPILER_VERSION}" data-language-edition="{LANGUAGE_EDITION}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
 <header><a class="brand" href="{url(base, lang, '')}">Kakoi</a>
-<nav aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, page)}">{t['alternate']}</a></nav></header>
+{search}{versions}<nav aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, page)}">{t['alternate']}</a></nav></header>
 <p class="preview" role="status">{t['preview']}</p>
+<p class="release-context"><span>{t['compiler']}: {COMPILER_VERSION}</span><span>{t['edition']}: {LANGUAGE_EDITION}</span></p>
 <div class="layout"><nav class="chapters" aria-label="{t['menu']}">
 <details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>
 <aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
@@ -137,8 +211,15 @@ def build(output: Path, base: str) -> None:
             destination = output / lang / page / "index.html"
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(page_html, encoding="utf-8")
+            sections = SearchSections(url(base, lang, page))
+            sections.feed(body)
+            search_entries.extend(sections.finish())
+        (output / f"search-index.{lang}.json").write_text(
+            json.dumps(search_entries, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
     (output / "index.html").write_text(
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        f'<!doctype html><html lang="en" data-compiler-version="{COMPILER_VERSION}" data-language-edition="{LANGUAGE_EDITION}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Kakoi documentation</title><link rel="stylesheet" href="'
         + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
@@ -146,6 +227,13 @@ def build(output: Path, base: str) -> None:
         '<p>Choose a language / 言語を選択</p><p><a href="' + url(base, "en", "")
         + '">English</a> · <a href="' + url(base, "ja", "")
         + '">日本語</a></p></main></body></html>', encoding="utf-8")
+
+
+def build(output: Path, base: str) -> None:
+    if not re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)*", base):
+        raise ValueError("base must be an absolute directory URL, e.g. /Kakoi/")
+    build_pages(output, base, base)
+    build_pages(output / COMPILER_VERSION, f"{base}{COMPILER_VERSION}/", base)
     check(output, base)
 
 
@@ -174,7 +262,7 @@ def check(output: Path, base: str) -> None:
                 raise ValueError(f"{file}: broken site link: {href}")
             if target.fragment and unquote(target.fragment) not in parsed[dest].ids:
                 raise ValueError(f"{file}: missing heading: {href}")
-    expected = 1 + len(LANGUAGES) * len(PAGES)
+    expected = 2 * (1 + len(LANGUAGES) * len(PAGES))
     if len(pages) != expected:
         raise ValueError(f"expected {expected} pages, found {len(pages)}")
 

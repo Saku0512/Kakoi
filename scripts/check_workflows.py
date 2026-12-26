@@ -205,8 +205,9 @@ def documentation_site(doc):
             and install.get("run", "").splitlines() == [
                 "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
             and build.get("run", "").splitlines() == [
+                "cargo build --locked -p kakoi-cli",
                 'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
-                "python3 -B tests/docs_site.py -v",
+                'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
             and preview.get("if") == "github.event_name == 'pull_request'"
             and preview.get("uses", "").startswith("actions/upload-artifact@")
@@ -230,8 +231,9 @@ def pages_preview(doc):
             and install.get("run", "").splitlines() == [
                 "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
             and render.get("run", "").splitlines() == [
+                "cargo build --locked -p kakoi-cli",
                 'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
-                "python3 -B tests/docs_site.py -v",
+                'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
             and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
             and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},

@@ -1,0 +1,101 @@
+"""Execute the bilingual site tutorial with the compiler from this checkout."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+GUIDES = (
+    "site/content/en/learn/reservation.md",
+    "site/content/ja/learn/reservation.md",
+)
+LANGUAGE_GUIDES = (
+    "site/content/en/language.md",
+    "site/content/ja/language.md",
+)
+
+
+def console_blocks(source: str) -> list[str]:
+    return re.findall(r"^```console\n(.*?)^```$", source, re.MULTILINE | re.DOTALL)
+
+
+def local_targets(source: str, language: str) -> set[str]:
+    targets = set(re.findall(r"\]\((/Kakoi/[^)]*)\)", source))
+    return {target.replace(f"/{language}/", "/LANGUAGE/") for target in targets}
+
+
+def run(compiler: Path, root: Path, args: list[str], status: int = 0):
+    result = subprocess.run(
+        [str(compiler), *args], cwd=root, capture_output=True, timeout=60,
+    )
+    if result.returncode != status:
+        raise ValueError(
+            f"documentation command returned {result.returncode}, expected {status}: "
+            f"{args!r}\n{result.stderr.decode(errors='replace')}"
+        )
+    return result
+
+
+def verify(root: Path, compiler: Path) -> None:
+    pages = [(root / name).read_text("utf-8") for name in GUIDES]
+    blocks = [console_blocks(page) for page in pages]
+    if not blocks[0] or blocks[0] != blocks[1]:
+        raise ValueError("reservation tutorial commands or expected results disagree")
+    if local_targets(pages[0], "en") != local_targets(pages[1], "ja"):
+        raise ValueError("reservation tutorial language links disagree")
+
+    checked = run(compiler, root, ["check", "examples/clock.koi"])
+    if checked.stdout or checked.stderr:
+        raise ValueError("a successful clock check must be silent")
+    clock = run(compiler, root, ["run", "examples/clock.koi", "--interpret"])
+    if clock.stdout != b"Saku 0\n" or clock.stderr:
+        raise ValueError(f"clock tutorial output changed: {clock!r}")
+
+    command, output = blocks[0][0].split("\n", 1)
+    if command != "$ kakoi run examples/reservation.koi --interpret":
+        raise ValueError(f"unexpected reservation command: {command}")
+    accepted = run(compiler, root, command.removeprefix("$ kakoi ").split())
+    if accepted.stdout != output.encode() or accepted.stderr:
+        raise ValueError(f"reservation tutorial output changed: {accepted!r}")
+
+    command, code = blocks[0][1].strip().split("\n", 1)
+    expected_args = [
+        "check", "examples/rejected/reservation-reversed.koi",
+        "--diagnostic-format=json",
+    ]
+    if command.removeprefix("$ kakoi ").split() != expected_args:
+        raise ValueError(f"unexpected rejected reservation command: {command}")
+    records = []
+    for language in ([], ["--lang", "ja"]):
+        result = run(compiler, root, [*expected_args, *language], status=1)
+        if result.stdout or not result.stderr.endswith(b"\n"):
+            raise ValueError(f"invalid diagnostic stream: {result!r}")
+        record = json.loads(result.stderr)
+        if record["version"] != 1 or record["code"] != code:
+            raise ValueError(f"reservation diagnostic changed: {record!r}")
+        records.append((record["code"], record["span"]))
+    if records[0] != records[1]:
+        raise ValueError(f"localized reservation diagnostics disagree: {records!r}")
+
+    language_pages = [(root / name).read_text("utf-8") for name in LANGUAGE_GUIDES]
+    examples = [re.findall(r"^```kakoi\n(.*?)^```$", page, re.MULTILINE | re.DOTALL)
+                for page in language_pages]
+    if len(examples[0]) != 1 or examples[0] != examples[1]:
+        raise ValueError("language reference examples disagree")
+    with tempfile.TemporaryDirectory() as directory:
+        sample = Path(directory) / "language-tour.koi"
+        sample.write_text(examples[0][0], encoding="utf-8")
+        checked = run(compiler, root, ["check", str(sample)])
+        if checked.stdout or checked.stderr:
+            raise ValueError("a successful language sample check must be silent")
+        executed = run(compiler, root, ["run", str(sample), "--interpret"])
+        if executed.stdout != b"confirmed ABC 540 600\n" or executed.stderr:
+            raise ValueError(f"language reference output changed: {executed!r}")
+
+
+if __name__ == "__main__":
+    repository = Path(__file__).resolve().parents[1]
+    verify(repository, repository / "target" / "debug" / "kakoi")

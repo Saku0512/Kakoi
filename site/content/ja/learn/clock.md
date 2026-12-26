@@ -2,7 +2,7 @@
 
 時計は `.koi` の完全なプログラムです。`Hour` 型では 23 を超える値を書き込むと 0 に戻ります。
 
-## ソース
+## ソース {#source}
 
 ```text
 type Hour = int[0..23] => wrap;
@@ -24,6 +24,6 @@ kakoi run examples/clock.koi --interpret
 kakoi run examples/clock.koi -O0
 ```
 
-## 実行結果
+## 実行結果 {#expected-result}
 
-どちらの実行でも `Saku 0` が表示されます。`check` が成功すると出力はありません。失敗例と修正方法は[チュートリアル](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/tutorial.md)にあります。
+どちらの実行でも `Saku 0` が表示されます。`check` が成功すると出力はありません。次は[予約チュートリアル](/Kakoi/ja/learn/reservation/)で正しいレコードを作り、拒否された区間を修正します。

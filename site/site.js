@@ -1,22 +1,70 @@
 "use strict";
-const labels = JSON.parse(document.getElementById("copy-labels").textContent);
-for (const block of document.querySelectorAll("pre")) {
-  const code = block.querySelector("code");
-  if (!code) continue;
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "copy";
-  button.textContent = labels.copy;
-  button.setAttribute("aria-label", labels.copy);
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(code.textContent);
-      button.textContent = labels.copied;
-      button.setAttribute("aria-label", labels.copied);
-      setTimeout(() => { button.textContent = labels.copy; button.setAttribute("aria-label", labels.copy); }, 1800);
-    } catch (_) {
-      button.textContent = labels.copy;
-    }
-  });
-  block.prepend(button);
+function searchEntries(entries, query, limit = 8) {
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  return entries.filter((entry) => {
+    const haystack = entry.text.toLocaleLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  }).slice(0, limit);
+}
+
+if (typeof module !== "undefined") module.exports = { searchEntries };
+
+if (typeof document !== "undefined") {
+  const labels = JSON.parse(document.getElementById("copy-labels").textContent);
+  for (const block of document.querySelectorAll("pre")) {
+    const code = block.querySelector("code");
+    if (!code) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "copy";
+    button.textContent = labels.copy;
+    button.setAttribute("aria-label", labels.copy);
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.textContent = labels.copied;
+        button.setAttribute("aria-label", labels.copied);
+        setTimeout(() => { button.textContent = labels.copy; button.setAttribute("aria-label", labels.copy); }, 1800);
+      } catch (_) {
+        button.textContent = labels.copy;
+      }
+    });
+    block.prepend(button);
+  }
+
+  const form = document.querySelector("form.search");
+  if (form) {
+    const input = form.querySelector('input[type="search"]');
+    const results = form.querySelector(".search-results");
+    const index = fetch(document.body.dataset.searchIndex).then((response) => {
+      if (!response.ok) throw new Error(`search index: ${response.status}`);
+      return response.json();
+    });
+    input.addEventListener("input", async () => {
+      const query = input.value;
+      if (!query.trim()) {
+        results.replaceChildren();
+        results.hidden = true;
+        return;
+      }
+      try {
+        const matches = searchEntries(await index, query);
+        const list = document.createElement("ul");
+        for (const entry of matches) {
+          const item = document.createElement("li");
+          const link = document.createElement("a");
+          link.href = entry.url;
+          link.textContent = entry.title;
+          item.append(link);
+          list.append(item);
+        }
+        results.replaceChildren(list);
+        results.hidden = false;
+      } catch (_) {
+        results.replaceChildren();
+        results.hidden = true;
+      }
+    });
+  }
 }
