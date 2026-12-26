@@ -55,6 +55,20 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
 }
 
 #[test]
+fn skipped_failing_logic_operands_do_not_hide_later_effects() {
+    for source in [
+        "type T=int where helper(value);fn helper(x:int)->bool{let y=true||1/0>0;print(x);return y;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{if(true||1/0>0){print(x);}return true;}fn main(){}",
+    ] {
+        let diagnostics = check_all(source.as_bytes()).unwrap_err();
+        assert_eq!(
+            diagnostics[0].code, "InvalidEffect",
+            "{source}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
 fn statically_skipped_effects_do_not_create_validation_dependencies() {
     for source in [
         "type T=int where false && ?bool;fn main(){}",

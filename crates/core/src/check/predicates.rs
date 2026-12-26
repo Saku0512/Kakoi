@@ -86,7 +86,18 @@ fn may_fail(expr: &Expr<'_>) -> bool {
             !matches!(args.get(1).map(|arg| &arg.node), Some(Node::Lit(Value::Int(n))) if n != &BigInt::ZERO)
                 || args.iter().any(may_fail)
         }
-        Node::Apply(_, _, args) | Node::Logic { terms: args, .. } => args.iter().any(may_fail),
+        Node::Logic { and, terms, .. } => {
+            for term in terms {
+                if may_fail(term) {
+                    return true;
+                }
+                if known_bool(term).is_some_and(|value| value != *and) {
+                    break;
+                }
+            }
+            false
+        }
+        Node::Apply(_, _, args) => args.iter().any(may_fail),
         Node::Record(entries) => entries.iter().any(|(_, value)| may_fail(value)),
         Node::Select(value, _, _) => may_fail(value),
         Node::Read(_) | Node::Lit(_) => false,
