@@ -41,6 +41,9 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
     for source in [
         "type T=int where ?bool;fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{if(x>0){print(x);}return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{return helper(x);}fn main(){}",
         "type T=int where value in T;fn main(){}",
         "type T=char where \"a\" in string[chars:T];fn main(){}",
@@ -77,8 +80,7 @@ fn statically_skipped_effects_do_not_create_validation_dependencies() {
         "type T=int where helper(value);fn helper(x:int)->bool{return true;helper(x);}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{for(i in int[1..0]){print(i);}return true;}fn main(){}",
         "type T=int[0] where helper(value);fn helper(x:int[0])->bool{if(x!=0){print(x);}return true;}fn main(){}",
-        "type T=int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",
-        "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{for(i in int[1..2]){let y=i+1;}return true;}fn main(){}",
         "type T=int[1..0] where ?bool;fn main(){}",
     ] {
         assert_eq!(codes(source), ["UnsupportedCore"], "{source}");

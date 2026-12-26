@@ -11,8 +11,8 @@ struct NodeInfo<'a> {
 struct Scanner<'a, 'b> {
     names: &'b HashMap<&'a str, usize>,
     scopes: Vec<HashSet<&'a str>>,
-    // Unknown reachability remains an implementation gap until the
-    // reference flow analysis can establish it; do not reject it here.
+    // An operation is reachable when at least one normal path can execute it.
+    // Only a specified constant decision or definite prior failure removes it.
     certain: bool,
     edges: Vec<(usize, Span)>,
     effects: Vec<(Span, &'static str)>,
@@ -55,15 +55,6 @@ fn unrestricted_primitive(ty: &TypeExpr<'_>) -> bool {
     )
 }
 
-fn may_return(body: &[Stmt<'_>]) -> bool {
-    body.iter().any(|statement| match statement {
-        Stmt::Return(..) => true,
-        Stmt::If(_, arms) => arms.iter().any(|arm| may_return(&arm.body)),
-        Stmt::For(_, _, _, body) => may_return(body),
-        _ => false,
-    })
-}
-
 // Until dynamic predicate execution and ordered refinements are implemented,
 // only this closed subset can supply a phase-six predicate verdict.
 pub(super) fn closed_subset(expr: &Expr<'_>) -> bool {
@@ -75,32 +66,37 @@ pub(super) fn closed_subset(expr: &Expr<'_>) -> bool {
     }
 }
 
-fn may_fail(expr: &Expr<'_>) -> bool {
+fn definitely_fails(expr: &Expr<'_>) -> bool {
     match &expr.node {
-        Node::Call(..)
-        | Node::Draw(..)
-        | Node::Membership(..)
-        | Node::Metadata(..)
-        | Node::Unsupported(..) => true,
         Node::Apply(Op::Div | Op::Rem, _, args) => {
-            !matches!(args.get(1).map(|arg| &arg.node), Some(Node::Lit(Value::Int(n))) if n != &BigInt::ZERO)
-                || args.iter().any(may_fail)
+            matches!(args.get(1).map(|arg| &arg.node), Some(Node::Lit(Value::Int(n))) if n == &BigInt::ZERO)
+                || args.iter().any(definitely_fails)
         }
         Node::Logic { and, terms, .. } => {
             for term in terms {
-                if may_fail(term) {
+                if definitely_fails(term) {
                     return true;
                 }
-                if known_bool(term).is_some_and(|value| value != *and) {
-                    break;
+                match known_bool(term) {
+                    Some(value) if value != *and => return false,
+                    Some(_) => {}
+                    // This term can short-circuit successfully, so no later
+                    // failure is inevitable.
+                    None => return false,
                 }
             }
             false
         }
-        Node::Apply(_, _, args) => args.iter().any(may_fail),
-        Node::Record(entries) => entries.iter().any(|(_, value)| may_fail(value)),
-        Node::Select(value, _, _) => may_fail(value),
-        Node::Read(_) | Node::Lit(_) => false,
+        Node::Apply(_, _, args) => args.iter().any(definitely_fails),
+        Node::Record(entries) => entries.iter().any(|(_, value)| definitely_fails(value)),
+        Node::Select(value, _, _) => definitely_fails(value),
+        Node::Call(..)
+        | Node::Draw(..)
+        | Node::Membership(..)
+        | Node::Metadata(..)
+        | Node::Unsupported(..)
+        | Node::Read(_)
+        | Node::Lit(_) => false,
     }
 }
 
@@ -205,20 +201,16 @@ impl<'a> Scanner<'a, '_> {
                 }
             }
             Node::Logic { and, terms, .. } => {
-                let before = self.certain;
                 for term in terms {
                     self.expr(term);
-                    match known_bool(term) {
-                        Some(value) if value != *and => break,
-                        None => self.certain = false,
-                        _ => {}
+                    if known_bool(term).is_some_and(|value| value != *and) {
+                        break;
                     }
                 }
-                self.certain = before;
             }
             Node::Read(_) | Node::Lit(_) => {}
         }
-        self.certain &= !may_fail(expr);
+        self.certain &= !definitely_fails(expr);
     }
 
     fn statements(&mut self, statements: &[Stmt<'a>]) {
@@ -228,6 +220,7 @@ impl<'a> Scanner<'a, '_> {
                     if let Some(value) = value {
                         self.expr(value);
                     }
+                    self.certain = false;
                     break;
                 }
                 Stmt::Bind(_, name, annotation, value) => {
@@ -239,10 +232,9 @@ impl<'a> Scanner<'a, '_> {
                 }
                 Stmt::Set(name, _, value) => {
                     self.expr(value);
-                    // Whether a write commits depends on its destination's
-                    // constraints. Defer this to the flow-aware pass.
-                    let _ = name;
-                    self.certain = false;
+                    if self.certain {
+                        self.effects.push((name.1, "mutation"));
+                    }
                 }
                 Stmt::Call(name, args) => {
                     for arg in args {
@@ -257,7 +249,6 @@ impl<'a> Scanner<'a, '_> {
                     } else {
                         self.name(*name);
                     }
-                    self.certain = false;
                 }
                 Stmt::For(_, name, ty, body) => {
                     if let Some(ty) = ty {
@@ -265,40 +256,39 @@ impl<'a> Scanner<'a, '_> {
                     }
                     if !ty.as_ref().is_some_and(certainly_empty) {
                         let before = self.certain;
-                        self.certain &= ty.as_ref().is_some_and(certainly_nonempty);
+                        self.certain = before;
                         self.scopes.push(HashSet::from([name.0]));
                         self.statements(body);
                         self.scopes.pop();
-                        self.certain = before && body.is_empty();
+                        let body_falls_through = self.certain;
+                        let may_skip = !ty.as_ref().is_some_and(certainly_nonempty);
+                        self.certain = body_falls_through || (before && may_skip);
                     }
                 }
                 Stmt::If(_, arms) => {
-                    let before = self.certain;
-                    let mut fallthrough = before;
-                    let mut possible_return = false;
-                    let mut possible_failure = false;
+                    let mut remaining = self.certain;
+                    let mut after = false;
                     for arm in arms {
-                        self.certain = fallthrough;
+                        self.certain = remaining;
                         let known = arm.condition.as_ref().and_then(known_bool);
                         if let Some(condition) = &arm.condition {
                             self.expr(condition);
-                            possible_failure |= may_fail(condition);
                         }
                         let condition_completed = self.certain;
                         if known != Some(false) {
-                            self.certain = condition_completed
-                                && (arm.condition.is_none() || known == Some(true));
-                            possible_return |= may_return(&arm.body);
+                            self.certain = condition_completed;
                             self.scopes.push(HashSet::new());
                             self.statements(&arm.body);
                             self.scopes.pop();
+                            after |= self.certain;
                         }
                         if arm.condition.is_none() || known == Some(true) {
+                            remaining = false;
                             break;
                         }
-                        fallthrough = condition_completed && known == Some(false);
+                        remaining = condition_completed;
                     }
-                    self.certain = before && !possible_return && !possible_failure;
+                    self.certain = after || remaining;
                 }
             }
         }
