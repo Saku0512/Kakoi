@@ -239,7 +239,7 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
         '<title>Kakoi documentation</title><link rel="stylesheet" href="'
         + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
         + landing_preview
-        '<p>Choose a language / 言語を選択</p><p><a href="' + url(base, "en", "")
+        + '<p>Choose a language / 言語を選択</p><p><a href="' + url(base, "en", "")
         + '">English</a> · <a href="' + url(base, "ja", "")
         + '">日本語</a></p></main></body></html>', encoding="utf-8")
 
