@@ -8,7 +8,13 @@ function searchEntries(entries, query, limit = 8) {
   }).slice(0, limit);
 }
 
-if (typeof module !== "undefined") module.exports = { searchEntries };
+async function searchEntriesWhenCurrent(index, query, currentQuery, limit = 8) {
+  const entries = await index;
+  if (currentQuery() !== query) return null;
+  return searchEntries(entries, query, limit);
+}
+
+if (typeof module !== "undefined") module.exports = { searchEntries, searchEntriesWhenCurrent };
 
 if (typeof document !== "undefined") {
   const labels = JSON.parse(document.getElementById("copy-labels").textContent);
@@ -49,7 +55,8 @@ if (typeof document !== "undefined") {
         return;
       }
       try {
-        const matches = searchEntries(await index, query);
+        const matches = await searchEntriesWhenCurrent(index, query, () => input.value);
+        if (matches === null) return;
         const list = document.createElement("ul");
         for (const entry of matches) {
           const item = document.createElement("li");

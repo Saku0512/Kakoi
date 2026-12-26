@@ -26,6 +26,10 @@ class DocumentationSite(unittest.TestCase):
                              (build.ROOT / "site" / "install.sh").read_bytes())
             self.assertIn('Development preview / 開発プレビュー',
                           (output / "index.html").read_text("utf-8"))
+            self.assertIn('Latest published compiler / 最新の公開済みコンパイラ: v0.2.0',
+                          (output / "index.html").read_text("utf-8"))
+            self.assertIn('/blob/v0.2.0/docs/guide.md',
+                          (output / "index.html").read_text("utf-8"))
             for lang, other in (("en", "ja"), ("ja", "en")):
                 for page in build.PAGES:
                     html = (output / lang / page / "index.html").read_text("utf-8")
@@ -34,7 +38,7 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn('href="#content"', html)
                     self.assertIn('aria-current="page"', html)
                     self.assertIn('href="/Kakoi/style.css"', html)
-                    self.assertIn('/edit/release/v0.3.0/site/content/', html)
+                    self.assertIn('/edit/release/v0.3.0/site/releases/v0.3.0/', html)
                     self.assertIn(f'<p class="preview" role="status">{build.TEXT[lang]["preview"]}</p>', html)
 
     def test_release_urls_preserve_unversioned_preview_links(self):
@@ -113,7 +117,7 @@ class DocumentationSite(unittest.TestCase):
 
     def test_search_client_matches_all_terms_and_limits_results(self):
         script = r'''
-const { searchEntries } = require("./site/site.js");
+const { searchEntries, searchEntriesWhenCurrent } = require("./site/site.js");
 const entries = [
   {title: "ConstraintViolation", url: "/diagnostics/#constraint-violation", text: "constraint violation interval"},
   {title: "Where predicates", url: "/language/#where-predicates", text: "where predicate record"},
@@ -124,6 +128,18 @@ if (JSON.stringify(found.map(row => row.url)) !== JSON.stringify(["/language/#wh
 if (searchEntries(entries, "constraint", 8)[0].title !== "ConstraintViolation") process.exit(2);
 if (searchEntries(entries, "", 8).length !== 0) process.exit(3);
 if (searchEntries(Array(20).fill(entries[2]), "record", 5).length !== 5) process.exit(4);
+(async () => {
+  let resolveIndex;
+  let current = "constraint";
+  const pending = searchEntriesWhenCurrent(
+    new Promise((resolve) => { resolveIndex = resolve; }),
+    current,
+    () => current,
+  );
+  current = "";
+  resolveIndex(entries);
+  if (await pending !== null) process.exit(5);
+})().catch(() => process.exit(6));
 '''
         subprocess.run(["node", "-e", script], cwd=build.ROOT, check=True,
                        capture_output=True, text=True)
@@ -136,6 +152,11 @@ if (searchEntries(Array(20).fill(entries[2]), "record", 5).length !== 5) process
         self.assertIn('aria-label="コンパイラ版"', selector)
         self.assertIn('href="/Kakoi/v0.3.0/ja/diagnostics/"', selector)
         self.assertIn('href="/Kakoi/v0.4.0/ja/diagnostics/"', selector)
+
+    def test_documented_releases_own_their_sources(self):
+        for version, release in build.DOCUMENTED_RELEASES.items():
+            self.assertEqual(release["content"], build.RELEASES / version)
+            self.assertTrue(release["content"].is_dir())
 
     def test_bilingual_tutorials_run_with_matching_compiler(self):
         verifier = build.ROOT / "scripts" / "site_walkthrough.py"

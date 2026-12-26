@@ -13,13 +13,22 @@ import subprocess
 from urllib.parse import urlsplit, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTENT = ROOT / "site" / "content"
+RELEASES = ROOT / "site" / "releases"
 PAGES = ("", "setup", "learn", "learn/clock", "learn/reservation", "language",
          "diagnostics", "reference", "reference/cli")
 LANGUAGES = ("en", "ja")
 COMPILER_VERSION = "v0.3.0"
 LANGUAGE_EDITION = "v0.3.0"
-DOCUMENTED_VERSIONS = (COMPILER_VERSION,)
+PUBLISHED_COMPILER_VERSION = "v0.2.0"
+DOCUMENTED_RELEASES = {
+    COMPILER_VERSION: {
+        "content": RELEASES / COMPILER_VERSION,
+        "edition": LANGUAGE_EDITION,
+        "preview": True,
+    },
+}
+DOCUMENTED_VERSIONS = tuple(DOCUMENTED_RELEASES)
+CONTENT = DOCUMENTED_RELEASES[COMPILER_VERSION]["content"]
 LABELS = {
     "en": {"": "Overview", "setup": "Install", "learn": "Learn", "learn/clock": "First program",
            "learn/reservation": "Reservation tutorial", "language": "Language",
@@ -152,14 +161,15 @@ def render(source: Path) -> str:
     return result.stdout
 
 
-def build_pages(output: Path, base: str, site_base: str) -> None:
+def build_pages(output: Path, base: str, site_base: str, content: Path,
+                compiler_version: str, language_edition: str, preview: bool) -> None:
     output.mkdir(parents=True, exist_ok=True)
     for name in ("style.css", "site.js", "install.sh"):
         (output / name).write_bytes((ROOT / "site" / name).read_bytes())
     for lang in LANGUAGES:
         search_entries = []
         for i, page in enumerate(PAGES):
-            source = CONTENT / lang / (page or "index")
+            source = content / lang / (page or "index")
             source = source.with_suffix(".md")
             body = render(source)
             body = body.replace('href="/Kakoi/', f'href="{base}')
@@ -182,10 +192,12 @@ def build_pages(output: Path, base: str, site_base: str) -> None:
                 for j, key in ((i - 1, "previous"), (i + 1, "next"))
                 if 0 <= j < len(PAGES)
             )
-            edit = f"https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/{source.relative_to(ROOT).as_posix()}"
+            edit = ("https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/"
+                    f"{source.relative_to(ROOT).as_posix()}")
             search = f'''<form class="search" role="search"><label for="search-{lang}">{t['search']}</label>
 <input id="search-{lang}" type="search" autocomplete="off"><div class="search-results" aria-label="{t['search_results']}" hidden></div></form>'''
             versions = version_selector(site_base, lang, page, DOCUMENTED_VERSIONS)
+            preview_html = f'<p class="preview" role="status">{t["preview"]}</p>' if preview else ""
             page_html = f'''<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -194,11 +206,11 @@ def build_pages(output: Path, base: str, site_base: str) -> None:
 <link rel="alternate" hreflang="{other}" href="{url(base, other, page)}">
 <link rel="alternate" hreflang="{lang}" href="{url(base, lang, page)}">
 <script src="{base}site.js" defer></script></head>
-<body data-compiler-version="{COMPILER_VERSION}" data-language-edition="{LANGUAGE_EDITION}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
+<body data-compiler-version="{compiler_version}" data-language-edition="{language_edition}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
 <header><a class="brand" href="{url(base, lang, '')}">Kakoi</a>
 {search}{versions}<nav aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, page)}">{t['alternate']}</a></nav></header>
-<p class="preview" role="status">{t['preview']}</p>
-<p class="release-context"><span>{t['compiler']}: {COMPILER_VERSION}</span><span>{t['edition']}: {LANGUAGE_EDITION}</span></p>
+{preview_html}
+<p class="release-context"><span>{t['compiler']}: {compiler_version}</span><span>{t['edition']}: {language_edition}</span></p>
 <div class="layout"><nav class="chapters" aria-label="{t['menu']}">
 <details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>
 <aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
@@ -219,7 +231,7 @@ def build_pages(output: Path, base: str, site_base: str) -> None:
             encoding="utf-8",
         )
     (output / "index.html").write_text(
-        f'<!doctype html><html lang="en" data-compiler-version="{COMPILER_VERSION}" data-language-edition="{LANGUAGE_EDITION}"><head><meta charset="utf-8">'
+        f'<!doctype html><html lang="en" data-compiler-version="{compiler_version}" data-language-edition="{language_edition}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Kakoi documentation</title><link rel="stylesheet" href="'
         + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
@@ -229,11 +241,33 @@ def build_pages(output: Path, base: str, site_base: str) -> None:
         + '">日本語</a></p></main></body></html>', encoding="utf-8")
 
 
+def write_default_root(output: Path, base: str) -> None:
+    tag = PUBLISHED_COMPILER_VERSION
+    repository = f"https://github.com/Saku0512/Kakoi/blob/{tag}/docs/"
+    (output / "index.html").write_text(
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Kakoi documentation</title><link rel="stylesheet" href="'
+        + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
+        f'<p>Latest published compiler / 最新の公開済みコンパイラ: {tag}</p>'
+        f'<p><a href="{repository}guide.md">English documentation</a> · '
+        f'<a href="{repository}guide.ja.md">日本語ドキュメント</a></p>'
+        '<p class="preview">Development preview / 開発プレビュー</p><p><a href="'
+        + url(base, "en", "") + '">English v0.3.0 preview</a> · <a href="'
+        + url(base, "ja", "")
+        + '">日本語 v0.3.0 プレビュー</a></p></main></body></html>', encoding="utf-8")
+
+
 def build(output: Path, base: str) -> None:
     if not re.fullmatch(r"/(?:[a-zA-Z0-9_-]+/)*", base):
         raise ValueError("base must be an absolute directory URL, e.g. /Kakoi/")
-    build_pages(output, base, base)
-    build_pages(output / COMPILER_VERSION, f"{base}{COMPILER_VERSION}/", base)
+    current = DOCUMENTED_RELEASES[COMPILER_VERSION]
+    build_pages(output, base, base, current["content"], COMPILER_VERSION,
+                current["edition"], current["preview"])
+    write_default_root(output, base)
+    for version, release in DOCUMENTED_RELEASES.items():
+        build_pages(output / version, f"{base}{version}/", base, release["content"],
+                    version, release["edition"], release["preview"])
     check(output, base)
 
 
@@ -262,7 +296,7 @@ def check(output: Path, base: str) -> None:
                 raise ValueError(f"{file}: broken site link: {href}")
             if target.fragment and unquote(target.fragment) not in parsed[dest].ids:
                 raise ValueError(f"{file}: missing heading: {href}")
-    expected = 2 * (1 + len(LANGUAGES) * len(PAGES))
+    expected = (1 + len(DOCUMENTED_RELEASES)) * (1 + len(LANGUAGES) * len(PAGES))
     if len(pages) != expected:
         raise ValueError(f"expected {expected} pages, found {len(pages)}")
 

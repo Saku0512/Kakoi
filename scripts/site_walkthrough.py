@@ -9,12 +9,12 @@ import subprocess
 import tempfile
 
 GUIDES = (
-    "site/content/en/learn/reservation.md",
-    "site/content/ja/learn/reservation.md",
+    "site/releases/v0.3.0/en/learn/reservation.md",
+    "site/releases/v0.3.0/ja/learn/reservation.md",
 )
 LANGUAGE_GUIDES = (
-    "site/content/en/language.md",
-    "site/content/ja/language.md",
+    "site/releases/v0.3.0/en/language.md",
+    "site/releases/v0.3.0/ja/language.md",
 )
 
 

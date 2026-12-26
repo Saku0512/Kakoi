@@ -1,6 +1,6 @@
 # Documentation site source
 
-`site/content/en` and `site/content/ja` contain paired Markdown pages. Add a new route to `PAGES` and both label maps in `build.py`, then create the same relative `.md` path in each language. Give translated headings the same explicit `{#stable-id}`. The build rejects broken local links and missing language pages, emits one search index per language and publishes both the unversioned preview routes and stable `/v0.3.0/` routes. Keep compiler release status distinct from the language edition.
+`site/releases/VERSION/en` and `site/releases/VERSION/ja` contain paired, version-owned Markdown pages. Add a new route to `PAGES` and both label maps in `build.py`, then create the same relative `.md` path in each language. Give translated headings the same explicit `{#stable-id}`. Keep every documented release in `DOCUMENTED_RELEASES` so a new Pages artifact retains older URLs. The build rejects broken local links and missing language pages, emits one search index per language and publishes both the unversioned preview routes and stable versioned routes. Keep compiler release status distinct from the language edition. The project root links to the latest published compiler documentation; the development preview remains explicitly available below it.
 
 Install Pandoc and build locally:
 
