@@ -13,6 +13,7 @@ impl TextRule {
             Self::Prefix(_) => "prefix",
             Self::Suffix(_) => "suffix",
             Self::CharsExpr(_) | Self::Chars(..) => "chars",
+            Self::Pattern(_) => "pattern",
         }
     }
 
@@ -22,10 +23,16 @@ impl TextRule {
             Self::Prefix(s) | Self::Suffix(s) => 1 + s.len() / 8,
             Self::Chars(set, _) => set.cost(),
             Self::CharsExpr(_) => 1,
+            Self::Pattern(pattern) => 1 + pattern.source.len() / 8,
         }
     }
 }
 impl TextRules {
+    pub(super) fn has_pattern(&self) -> bool {
+        self.0
+            .iter()
+            .any(|rule| matches!(rule.as_ref(), TextRule::Pattern(_)))
+    }
     pub(super) fn same_structure(&self, other: &Self) -> bool {
         let keys = |rules: &Self| {
             let mut keys = rules
@@ -38,6 +45,7 @@ impl TextRules {
                     TextRule::Suffix(s) => format!("suffix:{s:?}"),
                     TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
                     TextRule::Chars(_, key) => format!("chars:{key}"),
+                    TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
                 })
                 .collect::<Vec<_>>();
             keys.sort();
@@ -69,6 +77,7 @@ impl TextRules {
                         let outside = a.difference(b);
                         !outside.inverted() && outside.minimum().is_none()
                     }
+                    (TextRule::Pattern(a), TextRule::Pattern(b)) => a.source == b.source,
                     _ => false,
                 };
                 if found {
@@ -187,6 +196,12 @@ impl TextRules {
                 TextRule::CharsExpr(_) => {
                     unreachable!("character domains are resolved before checking")
                 }
+                TextRule::Pattern(pattern) => {
+                    if budget.match_pattern(pattern, s, at)? {
+                        continue;
+                    }
+                    (format!("/{}/", pattern.source), format!("{s:?}"))
+                }
             };
             let key = rule.key();
             let expected = format!("{}[{key}: {wanted}]", name.unwrap_or("string"));
@@ -200,12 +215,22 @@ impl TextRules {
         Ok(())
     }
 
-    pub(super) fn membership(&self, c: &mut Checker<'_>, at: Span, reg: Reg) -> Result<Reg> {
+    pub(super) fn membership(
+        &self,
+        c: &mut Checker<'_>,
+        at: Span,
+        value: Candidate<'_>,
+    ) -> Result<Reg> {
+        let reg = value.id;
         let mut all = None;
         let mut scalars = None;
         let mut bytes = None;
         for rule in self.0.iter() {
             c.budget.charge_domain(rule.cost(), at)?;
+            if let TextRule::Pattern(pattern) = rule.as_ref() {
+                all = Some(Self::pattern_membership(c, at, value, pattern, all)?);
+                continue;
+            }
             let test = match rule.as_ref() {
                 TextRule::Len(a, b) | TextRule::Bytes(a, b) => {
                     let (op, cache) = if matches!(rule.as_ref(), TextRule::Bytes(..)) {
@@ -246,6 +271,7 @@ impl TextRules {
                 TextRule::CharsExpr(_) => {
                     unreachable!("character domains are resolved before lowering")
                 }
+                TextRule::Pattern(_) => unreachable!(),
             };
             all = Some(match all {
                 None => test,
@@ -256,5 +282,77 @@ impl TextRules {
             Some(r) => Ok(r),
             None => c.constant(at, Value::Bool(true)),
         }
+    }
+
+    fn pattern_membership(
+        c: &mut Checker<'_>,
+        at: Span,
+        value: Candidate<'_>,
+        pattern: &crate::Pattern,
+        prior: Option<Reg>,
+    ) -> Result<Reg> {
+        let prior_truth = prior
+            .map(|id| matches!(c.fact(id), Value::Bool(true)))
+            .unwrap_or(true);
+        let branch = prior.map(|old| {
+            c.mark(
+                at,
+                Inst::Branch(
+                    old,
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                ),
+            )
+        });
+        let rhs = branch.map(|_| c.mark(at, Inst::Block));
+        let source = c.constant(at, Value::String(pattern.source.clone()))?;
+        let args = vec![value.id, source];
+        let evaluate = !c.skipped && value.knowledge != Knowledge::TypeOnly && prior_truth;
+        let matches = if evaluate {
+            let Value::String(s) = c.fact(value.id).clone() else {
+                unreachable!()
+            };
+            c.budget.match_pattern(pattern, &s, at)?
+        } else {
+            false
+        };
+        let test = c.push(
+            at,
+            Inst::Apply(Op::PatternMatches, args),
+            Some(Value::Bool(matches)),
+        )?;
+        let Some(old) = prior else { return Ok(test) };
+        let joined_fact = if prior_truth {
+            c.fact(test).clone()
+        } else {
+            Value::Bool(false)
+        };
+        let join = c.program.0.len() + 1;
+        c.mark(
+            at,
+            Inst::Jump(Edge {
+                target: join,
+                args: vec![test],
+            }),
+        );
+        c.mark(at, Inst::Block);
+        c.program.0[branch.unwrap()].inst = Inst::Branch(
+            old,
+            Edge {
+                target: rhs.unwrap(),
+                args: vec![],
+            },
+            Edge {
+                target: join,
+                args: vec![old],
+            },
+        );
+        c.push(at, Inst::Param, Some(joined_fact))
     }
 }

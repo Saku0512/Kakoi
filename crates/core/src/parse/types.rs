@@ -510,7 +510,15 @@ impl<'a> Parser<'a> {
             "lex" => {
                 self.range(true, true)?;
             }
-            "pattern" if matches!(value.kind, Kind::Pattern(_)) => self.pos += 1,
+            "pattern" if matches!(value.kind, Kind::Pattern(_)) => {
+                let Kind::Pattern(pattern) = &value.kind else {
+                    unreachable!()
+                };
+                self.pos += 1;
+                return Ok(Condition::Rule(TextRule::Pattern(std::sync::Arc::new(
+                    pattern.clone(),
+                ))));
+            }
             "prefix" | "suffix" | "contains" => {
                 let Kind::Text(text) = &value.kind else {
                     return Err(self.syntax(&format!("invalid {} constraint value", key.raw)));

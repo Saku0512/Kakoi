@@ -175,7 +175,7 @@ CASES = [
          "accept", stdout=b"", exit_status=0),
     Case("pattern", "Pattern syntax",
          b'type A=string[pattern:/a/];fn main(){}',
-         "unsupported", ((None, "UnsupportedCore", 14, 21),)),
+         "accept", stdout=b"", exit_status=0),
     Case("odds", "Exact probability",
          b'fn main(){print(odds{true});}',
          "unsupported", ((3, "UnsupportedExtension", 16, 20),)),

@@ -43,7 +43,7 @@ fn finish(frame: Frame, nodes: &mut Vec<Node>) -> Result<usize, PatternLimit> {
     combine(nodes, choices, false)
 }
 
-fn tree(pattern: &Pattern) -> Result<(Vec<Node>, usize), PatternLimit> {
+fn tree(pattern: &Pattern, work: &mut usize) -> Result<(Vec<Node>, usize), PatternLimit> {
     if pattern.parts.len() > MAX_STATES {
         return Err(PatternLimit);
     }
@@ -61,6 +61,7 @@ fn tree(pattern: &Pattern) -> Result<(Vec<Node>, usize), PatternLimit> {
             _ => 1,
         };
         complexity = complexity.checked_add(cost).ok_or(PatternLimit)?;
+        *work = work.checked_sub(cost).ok_or(PatternLimit)?;
         if complexity > MAX_STATES {
             return Err(PatternLimit);
         }
@@ -124,14 +125,13 @@ enum Task {
     StarJoin(usize),
 }
 
-fn compile(pattern: &Pattern) -> Result<(Vec<State>, usize), PatternLimit> {
-    let (nodes, root) = tree(pattern)?;
+fn compile(pattern: &Pattern, work: &mut usize) -> Result<(Vec<State>, usize), PatternLimit> {
+    let (nodes, root) = tree(pattern, work)?;
     let mut states = vec![State::Accept];
     let mut tasks = vec![Task::Eval(root)];
     let mut next = 0;
-    let mut work = MAX_WORK;
     while let Some(task) = tasks.pop() {
-        work = work.checked_sub(1).ok_or(PatternLimit)?;
+        *work = work.checked_sub(1).ok_or(PatternLimit)?;
         if states.len() >= MAX_STATES {
             return Err(PatternLimit);
         }
@@ -255,19 +255,20 @@ impl Pattern {
     /// Match the complete Unicode scalar sequence. Exhausting the work or
     /// state limit returns an incomplete result rather than a mismatch.
     pub fn is_match(&self, text: &str) -> Result<bool, PatternLimit> {
-        let (states, start) = compile(self)?;
         let mut work = MAX_WORK;
+        self.match_with_budget(text, &mut work)
+    }
+
+    pub(crate) fn match_with_budget(
+        &self,
+        text: &str,
+        work: &mut usize,
+    ) -> Result<bool, PatternLimit> {
+        let (states, start) = compile(self, work)?;
         let mut active = Vec::new();
         let mut seen = vec![0; states.len()];
         let mut generation = 1;
-        closure(
-            &states,
-            start,
-            &mut seen,
-            generation,
-            &mut active,
-            &mut work,
-        )?;
+        closure(&states, start, &mut seen, generation, &mut active, work)?;
         for ch in text.chars() {
             let mut next = Vec::new();
             generation += 1;
@@ -277,11 +278,9 @@ impl Pattern {
                         PatternAtom::Class { ranges, .. } => 1 + ranges.len(),
                         _ => 1,
                     };
-                    work = work.checked_sub(cost).ok_or(PatternLimit)?;
+                    *work = work.checked_sub(cost).ok_or(PatternLimit)?;
                     if accepts(atom, ch) {
-                        closure(
-                            &states, *target, &mut seen, generation, &mut next, &mut work,
-                        )?;
+                        closure(&states, *target, &mut seen, generation, &mut next, work)?;
                     }
                 }
             }
@@ -347,6 +346,7 @@ mod tests {
             pattern("a*").is_match(&"a".repeat(5_000_000)),
             Err(PatternLimit)
         );
+        assert_eq!(pattern("(a|aa)*b").is_match(&"a".repeat(2_000)), Ok(false));
     }
 
     #[test]

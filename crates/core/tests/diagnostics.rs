@@ -33,13 +33,9 @@ fn pattern_position_and_escaping() {
                 .iter()
                 .any(|t| t.raw == literal && &src[t.span.0..t.span.1] == literal)
         );
-        reject(&src, "UnsupportedCore", "pattern");
+        check(src.as_bytes()).unwrap();
     }
-    reject(
-        r#"type T=string[len: 2, pattern: /a\/b/];fn main(){}"#,
-        "UnsupportedCore",
-        "pattern",
-    );
+    check(br#"type T=string[len: 2, pattern: /a\/b/];fn main(){}"#).unwrap();
 }
 
 #[test]
@@ -374,8 +370,8 @@ fn nested_syntax_failures_are_not_masked_by_outer_constructs() {
 
 #[test]
 fn type_and_expression_syntax_have_distinct_boundaries() {
+    check(b"type P=string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];fn main(){}").unwrap();
     for src in [
-        "type P=string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];",
         "type T=int {underflow => respawn(-1);overflow => wrap;};",
         "type T=int {underflow => (respawn(x));};",
         "type T=int {overflow => evolve(x)+1;};",

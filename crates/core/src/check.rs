@@ -422,7 +422,11 @@ impl<'a> Checker<'a> {
         let value = op.eval(&values).map_err(|code| {
             span.error(
                 DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
-                "division or remainder by zero",
+                if code == "ResourceLimit" {
+                    "compiler work budget exceeded"
+                } else {
+                    "division or remainder by zero"
+                },
             )
         })?;
         self.push(span, Inst::Apply(op, args), Some(value))

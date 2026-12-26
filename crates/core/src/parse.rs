@@ -29,6 +29,7 @@ pub enum TextRule {
         std::sync::Arc<crate::integer_set::IntegerSet>,
         std::sync::Arc<str>,
     ),
+    Pattern(std::sync::Arc<crate::Pattern>),
 }
 pub struct CharExpr(pub Vec<CharPart>);
 pub enum CharPart {

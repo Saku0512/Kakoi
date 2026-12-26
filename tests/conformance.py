@@ -382,10 +382,14 @@ class Conformance(unittest.TestCase):
                                len(bad.source), bad.loop_rank)
 
     def test_pattern_constraint(self):
+        self.compare(
+            'type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'
+            'fn main() { let p: ProductCode = "ABC-1234"; print(p); }',
+            b"ABC-1234\n")
         self.assert_rejected(
             'type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'
-            'fn main() { let p: ProductCode = "ABC-1234"; }',
-            3, "UnsupportedCore", "pattern")
+            'fn main() { let invalidName: ProductCode = "bad"; }',
+            1, "ConstraintViolation", "invalidName")
         self.assert_rejected(
             'type T = string[pattern: /abc\n]; fn main() {}',
             1, "InvalidToken", "/abc")
@@ -399,6 +403,34 @@ fn main(){print(valid(""),valid("猫🌙"),valid("abc"),valid("q"),valid("é"),v
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),
                                  b"true true true false false false\n")
+
+    def test_pattern_matching_across_execution_engines(self):
+        self.src.write_text(r'''type S=string[len:1..3,pattern:/(a|ab)b/];
+fn valid(s:string)->bool{return s in S;}
+fn main(){print(valid("ab"),valid("abb"),valid("a"),valid("xabb"),"🌙\n" in string[pattern:/^..$/]);}''', encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 b"true true false false true\n")
+        self.src.write_text(r'''type S=string[bytes:1,pattern:/a{999999999999999999999}/];
+fn valid(s:string)->bool{return s in S;}
+fn main(){print(valid("xx"));}''', encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(short_circuit=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"false\n")
+        self.src.write_text(r'''type S=string[pattern:/a{999999999999999999999}/];
+type R=struct {a:int[0];z:S;};
+fn valid(a:int,z:string)->bool{return {a:a,z:z} in R;}
+fn main(){print(valid(1,"a"));}''', encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(record_short_circuit=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"false\n")
+        self.src.write_text(r'''type S=string[pattern:/a{999999999999999999999}/];
+fn valid(s:string)->bool{return s in S;}
+fn main(){print(valid("a"));}''', encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(limit=mode):
+                self.assertIn(b"ResourceLimit", self.cli("kakoi", "run", self.src, mode, status=4))
 
     def test_contextual_syntax(self):
         self.assert_rejected("fn main(){ let x: int[bad] = 1; }",

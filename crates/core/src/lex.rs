@@ -1,6 +1,6 @@
 use crate::{DiagnosticCode, Result, Span};
 mod matcher;
-mod pattern;
+pub(crate) mod pattern;
 pub use matcher::PatternLimit;
 pub use pattern::{Pattern, PatternAtom, PatternPart, Repetition};
 

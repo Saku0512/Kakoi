@@ -45,6 +45,7 @@ fn symbol(op: Op) -> &'static str {
         StartsWith => "starts_with",
         EndsWith => "ends_with",
         CharsIn => "chars_in",
+        PatternMatches => "pattern_matches",
         Both => "both",
         ScalarCount => "scalar_count",
         Between => "between",

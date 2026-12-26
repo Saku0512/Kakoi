@@ -163,7 +163,7 @@ fn repetition(input: &mut Chars<'_>) -> Option<Repetition> {
     })
 }
 
-fn parse(body: &str) -> Option<Pattern> {
+pub(crate) fn parse(body: &str) -> Option<Pattern> {
     let mut input = body.chars();
     let anchored_start = take(&mut input, '^');
     let mut anchored_end = false;

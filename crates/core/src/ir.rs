@@ -87,6 +87,7 @@ pub enum Op {
     StartsWith,
     EndsWith,
     CharsIn,
+    PatternMatches,
     Both,
     ScalarCount,
     Between,
@@ -120,7 +121,7 @@ impl Op {
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
             | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
             (ScalarCount | ByteCount, [String]) | (ScalarRank, [Char]) => Some(Int),
-            (StartsWith | EndsWith | CharsIn, [String, String]) => Some(Bool),
+            (StartsWith | EndsWith | CharsIn | PatternMatches, [String, String]) => Some(Bool),
             (Not, [Bool]) | (Between, [Int, Int, Int]) | (Both | Either, [Bool, Bool]) => {
                 Some(Bool)
             }
@@ -139,6 +140,13 @@ impl Op {
             (ByteCount, [String(s)]) => Ok(Int(s.len().into())),
             (StartsWith, [String(s), String(p)]) => Ok(Bool(s.starts_with(p.as_ref()))),
             (EndsWith, [String(s), String(p)]) => Ok(Bool(s.ends_with(p.as_ref()))),
+            (PatternMatches, [String(s), String(pattern)]) => {
+                if pattern.len() >= 1_048_576 {
+                    return Err("ResourceLimit");
+                }
+                let pattern = crate::lex::pattern::parse(pattern).ok_or("InvalidOperation")?;
+                pattern.is_match(s).map(Bool).map_err(|_| "ResourceLimit")
+            }
             (CharsIn, [String(s), String(encoded)]) => {
                 let mut pieces = encoded.split(';');
                 let inverse = match pieces.next() {
@@ -279,6 +287,11 @@ pub const MAX_CALL_FRAMES: usize = 256;
 /// Distinguish execution failures from writes to the output stream.
 #[derive(Debug)]
 pub struct RuntimeError(&'static str);
+impl RuntimeError {
+    pub fn exit_status(&self) -> u8 {
+        if self.0 == "ResourceLimit" { 4 } else { 1 }
+    }
+}
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
