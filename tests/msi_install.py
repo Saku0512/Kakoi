@@ -65,7 +65,7 @@ def path_entries(value):
 
 
 def check_documented_checksum(msi):
-    sources = [(Path(__file__).resolve().parents[1] / "site/content" / lang / "setup.md")
+    sources = [(Path(__file__).resolve().parents[1] / "site/releases/v0.3.0" / lang / "setup.md")
                .read_text("utf-8") for lang in ("en", "ja")]
     snippets = [re.findall(r"```powershell\n(.*?)\n```", source, re.S) for source in sources]
     if len(snippets[0]) != 1 or snippets[0] != snippets[1]:
