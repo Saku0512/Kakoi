@@ -453,7 +453,112 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
 
 // Closed predicates can be decided without treating an unknown helper or
 // unimplemented operation as either true or false. The caller keeps the
-// implementation gap when this returns None.
+// implementation gap when this returns None. Keep a small owned copy of the
+// pure expression language because the checker consumes entry bodies while
+// retaining source-name lifetimes.
+#[derive(Clone)]
+enum ClosedExpr<'a> {
+    Lit(Span, Value),
+    Read(Span, &'a str),
+    Select(Span, Box<ClosedExpr<'a>>, &'a str),
+    Apply(Span, Op, Vec<ClosedExpr<'a>>),
+    Logic(Span, bool, Vec<ClosedExpr<'a>>),
+    Call(Span, &'a str, Vec<ClosedExpr<'a>>),
+    Unsupported(Span),
+}
+
+impl<'a> ClosedExpr<'a> {
+    fn from_expr(expr: &Expr<'a>) -> Self {
+        match &expr.node {
+            Node::Lit(value) => Self::Lit(expr.span, value.clone()),
+            Node::Read(name) => Self::Read(expr.span, name.0),
+            Node::Select(parent, field, _) => {
+                Self::Select(expr.span, Box::new(Self::from_expr(parent)), field.0)
+            }
+            Node::Apply(op, _, args) => {
+                Self::Apply(expr.span, *op, args.iter().map(Self::from_expr).collect())
+            }
+            Node::Logic { and, terms, .. } => {
+                Self::Logic(expr.span, *and, terms.iter().map(Self::from_expr).collect())
+            }
+            Node::Call(name, args) => Self::Call(
+                expr.span,
+                name.0,
+                args.iter().map(Self::from_expr).collect(),
+            ),
+            _ => Self::Unsupported(expr.span),
+        }
+    }
+
+    fn span(&self) -> Span {
+        match self {
+            Self::Lit(span, _)
+            | Self::Read(span, _)
+            | Self::Select(span, _, _)
+            | Self::Apply(span, _, _)
+            | Self::Logic(span, _, _)
+            | Self::Call(span, _, _)
+            | Self::Unsupported(span) => *span,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ClosedStmt<'a> {
+    Bind(&'a str, ClosedExpr<'a>),
+    Return(ClosedExpr<'a>),
+    If(Vec<(Option<ClosedExpr<'a>>, Vec<ClosedStmt<'a>>)>),
+    Unsupported,
+}
+
+#[derive(Clone)]
+pub(super) struct ClosedFunction<'a> {
+    parameters: Vec<&'a str>,
+    body: Vec<ClosedStmt<'a>>,
+}
+
+pub(super) type ClosedFunctions<'a> = HashMap<&'a str, ClosedFunction<'a>>;
+
+fn closed_statements<'a>(statements: &[Stmt<'a>]) -> Vec<ClosedStmt<'a>> {
+    statements
+        .iter()
+        .map(|statement| match statement {
+            Stmt::Bind(false, name, _, expr) => {
+                ClosedStmt::Bind(name.0, ClosedExpr::from_expr(expr))
+            }
+            Stmt::Return(_, Some(expr)) => ClosedStmt::Return(ClosedExpr::from_expr(expr)),
+            Stmt::If(_, arms) => ClosedStmt::If(
+                arms.iter()
+                    .map(|arm| {
+                        (
+                            arm.condition.as_ref().map(ClosedExpr::from_expr),
+                            closed_statements(&arm.body),
+                        )
+                    })
+                    .collect(),
+            ),
+            _ => ClosedStmt::Unsupported,
+        })
+        .collect()
+}
+
+pub(super) fn closed_functions<'a>(file: &File<'a>) -> ClosedFunctions<'a> {
+    file.functions
+        .iter()
+        .filter_map(|function| {
+            function.body.as_ref().map(|body| {
+                (
+                    function.name.0,
+                    ClosedFunction {
+                        parameters: function.parameters.iter().map(|p| p.name.0).collect(),
+                        body: closed_statements(&body.body),
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 struct View<'d, 'a> {
     value: Value,
@@ -478,28 +583,38 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
 }
 
 fn evaluate<'d, 'a>(
-    expr: &Expr<'a>,
+    expr: &ClosedExpr<'a>,
     candidate: &View<'d, 'a>,
+    functions: &ClosedFunctions<'a>,
+    locals: &HashMap<&'a str, View<'d, 'a>>,
+    depth: usize,
     budget: &mut Budget,
 ) -> Result<Option<View<'d, 'a>>> {
-    budget.charge_domain(1, expr.span)?;
+    let at = expr.span();
+    budget.charge_domain(1, at)?;
     let plain = |value| {
         Some(View {
             value,
             domain: None,
         })
     };
-    match &expr.node {
-        Node::Lit(value) => {
-            charge_value(value, expr.span, budget)?;
+    match expr {
+        ClosedExpr::Lit(_, value) => {
+            charge_value(value, at, budget)?;
             Ok(plain(value.clone()))
         }
-        Node::Read(Name("value", _)) => {
-            charge_value(&candidate.value, expr.span, budget)?;
+        ClosedExpr::Read(_, name) if locals.contains_key(name) => {
+            let value = locals.get(name).unwrap();
+            charge_value(&value.value, at, budget)?;
+            Ok(Some(value.clone()))
+        }
+        ClosedExpr::Read(_, "value") => {
+            charge_value(&candidate.value, expr.span(), budget)?;
             Ok(Some(candidate.clone()))
         }
-        Node::Select(parent, field, _) => {
-            let Some(parent) = evaluate(parent, candidate, budget)? else {
+        ClosedExpr::Select(_, parent, field) => {
+            let Some(parent) = evaluate(parent, candidate, functions, locals, depth, budget)?
+            else {
                 return Ok(None);
             };
             let (Some(domain), Value::Record(_, values)) = (parent.domain, parent.value) else {
@@ -511,7 +626,7 @@ fn evaluate<'d, 'a>(
             let Some((index, (_, field_domain))) = fields
                 .iter()
                 .enumerate()
-                .find(|(_, (name, _))| *name == field.0)
+                .find(|(_, (name, _))| name == field)
             else {
                 return Ok(None);
             };
@@ -520,10 +635,11 @@ fn evaluate<'d, 'a>(
                 domain: Some(field_domain),
             }))
         }
-        Node::Apply(op, at, args) => {
+        ClosedExpr::Apply(at, op, args) => {
             let mut values = Vec::with_capacity(args.len());
             for arg in args {
-                let Some(value) = evaluate(arg, candidate, budget)? else {
+                let Some(value) = evaluate(arg, candidate, functions, locals, depth, budget)?
+                else {
                     return Ok(None);
                 };
                 values.push(value.value);
@@ -558,9 +674,10 @@ fn evaluate<'d, 'a>(
             }
             Ok(plain(value))
         }
-        Node::Logic { and, terms, .. } => {
+        ClosedExpr::Logic(_, and, terms) => {
             for term in terms {
-                let Some(value) = evaluate(term, candidate, budget)? else {
+                let Some(value) = evaluate(term, candidate, functions, locals, depth, budget)?
+                else {
                     return Ok(None);
                 };
                 let Value::Bool(value) = value.value else {
@@ -572,32 +689,115 @@ fn evaluate<'d, 'a>(
             }
             Ok(plain(Value::Bool(*and)))
         }
-        Node::Read(_)
-        | Node::Draw(..)
-        | Node::Call(..)
-        | Node::Membership(..)
-        | Node::Metadata(..)
-        | Node::Record(..)
-        | Node::Unsupported(..) => Ok(None),
+        ClosedExpr::Call(_, name, args) => {
+            if depth >= 256 {
+                return Ok(None);
+            }
+            let Some(function) = functions.get(name) else {
+                return Ok(None);
+            };
+            if function.parameters.len() != args.len() {
+                return Ok(None);
+            }
+            let mut call_locals = HashMap::new();
+            for (parameter, arg) in function.parameters.iter().zip(args) {
+                let Some(value) = evaluate(arg, candidate, functions, locals, depth, budget)?
+                else {
+                    return Ok(None);
+                };
+                call_locals.insert(*parameter, value);
+            }
+            evaluate_statements(
+                &function.body,
+                candidate,
+                functions,
+                &mut call_locals,
+                depth + 1,
+                budget,
+            )
+        }
+        ClosedExpr::Read(..) | ClosedExpr::Unsupported(..) => Ok(None),
     }
+}
+
+fn evaluate_statements<'d, 'a>(
+    statements: &[ClosedStmt<'a>],
+    candidate: &View<'d, 'a>,
+    functions: &ClosedFunctions<'a>,
+    locals: &mut HashMap<&'a str, View<'d, 'a>>,
+    depth: usize,
+    budget: &mut Budget,
+) -> Result<Option<View<'d, 'a>>> {
+    for statement in statements {
+        match statement {
+            ClosedStmt::Bind(name, expr) => {
+                let Some(value) = evaluate(expr, candidate, functions, locals, depth, budget)?
+                else {
+                    return Ok(None);
+                };
+                locals.insert(*name, value);
+            }
+            ClosedStmt::Return(expr) => {
+                return evaluate(expr, candidate, functions, locals, depth, budget);
+            }
+            ClosedStmt::If(arms) => {
+                for (condition, body) in arms {
+                    let selected = match condition {
+                        None => true,
+                        Some(condition) => {
+                            let Some(value) =
+                                evaluate(condition, candidate, functions, locals, depth, budget)?
+                            else {
+                                return Ok(None);
+                            };
+                            let Value::Bool(value) = value.value else {
+                                return Ok(None);
+                            };
+                            value
+                        }
+                    };
+                    if selected {
+                        let mut arm_locals = locals.clone();
+                        return evaluate_statements(
+                            body,
+                            candidate,
+                            functions,
+                            &mut arm_locals,
+                            depth,
+                            budget,
+                        );
+                    }
+                }
+            }
+            ClosedStmt::Unsupported => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn evaluate_closed<'a>(
     expr: &Expr<'a>,
     value: &Value,
     domain: &Domain<'a>,
+    functions: &ClosedFunctions<'a>,
     budget: &mut Budget,
 ) -> Result<Option<bool>> {
     let candidate = View {
         value: value.clone(),
         domain: Some(domain),
     };
-    Ok(
-        evaluate(expr, &candidate, budget)?.and_then(|view| match view.value {
-            Value::Bool(result) => Some(result),
-            _ => None,
-        }),
-    )
+    Ok(evaluate(
+        &ClosedExpr::from_expr(expr),
+        &candidate,
+        functions,
+        &HashMap::new(),
+        0,
+        budget,
+    )?
+    .and_then(|view| match view.value {
+        Value::Bool(result) => Some(result),
+        _ => None,
+    }))
 }
 
 #[cfg(test)]

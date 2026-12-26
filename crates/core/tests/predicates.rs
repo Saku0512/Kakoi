@@ -140,7 +140,20 @@ fn closed_predicates_distinguish_false_from_evaluation_failure() {
     let deferred = codes(
         "type T=int where helper(value);fn helper(x:int)->bool{return x>0;}fn main(){let n:T=0;}",
     );
-    assert!(!deferred.is_empty() && deferred.iter().all(|code| *code == "UnsupportedCore"));
+    assert_eq!(deferred, ["ConstraintViolation"]);
+
+    assert_eq!(
+        codes(
+            "type T=int where helper(value);fn helper(x:int)->bool{return 1/x>0;}fn main(){let n:T=0;}"
+        ),
+        ["PredicateError"]
+    );
+    assert_eq!(
+        codes(
+            "type T=int where outer(value);fn outer(x:int)->bool{return inner(x);}fn inner(x:int)->bool{let y=x;if(y>0){return true;}return false;}fn main(){let n:T=0;}"
+        ),
+        ["ConstraintViolation"]
+    );
 }
 
 #[test]

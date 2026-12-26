@@ -111,6 +111,7 @@ struct Checker<'a> {
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
+    predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
     locals: Scopes<'a>,
     program: Program,
     // A draw has a type placeholder here. The flow pass owns its payload
@@ -336,6 +337,7 @@ impl<'a> Checker<'a> {
     fn new(
         types: Types<'a>,
         functions: HashMap<&'a str, Option<Span>>,
+        predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
         errors: Vec<Diagnostic>,
         budget: Budget,
     ) -> Self {
@@ -368,6 +370,7 @@ impl<'a> Checker<'a> {
             errors,
             types,
             functions,
+            predicate_functions,
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
@@ -672,7 +675,13 @@ impl<'a> Checker<'a> {
                     rules.check(text, d.name, dest, span, &mut self.budget)?;
                 }
                 ValidationStage::Predicate(predicate_at, predicate) => {
-                    match predicates::evaluate_closed(predicate, &candidate, d, &mut self.budget) {
+                    match predicates::evaluate_closed(
+                        predicate,
+                        &candidate,
+                        d,
+                        &self.predicate_functions,
+                        &mut self.budget,
+                    ) {
                         Ok(Some(true)) => {}
                         Ok(Some(false)) => {
                             let expected =
@@ -1447,9 +1456,16 @@ fn lower_module<'a>(
         return Err(ordered_diagnostics(errors));
     }
     let mut program = Program::default();
+    let predicate_functions = Arc::new(predicates::closed_functions(file));
     for fun in &file.functions {
         let signature = &signatures[fun.name.0];
-        let mut c = Checker::new(types.clone(), functions.clone(), vec![], budget);
+        let mut c = Checker::new(
+            types.clone(),
+            functions.clone(),
+            Arc::clone(&predicate_functions),
+            vec![],
+            budget,
+        );
         c.module = true;
         c.symbolic = true;
         c.skipped = true;
@@ -1701,7 +1717,14 @@ pub(crate) fn lower_with_exports(
             .as_ref()
             .is_some_and(|domain| domain.stages.has_predicates())
     });
-    let mut c = Checker::new(types, modules.functions, errors, budget);
+    let predicate_functions = Arc::new(predicates::closed_functions(&file));
+    let mut c = Checker::new(
+        types,
+        modules.functions,
+        predicate_functions,
+        errors,
+        budget,
+    );
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.

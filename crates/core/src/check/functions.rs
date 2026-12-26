@@ -143,6 +143,7 @@ pub(super) fn validate<'a>(
     let mut scalar = Checker::new(
         types.clone(),
         HashMap::new(),
+        Arc::new(predicates::closed_functions(file)),
         Vec::new(),
         std::mem::take(budget),
     );
