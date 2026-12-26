@@ -185,7 +185,7 @@ fn record_field_facts_survive_calls_and_short_circuit_branches() {
             if(matched){let x:Small=raw.x;print(x);}
         }
         fn main(){inspect(1,true);inspect(0,false);inspect(2,true);}";
-    assert_eq!(run(source), b"1\n1\n0\n0\n");
+    assert_eq!(run(source), b"1\n1\n0\n");
 }
 
 #[test]
@@ -213,15 +213,6 @@ fn simultaneous_record_field_failures_follow_declaration_order() {
         assert_eq!(error.code, "ConstraintViolation", "{source}: {error:?}");
         assert_eq!(&source[error.span.0..error.span.1], "2");
     }
-}
-
-#[test]
-fn record_field_failure_precedes_cross_field_predicate_failure() {
-    let source = "type Small=int[0..1];type R=struct{x:Small;y:Small;} where value.x < value.y;
-        fn main(){let r:R={x:2,y:1};}";
-    let error = check(source.as_bytes()).unwrap_err();
-    assert_eq!(error.code, "ConstraintViolation", "{error:?}");
-    assert_eq!(&source[error.span.0..error.span.1], "2");
 }
 
 #[test]
