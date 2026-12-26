@@ -28,6 +28,9 @@ impl TextRule {
     }
 }
 impl TextRules {
+    pub(super) fn from_rules(rules: &[Rc<TextRule>]) -> Self {
+        Self(Rc::new(rules.to_vec()))
+    }
     pub(super) fn has_pattern(&self) -> bool {
         self.0
             .iter()

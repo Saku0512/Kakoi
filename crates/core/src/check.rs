@@ -184,7 +184,7 @@ impl<'a> Checker<'a> {
                 variants: None,
                 enum_origin: None,
                 structure: None,
-                predicates: Default::default(),
+                stages: Default::default(),
                 post_predicate_constraints: false,
                 bounds: None,
                 correction: None,
@@ -536,13 +536,15 @@ impl<'a> Checker<'a> {
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
         }
-        // The current flattened domain cannot yet replay constraints and
-        // corrections that follow an inherited predicate in source order.
-        if d.post_predicate_constraints || (!d.predicates.is_empty() && d.correction.is_some()) {
+        if d.stages.has_predicates() {
+            if d.correction.is_none() && v.knowledge == Knowledge::Constant {
+                self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())?;
+            }
             return Ok(Candidate {
+                id,
                 name: d.name,
                 pending: false,
-                ..v
+                knowledge: v.knowledge,
             });
         }
         // Type-only inputs still need an executable correction instruction.
@@ -597,49 +599,87 @@ impl<'a> Checker<'a> {
                     .in_flow(flow));
             }
         }
-        if v.knowledge == Knowledge::Constant && !d.predicates.is_empty() {
-            let candidate = self.fact(id).clone();
-            for (predicate_at, predicate) in d.predicates.iter() {
-                match predicates::evaluate_closed(predicate, &candidate, d, &mut self.budget) {
-                    Ok(Some(true)) => {}
-                    Ok(Some(false)) => {
-                        let expected =
-                            format!("{} satisfying its predicate", d.name.unwrap_or("value"));
-                        let actual = match &candidate {
-                            Value::String(text) if text.len() > 128 => {
-                                format!("a string of {} UTF-8 bytes", text.len())
-                            }
-                            Value::String(text) => format!("{text:?}"),
-                            Value::Record(..) => "a record".into(),
-                            _ => candidate.to_string(),
-                        };
-                        return Err(span
-                            .error(
-                                DiagnosticCode::ConstraintViolation,
-                                format!("'{dest}' requires {expected}, got {actual}"),
-                            )
-                            .with_evidence(dest, expected, actual)
-                            .related(*predicate_at, "predicate returned false"));
-                    }
-                    Ok(None) => break,
-                    Err(error) if error.code == "ResourceLimit" => return Err(error),
-                    Err(error) => {
-                        return Err(span
-                            .error(
-                                DiagnosticCode::PredicateError,
-                                "predicate evaluation failed",
-                            )
-                            .related(error.span, &error.message));
-                    }
-                }
-            }
-        }
         Ok(Candidate {
             id,
             name: d.name,
             pending: false,
             knowledge: v.knowledge,
         })
+    }
+
+    fn check_predicate_stages(
+        &mut self,
+        Name(dest, span): Name<'a>,
+        d: &Domain<'a>,
+        candidate: Value,
+    ) -> Result<()> {
+        use domains::ValidationStage;
+        for stage in d.stages.ordered(span, &mut self.budget)? {
+            match stage {
+                ValidationStage::Bounds(set) => {
+                    let measure = match &candidate {
+                        Value::Int(n) => n.clone(),
+                        Value::Char(c) => scalar_rank(*c),
+                        _ => return Ok(()),
+                    };
+                    self.budget.charge_domain(set.cost(), span)?;
+                    if !set.contains(&measure) {
+                        let expected = format!("{}[{set}]", d.name.unwrap_or("value"));
+                        let actual = match &candidate {
+                            Value::Char(c) => format!("{c:?}"),
+                            _ => measure.to_string(),
+                        };
+                        return Err(span
+                            .error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{dest}' requires {expected}, got {actual}"),
+                            )
+                            .with_evidence(dest, expected, actual));
+                    }
+                }
+                ValidationStage::Text(rules) => {
+                    let Value::String(text) = &candidate else {
+                        return Ok(());
+                    };
+                    rules.check(text, d.name, dest, span, &mut self.budget)?;
+                }
+                ValidationStage::Predicate(predicate_at, predicate) => {
+                    match predicates::evaluate_closed(predicate, &candidate, d, &mut self.budget) {
+                        Ok(Some(true)) => {}
+                        Ok(Some(false)) => {
+                            let expected =
+                                format!("{} satisfying its predicate", d.name.unwrap_or("value"));
+                            let actual = match &candidate {
+                                Value::String(text) if text.len() > 128 => {
+                                    format!("a string of {} UTF-8 bytes", text.len())
+                                }
+                                Value::String(text) => format!("{text:?}"),
+                                Value::Record(..) => "a record".into(),
+                                _ => candidate.to_string(),
+                            };
+                            return Err(span
+                                .error(
+                                    DiagnosticCode::ConstraintViolation,
+                                    format!("'{dest}' requires {expected}, got {actual}"),
+                                )
+                                .with_evidence(dest, expected, actual)
+                                .related(*predicate_at, "predicate returned false"));
+                        }
+                        Ok(None) => return Ok(()),
+                        Err(error) if error.code == "ResourceLimit" => return Err(error),
+                        Err(error) => {
+                            return Err(span
+                                .error(
+                                    DiagnosticCode::PredicateError,
+                                    "predicate evaluation failed",
+                                )
+                                .related(error.span, &error.message));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // A module name can resolve successfully without denoting a local
@@ -1304,7 +1344,7 @@ impl<'a> Checker<'a> {
                 variants: None,
                 enum_origin: None,
                 structure: None,
-                predicates: Default::default(),
+                stages: Default::default(),
                 post_predicate_constraints: false,
                 bounds: None,
                 text: Default::default(),
@@ -1687,8 +1727,7 @@ pub(crate) fn lower_with_exports(
 
 fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
     fn complete(domain: &Domain<'_>) -> bool {
-        !domain.post_predicate_constraints
-            && (domain.predicates.is_empty() || domain.correction.is_none())
+        (!domain.stages.has_predicates() || domain.correction.is_none())
             && domain
                 .fields
                 .as_ref()
@@ -1714,7 +1753,9 @@ fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
                     )
                 })
         })
-        && types.values().flatten().all(complete)
+        && types
+            .values()
+            .all(|domain| domain.as_ref().is_some_and(complete))
 }
 
 // Both modes retain distinct evidence for later ranks at the same site.

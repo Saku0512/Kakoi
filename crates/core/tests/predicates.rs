@@ -143,13 +143,19 @@ fn record_fields_are_checked_before_the_closed_record_predicate() {
 }
 
 #[test]
-fn later_refinement_is_deferred_until_predicate_order_is_supported() {
+fn inherited_predicates_and_later_refinements_are_checked_in_order() {
     let source = "type A=int where 1/value>0;type B=A[1..10];fn main(){let n:B=0;}";
-    assert_eq!(codes(source), ["UnsupportedCore"]);
+    assert_eq!(codes(source), ["PredicateError"]);
     let dynamic = "type A=int where 1/value>0;type B=A[1..10];fn f(x:int){let n:B=x;}fn main(){}";
     assert_eq!(codes(dynamic), ["UnsupportedCore"]);
     let nested = "type A=int where 1/value>0;type R=struct{a:A[1..10];} where value.a>0;fn main(){let r:R={a:0};}";
-    assert_eq!(codes(nested), ["UnsupportedCore"]);
+    assert_eq!(codes(nested), ["PredicateError"]);
+    let base_first = "type A=int[1..10] where 1/value>0;type B=A[1..10];fn main(){let n:B=0;}";
+    assert_eq!(codes(base_first), ["ConstraintViolation"]);
+    let text = "type A=string[pattern:/a+/] where value==\"aa\";type B=A[suffix:\"b\"];fn main(){let s:B=\"a\";}";
+    let errors = check_all(text.as_bytes()).unwrap_err();
+    assert_eq!(errors[0].code, "ConstraintViolation");
+    assert_eq!(errors[0].related[0].message, "predicate returned false");
 }
 
 #[test]

@@ -529,7 +529,7 @@ impl<'a> Returns<'a, '_> {
             variants: None,
             enum_origin: None,
             structure: None,
-            predicates: Default::default(),
+            stages: Default::default(),
             post_predicate_constraints: false,
             bounds: None,
             text: Default::default(),

@@ -1,5 +1,104 @@
 //! Resolve scalar annotations and named set declarations before lowering.
 use super::*;
+
+#[derive(Clone)]
+pub(super) enum ValidationStage<'a> {
+    Bounds(Arc<IntegerSet>),
+    Text(text::TextRules),
+    Predicate(Span, Rc<Expr<'a>>),
+}
+
+struct StageNode<'a> {
+    previous: Option<Rc<StageNode<'a>>>,
+    stage: ValidationStage<'a>,
+}
+
+impl Drop for StageNode<'_> {
+    fn drop(&mut self) {
+        let mut previous = self.previous.take();
+        while let Some(node) = previous {
+            match Rc::try_unwrap(node) {
+                Ok(mut node) => previous = node.previous.take(),
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ValidationStages<'a> {
+    tail: Option<Rc<StageNode<'a>>>,
+    len: usize,
+    predicate_count: usize,
+}
+
+impl<'a> ValidationStages<'a> {
+    fn push(&mut self, stage: ValidationStage<'a>) {
+        if matches!(&stage, ValidationStage::Predicate(..)) {
+            self.predicate_count += 1;
+        }
+        self.tail = Some(Rc::new(StageNode {
+            previous: self.tail.take(),
+            stage,
+        }));
+        self.len += 1;
+    }
+
+    pub(super) fn has_predicates(&self) -> bool {
+        self.predicate_count != 0
+    }
+
+    fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref()).filter_map(
+            |node| match &node.stage {
+                ValidationStage::Predicate(at, _) => Some(*at),
+                _ => None,
+            },
+        )
+    }
+
+    fn same_predicates(&self, other: &Self) -> bool {
+        if self.predicate_count != other.predicate_count {
+            return false;
+        }
+        if self.predicate_count == 0 {
+            return true;
+        }
+        if self
+            .tail
+            .as_ref()
+            .zip(other.tail.as_ref())
+            .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
+        {
+            return true;
+        }
+        self.predicate_ids().eq(other.predicate_ids())
+    }
+
+    fn shares_chain(&self, other: &Self) -> bool {
+        self.tail
+            .as_ref()
+            .zip(other.tail.as_ref())
+            .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
+    }
+
+    pub(super) fn ordered(
+        &self,
+        at: Span,
+        budget: &mut Budget,
+    ) -> Result<Vec<&ValidationStage<'a>>> {
+        budget.charge_domain(self.len, at)?;
+        let mut stages = Vec::with_capacity(self.len);
+        let mut cursor = self.tail.as_deref();
+        while let Some(node) = cursor {
+            stages.push(&node.stage);
+            cursor = node.previous.as_deref();
+        }
+        stages.reverse();
+        Ok(stages)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
@@ -8,7 +107,7 @@ pub(super) struct Domain<'a> {
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
     pub(super) enum_origin: Option<usize>,
     pub(super) structure: Option<Arc<str>>,
-    pub(super) predicates: Rc<Vec<(Span, Rc<Expr<'a>>)>>,
+    pub(super) stages: ValidationStages<'a>,
     pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
@@ -34,11 +133,7 @@ impl Domain<'_> {
             || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
             || self.post_predicate_constraints != other.post_predicate_constraints
-            || self
-                .predicates
-                .iter()
-                .map(|(at, _)| at)
-                .ne(other.predicates.iter().map(|(at, _)| at))
+            || !self.stages.same_predicates(&other.stages)
             || !self.text.same_structure(&other.text)
         {
             return false;
@@ -72,12 +167,12 @@ impl Domain<'_> {
         {
             return Ok(false);
         }
-        if self
-            .predicates
-            .iter()
-            .any(|(at, _)| !actual.predicates.iter().any(|(other, _)| at == other))
-        {
-            return Ok(false);
+        if self.stages.has_predicates() && !self.stages.shares_chain(&actual.stages) {
+            budget.charge_domain(self.stages.len.saturating_add(actual.stages.len), at)?;
+            let known = actual.stages.predicate_ids().collect::<HashSet<_>>();
+            if self.stages.predicate_ids().any(|at| !known.contains(&at)) {
+                return Ok(false);
+            }
         }
         if self.correction.is_some() {
             return Ok(true);
@@ -153,7 +248,7 @@ pub(super) fn resolve<'a>(
         variants: None,
         enum_origin: None,
         structure: None,
-        predicates: Default::default(),
+        stages: Default::default(),
         post_predicate_constraints: false,
         bounds: None,
         correction: None,
@@ -207,7 +302,7 @@ fn atom<'a>(
     let Some(mut d) = resolve(types, name)? else {
         return Ok(None);
     };
-    if constraint.is_some() && !d.predicates.is_empty() {
+    if constraint.is_some() && d.stages.has_predicates() {
         d.post_predicate_constraints = true;
     }
     if let Some(constraint) = constraint {
@@ -264,6 +359,10 @@ fn atom<'a>(
                 }
             }
             d.text.refine(&resolved, *span, budget)?;
+            d.stages
+                .push(ValidationStage::Text(text::TextRules::from_rules(
+                    &resolved,
+                )));
             return Ok(Some(d));
         }
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
@@ -278,13 +377,14 @@ fn atom<'a>(
             ));
         }
     };
-    let set = IntegerSet::from_intervals(ranges.clone());
-    d.bounds = Some(Arc::new(if let Some(parent) = d.bounds {
+    let set = Arc::new(IntegerSet::from_intervals(ranges.clone()));
+    d.stages.push(ValidationStage::Bounds(set.clone()));
+    d.bounds = Some(if let Some(parent) = d.bounds {
         budget.charge_domain(parent.cost() + set.cost(), span)?;
-        parent.intersection(&set)
+        Arc::new(parent.intersection(&set))
     } else {
         set
-    }));
+    });
     d.correction = None;
     Ok(Some(d))
 }
@@ -325,7 +425,7 @@ fn char_domain(
                             "chars requires a character domain",
                         ));
                     }
-                    if !domain.predicates.is_empty() || domain.post_predicate_constraints {
+                    if domain.stages.has_predicates() || domain.post_predicate_constraints {
                         return Err(at.gap("character domains with predicates"));
                     }
                     domain.bounds.as_ref()
@@ -392,7 +492,7 @@ fn combine<'a>(
     at: Span,
     budget: &mut Budget,
 ) -> Result<Domain<'a>> {
-    if !a.predicates.is_empty() || !b.predicates.is_empty() {
+    if a.stages.has_predicates() || b.stages.has_predicates() {
         return Err(at.gap("set expressions with predicates"));
     }
     if a.ty != b.ty {
@@ -414,6 +514,9 @@ fn combine<'a>(
         SetOp::Intersection => left.intersection(right),
         SetOp::Difference => left.difference(right),
     };
+    let set = Arc::new(set);
+    let mut stages = ValidationStages::default();
+    stages.push(ValidationStage::Bounds(set.clone()));
     Ok(Domain {
         ty: a.ty,
         name: None,
@@ -429,11 +532,11 @@ fn combine<'a>(
             )
             .into(),
         ),
-        predicates: Default::default(),
+        stages,
         post_predicate_constraints: false,
         correction: None,
         text: Default::default(),
-        bounds: Some(Arc::new(set)),
+        bounds: Some(set),
     })
 }
 
@@ -502,7 +605,7 @@ pub(super) fn domain<'a>(
                     variants: None,
                     enum_origin: None,
                     structure: None,
-                    predicates: Default::default(),
+                    stages: Default::default(),
                     post_predicate_constraints: false,
                     bounds: None,
                     correction: None,
@@ -531,7 +634,7 @@ pub(super) fn domain<'a>(
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
                     enum_origin: Some(at.0),
                     structure: None,
-                    predicates: Default::default(),
+                    stages: Default::default(),
                     post_predicate_constraints: false,
                     text: Default::default(),
                     bounds: None,
@@ -570,7 +673,8 @@ fn declared<'a>(
         ty.ty = Type::Enum(d.name.1.0);
     }
     if let Some(predicate) = &d.predicate {
-        Rc::make_mut(&mut ty.predicates).push(predicate.clone());
+        ty.stages
+            .push(ValidationStage::Predicate(predicate.0, predicate.1.clone()));
     }
     ty.correction = d.correction.map(|(kind, _)| kind);
     if let Some((kind, span)) = d.correction {
@@ -1023,13 +1127,46 @@ mod predicate_tests {
         let positive = types["Positive"].as_ref().unwrap();
         let alias = types["Alias"].as_ref().unwrap();
         let small = types["Small"].as_ref().unwrap();
-        assert_eq!(positive.predicates.len(), 1);
-        assert_eq!(alias.predicates.len(), 1);
-        assert_eq!(small.predicates.len(), 2);
-        assert_eq!(positive.predicates[0].0, small.predicates[0].0);
+        assert_eq!(positive.stages.predicate_count, 1);
+        assert_eq!(alias.stages.predicate_count, 1);
+        assert_eq!(small.stages.predicate_count, 2);
+        let positive_ids = positive.stages.predicate_ids().collect::<Vec<_>>();
+        let small_ids = small.stages.predicate_ids().collect::<Vec<_>>();
+        assert_eq!(positive_ids[0], small_ids[1]);
+        let ordered = small.stages.ordered(Span(0, 0), &mut budget).unwrap();
+        let predicates = ordered
+            .into_iter()
+            .filter_map(|stage| match stage {
+                ValidationStage::Predicate(_, expr) => Some(expr),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
-            &source[small.predicates[1].1.span.0..small.predicates[1].1.span.1],
+            &source[predicates[1].span.0..predicates[1].span.1],
             "value<10"
         );
+    }
+
+    #[test]
+    fn long_shared_validation_stage_chains_drop_iteratively() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                let set = Arc::new(IntegerSet::from_intervals(vec![(0.into(), 1.into())]));
+                let mut stages = ValidationStages::default();
+                stages.push(ValidationStage::Bounds(set.clone()));
+                let first = Rc::downgrade(stages.tail.as_ref().unwrap());
+                for _ in 0..100_000 {
+                    stages.push(ValidationStage::Bounds(set.clone()));
+                }
+                let shared = stages.clone();
+                drop(stages);
+                assert!(first.upgrade().is_some());
+                drop(shared);
+                assert!(first.upgrade().is_none());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

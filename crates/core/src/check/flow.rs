@@ -845,7 +845,7 @@ impl<'a> Flow<'_, 'a> {
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
-        if d.post_predicate_constraints || (!d.predicates.is_empty() && d.correction.is_some()) {
+        if d.post_predicate_constraints || (d.stages.has_predicates() && d.correction.is_some()) {
             return Ok(());
         }
         let needs_proof = self.c.proof_sites.contains(&at);
