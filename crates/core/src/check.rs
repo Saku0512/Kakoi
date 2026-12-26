@@ -1762,49 +1762,12 @@ fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
                 .as_ref()
                 .is_none_or(|fields| fields.iter().all(|(_, field)| complete(field)))
     }
-    fn closed_program_expr(expr: &Expr<'_>, types: &Types<'_>) -> bool {
-        match &expr.node {
-            Node::Lit(_) | Node::Read(_) => true,
-            Node::Select(value, _, _) => closed_program_expr(value, types),
-            Node::Apply(_, _, args) | Node::Logic { terms: args, .. } => {
-                args.iter().all(|arg| closed_program_expr(arg, types))
-            }
-            Node::Record(fields) => fields
-                .iter()
-                .all(|(_, value)| closed_program_expr(value, types)),
-            Node::Call(Name(name, _), args) => {
-                (*name == "base"
-                    || matches!(*name, "int" | "bool" | "char" | "string")
-                    || types.contains_key(*name))
-                    && args.iter().all(|arg| closed_program_expr(arg, types))
-            }
-            _ => false,
-        }
-    }
     if file.decls.iter().all(|decl| decl.predicate.is_none()) {
         return true;
     }
-    file.decls
-        .iter()
-        .filter_map(|decl| decl.predicate.as_ref())
-        .all(|(_, expr)| predicates::closed_subset(expr))
-        && file
-            .functions
-            .iter()
-            .all(|function| function.name.0 == "main")
-        && file.entries.iter().all(|entry| {
-            entry.draw.is_none()
-                && entry.body.iter().all(|stmt| match stmt {
-                    Stmt::Bind(false, _, _, value) => closed_program_expr(value, types),
-                    Stmt::Call(Name("print", _), args) => {
-                        args.iter().all(|arg| closed_program_expr(arg, types))
-                    }
-                    _ => false,
-                })
-        })
-        && types
-            .values()
-            .all(|domain| domain.as_ref().is_some_and(complete))
+    types
+        .values()
+        .all(|domain| domain.as_ref().is_some_and(complete))
 }
 
 // Both modes retain distinct evidence for later ranks at the same site.

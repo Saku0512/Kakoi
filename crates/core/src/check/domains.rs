@@ -845,6 +845,141 @@ pub(super) fn declarations<'a>(
 }
 
 impl<'a> Checker<'a> {
+    fn predicate_test(
+        &mut self,
+        at: Span,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+        predicate: &Expr<'a>,
+    ) -> Result<Reg> {
+        self.locals.0.push(HashMap::new());
+        self.locals.insert(
+            "value",
+            Local {
+                mutable: Some(false),
+                span: at,
+                domain: Some(domain.clone()),
+                value: Some(Candidate {
+                    name: None,
+                    pending: false,
+                    ..value
+                }),
+            },
+        );
+        let result = self.expr(predicate).map(|candidate| candidate.id);
+        self.locals.0.pop();
+        result.ok_or_else(|| at.gap("predicate lowering"))
+    }
+
+    fn validation_stage_test(
+        &mut self,
+        at: Span,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+        stage: &ValidationStage<'a>,
+    ) -> Result<Reg> {
+        match stage {
+            ValidationStage::Bounds(set) => {
+                self.budget.charge_domain(2 * set.cost(), at)?;
+                let input = if domain.ty == Type::Char {
+                    self.apply(at, Op::ScalarRank, vec![value.id])?
+                } else {
+                    value.id
+                };
+                let mut combined = None;
+                for (lo, hi) in set.runs() {
+                    let lower = self.constant(at, Value::Int(lo.clone()))?;
+                    let upper = self.constant(at, Value::Int(hi))?;
+                    let test = self.apply(at, Op::Between, vec![input, lower, upper])?;
+                    combined = Some(match combined {
+                        None => test,
+                        Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                    });
+                }
+                match combined {
+                    None => self.constant(at, Value::Bool(set.inverted())),
+                    Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test]),
+                    Some(test) => Ok(test),
+                }
+            }
+            ValidationStage::Text(rules) => rules.membership(self, at, value),
+            ValidationStage::Predicate(predicate_at, predicate) => {
+                self.predicate_test(*predicate_at, value, domain, predicate)
+            }
+        }
+    }
+
+    fn validation_stages(
+        &mut self,
+        at: Span,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+        mut combined: Option<Reg>,
+    ) -> Result<Reg> {
+        let stages = domain
+            .stages
+            .ordered(at, &mut self.budget)?
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for stage in stages {
+            let Some(old) = combined else {
+                combined = Some(self.validation_stage_test(at, value, domain, &stage)?);
+                continue;
+            };
+            let prior_truth = matches!(self.fact(old), Value::Bool(true));
+            let branch = self.mark(
+                at,
+                Inst::Branch(
+                    old,
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                ),
+            );
+            let rhs = self.mark(at, Inst::Block);
+            let was_skipped = self.skipped;
+            self.skipped |= !prior_truth && value.knowledge != Knowledge::TypeOnly;
+            let test = self.validation_stage_test(at, value, domain, &stage)?;
+            self.skipped = was_skipped;
+            let fact = if prior_truth {
+                self.fact(test).clone()
+            } else {
+                Value::Bool(false)
+            };
+            let join = self.program.0.len() + 1;
+            self.mark(
+                at,
+                Inst::Jump(Edge {
+                    target: join,
+                    args: vec![test],
+                }),
+            );
+            self.mark(at, Inst::Block);
+            self.program.0[branch].inst = Inst::Branch(
+                old,
+                Edge {
+                    target: rhs,
+                    args: vec![],
+                },
+                Edge {
+                    target: join,
+                    args: vec![old],
+                },
+            );
+            combined = Some(self.push(at, Inst::Param, Some(fact))?);
+        }
+        match combined {
+            Some(id) => Ok(id),
+            None => self.constant(at, Value::Bool(true)),
+        }
+    }
+
     pub(super) fn metadata(
         &mut self,
         name: Name<'a>,
@@ -952,7 +1087,8 @@ impl<'a> Checker<'a> {
             let layout = actual.iter().map(|(_, field)| field.ty).collect::<Vec<_>>();
             let mut combined = None;
             for (name, target) in expected.iter() {
-                let short = combined.filter(|_| target.has_pattern());
+                let short =
+                    combined.filter(|_| target.has_pattern() || target.stages.has_predicates());
                 let prior_truth = short
                     .map(|old| matches!(self.fact(old), Value::Bool(true)))
                     .unwrap_or(true);
@@ -1048,6 +1184,7 @@ impl<'a> Checker<'a> {
                 Some(id) => id,
                 None => self.constant(at, Value::Bool(true))?,
             };
+            let id = self.validation_stages(at, v, &d, Some(id))?;
             return Ok(Candidate {
                 id,
                 name: None,
@@ -1065,36 +1202,7 @@ impl<'a> Checker<'a> {
                 "membership requires compatible base types",
             ));
         }
-        // Each interval comparison reads the same register. No constructor,
-        // pending write, or corrective policy runs during this observation.
-        let id = if d.ty == Type::String {
-            d.text.membership(self, at, v)?
-        } else if let Some(set) = d.bounds {
-            // Each pair emits two constants, a comparison and at most one union.
-            self.budget.charge_domain(2 * set.cost(), at)?;
-            let input = if d.ty == Type::Char {
-                self.apply(at, Op::ScalarRank, vec![v.id])?
-            } else {
-                v.id
-            };
-            let mut combined = None;
-            for (lo, hi) in set.runs() {
-                let lower = self.constant(at, Value::Int(lo.clone()))?;
-                let upper = self.constant(at, Value::Int(hi))?;
-                let test = self.apply(at, Op::Between, vec![input, lower, upper])?;
-                combined = Some(match combined {
-                    None => test,
-                    Some(old) => self.apply(at, Op::Either, vec![old, test])?,
-                });
-            }
-            match combined {
-                None => self.constant(at, Value::Bool(set.inverted()))?,
-                Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test])?,
-                Some(test) => test,
-            }
-        } else {
-            self.constant(at, Value::Bool(true))?
-        };
+        let id = self.validation_stages(at, v, &d, None)?;
         Ok(Candidate {
             id,
             name: None,

@@ -55,17 +55,6 @@ fn unrestricted_primitive(ty: &TypeExpr<'_>) -> bool {
     )
 }
 
-// Until dynamic predicate execution and ordered refinements are implemented,
-// only this closed subset can supply a phase-six predicate verdict.
-pub(super) fn closed_subset(expr: &Expr<'_>) -> bool {
-    match &expr.node {
-        Node::Lit(_) | Node::Read(Name("value", _)) => true,
-        Node::Select(value, _, _) => closed_subset(value),
-        Node::Apply(_, _, args) | Node::Logic { terms: args, .. } => args.iter().all(closed_subset),
-        _ => false,
-    }
-}
-
 fn definitely_fails(expr: &Expr<'_>) -> bool {
     match &expr.node {
         Node::Apply(Op::Div | Op::Rem, _, args) => {
