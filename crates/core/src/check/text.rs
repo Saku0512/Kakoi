@@ -200,7 +200,14 @@ impl TextRules {
                     if budget.match_pattern(pattern, s, at)? {
                         continue;
                     }
-                    (format!("/{}/", pattern.source), format!("{s:?}"))
+                    (
+                        format!("/{}/", pattern.source),
+                        if s.len() <= 128 {
+                            format!("{s:?}")
+                        } else {
+                            format!("a string of {} UTF-8 bytes", s.len())
+                        },
+                    )
                 }
             };
             let key = rule.key();
