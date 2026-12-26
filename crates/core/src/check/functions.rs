@@ -749,10 +749,11 @@ impl<'a> Returns<'a, '_> {
             .insert(name.1, (name, domain.clone()));
         let Some(&id) = self.closed.get(&span) else {
             if let Some(actual) = actual {
-                if !record(
+                let guaranteed = record(
                     self.errors,
                     domain.guaranteed_by(actual, name.1, &mut self.scalar.budget),
-                )? {
+                )?;
+                if !guaranteed {
                     self.scalar.proof_sites.insert(name.1);
                 }
             }
@@ -933,6 +934,14 @@ impl<'a> Returns<'a, '_> {
                     result.ty = expected.ty;
                     result.name = expected.name;
                     result.fields = expected.fields.clone();
+                }
+                if entries
+                    .iter()
+                    .all(|(_, value)| self.closed.contains_key(&value.span))
+                {
+                    if let Some(candidate) = self.scalar.record_literal(expr, context) {
+                        self.remember(expr.span, candidate.id);
+                    }
                 }
                 Some(result)
             }

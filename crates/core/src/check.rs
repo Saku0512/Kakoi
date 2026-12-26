@@ -100,6 +100,9 @@ struct Checker<'a> {
     empty_loops: HashSet<Span>,
     invalid_exprs: HashSet<Span>,
     destinations: HashMap<Span, (Name<'a>, Domain<'a>)>,
+    // Writes already rejected by closed validation must not receive a second
+    // flow diagnostic for the same destination.
+    failed_writes: HashSet<Span>,
     loop_work: usize,
     loop_site: Option<Span>,
     loop_domains: HashMap<usize, Option<Domain<'a>>>,
@@ -356,6 +359,7 @@ impl<'a> Checker<'a> {
             empty_loops: HashSet::new(),
             invalid_exprs: HashSet::new(),
             destinations: HashMap::new(),
+            failed_writes: HashSet::new(),
             loop_work: 1_048_576,
             loop_site: None,
             loop_domains: HashMap::new(),
@@ -538,7 +542,15 @@ impl<'a> Checker<'a> {
         }
         if d.stages.has_predicates() {
             if d.correction.is_none() && v.knowledge == Knowledge::Constant {
-                self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())?;
+                if let Err(error) =
+                    self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())
+                {
+                    self.failed_writes.insert(span);
+                    return Err(error);
+                }
+            } else if self.symbolic && d.correction.is_none() {
+                self.flow_sites.insert(span.0);
+                self.proof_sites.insert(span);
             } else {
                 self.defer_predicate(span)?;
             }
@@ -1684,6 +1696,11 @@ pub(crate) fn lower_with_exports(
     {
         return lower_module(&file, types, modules.functions, budget, exports);
     }
+    let predicate_flow = types.values().any(|domain| {
+        domain
+            .as_ref()
+            .is_some_and(|domain| domain.stages.has_predicates())
+    });
     let mut c = Checker::new(types, modules.functions, errors, budget);
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
@@ -1691,7 +1708,7 @@ pub(crate) fn lower_with_exports(
         c.recovering_entry = entry.recovery;
         // The structural pass visits even unreachable source. For a symbolic
         // entry the alternative pass owns all reachable payload obligations.
-        c.symbolic = entry.draw.is_some() && !entry.recovery;
+        c.symbolic = (entry.draw.is_some() || predicate_flow) && !entry.recovery;
         c.skipped = c.symbolic;
         c.recover_gaps = entry.recover_gaps;
         if c.recover_gaps {

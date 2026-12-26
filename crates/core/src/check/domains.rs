@@ -48,7 +48,7 @@ impl<'a> ValidationStages<'a> {
         self.predicate_count != 0
     }
 
-    fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
+    pub(super) fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
         std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref()).filter_map(
             |node| match &node.stage {
                 ValidationStage::Predicate(at, _) => Some(*at),

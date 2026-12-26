@@ -154,7 +154,7 @@ fn closed_scalar_and_record_predicates_execute_after_static_validation() {
     assert!(validate_declarations(b"type Even=int where value%2==0;").is_ok());
     assert_eq!(
         codes("type T=int where value>0;fn main(){var x=1;let n:T=x;}"),
-        ["UnsupportedCore"]
+        ["MissingEvidence"]
     );
     assert_eq!(
         run("type T=int where value>0;fn main(){print(1 in T);}"),
@@ -177,7 +177,7 @@ fn inherited_predicates_and_later_refinements_are_checked_in_order() {
     let source = "type A=int where 1/value>0;type B=A[1..10];fn main(){let n:B=0;}";
     assert_eq!(codes(source), ["PredicateError"]);
     let dynamic = "type A=int where 1/value>0;type B=A[1..10];fn f(x:int){let n:B=x;}fn main(){}";
-    assert_eq!(codes(dynamic), ["UnsupportedCore"]);
+    assert_eq!(codes(dynamic), ["MissingEvidence"]);
     let nested = "type A=int where 1/value>0;type R=struct{a:A[1..10];} where value.a>0;fn main(){let r:R={a:0};}";
     assert_eq!(codes(nested), ["PredicateError"]);
     let base_first = "type A=int[1..10] where 1/value>0;type B=A[1..10];fn main(){let n:B=0;}";
@@ -264,6 +264,60 @@ fn dynamic_predicates_call_nested_pure_helpers_and_propagate_errors() {
         "ZeroDivisor"
     );
     assert!(output.is_empty());
+}
+
+#[test]
+fn guarded_dynamic_candidates_supply_only_the_matching_write_evidence() {
+    let scalar = "type Positive=int where value>0;
+        fn keep(raw:int){if(raw in Positive){let value:Positive=raw;print(value);}}
+        fn main(){keep(2);keep(0);}";
+    assert_eq!(run(scalar), b"2\n");
+
+    let unguarded = "type Positive=int where value>0;
+        fn keep(raw:int){let value:Positive=raw;print(value);}
+        fn main(){keep(2);}";
+    assert_eq!(codes(unguarded), ["MissingEvidence"]);
+
+    let record = "type Period=struct{start:int;end:int;}
+            where value.start<value.end;
+        fn keep(initial:Period,raw:struct{start:int;end:int;}){
+            var saved=initial;
+            if(raw in Period){saved=raw;}
+            print(saved.start,saved.end);
+        }
+        fn seed()->Period{return {start:1,end:2};}
+        fn main(){keep(seed(),{start:3,end:4});
+            keep(seed(),{start:5,end:5});keep(seed(),{start:6,end:2});}";
+    assert_eq!(run(record), b"3 4\n1 2\n1 2\n");
+}
+
+#[test]
+fn predicate_witnesses_do_not_survive_reassignment_or_partial_joins() {
+    for source in [
+        "type Positive=int where value>0;
+            fn keep(raw:int){var value=raw;if(value in Positive){value=0;
+                let checked:Positive=value;}}fn main(){}",
+        "type Positive=int where value>0;
+            fn keep(raw:int,choose:bool){if(choose&&raw in Positive){print(raw);}
+                let checked:Positive=raw;}fn main(){}",
+    ] {
+        assert_eq!(codes(source), ["MissingEvidence"], "{source}");
+    }
+}
+
+#[test]
+fn predicate_witnesses_cover_unrestricted_text_membership() {
+    let source = "type Nonempty=string where value!=\"\";
+        fn keep(raw:string){if(raw in Nonempty){let value:Nonempty=raw;print(value);}}
+        fn main(){keep(\"ok\");keep(\"\");}";
+    assert_eq!(run(source), b"ok\n");
+}
+
+#[test]
+fn main_body_uses_the_same_guarded_predicate_flow_as_helpers() {
+    let source = "type Positive=int where value>0;
+        fn main(){var raw=1;if(raw in Positive){let value:Positive=raw;print(value);}}";
+    assert_eq!(run(source), b"1\n");
 }
 
 #[test]
