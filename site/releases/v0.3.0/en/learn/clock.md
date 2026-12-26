@@ -2,7 +2,7 @@
 
 The clock is a complete `.koi` program. The `Hour` type wraps a write past 23 back to 0.
 
-## Source
+## Source {#source}
 
 ```text
 type Hour = int[0..23] => wrap;
@@ -24,6 +24,6 @@ kakoi run examples/clock.koi --interpret
 kakoi run examples/clock.koi -O0
 ```
 
-## Expected result
+## Expected result {#expected-result}
 
-Both runs print `Saku 0`. The `check` command succeeds without output. See the [tutorial](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/tutorial.md) for rejected programs and their corrections.
+Both runs print `Saku 0`. The `check` command succeeds without output. Continue with the [reservation tutorial](/Kakoi/en/learn/reservation/) for a valid record and a rejected interval to correct.

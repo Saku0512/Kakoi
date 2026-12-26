@@ -17,8 +17,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends pandoc
       - name: Build and validate the project-path site
         run: |
+          cargo build --locked -p kakoi-cli
           python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"
-          python3 -B tests/docs_site.py -v
+          PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v
           python3 -B tests/public_install.py -v
       - name: Retain PR site preview
         if: github.event_name == 'pull_request'

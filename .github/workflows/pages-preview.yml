@@ -21,8 +21,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends pandoc
       - name: Build and validate the project-path site
         run: |
+          cargo build --locked -p kakoi-cli
           python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"
-          python3 -B tests/docs_site.py -v
+          PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v
           python3 -B tests/public_install.py -v
       - name: Upload checked Pages artifact
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0

@@ -2,7 +2,7 @@
 
 This is a development preview. Compiler v0.2.0 is the latest published release; compiler v0.3.0 is still in development. The POSIX installer selects the latest stable release. The Windows MSI will be available with v0.3.0, not with v0.2.0. Check the [release page](https://github.com/Saku0512/Kakoi/releases) for the actual assets before installing.
 
-## Supported hosts and prerequisites
+## Supported hosts and prerequisites {#prerequisites}
 
 | Host | Package selected | External tools for native compilation |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ This is a development preview. Compiler v0.2.0 is the latest published release; 
 
 Install the tools listed for your host separately. The installers do not bundle them. `kakoi doctor` checks the native build setup. Linux/macOS installation needs `curl`, `tar`, `awk`, and `sha256sum` or `shasum`; it needs no Python, Bash, `jq`, `sudo`, or administrator access.
 
-## Linux and macOS
+## Linux and macOS {#linux-macos}
 
 Run the [public installer](/Kakoi/install.sh) with this one-liner to select the host architecture and, on Linux, GNU or musl libc. It resolves one stable release tag and pins every download to that tag. It verifies the published checksum manifest, package metadata and every extracted file before activation.
 
@@ -45,7 +45,7 @@ sh install.sh uninstall v0.2.0
 
 The uninstall command refuses modified or extra files within the managed package. For manual download and checksum inspection, use the matching archive, `.sha256`, dependency metadata, notice and SBOM from **one** [release](https://github.com/Saku0512/Kakoi/releases); see the [native archive guide](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/native_distribution.md).
 
-## Windows x86-64 MSI (compiler v0.3.0)
+## Windows x86-64 MSI (compiler v0.3.0) {#windows-msi}
 
 Once v0.3.0 is published, download its `kakoi-0.3.0+gREVISION-x86_64-pc-windows-msvc.msi` and matching `.msi.sha256` file from the **same release** into an otherwise empty directory. Check the MSI before opening it in PowerShell:
 

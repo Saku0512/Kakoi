@@ -2,7 +2,7 @@
 
 このサイトは開発プレビューです。公開済みのコンパイラは v0.2.0 で、v0.3.0 は開発中です。POSIX インストーラーは公開済みの最新安定版を選びます。Windows MSI は v0.3.0 で公開する予定で、v0.2.0 にはありません。導入前に[リリース一覧](https://github.com/Saku0512/Kakoi/releases)で実際の配布物を確認してください。
 
-## 対応ホストと前提ツール
+## 対応ホストと前提ツール {#prerequisites}
 
 | ホスト | 選択される配布物 | ネイティブコンパイル用の外部ツール |
 | --- | --- | --- |
@@ -16,7 +16,7 @@
 
 上記のツールはホストごとに別途導入してください。インストーラーには含まれません。`kakoi doctor` でネイティブビルド環境を確認できます。Linux・macOS の導入には `curl`、`tar`、`awk`、`sha256sum` または `shasum` が必要です。Python、Bash、`jq`、`sudo`、管理者権限は不要です。
 
-## Linux・macOS
+## Linux・macOS {#linux-macos}
 
 [公開インストーラー](/Kakoi/install.sh)の one-liner はアーキテクチャと、Linux の場合は GNU/musl libc を判定します。最新の安定版タグを一度だけ決め、そのタグから配布物を取得します。公開チェックサム、配布物のメタデータ、展開後の全ファイルを検証してから有効化します。
 
@@ -45,7 +45,7 @@ sh install.sh uninstall v0.2.0
 
 削除時に管理対象の配布ディレクトリへ変更・追加したファイルがあると削除を拒否します。手動取得とチェックサム確認には、**同じ**[リリース](https://github.com/Saku0512/Kakoi/releases)のアーカイブ、`.sha256`、依存関係メタデータ、notice、SBOM を使ってください。[ネイティブ配布ガイド](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/native_distribution.md)に手順があります。
 
-## Windows x86-64 MSI（コンパイラ v0.3.0）
+## Windows x86-64 MSI（コンパイラ v0.3.0） {#windows-msi}
 
 v0.3.0 の公開後、**同じリリース**から `kakoi-0.3.0+gREVISION-x86_64-pc-windows-msvc.msi` と対応する `.msi.sha256` を空のディレクトリへ保存します。開く前に PowerShell で MSI を検証します。
 

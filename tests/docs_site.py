@@ -1,11 +1,14 @@
 """Integration checks for the bilingual, nested GitHub Pages output."""
 
 from pathlib import Path
+import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "site"))
 import build
 
@@ -23,6 +26,10 @@ class DocumentationSite(unittest.TestCase):
                              (build.ROOT / "site" / "install.sh").read_bytes())
             self.assertIn('Development preview / 開発プレビュー',
                           (output / "index.html").read_text("utf-8"))
+            self.assertIn('Latest published compiler / 最新の公開済みコンパイラ: v0.2.0',
+                          (output / "index.html").read_text("utf-8"))
+            self.assertIn('/blob/v0.2.0/docs/guide.md',
+                          (output / "index.html").read_text("utf-8"))
             for lang, other in (("en", "ja"), ("ja", "en")):
                 for page in build.PAGES:
                     html = (output / lang / page / "index.html").read_text("utf-8")
@@ -31,8 +38,141 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn('href="#content"', html)
                     self.assertIn('aria-current="page"', html)
                     self.assertIn('href="/Kakoi/style.css"', html)
-                    self.assertIn('/edit/release/v0.3.0/site/content/', html)
+                    self.assertIn('/edit/release/v0.3.0/site/releases/v0.3.0/', html)
                     self.assertIn(f'<p class="preview" role="status">{build.TEXT[lang]["preview"]}</p>', html)
+
+    def test_release_urls_preserve_unversioned_preview_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for lang in build.LANGUAGES:
+                for page in build.PAGES:
+                    relative = Path(lang) / page / "index.html"
+                    current = (output / relative).read_text("utf-8")
+                    release = (output / "v0.3.0" / relative).read_text("utf-8")
+                    self.assertIn('data-compiler-version="v0.3.0"', release)
+                    self.assertIn('data-language-edition="v0.3.0"', release)
+                    expected = current.replace('href="/Kakoi/', 'href="/Kakoi/v0.3.0/')
+                    expected = expected.replace('src="/Kakoi/', 'src="/Kakoi/v0.3.0/')
+                    expected = expected.replace(
+                        'data-search-index="/Kakoi/',
+                        'data-search-index="/Kakoi/v0.3.0/',
+                    )
+                    self.assertEqual(expected, release)
+
+    def test_search_indexes_topics_and_diagnostic_codes_per_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for prefix in (Path(), Path("v0.3.0")):
+                for lang in build.LANGUAGES:
+                    index = json.loads(
+                        (output / prefix / f"search-index.{lang}.json").read_text("utf-8")
+                    )
+                    self.assertTrue(index)
+                    for query, suffix in (
+                        ("ConstraintViolation", f"/{lang}/diagnostics/#constraint-violation"),
+                        ("where", f"/{lang}/language/#where-predicates"),
+                    ):
+                        matches = [entry for entry in index
+                                   if query.casefold() in entry["text"].casefold()]
+                        self.assertTrue(matches, (lang, query))
+                        self.assertTrue(any(entry["url"].endswith(suffix) for entry in matches),
+                                        (lang, query, matches))
+
+    def test_stable_headings_outline_and_search_controls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            expected = {
+                "language": ("records", "enums", "character-sets", "patterns",
+                             "where-predicates", "compiler-limits"),
+                "diagnostics": ("constraint-violation", "wrong-type", "resource-limit"),
+            }
+            for lang in build.LANGUAGES:
+                for page, anchors in expected.items():
+                    html = (output / "v0.3.0" / lang / page / "index.html").read_text("utf-8")
+                    self.assertIn('role="search"', html)
+                    self.assertIn(f'data-search-index="/Kakoi/v0.3.0/search-index.{lang}.json"', html)
+                    compiler, edition = (("Compiler", "Language edition") if lang == "en"
+                                         else ("コンパイラ", "言語エディション"))
+                    self.assertIn(f'>{compiler}: v0.3.0<', html)
+                    self.assertIn(f'>{edition}: v0.3.0<', html)
+                    for anchor in anchors:
+                        self.assertIn(f'id="{anchor}"', html)
+                        self.assertIn(f'href="#{anchor}"', html)
+
+    def test_all_routes_have_matching_translations(self):
+        self.assertIn("learn/reservation", build.PAGES)
+        self.assertIn("language", build.PAGES)
+        self.assertIn("diagnostics", build.PAGES)
+        for page in build.PAGES:
+            targets = []
+            for lang in build.LANGUAGES:
+                source = (build.CONTENT / lang / (page or "index")).with_suffix(".md")
+                self.assertTrue(source.is_file())
+                links = set(re.findall(r"\]\((/Kakoi/[^)]*)\)", source.read_text("utf-8")))
+                targets.append({link.replace(f"/{lang}/", "/LANGUAGE/") for link in links})
+            self.assertEqual(targets[0], targets[1], page)
+
+    def test_search_client_matches_all_terms_and_limits_results(self):
+        script = r'''
+const { searchEntries, searchEntriesWhenCurrent } = require("./site/site.js");
+const entries = [
+  {title: "ConstraintViolation", url: "/diagnostics/#constraint-violation", text: "constraint violation interval"},
+  {title: "Where predicates", url: "/language/#where-predicates", text: "where predicate record"},
+  {title: "Other", url: "/other/", text: "record only"},
+];
+const found = searchEntries(entries, "  WHERE   record ", 8);
+if (JSON.stringify(found.map(row => row.url)) !== JSON.stringify(["/language/#where-predicates"])) process.exit(1);
+if (searchEntries(entries, "constraint", 8)[0].title !== "ConstraintViolation") process.exit(2);
+if (searchEntries(entries, "", 8).length !== 0) process.exit(3);
+if (searchEntries(Array(20).fill(entries[2]), "record", 5).length !== 5) process.exit(4);
+(async () => {
+  let resolveIndex;
+  let current = "constraint";
+  const pending = searchEntriesWhenCurrent(
+    new Promise((resolve) => { resolveIndex = resolve; }),
+    current,
+    () => current,
+  );
+  current = "";
+  resolveIndex(entries);
+  if (await pending !== null) process.exit(5);
+})().catch(() => process.exit(6));
+'''
+        subprocess.run(["node", "-e", script], cwd=build.ROOT, check=True,
+                       capture_output=True, text=True)
+
+    def test_version_selector_appears_only_with_multiple_documented_releases(self):
+        self.assertEqual(build.version_selector("/Kakoi/", "en", "language", ("v0.3.0",)), "")
+        selector = build.version_selector(
+            "/Kakoi/", "ja", "diagnostics", ("v0.3.0", "v0.4.0"),
+        )
+        self.assertIn('aria-label="コンパイラ版"', selector)
+        self.assertIn('href="/Kakoi/v0.3.0/ja/diagnostics/"', selector)
+        self.assertIn('href="/Kakoi/v0.4.0/ja/diagnostics/"', selector)
+
+    def test_documented_releases_own_their_sources(self):
+        for version, release in build.DOCUMENTED_RELEASES.items():
+            self.assertEqual(release["content"], build.RELEASES / version)
+            self.assertTrue(release["content"].is_dir())
+
+    def test_qualified_release_omits_preview_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build_pages(output, "/Kakoi/v0.3.0/", "/Kakoi/", build.CONTENT,
+                              "v0.3.0", "v0.3.0", False)
+            for page in (output / "index.html", output / "en/index.html"):
+                self.assertNotIn("Development preview", page.read_text("utf-8"))
+
+    def test_bilingual_tutorials_run_with_matching_compiler(self):
+        verifier = build.ROOT / "scripts" / "site_walkthrough.py"
+        self.assertTrue(verifier.is_file(), "missing executable documentation verifier")
+        from scripts import site_walkthrough
+        compiler = build.ROOT / "target" / "debug" / "kakoi"
+        self.assertTrue(compiler.is_file(), "build kakoi-cli before documentation tests")
+        site_walkthrough.verify(build.ROOT, compiler)
 
     def test_invalid_site_links_fail_the_build(self):
         with tempfile.TemporaryDirectory() as tmp:
