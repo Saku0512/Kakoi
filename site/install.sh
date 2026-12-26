@@ -125,6 +125,36 @@ verify_payload() {
         }
         END { if ((n != 11 && n != 16) || inside) exit 2 }
     ' "$package/manifest.json" > "$temp/files" || fail 'invalid package file manifest'
+    awk '{print $2}' "$temp/files" | LC_ALL=C sort > "$temp/paths"
+    cat > "$temp/legacy-paths" <<'EOF'
+INSTALL.md
+LICENSE
+NOTICES.md
+bin/kakoi
+bin/kakoic
+examples/battle.koi
+examples/clock.koi
+examples/functions.koi
+examples/sum.koi
+install.py
+lib/kakoi/libkakoi_runtime.a
+EOF
+    cat "$temp/legacy-paths" > "$temp/current-paths"
+    cat >> "$temp/current-paths" <<'EOF'
+examples/rejected/reservation-empty.koi
+examples/rejected/reservation-name.koi
+examples/rejected/reservation-reversed.koi
+examples/rejected/reservation-swapped-ids.koi
+examples/reservation.koi
+EOF
+    LC_ALL=C sort -o "$temp/current-paths" "$temp/current-paths"
+    if cmp -s "$temp/paths" "$temp/legacy-paths"; then
+        expected_layout=12:5
+    elif cmp -s "$temp/paths" "$temp/current-paths"; then
+        expected_layout=17:6
+    else
+        fail 'mixed or incomplete package file manifest'
+    fi
     while read -r expected path; do
         case $path in
             bin/kakoi|bin/kakoic|lib/kakoi/libkakoi_runtime.a|LICENSE|NOTICES.md|INSTALL.md|install.py|examples/clock.koi|examples/battle.koi|examples/sum.koi|examples/functions.koi|examples/reservation.koi|examples/rejected/reservation-reversed.koi|examples/rejected/reservation-empty.koi|examples/rejected/reservation-name.koi|examples/rejected/reservation-swapped-ids.koi) ;;
@@ -139,10 +169,8 @@ verify_payload() {
     inventory_count=$(wc -l < "$temp/inventory" | tr -d ' ')
     find "$package" -type d -print > "$temp/directories"
     directory_count=$(wc -l < "$temp/directories" | tr -d ' ')
-    case $inventory_count:$directory_count in
-        12:5|17:6) ;;
-        *) fail 'extra package files or directories' ;;
-    esac
+    [ "$inventory_count:$directory_count" = "$expected_layout" ] ||
+        fail 'extra package files or directories'
 }
 
 launcher() {
