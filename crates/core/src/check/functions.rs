@@ -143,6 +143,7 @@ pub(super) fn validate<'a>(
     let mut scalar = Checker::new(
         types.clone(),
         HashMap::new(),
+        Arc::new(predicates::closed_functions(file)),
         Vec::new(),
         std::mem::take(budget),
     );
@@ -168,7 +169,7 @@ pub(super) fn validate<'a>(
             ))
         })
         .collect();
-    predicates::validate(file, errors, &mut scalar.budget);
+    predicates::validate(file, types, errors, &mut scalar.budget);
     for decl in &file.decls {
         let Some((span, predicate)) = &decl.predicate else {
             continue;
@@ -749,10 +750,11 @@ impl<'a> Returns<'a, '_> {
             .insert(name.1, (name, domain.clone()));
         let Some(&id) = self.closed.get(&span) else {
             if let Some(actual) = actual {
-                if !record(
+                let guaranteed = record(
                     self.errors,
                     domain.guaranteed_by(actual, name.1, &mut self.scalar.budget),
-                )? {
+                )?;
+                if !guaranteed {
                     self.scalar.proof_sites.insert(name.1);
                 }
             }
@@ -933,6 +935,14 @@ impl<'a> Returns<'a, '_> {
                     result.ty = expected.ty;
                     result.name = expected.name;
                     result.fields = expected.fields.clone();
+                }
+                if entries
+                    .iter()
+                    .all(|(_, value)| self.closed.contains_key(&value.span))
+                {
+                    if let Some(candidate) = self.scalar.record_literal(expr, context) {
+                        self.remember(expr.span, candidate.id);
+                    }
                 }
                 Some(result)
             }

@@ -593,6 +593,34 @@ esac""")
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),
                                  ("\n".join(expected)+"\n").encode())
 
+    def test_where_predicates_at_every_level(self):
+        self.src.write_text("""
+            type Period=struct{start:int;end:int;}
+                where ordered(value.start,value.end);
+            type Risk=int where risky(value);
+            fn ordered(start:int,end:int)->bool{return start<end;}
+            fn risky(value:int)->bool{return 6/value>0;}
+            fn show(raw:struct{start:int;end:int;}){
+                if(raw in Period){let period:Period=raw;print(period.start,period.end);}
+                else{print("reject");}
+            }
+            fn main(){show({start:1,end:4});show({start:4,end:1});
+                show({start:2,end:2});print(2 in Risk);print(0 in Risk);}
+        """, encoding="utf-8")
+        reference = None
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                failed = subprocess.run(
+                    ["kakoi", "run", self.src, mode], cwd=self.root,
+                    capture_output=True, env=self.env, timeout=45)
+                self.assertEqual(failed.returncode, 1, failed.stderr)
+                self.assertEqual(failed.stdout, b"1 4\nreject\nreject\ntrue\n")
+                self.assertIn(b"ZeroDivisor", failed.stderr)
+                if reference is None:
+                    reference = failed.stderr
+                else:
+                    self.assertEqual(failed.stderr, reference)
+
     def test_characters_and_utf8_at_every_level(self):
         rows = [r"""
             type Edge=char['\u{d7ff}'..'\u{e000}'|'🌙'];

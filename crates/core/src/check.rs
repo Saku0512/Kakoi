@@ -100,6 +100,9 @@ struct Checker<'a> {
     empty_loops: HashSet<Span>,
     invalid_exprs: HashSet<Span>,
     destinations: HashMap<Span, (Name<'a>, Domain<'a>)>,
+    // Writes already rejected by closed validation must not receive a second
+    // flow diagnostic for the same destination.
+    failed_writes: HashSet<Span>,
     loop_work: usize,
     loop_site: Option<Span>,
     loop_domains: HashMap<usize, Option<Domain<'a>>>,
@@ -108,6 +111,7 @@ struct Checker<'a> {
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
+    predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
     locals: Scopes<'a>,
     program: Program,
     // A draw has a type placeholder here. The flow pass owns its payload
@@ -333,6 +337,7 @@ impl<'a> Checker<'a> {
     fn new(
         types: Types<'a>,
         functions: HashMap<&'a str, Option<Span>>,
+        predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
         errors: Vec<Diagnostic>,
         budget: Budget,
     ) -> Self {
@@ -356,6 +361,7 @@ impl<'a> Checker<'a> {
             empty_loops: HashSet::new(),
             invalid_exprs: HashSet::new(),
             destinations: HashMap::new(),
+            failed_writes: HashSet::new(),
             loop_work: 1_048_576,
             loop_site: None,
             loop_domains: HashMap::new(),
@@ -364,6 +370,7 @@ impl<'a> Checker<'a> {
             errors,
             types,
             functions,
+            predicate_functions,
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
@@ -538,7 +545,15 @@ impl<'a> Checker<'a> {
         }
         if d.stages.has_predicates() {
             if d.correction.is_none() && v.knowledge == Knowledge::Constant {
-                self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())?;
+                if let Err(error) =
+                    self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())
+                {
+                    self.failed_writes.insert(span);
+                    return Err(error);
+                }
+            } else if self.symbolic && d.correction.is_none() {
+                self.flow_sites.insert(span.0);
+                self.proof_sites.insert(span);
             } else {
                 self.defer_predicate(span)?;
             }
@@ -660,7 +675,13 @@ impl<'a> Checker<'a> {
                     rules.check(text, d.name, dest, span, &mut self.budget)?;
                 }
                 ValidationStage::Predicate(predicate_at, predicate) => {
-                    match predicates::evaluate_closed(predicate, &candidate, d, &mut self.budget) {
+                    match predicates::evaluate_closed(
+                        predicate,
+                        &candidate,
+                        d,
+                        &self.predicate_functions,
+                        &mut self.budget,
+                    ) {
                         Ok(Some(true)) => {}
                         Ok(Some(false)) => {
                             let expected =
@@ -1435,9 +1456,16 @@ fn lower_module<'a>(
         return Err(ordered_diagnostics(errors));
     }
     let mut program = Program::default();
+    let predicate_functions = Arc::new(predicates::closed_functions(file));
     for fun in &file.functions {
         let signature = &signatures[fun.name.0];
-        let mut c = Checker::new(types.clone(), functions.clone(), vec![], budget);
+        let mut c = Checker::new(
+            types.clone(),
+            functions.clone(),
+            Arc::clone(&predicate_functions),
+            vec![],
+            budget,
+        );
         c.module = true;
         c.symbolic = true;
         c.skipped = true;
@@ -1684,14 +1712,26 @@ pub(crate) fn lower_with_exports(
     {
         return lower_module(&file, types, modules.functions, budget, exports);
     }
-    let mut c = Checker::new(types, modules.functions, errors, budget);
+    let predicate_flow = types.values().any(|domain| {
+        domain
+            .as_ref()
+            .is_some_and(|domain| domain.stages.has_predicates())
+    });
+    let predicate_functions = Arc::new(predicates::closed_functions(&file));
+    let mut c = Checker::new(
+        types,
+        modules.functions,
+        predicate_functions,
+        errors,
+        budget,
+    );
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
         // The structural pass visits even unreachable source. For a symbolic
         // entry the alternative pass owns all reachable payload obligations.
-        c.symbolic = entry.draw.is_some() && !entry.recovery;
+        c.symbolic = (entry.draw.is_some() || predicate_flow) && !entry.recovery;
         c.skipped = c.symbolic;
         c.recover_gaps = entry.recover_gaps;
         if c.recover_gaps {
@@ -1762,49 +1802,12 @@ fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
                 .as_ref()
                 .is_none_or(|fields| fields.iter().all(|(_, field)| complete(field)))
     }
-    fn closed_program_expr(expr: &Expr<'_>, types: &Types<'_>) -> bool {
-        match &expr.node {
-            Node::Lit(_) | Node::Read(_) => true,
-            Node::Select(value, _, _) => closed_program_expr(value, types),
-            Node::Apply(_, _, args) | Node::Logic { terms: args, .. } => {
-                args.iter().all(|arg| closed_program_expr(arg, types))
-            }
-            Node::Record(fields) => fields
-                .iter()
-                .all(|(_, value)| closed_program_expr(value, types)),
-            Node::Call(Name(name, _), args) => {
-                (*name == "base"
-                    || matches!(*name, "int" | "bool" | "char" | "string")
-                    || types.contains_key(*name))
-                    && args.iter().all(|arg| closed_program_expr(arg, types))
-            }
-            _ => false,
-        }
-    }
     if file.decls.iter().all(|decl| decl.predicate.is_none()) {
         return true;
     }
-    file.decls
-        .iter()
-        .filter_map(|decl| decl.predicate.as_ref())
-        .all(|(_, expr)| predicates::closed_subset(expr))
-        && file
-            .functions
-            .iter()
-            .all(|function| function.name.0 == "main")
-        && file.entries.iter().all(|entry| {
-            entry.draw.is_none()
-                && entry.body.iter().all(|stmt| match stmt {
-                    Stmt::Bind(false, _, _, value) => closed_program_expr(value, types),
-                    Stmt::Call(Name("print", _), args) => {
-                        args.iter().all(|arg| closed_program_expr(arg, types))
-                    }
-                    _ => false,
-                })
-        })
-        && types
-            .values()
-            .all(|domain| domain.as_ref().is_some_and(complete))
+    types
+        .values()
+        .all(|domain| domain.as_ref().is_some_and(complete))
 }
 
 // Both modes retain distinct evidence for later ranks at the same site.

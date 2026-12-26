@@ -11,8 +11,9 @@ struct NodeInfo<'a> {
 struct Scanner<'a, 'b> {
     names: &'b HashMap<&'a str, usize>,
     scopes: Vec<HashSet<&'a str>>,
-    // Unknown reachability remains an implementation gap until the
-    // reference flow analysis can establish it; do not reject it here.
+    integer_bounds: Vec<HashMap<&'a str, (BigInt, BigInt)>>,
+    // An operation is reachable when at least one normal path can execute it.
+    // Only a specified constant decision or definite prior failure removes it.
     certain: bool,
     edges: Vec<(usize, Span)>,
     effects: Vec<(Span, &'static str)>,
@@ -45,62 +46,93 @@ fn certainly_nonempty(ty: &TypeExpr<'_>) -> bool {
     matches!(ty.0.as_slice(), [TypePart::Atom(Name("int" | "char", _), Some(Constraint::Bounds { ranges, .. }))] if ranges.iter().any(|(lo, hi)| lo <= hi))
 }
 
-fn unrestricted_primitive(ty: &TypeExpr<'_>) -> bool {
-    matches!(
-        ty.0.as_slice(),
-        [TypePart::Atom(
-            Name("int" | "bool" | "char" | "string", _),
-            None
-        )]
-    )
-}
-
-fn may_return(body: &[Stmt<'_>]) -> bool {
-    body.iter().any(|statement| match statement {
-        Stmt::Return(..) => true,
-        Stmt::If(_, arms) => arms.iter().any(|arm| may_return(&arm.body)),
-        Stmt::For(_, _, _, body) => may_return(body),
-        _ => false,
-    })
-}
-
-// Until dynamic predicate execution and ordered refinements are implemented,
-// only this closed subset can supply a phase-six predicate verdict.
-pub(super) fn closed_subset(expr: &Expr<'_>) -> bool {
-    match &expr.node {
-        Node::Lit(_) | Node::Read(Name("value", _)) => true,
-        Node::Select(value, _, _) => closed_subset(value),
-        Node::Apply(_, _, args) | Node::Logic { terms: args, .. } => args.iter().all(closed_subset),
-        _ => false,
+fn may_have_candidate(domain: &Domain<'_>) -> bool {
+    match domain.ty {
+        Type::Int | Type::Char => domain
+            .bounds
+            .as_deref()
+            .is_none_or(|set| set.inverted() || set.minimum().is_some()),
+        Type::Bool | Type::String => true,
+        Type::Record(_) => domain
+            .fields
+            .as_ref()
+            .is_some_and(|fields| fields.iter().all(|(_, field)| may_have_candidate(field))),
+        Type::Enum(_) => domain
+            .variants
+            .as_ref()
+            .is_some_and(|variants| !variants.is_empty()),
     }
 }
 
-fn may_fail(expr: &Expr<'_>) -> bool {
+fn integer_bounds(types: &Types<'_>, ty: &TypeExpr<'_>) -> Option<(BigInt, BigInt)> {
+    let [TypePart::Atom(Name(name, _), constraint)] = ty.0.as_slice() else {
+        return None;
+    };
+    let inherited = if *name == "int" {
+        None
+    } else {
+        let domain = types.get(name)?.as_ref()?;
+        if domain.ty != Type::Int {
+            return None;
+        }
+        domain.bounds.as_deref()
+    };
+    let refinement = match constraint {
+        Some(Constraint::Bounds {
+            base: Type::Int,
+            ranges,
+            ..
+        }) => Some(IntegerSet::from_intervals(ranges.clone())),
+        None => None,
+        _ => return None,
+    };
+    let combined;
+    let set = match (inherited, refinement.as_ref()) {
+        (Some(parent), Some(child)) => {
+            combined = parent.intersection(child);
+            &combined
+        }
+        (Some(parent), None) => parent,
+        (None, Some(child)) => child,
+        (None, None) => return None,
+    };
+    if set.inverted() {
+        return None;
+    }
+    Some((set.minimum()?.clone(), set.maximum()?))
+}
+
+fn definitely_fails(expr: &Expr<'_>) -> bool {
     match &expr.node {
-        Node::Call(..)
-        | Node::Draw(..)
-        | Node::Membership(..)
-        | Node::Metadata(..)
-        | Node::Unsupported(..) => true,
         Node::Apply(Op::Div | Op::Rem, _, args) => {
-            !matches!(args.get(1).map(|arg| &arg.node), Some(Node::Lit(Value::Int(n))) if n != &BigInt::ZERO)
-                || args.iter().any(may_fail)
+            matches!(args.get(1).map(|arg| &arg.node), Some(Node::Lit(Value::Int(n))) if n == &BigInt::ZERO)
+                || args.iter().any(definitely_fails)
         }
         Node::Logic { and, terms, .. } => {
             for term in terms {
-                if may_fail(term) {
+                if definitely_fails(term) {
                     return true;
                 }
-                if known_bool(term).is_some_and(|value| value != *and) {
-                    break;
+                match known_bool(term) {
+                    Some(value) if value != *and => return false,
+                    Some(_) => {}
+                    // This term can short-circuit successfully, so no later
+                    // failure is inevitable.
+                    None => return false,
                 }
             }
             false
         }
-        Node::Apply(_, _, args) => args.iter().any(may_fail),
-        Node::Record(entries) => entries.iter().any(|(_, value)| may_fail(value)),
-        Node::Select(value, _, _) => may_fail(value),
-        Node::Read(_) | Node::Lit(_) => false,
+        Node::Apply(_, _, args) => args.iter().any(definitely_fails),
+        Node::Record(entries) => entries.iter().any(|(_, value)| definitely_fails(value)),
+        Node::Select(value, _, _) => definitely_fails(value),
+        Node::Call(..)
+        | Node::Draw(..)
+        | Node::Membership(..)
+        | Node::Metadata(..)
+        | Node::Unsupported(..)
+        | Node::Read(_)
+        | Node::Lit(_) => false,
     }
 }
 
@@ -110,6 +142,60 @@ impl<'a> Scanner<'a, '_> {
     }
     fn name(&mut self, name: Name<'a>) {
         self.reference(name.0, name.1);
+    }
+
+    fn known_integer(&self, expr: &Expr<'a>) -> Option<(BigInt, BigInt)> {
+        match &expr.node {
+            Node::Lit(Value::Int(value)) => Some((value.clone(), value.clone())),
+            Node::Read(name) => self
+                .integer_bounds
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(name.0).cloned()),
+            _ => None,
+        }
+    }
+
+    fn known_bool(&self, expr: &Expr<'a>) -> Option<bool> {
+        match &expr.node {
+            Node::Lit(Value::Bool(value)) => Some(*value),
+            Node::Apply(Op::Not, _, args) if args.len() == 1 => {
+                self.known_bool(&args[0]).map(|value| !value)
+            }
+            Node::Apply(op @ (Op::Eq | Op::Ne | Op::Gt | Op::Ge | Op::Lt | Op::Le), _, args)
+                if args.len() == 2 =>
+            {
+                let (a_lo, a_hi) = self.known_integer(&args[0])?;
+                let (b_lo, b_hi) = self.known_integer(&args[1])?;
+                match op {
+                    Op::Eq if a_lo == a_hi && b_lo == b_hi => Some(a_lo == b_lo),
+                    Op::Eq if a_hi < b_lo || b_hi < a_lo => Some(false),
+                    Op::Ne if a_lo == a_hi && b_lo == b_hi => Some(a_lo != b_lo),
+                    Op::Ne if a_hi < b_lo || b_hi < a_lo => Some(true),
+                    Op::Gt if a_lo > b_hi => Some(true),
+                    Op::Gt if a_hi <= b_lo => Some(false),
+                    Op::Ge if a_lo >= b_hi => Some(true),
+                    Op::Ge if a_hi < b_lo => Some(false),
+                    Op::Lt if a_hi < b_lo => Some(true),
+                    Op::Lt if a_lo >= b_hi => Some(false),
+                    Op::Le if a_hi <= b_lo => Some(true),
+                    Op::Le if a_lo > b_hi => Some(false),
+                    _ => None,
+                }
+            }
+            Node::Logic { and, terms, .. } => {
+                let mut unknown = false;
+                for term in terms {
+                    match self.known_bool(term) {
+                        Some(value) if value != *and => return Some(!and),
+                        None => unknown = true,
+                        _ => {}
+                    }
+                }
+                (!unknown).then_some(*and)
+            }
+            _ => known_bool(expr),
+        }
     }
 
     fn reference(&mut self, name: &str, at: Span) {
@@ -205,20 +291,16 @@ impl<'a> Scanner<'a, '_> {
                 }
             }
             Node::Logic { and, terms, .. } => {
-                let before = self.certain;
                 for term in terms {
                     self.expr(term);
-                    match known_bool(term) {
-                        Some(value) if value != *and => break,
-                        None => self.certain = false,
-                        _ => {}
+                    if self.known_bool(term).is_some_and(|value| value != *and) {
+                        break;
                     }
                 }
-                self.certain = before;
             }
             Node::Read(_) | Node::Lit(_) => {}
         }
-        self.certain &= !may_fail(expr);
+        self.certain &= !definitely_fails(expr);
     }
 
     fn statements(&mut self, statements: &[Stmt<'a>]) {
@@ -228,21 +310,36 @@ impl<'a> Scanner<'a, '_> {
                     if let Some(value) = value {
                         self.expr(value);
                     }
+                    self.certain = false;
                     break;
                 }
                 Stmt::Bind(_, name, annotation, value) => {
+                    let bounds = self.known_integer(value);
                     self.expr(value);
                     if let Annotation::Scalar(ty) = annotation {
                         self.ty(ty);
                     }
                     self.scopes.last_mut().unwrap().insert(name.0);
+                    if let Some(bounds) = bounds {
+                        self.integer_bounds
+                            .last_mut()
+                            .unwrap()
+                            .insert(name.0, bounds);
+                    }
                 }
                 Stmt::Set(name, _, value) => {
                     self.expr(value);
-                    // Whether a write commits depends on its destination's
-                    // constraints. Defer this to the flow-aware pass.
-                    let _ = name;
-                    self.certain = false;
+                    if let Some(scope) = self
+                        .integer_bounds
+                        .iter_mut()
+                        .rev()
+                        .find(|scope| scope.contains_key(name.0))
+                    {
+                        scope.remove(name.0);
+                    }
+                    if self.certain {
+                        self.effects.push((name.1, "mutation"));
+                    }
                 }
                 Stmt::Call(name, args) => {
                     for arg in args {
@@ -257,7 +354,6 @@ impl<'a> Scanner<'a, '_> {
                     } else {
                         self.name(*name);
                     }
-                    self.certain = false;
                 }
                 Stmt::For(_, name, ty, body) => {
                     if let Some(ty) = ty {
@@ -265,47 +361,58 @@ impl<'a> Scanner<'a, '_> {
                     }
                     if !ty.as_ref().is_some_and(certainly_empty) {
                         let before = self.certain;
-                        self.certain &= ty.as_ref().is_some_and(certainly_nonempty);
+                        self.certain = before;
                         self.scopes.push(HashSet::from([name.0]));
+                        self.integer_bounds.push(HashMap::new());
                         self.statements(body);
+                        self.integer_bounds.pop();
                         self.scopes.pop();
-                        self.certain = before && body.is_empty();
+                        let body_falls_through = self.certain;
+                        let may_skip = !ty.as_ref().is_some_and(certainly_nonempty);
+                        self.certain = body_falls_through || (before && may_skip);
                     }
                 }
                 Stmt::If(_, arms) => {
-                    let before = self.certain;
-                    let mut fallthrough = before;
-                    let mut possible_return = false;
-                    let mut possible_failure = false;
+                    let mut remaining = self.certain;
+                    let mut after = false;
                     for arm in arms {
-                        self.certain = fallthrough;
-                        let known = arm.condition.as_ref().and_then(known_bool);
+                        self.certain = remaining;
+                        let known = arm
+                            .condition
+                            .as_ref()
+                            .and_then(|expr| self.known_bool(expr));
                         if let Some(condition) = &arm.condition {
                             self.expr(condition);
-                            possible_failure |= may_fail(condition);
                         }
                         let condition_completed = self.certain;
                         if known != Some(false) {
-                            self.certain = condition_completed
-                                && (arm.condition.is_none() || known == Some(true));
-                            possible_return |= may_return(&arm.body);
+                            self.certain = condition_completed;
                             self.scopes.push(HashSet::new());
+                            self.integer_bounds.push(HashMap::new());
                             self.statements(&arm.body);
+                            self.integer_bounds.pop();
                             self.scopes.pop();
+                            after |= self.certain;
                         }
                         if arm.condition.is_none() || known == Some(true) {
+                            remaining = false;
                             break;
                         }
-                        fallthrough = condition_completed && known == Some(false);
+                        remaining = condition_completed;
                     }
-                    self.certain = before && !possible_return && !possible_failure;
+                    self.certain = after || remaining;
                 }
             }
         }
     }
 }
 
-pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget: &mut Budget) {
+pub(super) fn validate<'a>(
+    file: &File<'a>,
+    types: &Types<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) {
     if file.decls.iter().all(|decl| decl.predicate.is_none()) {
         return;
     }
@@ -335,20 +442,6 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
             index
         });
     }
-    let mut safe_follow = vec![false; nodes.len()];
-    for decl in &file.decls {
-        if let Some(&id) = names.get(decl.name.0) {
-            safe_follow[id] = unrestricted_primitive(&decl.ty);
-        }
-    }
-    for function in &file.functions {
-        if let Some(&id) = names.get(function.name.0) {
-            safe_follow[id] = function
-                .parameters
-                .iter()
-                .all(|parameter| parameter.ty.as_ref().is_some_and(unrestricted_primitive));
-        }
-    }
     for decl in &file.decls {
         let Some(&id) = names.get(decl.name.0) else {
             continue;
@@ -356,6 +449,11 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
         let mut scan = Scanner {
             names: &names,
             scopes: vec![HashSet::from(["value"])],
+            integer_bounds: vec![
+                integer_bounds(types, &decl.ty)
+                    .map(|bounds| HashMap::from([("value", bounds)]))
+                    .unwrap_or_default(),
+            ],
             certain: true,
             edges: vec![],
             effects: vec![],
@@ -382,6 +480,18 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
                     .map(|param| param.name.0)
                     .collect(),
             ],
+            integer_bounds: vec![
+                function
+                    .parameters
+                    .iter()
+                    .filter_map(|parameter| {
+                        Some((
+                            parameter.name.0,
+                            integer_bounds(types, parameter.ty.as_ref()?)?,
+                        ))
+                    })
+                    .collect(),
+            ],
             certain: true,
             edges: vec![],
             effects: vec![],
@@ -403,7 +513,11 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
         let Some((at, _)) = &decl.predicate else {
             continue;
         };
-        if !unrestricted_primitive(&decl.ty) && !certainly_nonempty(&decl.ty) {
+        if !types
+            .get(decl.name.0)
+            .and_then(Option::as_ref)
+            .is_some_and(may_have_candidate)
+        {
             continue;
         }
         let Some(&root) = names.get(decl.name.0) else {
@@ -433,9 +547,6 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
             }
             if let Some(&(next, site)) = nodes[node].edges.get(edge) {
                 stack.push((node, edge + 1));
-                if !safe_follow[next] {
-                    continue;
-                }
                 let color = if marks[next].0 == epoch {
                     marks[next].1
                 } else {
@@ -474,7 +585,118 @@ pub(super) fn validate<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>, budget
 
 // Closed predicates can be decided without treating an unknown helper or
 // unimplemented operation as either true or false. The caller keeps the
-// implementation gap when this returns None.
+// implementation gap when this returns None. Keep a small owned copy of the
+// pure expression language because the checker consumes entry bodies while
+// retaining source-name lifetimes.
+#[derive(Clone)]
+enum ClosedExpr<'a> {
+    Lit(Span, Value),
+    Read(Span, &'a str),
+    Select(Span, Box<ClosedExpr<'a>>, &'a str),
+    Apply(Span, Op, Vec<ClosedExpr<'a>>),
+    Logic(Span, bool, Vec<ClosedExpr<'a>>),
+    Call(Span, &'a str, Vec<ClosedExpr<'a>>),
+    Unsupported(Span),
+}
+
+impl<'a> ClosedExpr<'a> {
+    fn from_expr(expr: &Expr<'a>) -> Self {
+        match &expr.node {
+            Node::Lit(value) => Self::Lit(expr.span, value.clone()),
+            Node::Read(name) => Self::Read(expr.span, name.0),
+            Node::Select(parent, field, _) => {
+                Self::Select(expr.span, Box::new(Self::from_expr(parent)), field.0)
+            }
+            Node::Apply(op, _, args) => {
+                Self::Apply(expr.span, *op, args.iter().map(Self::from_expr).collect())
+            }
+            Node::Logic { and, terms, .. } => {
+                Self::Logic(expr.span, *and, terms.iter().map(Self::from_expr).collect())
+            }
+            Node::Call(name, args) => Self::Call(
+                expr.span,
+                name.0,
+                args.iter().map(Self::from_expr).collect(),
+            ),
+            _ => Self::Unsupported(expr.span),
+        }
+    }
+
+    fn span(&self) -> Span {
+        match self {
+            Self::Lit(span, _)
+            | Self::Read(span, _)
+            | Self::Select(span, _, _)
+            | Self::Apply(span, _, _)
+            | Self::Logic(span, _, _)
+            | Self::Call(span, _, _)
+            | Self::Unsupported(span) => *span,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ClosedStmt<'a> {
+    Bind(&'a str, ClosedExpr<'a>),
+    Return(ClosedExpr<'a>),
+    If(Vec<(Option<ClosedExpr<'a>>, Vec<ClosedStmt<'a>>)>),
+    Unsupported,
+}
+
+#[derive(Clone)]
+pub(super) struct ClosedFunction<'a> {
+    parameters: Vec<&'a str>,
+    body: Vec<ClosedStmt<'a>>,
+}
+
+pub(super) type ClosedFunctions<'a> = HashMap<&'a str, ClosedFunction<'a>>;
+
+enum ClosedControl<T> {
+    Continue,
+    Return(T),
+    Unknown,
+}
+
+fn closed_statements<'a>(statements: &[Stmt<'a>]) -> Vec<ClosedStmt<'a>> {
+    statements
+        .iter()
+        .map(|statement| match statement {
+            Stmt::Bind(false, name, _, expr) => {
+                ClosedStmt::Bind(name.0, ClosedExpr::from_expr(expr))
+            }
+            Stmt::Return(_, Some(expr)) => ClosedStmt::Return(ClosedExpr::from_expr(expr)),
+            Stmt::If(_, arms) => ClosedStmt::If(
+                arms.iter()
+                    .map(|arm| {
+                        (
+                            arm.condition.as_ref().map(ClosedExpr::from_expr),
+                            closed_statements(&arm.body),
+                        )
+                    })
+                    .collect(),
+            ),
+            _ => ClosedStmt::Unsupported,
+        })
+        .collect()
+}
+
+pub(super) fn closed_functions<'a>(file: &File<'a>) -> ClosedFunctions<'a> {
+    file.functions
+        .iter()
+        .filter_map(|function| {
+            function.body.as_ref().map(|body| {
+                (
+                    function.name.0,
+                    ClosedFunction {
+                        parameters: function.parameters.iter().map(|p| p.name.0).collect(),
+                        body: closed_statements(&body.body),
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 struct View<'d, 'a> {
     value: Value,
@@ -499,28 +721,38 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
 }
 
 fn evaluate<'d, 'a>(
-    expr: &Expr<'a>,
+    expr: &ClosedExpr<'a>,
     candidate: &View<'d, 'a>,
+    functions: &ClosedFunctions<'a>,
+    locals: &HashMap<&'a str, View<'d, 'a>>,
+    depth: usize,
     budget: &mut Budget,
 ) -> Result<Option<View<'d, 'a>>> {
-    budget.charge_domain(1, expr.span)?;
+    let at = expr.span();
+    budget.charge_domain(1, at)?;
     let plain = |value| {
         Some(View {
             value,
             domain: None,
         })
     };
-    match &expr.node {
-        Node::Lit(value) => {
-            charge_value(value, expr.span, budget)?;
+    match expr {
+        ClosedExpr::Lit(_, value) => {
+            charge_value(value, at, budget)?;
             Ok(plain(value.clone()))
         }
-        Node::Read(Name("value", _)) => {
-            charge_value(&candidate.value, expr.span, budget)?;
+        ClosedExpr::Read(_, name) if locals.contains_key(name) => {
+            let value = locals.get(name).unwrap();
+            charge_value(&value.value, at, budget)?;
+            Ok(Some(value.clone()))
+        }
+        ClosedExpr::Read(_, "value") => {
+            charge_value(&candidate.value, expr.span(), budget)?;
             Ok(Some(candidate.clone()))
         }
-        Node::Select(parent, field, _) => {
-            let Some(parent) = evaluate(parent, candidate, budget)? else {
+        ClosedExpr::Select(_, parent, field) => {
+            let Some(parent) = evaluate(parent, candidate, functions, locals, depth, budget)?
+            else {
                 return Ok(None);
             };
             let (Some(domain), Value::Record(_, values)) = (parent.domain, parent.value) else {
@@ -532,7 +764,7 @@ fn evaluate<'d, 'a>(
             let Some((index, (_, field_domain))) = fields
                 .iter()
                 .enumerate()
-                .find(|(_, (name, _))| *name == field.0)
+                .find(|(_, (name, _))| name == field)
             else {
                 return Ok(None);
             };
@@ -541,10 +773,11 @@ fn evaluate<'d, 'a>(
                 domain: Some(field_domain),
             }))
         }
-        Node::Apply(op, at, args) => {
+        ClosedExpr::Apply(at, op, args) => {
             let mut values = Vec::with_capacity(args.len());
             for arg in args {
-                let Some(value) = evaluate(arg, candidate, budget)? else {
+                let Some(value) = evaluate(arg, candidate, functions, locals, depth, budget)?
+                else {
                     return Ok(None);
                 };
                 values.push(value.value);
@@ -579,9 +812,10 @@ fn evaluate<'d, 'a>(
             }
             Ok(plain(value))
         }
-        Node::Logic { and, terms, .. } => {
+        ClosedExpr::Logic(_, and, terms) => {
             for term in terms {
-                let Some(value) = evaluate(term, candidate, budget)? else {
+                let Some(value) = evaluate(term, candidate, functions, locals, depth, budget)?
+                else {
                     return Ok(None);
                 };
                 let Value::Bool(value) = value.value else {
@@ -593,32 +827,129 @@ fn evaluate<'d, 'a>(
             }
             Ok(plain(Value::Bool(*and)))
         }
-        Node::Read(_)
-        | Node::Draw(..)
-        | Node::Call(..)
-        | Node::Membership(..)
-        | Node::Metadata(..)
-        | Node::Record(..)
-        | Node::Unsupported(..) => Ok(None),
+        ClosedExpr::Call(_, name, args) => {
+            if depth >= 256 {
+                return Ok(None);
+            }
+            let Some(function) = functions.get(name) else {
+                return Ok(None);
+            };
+            if function.parameters.len() != args.len() {
+                return Ok(None);
+            }
+            let mut call_locals = HashMap::new();
+            for (parameter, arg) in function.parameters.iter().zip(args) {
+                let Some(value) = evaluate(arg, candidate, functions, locals, depth, budget)?
+                else {
+                    return Ok(None);
+                };
+                call_locals.insert(*parameter, value);
+            }
+            match evaluate_statements(
+                &function.body,
+                candidate,
+                functions,
+                &mut call_locals,
+                depth + 1,
+                budget,
+            )? {
+                ClosedControl::Return(value) => Ok(Some(value)),
+                ClosedControl::Continue | ClosedControl::Unknown => Ok(None),
+            }
+        }
+        ClosedExpr::Read(..) | ClosedExpr::Unsupported(..) => Ok(None),
     }
+}
+
+fn evaluate_statements<'d, 'a>(
+    statements: &[ClosedStmt<'a>],
+    candidate: &View<'d, 'a>,
+    functions: &ClosedFunctions<'a>,
+    locals: &mut HashMap<&'a str, View<'d, 'a>>,
+    depth: usize,
+    budget: &mut Budget,
+) -> Result<ClosedControl<View<'d, 'a>>> {
+    for statement in statements {
+        match statement {
+            ClosedStmt::Bind(name, expr) => {
+                let Some(value) = evaluate(expr, candidate, functions, locals, depth, budget)?
+                else {
+                    return Ok(ClosedControl::Unknown);
+                };
+                locals.insert(*name, value);
+            }
+            ClosedStmt::Return(expr) => {
+                return Ok(
+                    match evaluate(expr, candidate, functions, locals, depth, budget)? {
+                        Some(value) => ClosedControl::Return(value),
+                        None => ClosedControl::Unknown,
+                    },
+                );
+            }
+            ClosedStmt::If(arms) => {
+                for (condition, body) in arms {
+                    let selected = match condition {
+                        None => true,
+                        Some(condition) => {
+                            let Some(value) =
+                                evaluate(condition, candidate, functions, locals, depth, budget)?
+                            else {
+                                return Ok(ClosedControl::Unknown);
+                            };
+                            let Value::Bool(value) = value.value else {
+                                return Ok(ClosedControl::Unknown);
+                            };
+                            value
+                        }
+                    };
+                    if selected {
+                        let mut arm_locals = locals.clone();
+                        match evaluate_statements(
+                            body,
+                            candidate,
+                            functions,
+                            &mut arm_locals,
+                            depth,
+                            budget,
+                        )? {
+                            ClosedControl::Return(value) => {
+                                return Ok(ClosedControl::Return(value));
+                            }
+                            ClosedControl::Unknown => return Ok(ClosedControl::Unknown),
+                            ClosedControl::Continue => break,
+                        }
+                    }
+                }
+            }
+            ClosedStmt::Unsupported => return Ok(ClosedControl::Unknown),
+        }
+    }
+    Ok(ClosedControl::Continue)
 }
 
 pub(super) fn evaluate_closed<'a>(
     expr: &Expr<'a>,
     value: &Value,
     domain: &Domain<'a>,
+    functions: &ClosedFunctions<'a>,
     budget: &mut Budget,
 ) -> Result<Option<bool>> {
     let candidate = View {
         value: value.clone(),
         domain: Some(domain),
     };
-    Ok(
-        evaluate(expr, &candidate, budget)?.and_then(|view| match view.value {
-            Value::Bool(result) => Some(result),
-            _ => None,
-        }),
-    )
+    Ok(evaluate(
+        &ClosedExpr::from_expr(expr),
+        &candidate,
+        functions,
+        &HashMap::new(),
+        0,
+        budget,
+    )?
+    .and_then(|view| match view.value {
+        Value::Bool(result) => Some(result),
+        _ => None,
+    }))
 }
 
 #[cfg(test)]
@@ -638,7 +969,8 @@ mod tests {
         let file = crate::parse::file(&tokens).unwrap();
         let mut errors = vec![];
         let mut budget = Budget::default();
-        validate(&file, &mut errors, &mut budget);
+        let types = domains::declarations(&file, &mut errors, &mut budget, &HashSet::new(), false);
+        validate(&file, &types, &mut errors, &mut budget);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code, "InvalidEffect");
         assert_eq!(errors[0].related.len(), count + 1);

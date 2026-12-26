@@ -64,3 +64,19 @@ fn llvm_lowers_pattern_membership_with_ordered_checks() {
     assert!(llvm.contains("call i64 @koi_v1_pattern_matches(i64"));
     assert!(llvm.contains("br i1"));
 }
+
+#[test]
+fn llvm_lowers_dynamic_scalar_and_record_predicates() {
+    let src = "type Period=struct{start:int;end:int;} where ordered(value.start,value.end);
+        type Positive=int where value>0;
+        fn ordered(start:int,end:int)->bool{return start<end;}
+        fn valid(raw:struct{start:int;end:int;})->bool{return raw in Period;}
+        fn main(){let raw={start:1,end:4};if(raw in Period){let period:Period=raw;
+            print(valid(raw),period.start,2 in Positive);}}";
+    let program = check_all(src.as_bytes()).unwrap();
+    program.verify_source(src).unwrap();
+    let llvm = kakoi_llvm::lower(&program).unwrap();
+    assert!(llvm.contains("call i64 @kakoi_fn1()"));
+    assert!(llvm.contains("call i64 @koi_v1_field(i64"));
+    assert!(llvm.matches("br i1").count() >= 3);
+}

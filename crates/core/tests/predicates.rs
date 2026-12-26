@@ -8,6 +8,14 @@ fn codes(source: &str) -> Vec<&'static str> {
         .collect()
 }
 
+fn run(source: &str) -> Vec<u8> {
+    let program = check_all(source.as_bytes()).unwrap_or_else(|errors| panic!("{errors:?}"));
+    program.verify_source(source).unwrap();
+    let mut output = Vec::new();
+    program.interpret(&mut output).unwrap();
+    output
+}
+
 #[test]
 fn predicate_uses_candidate_type_and_requires_boolean_result() {
     assert_eq!(codes("type T=int where value+1;fn main(){}"), ["WrongType"]);
@@ -28,12 +36,8 @@ fn predicate_uses_candidate_type_and_requires_boolean_result() {
 #[test]
 fn predicate_validation_resolves_forward_helpers_in_both_modes() {
     let source = "type T=int where allowed(value);fn allowed(x:int)->bool{return x>0;}fn main(){}";
-    assert_eq!(codes(source), ["UnsupportedCore"]);
-    let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
-    assert_eq!(
-        diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
-        ["UnsupportedCore"]
-    );
+    assert!(check_all(source.as_bytes()).is_ok());
+    assert!(validate_declarations(source.as_bytes()).is_ok());
 }
 
 #[test]
@@ -41,6 +45,12 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
     for source in [
         "type T=int where ?bool;fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
+        "type T=int[0..1] where helper(value);fn helper(x:int[0..1])->bool{print(x);return true;}fn main(){}",
+        "type Base=int[0];type T=Base where helper(value);fn helper(x:Base)->bool{print(x);return true;}fn main(){}",
+        "type T=struct{x:int;} where helper(value.x);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{if(x>0){print(x);}return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{return helper(x);}fn main(){}",
         "type T=int where value in T;fn main(){}",
         "type T=char where \"a\" in string[chars:T];fn main(){}",
@@ -77,11 +87,11 @@ fn statically_skipped_effects_do_not_create_validation_dependencies() {
         "type T=int where helper(value);fn helper(x:int)->bool{return true;helper(x);}fn main(){}",
         "type T=int where helper(value);fn helper(x:int)->bool{for(i in int[1..0]){print(i);}return true;}fn main(){}",
         "type T=int[0] where helper(value);fn helper(x:int[0])->bool{if(x!=0){print(x);}return true;}fn main(){}",
-        "type T=int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",
-        "type T=int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
+        "type Zero=int[0];type T=Zero where helper(value);fn helper(x:Zero)->bool{if(x!=0){print(x);}return true;}fn main(){}",
+        "type T=int where helper(value);fn helper(x:int)->bool{for(i in int[1..2]){let y=i+1;}return true;}fn main(){}",
         "type T=int[1..0] where ?bool;fn main(){}",
     ] {
-        assert_eq!(codes(source), ["UnsupportedCore"], "{source}");
+        assert!(check_all(source.as_bytes()).is_ok(), "{source}");
     }
 }
 
@@ -113,7 +123,7 @@ fn indirect_helper_cycle_reports_the_dependency_path() {
 #[test]
 fn a_definite_earlier_failure_does_not_invent_a_reachable_effect() {
     let source = "type T=int where helper(value);fn helper(x:int)->bool{let z=1/0;print(x);return true;}fn main(){}";
-    assert_eq!(codes(source), ["UnsupportedCore"]);
+    assert_eq!(codes(source), ["ZeroDivisor"]);
 }
 
 #[test]
@@ -134,7 +144,26 @@ fn closed_predicates_distinguish_false_from_evaluation_failure() {
     let deferred = codes(
         "type T=int where helper(value);fn helper(x:int)->bool{return x>0;}fn main(){let n:T=0;}",
     );
-    assert!(!deferred.is_empty() && deferred.iter().all(|code| *code == "UnsupportedCore"));
+    assert_eq!(deferred, ["ConstraintViolation"]);
+
+    assert_eq!(
+        codes(
+            "type T=int where helper(value);fn helper(x:int)->bool{return 1/x>0;}fn main(){let n:T=0;}"
+        ),
+        ["PredicateError"]
+    );
+    assert_eq!(
+        codes(
+            "type T=int where outer(value);fn outer(x:int)->bool{return inner(x);}fn inner(x:int)->bool{let y=x;if(y>0){return true;}return false;}fn main(){let n:T=0;}"
+        ),
+        ["ConstraintViolation"]
+    );
+    assert_eq!(
+        codes(
+            "type T=int where helper(value);fn helper(x:int)->bool{if(x>0){let y=x;}return false;}fn main(){let n:T=1;}"
+        ),
+        ["ConstraintViolation"]
+    );
 }
 
 #[test]
@@ -148,11 +177,11 @@ fn closed_scalar_and_record_predicates_execute_after_static_validation() {
     assert!(validate_declarations(b"type Even=int where value%2==0;").is_ok());
     assert_eq!(
         codes("type T=int where value>0;fn main(){var x=1;let n:T=x;}"),
-        ["UnsupportedCore"]
+        ["MissingEvidence"]
     );
     assert_eq!(
-        codes("type T=int where value>0;fn main(){print(1 in T);}"),
-        ["UnsupportedCore"]
+        run("type T=int where value>0;fn main(){print(1 in T);}"),
+        b"true\n"
     );
 }
 
@@ -171,7 +200,7 @@ fn inherited_predicates_and_later_refinements_are_checked_in_order() {
     let source = "type A=int where 1/value>0;type B=A[1..10];fn main(){let n:B=0;}";
     assert_eq!(codes(source), ["PredicateError"]);
     let dynamic = "type A=int where 1/value>0;type B=A[1..10];fn f(x:int){let n:B=x;}fn main(){}";
-    assert_eq!(codes(dynamic), ["UnsupportedCore"]);
+    assert_eq!(codes(dynamic), ["MissingEvidence"]);
     let nested = "type A=int where 1/value>0;type R=struct{a:A[1..10];} where value.a>0;fn main(){let r:R={a:0};}";
     assert_eq!(codes(nested), ["PredicateError"]);
     let base_first = "type A=int[1..10] where 1/value>0;type B=A[1..10];fn main(){let n:B=0;}";
@@ -200,6 +229,118 @@ fn predicate_membership_remains_deferred() {
         codes("type A=int where value>0;type B=int where value in A;fn main(){let n:B=0;}"),
         ["UnsupportedCore"]
     );
+}
+
+#[test]
+fn dynamic_predicate_membership_executes_after_base_validation() {
+    let scalar = "type Positive=int where value>0;
+        fn classify(raw:int){print(raw in Positive);}
+        fn main(){classify(2);classify(0);}";
+    assert_eq!(run(scalar), b"true\nfalse\n");
+
+    let record = "type Raw=struct{start:int;end:int;};
+        type Period=struct{start:int[0..10];end:int[0..10];}
+            where value.start<value.end;
+        fn classify(raw:Raw){print(raw in Period);}
+        fn main(){classify({start:1,end:2});classify({start:2,end:2});
+            classify({start:20,end:21});}";
+    assert_eq!(run(record), b"true\nfalse\nfalse\n");
+}
+
+#[test]
+fn dynamic_membership_preserves_inherited_stage_order_and_errors() {
+    let inherited = "type Nonzero=int where 1/value>0;
+        type Positive=Nonzero[1..10];
+        fn classify(raw:int){print(raw in Positive);}
+        fn main(){classify(0);}";
+    let program = check_all(inherited.as_bytes()).unwrap();
+    let mut output = Vec::new();
+    assert_eq!(
+        program.interpret(&mut output).unwrap_err().to_string(),
+        "ZeroDivisor"
+    );
+    assert!(output.is_empty());
+
+    let base_first = "type Positive=int[1..10] where 1/(value-1)>0;
+        fn classify(raw:int){print(raw in Positive);}
+        fn main(){classify(0);}";
+    assert_eq!(run(base_first), b"false\n");
+}
+
+#[test]
+fn dynamic_predicates_call_nested_pure_helpers_and_propagate_errors() {
+    let nested = "type Positive=int where outer(value);
+        fn outer(x:int)->bool{return inner(x);}
+        fn inner(x:int)->bool{return x>0;}
+        fn classify(raw:int){print(raw in Positive);}
+        fn main(){classify(2);classify(0);}";
+    assert_eq!(run(nested), b"true\nfalse\n");
+
+    let failing = "type Inverse=int where inverse(value);
+        fn inverse(x:int)->bool{return 1/x>0;}
+        fn classify(raw:int){print(raw in Inverse);}
+        fn main(){classify(0);}";
+    let program = check_all(failing.as_bytes()).unwrap();
+    let mut output = Vec::new();
+    assert_eq!(
+        program.interpret(&mut output).unwrap_err().to_string(),
+        "ZeroDivisor"
+    );
+    assert!(output.is_empty());
+}
+
+#[test]
+fn guarded_dynamic_candidates_supply_only_the_matching_write_evidence() {
+    let scalar = "type Positive=int where value>0;
+        fn keep(raw:int){if(raw in Positive){let value:Positive=raw;print(value);}}
+        fn main(){keep(2);keep(0);}";
+    assert_eq!(run(scalar), b"2\n");
+
+    let unguarded = "type Positive=int where value>0;
+        fn keep(raw:int){let value:Positive=raw;print(value);}
+        fn main(){keep(2);}";
+    assert_eq!(codes(unguarded), ["MissingEvidence"]);
+
+    let record = "type Period=struct{start:int;end:int;}
+            where value.start<value.end;
+        fn keep(initial:Period,raw:struct{start:int;end:int;}){
+            var saved=initial;
+            if(raw in Period){saved=raw;}
+            print(saved.start,saved.end);
+        }
+        fn seed()->Period{return {start:1,end:2};}
+        fn main(){keep(seed(),{start:3,end:4});
+            keep(seed(),{start:5,end:5});keep(seed(),{start:6,end:2});}";
+    assert_eq!(run(record), b"3 4\n1 2\n1 2\n");
+}
+
+#[test]
+fn predicate_witnesses_do_not_survive_reassignment_or_partial_joins() {
+    for source in [
+        "type Positive=int where value>0;
+            fn keep(raw:int){var value=raw;if(value in Positive){value=0;
+                let checked:Positive=value;}}fn main(){}",
+        "type Positive=int where value>0;
+            fn keep(raw:int,choose:bool){if(choose&&raw in Positive){print(raw);}
+                let checked:Positive=raw;}fn main(){}",
+    ] {
+        assert_eq!(codes(source), ["MissingEvidence"], "{source}");
+    }
+}
+
+#[test]
+fn predicate_witnesses_cover_unrestricted_text_membership() {
+    let source = "type Nonempty=string where value!=\"\";
+        fn keep(raw:string){if(raw in Nonempty){let value:Nonempty=raw;print(value);}}
+        fn main(){keep(\"ok\");keep(\"\");}";
+    assert_eq!(run(source), b"ok\n");
+}
+
+#[test]
+fn main_body_uses_the_same_guarded_predicate_flow_as_helpers() {
+    let source = "type Positive=int where value>0;
+        fn main(){var raw=1;if(raw in Positive){let value:Positive=raw;print(value);}}";
+    assert_eq!(run(source), b"1\n");
 }
 
 #[test]

@@ -64,6 +64,31 @@ impl<'a> Test<'a> {
             }),
         }
     }
+
+    fn require_predicates(
+        mut self,
+        key: Option<&'a str>,
+        original: &Fact,
+        required: &[Span],
+        known: Option<bool>,
+    ) -> Self {
+        if required.is_empty() || !self.yes || original.proves(required) {
+            return self;
+        }
+        if known == Some(false) {
+            return Self::known(false);
+        }
+        let narrowed = self
+            .update
+            .take()
+            .and_then(|(_, yes, _)| yes)
+            .unwrap_or_else(|| original.clone())
+            .with_witnesses(required);
+        self.yes = true;
+        self.no = known != Some(true);
+        self.update = key.map(|name| (name, Some(narrowed), Some(original.clone())));
+        self
+    }
 }
 
 impl<'a> Flow<'_, 'a> {
@@ -333,68 +358,75 @@ impl<'a> Flow<'_, 'a> {
                 let Some(domain) = self.c.domain(ty) else {
                     return Ok((vec![], vec![], paths));
                 };
+                let required = domain.stages.predicate_ids().collect::<Vec<_>>();
+                let known = self.c.known_guards.get(&e.span).copied();
                 values
                     .into_iter()
                     .map(|fact| {
-                        Ok(match fact {
-                            Some(Fact::Int(set)) if domain.ty == Type::Int => {
+                        let Some(fact) = fact else {
+                            return Ok(Test::default());
+                        };
+                        let test = match fact.raw() {
+                            Fact::Int(set) if domain.ty == Type::Int => {
                                 if let Some(target) = &domain.bounds {
                                     self.cost(*at, set.cost() + target.cost())?;
-                                    Test::restrict(binding(lhs), &set, target)
+                                    Test::restrict(binding(lhs), set, target)
                                 } else {
                                     Test::known(true)
                                 }
                             }
-                            Some(Fact::Char(set)) if domain.ty == Type::Char => {
+                            Fact::Char(set) if domain.ty == Type::Char => {
                                 if let Some(target) = &domain.bounds {
                                     self.cost(*at, set.cost() + target.cost())?;
-                                    Test::partition(binding(lhs), &set, target, Fact::Char)
+                                    Test::partition(binding(lhs), set, target, Fact::Char)
                                 } else {
                                     Test::known(true)
                                 }
                             }
-                            Some(Fact::Text(previous)) if domain.ty == Type::String => {
-                                let mut rules = self.text_rules(&previous, *at)?;
+                            Fact::Text(previous) if domain.ty == Type::String => {
+                                let mut rules = self.text_rules(previous, *at)?;
                                 let budget = &mut self.c.budget;
                                 if rules.disjoint(&domain.text, *at, budget)? {
-                                    return Ok(Test::known(false));
-                                }
-                                if rules.implies(&domain.text, *at, budget)? {
-                                    return Ok(Test::known(true));
-                                }
-                                rules.include(&domain.text, *at, budget)?;
-                                for (site, positive) in previous.iter() {
-                                    let excluded = &self.witnesses[site];
-                                    if !positive && rules.implies(excluded, *at, budget)? {
-                                        return Ok(Test::known(false));
+                                    Test::known(false)
+                                } else if rules.implies(&domain.text, *at, budget)? {
+                                    Test::known(true)
+                                } else {
+                                    rules.include(&domain.text, *at, budget)?;
+                                    let mut excluded = false;
+                                    for (site, positive) in previous.iter() {
+                                        let prior = &self.witnesses[site];
+                                        excluded |=
+                                            !positive && rules.implies(prior, *at, budget)?;
+                                    }
+                                    if excluded {
+                                        Test::known(false)
+                                    } else {
+                                        let mut test = Test::both();
+                                        if let Some(key) = binding(lhs) {
+                                            self.remember_text(*at, &domain);
+                                            let mut yes = previous.as_ref().clone();
+                                            let mut no = Arc::clone(previous);
+                                            yes.push((at.0, true));
+                                            Arc::make_mut(&mut no).push((at.0, false));
+                                            test.update = Some((
+                                                key,
+                                                Some(Fact::Text(Arc::new(yes))),
+                                                Some(Fact::Text(no)),
+                                            ));
+                                        }
+                                        test
                                     }
                                 }
-                                let mut test = Test::both();
-                                if let Some(key) = binding(lhs) {
-                                    self.remember_text(*at, &domain);
-                                    let mut yes = previous.as_ref().clone();
-                                    let mut no = previous;
-                                    yes.push((at.0, true));
-                                    Arc::make_mut(&mut no).push((at.0, false));
-                                    test.update = Some((
-                                        key,
-                                        Some(Fact::Text(Arc::new(yes))),
-                                        Some(Fact::Text(no)),
-                                    ));
-                                }
-                                test
                             }
-                            Some(Fact::Exact(Value::Char(c))) if domain.ty == Type::Char => {
-                                Test::known(
-                                    domain
-                                        .bounds
-                                        .as_ref()
-                                        .is_none_or(|s| s.contains(&scalar_rank(c))),
-                                )
-                            }
-                            Some(Fact::Exact(Value::String(s))) if domain.ty == Type::String => {
+                            Fact::Exact(Value::Char(c)) if domain.ty == Type::Char => Test::known(
+                                domain
+                                    .bounds
+                                    .as_ref()
+                                    .is_none_or(|s| s.contains(&scalar_rank(*c))),
+                            ),
+                            Fact::Exact(Value::String(s)) if domain.ty == Type::String => {
                                 match domain.text.check(
-                                    &s,
+                                    s,
                                     domain.name,
                                     "in",
                                     *at,
@@ -404,26 +436,25 @@ impl<'a> Flow<'_, 'a> {
                                     result => Test::known(result.is_ok()),
                                 }
                             }
-                            Some(Fact::Exact(Value::Bool(_)) | Fact::Either)
+                            Fact::Exact(Value::Bool(_)) | Fact::Either
                                 if domain.ty == Type::Bool =>
                             {
                                 Test::known(true)
                             }
-                            Some(fact @ Fact::Record(_))
-                                if matches!(domain.ty, Type::Record(_)) =>
-                            {
+                            raw @ Fact::Record(_) if matches!(domain.ty, Type::Record(_)) => {
                                 let source = self.c.record_membership_sources.get(at).cloned();
                                 let (yes, no, narrowed) =
-                                    self.record_test(*at, &fact, &domain, source.as_ref())?;
+                                    self.record_test(*at, raw, &domain, source.as_ref())?;
                                 Test {
                                     yes,
                                     no,
                                     update: binding(lhs)
-                                        .map(|key| (key, Some(narrowed), Some(fact))),
+                                        .map(|key| (key, Some(narrowed), Some(fact.clone()))),
                                 }
                             }
                             _ => Test::default(),
-                        })
+                        };
+                        Ok(test.require_predicates(binding(lhs), &fact, &required, known))
                     })
                     .collect::<Result<_>>()?
             }
