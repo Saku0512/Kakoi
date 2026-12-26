@@ -320,7 +320,8 @@ impl TextRules {
         let rhs = branch.map(|_| c.mark(at, Inst::Block));
         let source = c.constant(at, Value::String(pattern.source.clone()))?;
         let args = vec![value.id, source];
-        let evaluate = !c.skipped && value.knowledge != Knowledge::TypeOnly && prior_truth;
+        let evaluate =
+            !c.skipped && value.knowledge == Knowledge::Constant && prior_truth;
         let matches = if evaluate {
             let Value::String(s) = c.fact(value.id).clone() else {
                 unreachable!()
