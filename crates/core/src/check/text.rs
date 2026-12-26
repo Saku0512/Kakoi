@@ -12,6 +12,7 @@ impl TextRule {
             Self::Len(..) => "len",
             Self::Prefix(_) => "prefix",
             Self::Suffix(_) => "suffix",
+            Self::CharsExpr(_) | Self::Chars(..) => "chars",
         }
     }
 
@@ -19,6 +20,8 @@ impl TextRule {
         match self {
             Self::Bytes(a, b) | Self::Len(a, b) => 3 + ((a.bits() + b.bits()) / 64) as usize,
             Self::Prefix(s) | Self::Suffix(s) => 1 + s.len() / 8,
+            Self::Chars(set, _) => set.cost(),
+            Self::CharsExpr(_) => 1,
         }
     }
 }
@@ -33,6 +36,8 @@ impl TextRules {
                     TextRule::Len(a, b) => format!("len:{a}:{b}"),
                     TextRule::Prefix(s) => format!("prefix:{s:?}"),
                     TextRule::Suffix(s) => format!("suffix:{s:?}"),
+                    TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
+                    TextRule::Chars(_, key) => format!("chars:{key}"),
                 })
                 .collect::<Vec<_>>();
             keys.sort();
@@ -60,6 +65,10 @@ impl TextRules {
                     }
                     (TextRule::Prefix(a), TextRule::Prefix(b)) => a.starts_with(b.as_ref()),
                     (TextRule::Suffix(a), TextRule::Suffix(b)) => a.ends_with(b.as_ref()),
+                    (TextRule::Chars(a, _), TextRule::Chars(b, _)) => {
+                        let outside = a.difference(b);
+                        !outside.inverted() && outside.minimum().is_none()
+                    }
                     _ => false,
                 };
                 if found {
@@ -163,6 +172,21 @@ impl TextRules {
                         format!("a string of {} UTF-8 bytes", s.len())
                     },
                 ),
+                TextRule::Chars(set, _) => {
+                    let mut bad = None;
+                    for ch in s.chars() {
+                        budget.charge_domain(set.cost(), at)?;
+                        if !set.contains(&scalar_rank(ch)) {
+                            bad = Some(ch);
+                            break;
+                        }
+                    }
+                    let Some(ch) = bad else { continue };
+                    (set.to_string(), format!("{ch:?}"))
+                }
+                TextRule::CharsExpr(_) => {
+                    unreachable!("character domains are resolved before checking")
+                }
             };
             let key = rule.key();
             let expected = format!("{}[{key}: {wanted}]", name.unwrap_or("string"));
@@ -205,6 +229,22 @@ impl TextRules {
                     };
                     let text = c.constant(at, Value::String(p.clone()))?;
                     c.apply(at, op, vec![reg, text])?
+                }
+                TextRule::Chars(set, _) => {
+                    let mut encoded = if set.inverted() {
+                        "1".to_owned()
+                    } else {
+                        "0".to_owned()
+                    };
+                    for (lo, hi) in set.runs() {
+                        use std::fmt::Write;
+                        write!(encoded, ";{lo},{hi}").expect("string write");
+                    }
+                    let text = c.constant(at, Value::String(encoded.into()))?;
+                    c.apply(at, Op::CharsIn, vec![reg, text])?
+                }
+                TextRule::CharsExpr(_) => {
+                    unreachable!("character domains are resolved before lowering")
                 }
             };
             all = Some(match all {

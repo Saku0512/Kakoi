@@ -181,6 +181,8 @@ fn atom<'a>(
                         TextRule::Len(a, b) => format!("len:{a}:{b}"),
                         TextRule::Prefix(s) => format!("prefix:{s:?}"),
                         TextRule::Suffix(s) => format!("suffix:{s:?}"),
+                        TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
+                        TextRule::Chars(_, key) => format!("chars:{key}"),
                     })
                     .collect::<Vec<_>>();
                 keys.sort();
@@ -209,7 +211,18 @@ fn atom<'a>(
         }
         Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
         Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
-            d.text.refine(rules, *span, budget)?;
+            let mut resolved = Vec::with_capacity(rules.len());
+            for rule in rules {
+                if let TextRule::CharsExpr(expr) = rule.as_ref() {
+                    let Some(set) = char_domain(types, expr, budget)? else {
+                        return Ok(None);
+                    };
+                    resolved.push(Rc::new(TextRule::Chars(set, expr.key().into())));
+                } else {
+                    resolved.push(rule.clone());
+                }
+            }
+            d.text.refine(&resolved, *span, budget)?;
             return Ok(Some(d));
         }
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
@@ -235,6 +248,99 @@ fn atom<'a>(
     Ok(Some(d))
 }
 
+fn char_domain(
+    types: &Types<'_>,
+    expr: &CharExpr,
+    budget: &mut Budget,
+) -> Result<Option<Arc<IntegerSet>>> {
+    let mut stack: Vec<Arc<IntegerSet>> = Vec::new();
+    for part in &expr.0 {
+        match part {
+            CharPart::Atom(name, at, constraint) => {
+                if other_scalar(name) {
+                    return Err(at.gap(name));
+                }
+                if matches!(name.as_str(), "int" | "bool" | "string" | "void") {
+                    return Err(at.error(
+                        DiagnosticCode::WrongType,
+                        "chars requires a character domain",
+                    ));
+                }
+                let parent = if name == "char" {
+                    None
+                } else {
+                    let Some(domain) = types.get(name.as_str()) else {
+                        return Err(at.error(
+                            DiagnosticCode::UnknownType,
+                            format!("unknown type '{name}'"),
+                        ));
+                    };
+                    let Some(domain) = domain else {
+                        return Ok(None);
+                    };
+                    if domain.ty != Type::Char {
+                        return Err(at.error(
+                            DiagnosticCode::WrongType,
+                            "chars requires a character domain",
+                        ));
+                    }
+                    domain.bounds.as_ref()
+                };
+                let mut set = parent.cloned().unwrap_or_else(|| {
+                    Arc::new(IntegerSet::from_intervals(vec![(
+                        0.into(),
+                        0x10f7ffu32.into(),
+                    )]))
+                });
+                if let Some(constraint) = constraint {
+                    match constraint {
+                        Constraint::Bounds {
+                            base: Type::Char,
+                            ranges,
+                            span,
+                        } => {
+                            let refinement = IntegerSet::from_intervals(ranges.clone());
+                            budget.charge_domain(set.cost() + refinement.cost(), *span)?;
+                            set = Arc::new(set.intersection(&refinement));
+                        }
+                        Constraint::Unsupported(span, name) => return Err(span.gap(name)),
+                        Constraint::Invalid(span, reason) => {
+                            return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
+                        }
+                        Constraint::Extended { at, .. } => return Err(at.gap("extended range")),
+                        Constraint::Bounds { span, .. }
+                        | Constraint::Text(span, _)
+                        | Constraint::Other(span) => {
+                            return Err(span.error(
+                                DiagnosticCode::InvalidDeclaration,
+                                "constraint does not apply to character domain",
+                            ));
+                        }
+                    }
+                }
+                stack.push(set);
+            }
+            CharPart::Combine(op, at) => {
+                let right = stack.pop().expect("parsed set operand");
+                let left = stack.pop().expect("parsed set operand");
+                budget.charge_domain(left.cost() + right.cost(), *at)?;
+                stack.push(Arc::new(match op {
+                    SetOp::Union => left.union(&right),
+                    SetOp::Intersection => left.intersection(&right),
+                    SetOp::Difference => left.difference(&right),
+                }));
+            }
+            CharPart::Other(at) => {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "chars requires a character domain",
+                ));
+            }
+        }
+    }
+    Ok(stack.pop())
+}
+
 fn combine<'a>(
     a: Domain<'a>,
     b: Domain<'a>,
@@ -245,10 +351,14 @@ fn combine<'a>(
     if a.ty != b.ty {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
     }
-    if a.ty != Type::Int {
+    if !matches!(a.ty, Type::Int | Type::Char) {
         return Err(at.gap("non-integer set operation"));
     }
-    let all = IntegerSet::all();
+    let all = if a.ty == Type::Char {
+        IntegerSet::from_intervals(vec![(0.into(), 0x10f7ffu32.into())])
+    } else {
+        IntegerSet::all()
+    };
     let left = a.bounds.as_deref().unwrap_or(&all);
     let right = b.bounds.as_deref().unwrap_or(&all);
     budget.charge_domain(left.cost() + right.cost(), at)?;
@@ -258,7 +368,7 @@ fn combine<'a>(
         SetOp::Difference => left.difference(right),
     };
     Ok(Domain {
-        ty: Type::Int,
+        ty: a.ty,
         name: None,
         fields: None,
         variants: None,

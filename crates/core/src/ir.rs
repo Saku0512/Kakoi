@@ -86,6 +86,7 @@ pub enum Op {
     ByteCount,
     StartsWith,
     EndsWith,
+    CharsIn,
     Both,
     ScalarCount,
     Between,
@@ -119,7 +120,7 @@ impl Op {
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
             | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
             (ScalarCount | ByteCount, [String]) | (ScalarRank, [Char]) => Some(Int),
-            (StartsWith | EndsWith, [String, String]) => Some(Bool),
+            (StartsWith | EndsWith | CharsIn, [String, String]) => Some(Bool),
             (Not, [Bool]) | (Between, [Int, Int, Int]) | (Both | Either, [Bool, Bool]) => {
                 Some(Bool)
             }
@@ -138,6 +139,33 @@ impl Op {
             (ByteCount, [String(s)]) => Ok(Int(s.len().into())),
             (StartsWith, [String(s), String(p)]) => Ok(Bool(s.starts_with(p.as_ref()))),
             (EndsWith, [String(s), String(p)]) => Ok(Bool(s.ends_with(p.as_ref()))),
+            (CharsIn, [String(s), String(encoded)]) => {
+                let mut pieces = encoded.split(';');
+                let inverse = match pieces.next() {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => return Err("InvalidOperation"),
+                };
+                let mut ranges = Vec::new();
+                for part in pieces {
+                    let (lo, hi) = part.split_once(',').ok_or("InvalidOperation")?;
+                    let lo: u32 = lo.parse().map_err(|_| "InvalidOperation")?;
+                    let hi: u32 = hi.parse().map_err(|_| "InvalidOperation")?;
+                    if lo > hi
+                        || hi > 0x10f7ff
+                        || ranges.last().is_some_and(|(_, prev)| *prev >= lo)
+                    {
+                        return Err("InvalidOperation");
+                    }
+                    ranges.push((lo, hi));
+                }
+                Ok(Bool(s.chars().all(|ch| {
+                    let n = u32::from(ch);
+                    let rank = if n >= 0xe000 { n - 0x800 } else { n };
+                    let i = ranges.partition_point(|(lo, _)| *lo <= rank);
+                    inverse ^ (i > 0 && rank <= ranges[i - 1].1)
+                })))
+            }
             (Both, [Bool(a), Bool(b)]) => Ok(Bool(*a && *b)),
             (ScalarCount, [String(s)]) => Ok(Int(s.chars().count().into())),
             (Between, [Int(x), Int(lo), Int(hi)]) => Ok(Bool(lo <= x && x <= hi)),

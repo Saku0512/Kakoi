@@ -242,6 +242,7 @@ export!(koi_v1_scalar_rank, ScalarRank, x);
 export!(koi_v1_byte_count, ByteCount, x);
 export!(koi_v1_starts_with, StartsWith, x, p);
 export!(koi_v1_ends_with, EndsWith, x, p);
+export!(koi_v1_chars_in, CharsIn, x, p);
 export!(koi_v1_both, Both, x, y);
 export!(koi_v1_scalar_count, ScalarCount, x);
 export!(koi_v1_between, Between, x, lo, hi);

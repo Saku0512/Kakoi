@@ -390,6 +390,16 @@ class Conformance(unittest.TestCase):
             'type T = string[pattern: /abc\n]; fn main() {}',
             1, "InvalidToken", "/abc")
 
+    def test_string_character_domains_across_execution_engines(self):
+        self.src.write_text(r'''type Allowed=(char['a'..'z'] | char['猫'|'🌙']) \ char['q'];
+type Name=string[chars:Allowed];
+fn valid(s:string)->bool{return s in Name;}
+fn main(){print(valid(""),valid("猫🌙"),valid("abc"),valid("q"),valid("é"),valid("é"));}''', encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 b"true true true false false false\n")
+
     def test_contextual_syntax(self):
         self.assert_rejected("fn main(){ let x: int[bad] = 1; }",
                              1, "SyntaxError", "bad")
