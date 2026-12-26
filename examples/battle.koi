@@ -1,5 +1,5 @@
-type HP = int[0..25] => clamp;
-type Damage = int[1..8];
+type HP is int[0..25] => clamp;
+type Damage is int[1..8];
 
 fn main() {
     var hp: HP = 25;

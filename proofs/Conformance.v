@@ -23,35 +23,35 @@ Example float_line : stdout
   linesOf ["-0.0 Infinity NaN 0.30000000000000004"].
 Proof. vm_compute. reflexivity. Qed.
 Example enum_record_line : stdout
-  "type Status=enum{ok,failed};fn main(){print(Status.failed,{z:1,a:[2,3]});}" =
+  "type Status is enum{ok,failed};fn main(){print(Status.failed,{z:1,a:[2,3]});}" =
   linesOf ["failed {a: [2, 3], z: 1}"].
 Proof. vm_compute. reflexivity. Qed.
 Example raw_membership : stdout
-  "type H=int[0..23]=>wrap;type R=struct{hour:H;};fn main(){let h:H=23;let stored=[h+1];print([h+1] in array<H>,{hour:h+1} in R,[H(24)] in array<H>,stored in array<H>,([]) in array<H>);}" =
+  "type H is int[0..23]=>wrap;type R is struct{hour:H;};fn main(){let h:H=23;let stored=[h+1];print([h+1] in array<H>,{hour:h+1} in R,[H(24)] in array<H>,stored in array<H>,([]) in array<H>);}" =
   linesOf ["false false true true true"].
 Proof. vm_compute. reflexivity. Qed.
 Example nested_candidate : stdout
-  "type H=int[0..23]=>wrap;fn main(){let h:H=23;let a:array<array<H>>=([([h+1])]);print(([[h+1]]) in array<array<H>>,a);}" =
+  "type H is int[0..23]=>wrap;fn main(){let h:H=23;let a:array<array<H>>=([([h+1])]);print(([[h+1]]) in array<array<H>>,a);}" =
   linesOf ["false [[0]]"].
 Proof. vm_compute. reflexivity. Qed.
 Example stored_membership : stdout
-  "type H=int[0..23]=>wrap;fn main(){let a=[24];print(a in array<H>);}" =
+  "type H is int[0..23]=>wrap;fn main(){let a=[24];print(a in array<H>);}" =
   linesOf ["false"].
 Proof. vm_compute. reflexivity. Qed.
 Example layout_by_name : stdout
-  "type R=struct{z:int;a:int;};fn main(){let v={a:1,z:2};let w:R=v;print(w);}" =
+  "type R is struct{z:int;a:int;};fn main(){let v={a:1,z:2};let w:R=v;print(w);}" =
   linesOf ["{a: 1, z: 2}"].
 Proof. vm_compute. reflexivity. Qed.
 Example evaluation_order : stdout
-  "type R=struct{a:int;z:int;};fn main(){let x:R={z:?int[0..1],a:?int[0..1]};print(x.a,x.z);}" =
+  "type R is struct{a:int;z:int;};fn main(){let x:R={z:?int[0..1],a:?int[0..1]};print(x.a,x.z);}" =
   linesOf ["1 0"].
 Proof. vm_compute. reflexivity. Qed.
 Example shortlex : stdout
-  "type W=string[""aa""|""b""];fn main(){for(x in W){print(x);}print(W::min);}" =
+  "type W is string[""aa""|""b""];fn main(){for(x in W){print(x);}print(W::min);}" =
   linesOf ["b";"aa";"aa"].
 Proof. vm_compute. reflexivity. Qed.
 Example boolean_truth : stdout
-  "type Yes=bool[true]=>respawn(true);fn main(){let y:Yes=true;print(!y);}" =
+  "type Yes is bool[true]=>respawn(true);fn main(){let y:Yes=true;print(!y);}" =
   linesOf ["false"].
 Proof. vm_compute. reflexivity. Qed.
 Example exact_odds : stdout
@@ -59,30 +59,30 @@ Example exact_odds : stdout
   linesOf ["1/3"].
 Proof. vm_compute. reflexivity. Qed.
 Example sibling_fields : stdout
-  "type T=int @uses(1);type E=struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};print(e.a,e.b);}" =
+  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};print(e.a,e.b);}" =
   linesOf ["1 2"].
 Proof. vm_compute. reflexivity. Qed.
 Example whole_record_move : stdout
-  "type T=int @uses(1);type E=struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f=e;print(f.a,f.b);}" =
+  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f=e;print(f.a,f.b);}" =
   linesOf ["1 2"].
 Proof. vm_compute. reflexivity. Qed.
 Example nested_index : stdout
-  "type T=int @uses(1);fn main(){let xs:array<array<T>>=[[1,2],[3,4]];print(xs[0][0],xs[0][1],xs[1][1]);}" =
+  "type T is int @uses(1);fn main(){let xs:array<array<T>>=[[1,2],[3,4]];print(xs[0][0],xs[0][1],xs[1][1]);}" =
   linesOf ["1 2 4"].
 Proof. vm_compute. reflexivity. Qed.
 Example discarded_owner : stdout
-  "type T=int @uses(0);fn discard(x:T){}fn main(){let t:T=1;discard(t);print(2);}" =
+  "type T is int @uses(0);fn discard(x:T){}fn main(){let t:T=1;discard(t);print(2);}" =
   linesOf ["2"].
 Proof. vm_compute. reflexivity. Qed.
 Example projection_exhausted : rejects
-  "type T=int @uses(1);type E=struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let t=e.a;print(t);}" =
+  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let t=e.a;print(t);}" =
   true.
 Proof. vm_compute. reflexivity. Qed.
 Example moved_record : rejects
-  "type T=int @uses(1);type E=struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f=e;print(e.a);}" =
+  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f=e;print(e.a);}" =
   true.
 Proof. vm_compute. reflexivity. Qed.
 Example zero_temporary : rejects
-  "type T=int @uses(0);fn main(){print([T(1)]);}" =
+  "type T is int @uses(0);fn main(){print([T(1)]);}" =
   true.
 Proof. vm_compute. reflexivity. Qed.

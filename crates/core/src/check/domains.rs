@@ -1218,7 +1218,7 @@ mod predicate_tests {
 
     #[test]
     fn refinements_retain_inherited_predicate_identity_and_order() {
-        let source = "type Positive=int where value>0;type Alias=Positive;type Small=Alias where value<10;fn main(){}";
+        let source = "type Positive is int where value>0;type Alias is Positive;type Small is Alias where value<10;fn main(){}";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let file = crate::parse::file(&tokens).unwrap();
         let mut errors = vec![];

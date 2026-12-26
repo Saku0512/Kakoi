@@ -46,14 +46,14 @@ id-海.koi false
 
 ```console
 $ kakoi check examples/rejected/identifier.koi
-examples/rejected/identifier.koi:4:9: ConstraintViolation [bytes 96..100]: 'file' requires FileId[bytes: 8..10], got 11
+examples/rejected/identifier.koi:4:9: ConstraintViolation [bytes 97..101]: 'file' requires FileId[bytes: 8..10], got 11
   |     let file: FileId = "id-🐚.koi";
   |         ^^^^
 ```
 
 ```console
 $ kakoi check examples/rejected/identifier.koi --lang ja
-examples/rejected/identifier.koi:4:9: エラー ConstraintViolation [バイト 96..100]: 「file」の制約 FileId[bytes: 8..10] を満たしません。検査した文字列の UTF-8 バイト数は 11 です。
+examples/rejected/identifier.koi:4:9: エラー ConstraintViolation [バイト 97..101]: 「file」の制約 FileId[bytes: 8..10] を満たしません。検査した文字列の UTF-8 バイト数は 11 です。
   |     let file: FileId = "id-🐚.koi";
   |         ^^^^
   = ヒント: 代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。
@@ -92,7 +92,7 @@ ordinary 6
 
 ```console
 $ kakoi repl <<'KOI'
-type Position = int[0..10] => bounce;
+type Position is int[0..10] => bounce;
 var p = Position(9)
 p += 4
 p

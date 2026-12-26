@@ -92,5 +92,5 @@ def verify(root, env):
     error = json.loads(records[0])
     if (records[0] != records[1] or error["version"] != 1 or error["file"] != BAD
             or error["code"] != "ConstraintViolation" or error["evidence"]["actual"] != "11"
-            or error["span"] != {"start": 96, "end": 100}):
+            or error["span"] != {"start": 97, "end": 101}):
         raise ValueError(f"inconsistent identifier diagnostics: {records!r}")

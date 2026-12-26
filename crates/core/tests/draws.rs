@@ -7,7 +7,7 @@ use kakoi_core::{
 use std::sync::Arc;
 
 fn execute(body: &str, ranks: &[i64]) -> (Vec<u8>, Option<String>) {
-    let source = format!("type Die=int[1..6];type Flag=bool;fn main(){{{body}}}");
+    let source = format!("type Die is int[1..6];type Flag is bool;fn main(){{{body}}}");
     let ir = check(source.as_bytes()).unwrap_or_else(|e| panic!("{source}: {e:?}"));
     let mut out = vec![];
     let mut choices = Choices::from_ranks(ranks.iter().copied().map(BigInt::from));
@@ -47,7 +47,7 @@ fn draws_across_joins_correct_at_writes_and_preserve_effect_order() {
     ] {
         assert_eq!(execute(body, ranks), (expected.as_bytes().to_vec(), None));
     }
-    let src=b"type T=int[1..3]=>wrap;fn main(){var n:T=?int[-1..4];for(i in int[1..2]){if(?bool){n+=?int[1..3];}print(n);}print(T(?int[0]));}";
+    let src=b"type T is int[1..3]=>wrap;fn main(){var n:T=?int[-1..4];for(i in int[1..2]){if(?bool){n+=?int[1..3];}print(n);}print(T(?int[0]));}";
     let ir = check(src).unwrap();
     let mut out = vec![];
     ir.interpret_with(
@@ -127,7 +127,7 @@ fn invalid_domains_and_counted_draws_are_not_executable() {
         let src = format!("fn main(){{if(false){{print({expr});}}}}");
         assert_eq!(check(src.as_bytes()).unwrap_err().code, code, "{expr}");
     }
-    let src = b"type Red=int[0];type Blue=int[0];fn main(){let r:Red=?Blue;}";
+    let src = b"type Red is int[0];type Blue is int[0];fn main(){let r:Red=?Blue;}";
     assert_eq!(check(src).unwrap_err().code, "WrongType");
 }
 
@@ -177,7 +177,7 @@ fn unbounded_draws_preserve_domain_and_type_diagnostics() {
         ("Missing[1..]", "UnknownType"),
     ] {
         let src = format!(
-            r"type All=int;type Sparse=int \ int[3];type Finite=int[1..3];fn main(){{if(false){{print(?{ty});}}}}"
+            r"type All is int;type Sparse is int \ int[3];type Finite is int[1..3];fn main(){{if(false){{print(?{ty});}}}}"
         );
         for err in [
             check(src.as_bytes()).unwrap_err(),
@@ -209,7 +209,7 @@ fn kir_shares_populations_without_sharing_draws() {
         .collect::<Vec<_>>()
         .join("|");
     let src = format!(
-        "type A=int[{values}];fn main(){{{}print(?int[{values}]);}}",
+        "type A is int[{values}];fn main(){{{}print(?int[{values}]);}}",
         "print(?A);".repeat(128)
     );
     let ir = check(src.as_bytes()).unwrap();
@@ -221,7 +221,7 @@ fn kir_shares_populations_without_sharing_draws() {
 
 #[test]
 fn draw_refinements_are_strict_until_a_constructor_corrects() {
-    let src = "type A=int[1..4]=>bounce;fn main(){let x:A[1..2]=A(?A[1..2]+?int[6]);print(x);}";
+    let src = "type A is int[1..4]=>bounce;fn main(){let x:A[1..2]=A(?A[1..2]+?int[6]);print(x);}";
     let ir = check(src.as_bytes()).unwrap();
     for rank in [0, 1] {
         let mut out = vec![];

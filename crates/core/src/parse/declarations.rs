@@ -6,7 +6,7 @@ use std::rc::Rc;
 impl<'a> Parser<'a> {
     pub(super) fn type_decl(&mut self) -> Result<Option<Decl<'a>>> {
         let name = self.name()?;
-        self.expect("=")?;
+        self.expect("is")?;
         let start = self.type_uses.len();
         self.declaration_uses = true;
         let ty = self.declared_type()?;
@@ -44,7 +44,7 @@ impl<'a> Parser<'a> {
     pub(super) fn family_decl(&mut self) -> Result<super::Name<'a>> {
         self.expect("family")?;
         let name = self.name()?;
-        self.expect("=")?;
+        self.expect("is")?;
         self.name()?;
         self.expect("|")?;
         self.name()?;

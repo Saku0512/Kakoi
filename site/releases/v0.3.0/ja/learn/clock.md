@@ -5,8 +5,8 @@
 ## ソース {#source}
 
 ```text
-type Hour = int[0..23] => wrap;
-type Name = string[len: 1..16];
+type Hour is int[0..23] => wrap;
+type Name is string[len: 1..16];
 
 fn main() {
     let name: Name = "Saku";

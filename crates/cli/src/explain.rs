@@ -43,7 +43,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         UnknownType => (
             "The requested type is not defined. Check the spelling or declare the type at module scope.",
-            "type Day=int[1..7];fn main(){let d:Day=1;}",
+            "type Day is int[1..7];fn main(){let d:Day=1;}",
             "型名の綴りとモジュール内の型宣言を確認してください。",
         ),
         UnknownName => (
@@ -53,7 +53,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         DependencyCycle => (
             "A type depends on itself through one or more declarations. End the chain at a concrete base type.",
-            "type A=int;type B=A;fn main(){let x:B=1;}",
+            "type A is int;type B is A;fn main(){let x:B=1;}",
             "型の参照が循環しないよう、参照先の一つを基本型に変更してください。",
         ),
         InvalidDeclaration => (
@@ -63,7 +63,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         WrongArity => (
             "A function, constructor or conversion received the wrong number of arguments. Match the declared parameter list; constructors and conversions take one expression.",
-            "type T=int;fn main(){print(T(1));}",
+            "type T is int;fn main(){print(T(1));}",
             "関数には宣言された個数の引数を、コンストラクタや変換には引数を一つ渡してください。",
         ),
         NotMutable => (
@@ -73,7 +73,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         WrongType => (
             "The required type and the supplied type differ. Check nominal names as well as base types. Use base to remove a name when appropriate.",
-            "type Count=int;fn main(){let n:int=base(Count(2));}",
+            "type Count is int;fn main(){let n:int=base(Count(2));}",
             "基本型と名前付き型の両方を確認してください。必要なら base で基本型の値を取り出します。",
         ),
         InvalidOperation => (
@@ -83,7 +83,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         InvalidPolicy => (
             "The boundary policy requires one nonempty closed integer interval. Remove gaps or choose strict checking.",
-            "type Hour=int[0..23]=>wrap;fn main(){print(Hour(24));}",
+            "type Hour is int[0..23]=>wrap;fn main(){print(Hour(24));}",
             "空でない連続した整数の閉区間を指定するか、補正規則を外してください。",
         ),
         InvalidEffect => (

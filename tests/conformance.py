@@ -85,7 +85,7 @@ class Conformance(unittest.TestCase):
             (b"let h:int[1]=7;", 6, "ConstraintViolation", b"h"),
         ]
         for rows in permutations(cases, 4):
-            source = "type T=int;fn main(){var z=0;/*海🐚*/".encode()
+            source = "type T is int;fn main(){var z=0;/*海🐚*/".encode()
             expected = []
             for stmt, phase, code, token in rows:
                 start = len(source) + stmt.index(token)
@@ -128,7 +128,7 @@ class Conformance(unittest.TestCase):
         self.assertEqual(list(self.dir.iterdir()), [self.src])
 
     def test_draw_diagnostics(self):
-        self.assert_rejected("type A=int[1..6];type B=int[1..6];fn main(){let x:B=?A;}",
+        self.assert_rejected("type A is int[1..6];type B is int[1..6];fn main(){let x:B=?A;}",
                              1, "WrongType", "x")
         self.assert_rejected("fn main(){print(?int);}", 1, "InvalidDomain", "?")
         self.assert_rejected("fn main(){print(?int[2..1]);}", 1, "InvalidDomain", "?")
@@ -383,15 +383,15 @@ class Conformance(unittest.TestCase):
 
     def test_pattern_constraint(self):
         self.compare(
-            'type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'
+            'type ProductCode is string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'
             'fn main() { let p: ProductCode = "ABC-1234"; print(p); }',
             b"ABC-1234\n")
         self.assert_rejected(
-            'type ProductCode = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'
+            'type ProductCode is string[pattern: /^[A-Z]{3}-[0-9]{4}$/];\n'
             'fn main() { let invalidName: ProductCode = "bad"; }',
             1, "ConstraintViolation", "invalidName")
         self.assert_rejected(
-            'type T = string[pattern: /abc\n]; fn main() {}',
+            'type T is string[pattern: /abc\n]; fn main() {}',
             1, "InvalidToken", "/abc")
 
     def test_reservation_examples_and_diagnostics(self):
@@ -448,8 +448,8 @@ class Conformance(unittest.TestCase):
             self.assertEqual(decisions[0][0], decisions[1][0])
 
     def test_string_character_domains_across_execution_engines(self):
-        self.src.write_text(r'''type Allowed=(char['a'..'z'] | char['猫'|'🌙']) \ char['q'];
-type Name=string[chars:Allowed];
+        self.src.write_text(r'''type Allowed is (char['a'..'z'] | char['猫'|'🌙']) \ char['q'];
+type Name is string[chars:Allowed];
 fn valid(s:string)->bool{return s in Name;}
 fn main(){print(valid(""),valid("猫🌙"),valid("abc"),valid("q"),valid("é"),valid("é"));}''', encoding="utf-8")
         for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
@@ -458,27 +458,27 @@ fn main(){print(valid(""),valid("猫🌙"),valid("abc"),valid("q"),valid("é"),v
                                  b"true true true false false false\n")
 
     def test_pattern_matching_across_execution_engines(self):
-        self.src.write_text(r'''type S=string[len:1..3,pattern:/(a|ab)b/];
+        self.src.write_text(r'''type S is string[len:1..3,pattern:/(a|ab)b/];
 fn valid(s:string)->bool{return s in S;}
 fn main(){print(valid("ab"),valid("abb"),valid("a"),valid("xabb"),"🌙\n" in string[pattern:/^..$/]);}''', encoding="utf-8")
         for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),
                                  b"true true false false true\n")
-        self.src.write_text(r'''type S=string[bytes:1,pattern:/a{999999999999999999999}/];
+        self.src.write_text(r'''type S is string[bytes:1,pattern:/a{999999999999999999999}/];
 fn valid(s:string)->bool{return s in S;}
 fn main(){print(valid("xx"));}''', encoding="utf-8")
         for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
             with self.subTest(short_circuit=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"false\n")
-        self.src.write_text(r'''type S=string[pattern:/a{999999999999999999999}/];
-type R=struct {a:int[0];z:S;};
+        self.src.write_text(r'''type S is string[pattern:/a{999999999999999999999}/];
+type R is struct {a:int[0];z:S;};
 fn valid(a:int,z:string)->bool{return {a:a,z:z} in R;}
 fn main(){print(valid(1,"a"));}''', encoding="utf-8")
         for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
             with self.subTest(record_short_circuit=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"false\n")
-        self.src.write_text(r'''type S=string[pattern:/a{999999999999999999999}/];
+        self.src.write_text(r'''type S is string[pattern:/a{999999999999999999999}/];
 fn valid(s:string)->bool{return s in S;}
 fn main(){print(valid("a"));}''', encoding="utf-8")
         for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
@@ -490,17 +490,17 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
                              1, "SyntaxError", "bad")
         self.assert_rejected("fn main(){ let x = 1 & 2; }",
                              1, "SyntaxError", "&")
-        self.compare("type T = int[1..5] & int[3..8]; fn main(){print(T::size);}", b"3\n")
+        self.compare("type T is int[1..5] & int[3..8]; fn main(){print(T::size);}", b"3\n")
 
     def test_domain_diagnostics(self):
         for src, code, token in [
-            ("type T=int[1..0];fn main(){print(T::max);}", "InvalidDomain", "max"),
-            ("type T=int[1|3];fn main(){let hole:T=2;}", "ConstraintViolation", "hole"),
+            ("type T is int[1..0];fn main(){print(T::max);}", "InvalidDomain", "max"),
+            ("type T is int[1|3];fn main(){let hole:T=2;}", "ConstraintViolation", "hole"),
             ("fn main(){print(int::size);}", "InvalidDomain", "size"),
             ("fn main(){print(0 in Absent);}", "UnknownType", "Absent"),
-            ("type T=int[1];fn main(){print(T::count);}", "SyntaxError", "count"),
-            ("type T=int[1];fn main(){let bad:int=T::min;}", "WrongType", "bad"),
-            ("type T=int[1]|string;fn main(){}", "WrongType", "|"),
+            ("type T is int[1];fn main(){print(T::count);}", "SyntaxError", "count"),
+            ("type T is int[1];fn main(){let bad:int=T::min;}", "WrongType", "bad"),
+            ("type T is int[1]|string;fn main(){}", "WrongType", "|"),
         ]:
             with self.subTest(src=src):
                 self.assert_rejected(src, 1, code, token)
@@ -508,13 +508,13 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
     def test_domain_recovery_and_work_limits(self):
         for src, code, token in [
             ("fn main(){print(void::size);}", "InvalidDeclaration", "void"),
-            ("type T=int[1|true];fn main(){}", "InvalidDeclaration", "[1|true]"),
+            ("type T is int[1|true];fn main(){}", "InvalidDeclaration", "[1|true]"),
             ("fn main(){print(lost in bool|bool);}", "UnknownName", "lost"),
             ("fn main(){print(1 in char|Missing);}", "UnknownType", "Missing"),
         ]:
             self.assert_rejected(src, 1, code, token)
         points = "|".join(str(2*n) for n in range(1024))
-        prefix = f"type T=int[{points}];fn main(){{"
+        prefix = f"type T is int[{points}];fn main(){{"
         queries = "print(T::size);" * 520
         for first, status, code in [("", 4, "ResourceLimit"), ("print(bad);", 1, "UnknownName")]:
             self.src.write_text(prefix + first + queries + "print(1/0);}", encoding="utf-8")
@@ -536,8 +536,8 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
 
     def test_enum_execution_matches_interpreter_at_all_optimization_levels(self):
         self.src.write_text(
-            "type Coin=enum {Heads,Tails};type Alias=Coin;"
-            "type Box=struct {coin:Coin;};"
+            "type Coin is enum {Heads,Tails};type Alias is Coin;"
+            "type Box is struct {coin:Coin;};"
             "fn identity(value:Coin)->Coin{return value;}"
             "fn main(){let coin:Coin=identity(Coin.Heads);"
             "let box:Box={coin:coin};"
@@ -550,7 +550,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
 
         self.src.write_text(
-            "type Coin=enum {Heads,Tails};fn main(){print(Coin.Unknown);}",
+            "type Coin is enum {Heads,Tails};fn main(){print(Coin.Unknown);}",
             encoding="utf-8",
         )
         diagnostics = [
@@ -565,7 +565,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         self.assertTrue(all(diagnostic == diagnostics[0] for diagnostic in diagnostics[1:]))
 
     def test_parse_before_feature_and_entry_errors(self):
-        self.assert_rejected("type T=string[pattern:/a/]", 1, "SyntaxError", "")
+        self.assert_rejected("type T is string[pattern:/a/]", 1, "SyntaxError", "")
         self.assert_rejected("fn main(){if(true){print(1 & 2);}}",
                              1, "SyntaxError", "&")
         self.assert_rejected("fn main(x:int){if (true) {", 1, "SyntaxError", "")
@@ -657,11 +657,11 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         # Pin stdout and the offending UTF-8 token independently of the guide.
         rows = [
             ("wrap", b"0\n23\n", "int => wrap", "int[0..23] => wrap",
-             5, "InvalidPolicy", 19, "wrap"),
+             5, "InvalidPolicy", 20, "wrap"),
             ("strict", b"100\n", "percent += 2", "percent += 1",
              7, "ConstraintViolation", 51, "percent"),
             ("nominal", b"42 42\n", "TargetId(source)", "TargetId(base(source))",
-             5, "WrongType", 127, "source"),
+             5, "WrongType", 129, "source"),
             ("big-int", b"18446744073709551617 36893488147419103232 9223372036854775808\n",
              "n / 0", "n / 2", 6, "ZeroDivisor", 72, "/"),
             ("unicode", "海🐚 e\u0301\n".encode(), "accent: string[len:1]", "accent: string[len:2]",
@@ -755,11 +755,11 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             q = abs(a) // abs(b) * (-1 if a * b < 0 else 1)
             cases.append(f"print({a}*{b}, {a}/{b}, {a}%{b}, T({a}));")
             results.append(f"{a*b} {q} {a-q*b} {(a+17)%42-17}\n")
-        self.compare("type T=int[-17..24]=>wrap;fn main(){" + "".join(cases) + "}",
+        self.compare("type T is int[-17..24]=>wrap;fn main(){" + "".join(cases) + "}",
                      "".join(results).encode())
 
     def test_policies(self):
-        self.compare("""type H=int[0..23]=>wrap;
+        self.compare("""type H is int[0..23]=>wrap;
             fn main(){var h=H(23); print(h+1==24, base(h+1), h+1);
             h+=1; print(h); h-=1; print(h); h=-49; print(h); }""",
                      b"true 24 0\n0\n23\n23\n")
@@ -771,20 +771,20 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
 
     def test_unicode_declaration_errors_and_feature_gaps(self):
         for source, status, code, token in [
-            ("type T=C['あ'..'ん' step 2];type C=char;fn main(){}",
+            ("type T is C['あ'..'ん' step 2];type C is char;fn main(){}",
              1, "InvalidDeclaration", "step"),
-            ("type T=char[1..];fn main(){}", 1, "InvalidDeclaration", "[1..]"),
-            ("type S=string[bytes:..-1];fn main(){}", 1, "InvalidDeclaration", "[bytes:..-1]"),
-            ("type S=string[len:1..4 step 0];fn main(){}", 1, "InvalidDeclaration", "step"),
-            ("type T=char['あ'..];fn main(){}", 3, "UnsupportedCore", "["),
-            ("type S=string[bytes:1..4 step 2];fn main(){}", 3, "UnsupportedCore", "bytes"),
+            ("type T is char[1..];fn main(){}", 1, "InvalidDeclaration", "[1..]"),
+            ("type S is string[bytes:..-1];fn main(){}", 1, "InvalidDeclaration", "[bytes:..-1]"),
+            ("type S is string[len:1..4 step 0];fn main(){}", 1, "InvalidDeclaration", "step"),
+            ("type T is char['あ'..];fn main(){}", 3, "UnsupportedCore", "["),
+            ("type S is string[bytes:1..4 step 2];fn main(){}", 3, "UnsupportedCore", "bytes"),
         ]:
             with self.subTest(source=source):
                 self.assert_rejected(source, status, code, token)
 
     def test_finite_loop_diagnostics(self):
         self.assert_rejected("fn main(){for(i in int){}}", 1, "InvalidDomain", "for")
-        self.assert_rejected("type All=int;fn main(){for(i in All[..1]){}}",
+        self.assert_rejected("type All is int;fn main(){for(i in All[..1]){}}",
                              1, "InvalidDomain", "for")
         self.assert_rejected("fn main(){for(i in bool){print(i+1);}}",
                              1, "InvalidOperation", "+")
@@ -812,7 +812,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             ('fn main(){let x:string[bytes:1]="猫";}', "ConstraintViolation", 6, "x"),
             ('fn main(){let file:string[suffix:".koi"]="猫.KOI";}', "ConstraintViolation", 6, "file"),
             ('fn main(){print("海" in char);}', "WrongType", 5, "in"),
-            ('type Name=string[prefix:"猫",prefix:"海"];fn main(){}',
+            ('type Name is string[prefix:"猫",prefix:"海"];fn main(){}',
              "InvalidDeclaration", 4, "prefix"),
         ]:
             data = source.encode()

@@ -60,12 +60,12 @@ fn strict_spans() {
         "hour",
     );
     rejects(
-        "type H=int[0..23];fn main(){let a=H(20+4);}",
+        "type H is int[0..23];fn main(){let a=H(20+4);}",
         "ConstraintViolation",
         "20+4",
     );
     rejects(
-        "type H=int[0..23];fn main(){let h=H(23);print(h+1);}",
+        "type H is int[0..23];fn main(){let h=H(23);print(h+1);}",
         "ConstraintViolation",
         "h+1",
     );
@@ -77,7 +77,7 @@ fn strict_spans() {
 }
 #[test]
 fn nominal_writes() {
-    let types = "type H=int[0..23]=>wrap;type N=H;fn main(){let h=H(23);";
+    let types = "type H is int[0..23]=>wrap;type N is H;fn main(){let h=H(23);";
     for (body, code, at) in [
         ("let n:N=h+0;}", "WrongType", "n"),
         ("let n=N(h);}", "WrongType", "h"),
@@ -97,26 +97,30 @@ fn nominal_writes() {
 #[test]
 fn ranges_and_forward_references() {
     expect(
-        "type A=B[-3..4]=>wrap; fn main()->void{var a:A=5;print(a);a-=1;print(a);a=14;print(a);} type B=int[-1..6];",
+        "type A is B[-3..4]=>wrap; fn main()->void{var a:A=5;print(a);a-=1;print(a);a=14;print(a);} type B is int[-1..6];",
         "-1\n4\n2\n",
     );
     expect(
-        "type T=int[-1]=>wrap;fn main(){print(T(99),T(-100));}",
+        "type T is int[-1]=>wrap;fn main(){print(T(99),T(-100));}",
         "-1 -1\n",
     );
     rejects(
-        "type T=int[1..0]=>wrap;fn main(){}",
+        "type T is int[1..0]=>wrap;fn main(){}",
         "InvalidPolicy",
         "wrap",
     );
-    rejects("type T=int=>wrap;fn main(){}", "InvalidPolicy", "wrap");
+    rejects("type T is int=>wrap;fn main(){}", "InvalidPolicy", "wrap");
     rejects(
-        "type T=string[len:1..4]=>wrap;fn main(){}",
+        "type T is string[len:1..4]=>wrap;fn main(){}",
         "InvalidPolicy",
         "wrap",
     );
-    rejects("type A=B;type B=A;fn main(){}", "DependencyCycle", "A");
-    rejects("type T=Unknown;fn main(){}", "UnknownType", "Unknown");
+    rejects(
+        "type A is B;type B is A;fn main(){}",
+        "DependencyCycle",
+        "A",
+    );
+    rejects("type T is Unknown;fn main(){}", "UnknownType", "Unknown");
 }
 #[test]
 fn expressions() {
@@ -146,7 +150,7 @@ fn expressions() {
     rejects("fn main(){print(1)}", "SyntaxError", "}");
     rejects("fn main(){};", "SyntaxError", ";");
     rejects("fn main(){}fn main(){}", "DuplicateBinding", "main");
-    rejects("type A=int;", "InvalidEntry", "");
+    rejects("type A is int;", "InvalidEntry", "");
 }
 #[test]
 fn resource_limits() {

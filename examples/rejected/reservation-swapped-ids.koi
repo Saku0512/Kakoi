@@ -1,8 +1,8 @@
-type RoomId = int;
-type UserId = int;
-type GuestName = string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
-type Minute = int[0..1440];
-type Reservation = struct { room: RoomId; user: UserId; guest: GuestName; start: Minute; end: Minute; } where { value.start < value.end };
+type RoomId is int;
+type UserId is int;
+type GuestName is string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
+type Minute is int[0..1440];
+type Reservation is struct { room: RoomId; user: UserId; guest: GuestName; start: Minute; end: Minute; } where { value.start < value.end };
 
 fn main() {
     let reservation: Reservation = { room: UserId(7), user: RoomId(101), guest: "Saku", start: 540, end: 600 };

@@ -58,7 +58,7 @@ Fixpoint tailNames ts : option (list nat) :=
   | _ => None end.
 Definition parseGroup ts :=
   match ts with
-  | kw :: Id t :: Assign :: Id i :: Bar :: Id j :: rest =>
+  | kw :: Id t :: IsKw :: Id i :: Bar :: Id j :: rest =>
     match kw, tailNames rest with
     | Ty, Some ids => Some (Ordinary,t,i::j::ids)
     | FamilyKw, Some ids => Some (TaggedFamily,t,i::j::ids)

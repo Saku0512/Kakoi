@@ -106,12 +106,12 @@ Proof.
 Qed.
 
 Definition reserved : list string :=
-  ["type";"family";"fn";"let";"var";"if";"else";"for";"in";"return";"where";
+  ["type";"family";"is";"fn";"let";"var";"if";"else";"for";"in";"return";"where";
    "struct";"enum";"array";"true";"false";"odds";"base";"typeof";"int";"i8";
    "i16";"i32";"i64";"u8";"u16";"u32";"u64";"float";"rational";"bool";"char";
    "string";"void"].
 Definition keywords :=
-  [("type",Ty);("family",FamilyKw);("fn",FnKw);("let",LetKw);("var",VarKw);
+  [("type",Ty);("family",FamilyKw);("is",IsKw);("fn",FnKw);("let",LetKw);("var",VarKw);
    ("if",IfKw);("else",ElseKw);("for",ForKw);("in",InKw);("return",ReturnKw);
    ("where",WhereKw);("true",TrueKw);("false",FalseKw);("odds",OddsKw);
    ("int",IntKw);("bool",BoolKw)].

@@ -45,15 +45,15 @@ fn mutual_recursion_and_early_return() {
 #[test]
 fn boundary_corrections_and_loop_return() {
     run(
-        "type Digit=int[0..9]=>wrap;fn step(x:Digit)->Digit{for(i in int[1..1000000000000000]){return x+10;}}fn main(){print(step(12));}",
+        "type Digit is int[0..9]=>wrap;fn step(x:Digit)->Digit{for(i in int[1..1000000000000000]){return x+10;}}fn main(){print(step(12));}",
         "2\n",
     );
     run(
-        "type Saturated=int[0..9]=>clamp;fn clamp(x:Saturated)->Saturated{return x+25;}fn main(){print(clamp(-30),clamp(5));}",
+        "type Saturated is int[0..9]=>clamp;fn clamp(x:Saturated)->Saturated{return x+25;}fn main(){print(clamp(-30),clamp(5));}",
         "9 9\n",
     );
     run(
-        "type Reflect=int[0..9]=>bounce;fn bounce(x:Reflect)->Reflect{return x+10;}fn main(){print(bounce(12));}",
+        "type Reflect is int[0..9]=>bounce;fn bounce(x:Reflect)->Reflect{return x+10;}fn main(){print(bounce(12));}",
         "2\n",
     );
 }
@@ -92,7 +92,7 @@ fn repeated_function_boundary_proofs_share_the_domain_budget() {
     let functions = (0..1200)
         .map(|n| format!("fn f{n}(x:Sparse)->Sparse{{return x;}}"))
         .collect::<String>();
-    let source = format!("type Sparse=int[{points}];fn main(){{}}{functions}");
+    let source = format!("type Sparse is int[{points}];fn main(){{}}{functions}");
     let errors = check_all(source.as_bytes()).unwrap_err();
     assert!(
         errors.iter().any(|e| e.code == "ResourceLimit"),
@@ -103,7 +103,7 @@ fn repeated_function_boundary_proofs_share_the_domain_budget() {
     let functions = (0..4400)
         .map(|n| format!("fn g{n}(x:Label)->Label{{return x;}}"))
         .collect::<String>();
-    let source = format!("type Label=string[prefix:\"{prefix}\"];fn main(){{}}{functions}");
+    let source = format!("type Label is string[prefix:\"{prefix}\"];fn main(){{}}{functions}");
     let errors = check_all(source.as_bytes()).unwrap_err();
     assert!(
         errors.iter().any(|e| e.code == "ResourceLimit"),
@@ -157,7 +157,7 @@ fn open_strict_boundaries_require_evidence_in_every_function() {
         "ab\n",
     );
     run(
-        "type T=int[0..1]=>wrap;fn f(x:int)->T{return x;}fn main(){print(f(99));}",
+        "type T is int[0..1]=>wrap;fn f(x:int)->T{return x;}fn main(){print(f(99));}",
         "1\n",
     );
 }

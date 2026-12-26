@@ -20,7 +20,7 @@ fn validate_unused_policies_after_normalization() {
             "bool",
             "string[len:1..2]",
         ] {
-            let src = format!("type T={domain}=>{policy};fn main(){{}}");
+            let src = format!("type T is {domain}=>{policy};fn main(){{}}");
             let e = check(src.as_bytes()).unwrap_err();
             assert_eq!(
                 (e.phase, e.code, &src[e.span.0..e.span.1]),
@@ -31,7 +31,7 @@ fn validate_unused_policies_after_normalization() {
         }
         run(
             &format!(
-                "type T=(A|int[1..2])=>{policy};type A=int[0|3];type S=T[2]=>{policy};
+                "type T is (A|int[1..2])=>{policy};type A is int[0|3];type S is T[2]=>{policy};
             fn main(){{print(T(1),S(9),S(-2));}}"
             ),
             "1 2 2\n",
@@ -42,7 +42,7 @@ fn validate_unused_policies_after_normalization() {
 #[test]
 fn distinguish_strict_domains_and_unsupported_forms_from_invalid_policies() {
     run(
-        r"type G=int[1|4]=>strict;type E=int[1..0]=>strict;
+        r"type G is int[1|4]=>strict;type E is int[1..0]=>strict;
         fn main(){print(G(4),E::size);}",
         "4 0\n",
     );
@@ -51,7 +51,7 @@ fn distinguish_strict_domains_and_unsupported_forms_from_invalid_policies() {
         "int[0..]=>bounce",
         "int[0..10]{overflow=>clamp;}",
     ] {
-        let src = format!("type T={decl};fn main(){{}}");
+        let src = format!("type T is {decl};fn main(){{}}");
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
             "UnsupportedCore",
@@ -63,8 +63,8 @@ fn distinguish_strict_domains_and_unsupported_forms_from_invalid_policies() {
 #[test]
 fn correct_at_each_write_and_leave_intermediate_arithmetic_raw() {
     run(
-        r"type C=int[0..100]=>clamp;type B=int[0..10]=>bounce;
-        type N=int[-9..-4]=>clamp;type W=int[0..10]=>wrap;
+        r"type C is int[0..100]=>clamp;type B is int[0..10]=>bounce;
+        type N is int[-9..-4]=>clamp;type W is int[0..10]=>wrap;
         fn main(){
             var x:C=90; x=x+20-20;print(x); x+=20; x-=20;print(x);
             var y=B(13);print(y); y+=16;print(y); y=-3; y=y*5;print(y);
@@ -88,7 +88,7 @@ fn policies_neither_convert_identity_nor_propagate_to_new_domains() {
             ("let x:T[0..1]=2;", "ConstraintViolation"),
             ("let x:int[0..3]=4;", "ConstraintViolation"),
         ] {
-            let src = format!("type T=int[0..3]=>{policy};type U=T;fn main(){{{stmt}}}");
+            let src = format!("type T is int[0..3]=>{policy};type U is T;fn main(){{{stmt}}}");
             assert_eq!(check(src.as_bytes()).unwrap_err().code, code, "{src}");
         }
     }
@@ -97,8 +97,8 @@ fn policies_neither_convert_identity_nor_propagate_to_new_domains() {
 #[test]
 fn exact_periods_negative_intervals_and_arbitrary_precision() {
     run(
-        "type B=int[-8..-3]=>bounce;type T=int[0..10]=>bounce;
-        type C=int[-8..-3]=>clamp;
+        "type B is int[-8..-3]=>bounce;type T is int[0..10]=>bounce;
+        type C is int[-8..-3]=>clamp;
         fn main(){let n=100000000000000000000000000000000000000000000000000;
             print(T(13),T(-3),T(23),T(n+13),T(-n-3),T(n),T(-n+10));
             print(B(-18),B(2),B(7),B(-13),B(-9),B(0),C(n),C(-n));}",
@@ -115,7 +115,7 @@ fn lower_one_correction_per_write_and_none_for_membership() {
         ("bounce", Op::Bounce),
     ] {
         let src = format!(
-            "type T=int[0..10]=>{name};fn main(){{
+            "type T is int[0..10]=>{name};fn main(){{
             var x:T=9;x=x+3-2;x+=1;print(x+10 in T,base(x+10),x);
         }}"
         );
@@ -140,7 +140,7 @@ fn lower_one_correction_per_write_and_none_for_membership() {
 #[test]
 fn checking_uses_corrected_values_for_constants_and_reachable_paths() {
     for (policy, overflow, underflow) in [("clamp", 10, 0), ("bounce", 7, 3)] {
-        let decl = format!("type T=int[0..10]=>{policy};");
+        let decl = format!("type T is int[0..10]=>{policy};");
         // The candidate at the correction site is 13 or -3.
         for (body, stored, phase) in [
             ("let x=T(13);", overflow, 6),
