@@ -34,12 +34,12 @@ Inherited refinements retain their source order.
 
 ## Predicate lowering
 
-Each predicate stage is compiled once as an internal KIR function. The
-function takes the stage's underlying candidate type as its sole parameter,
-binds that register as `value`, and returns `bool`. Its expression is lowered
-through the ordinary expression and call lowering paths, so short-circuiting,
-field selection, nested helper calls, and checked operation failures have the
-same behavior in the KIR interpreter and LLVM backend.
+Each predicate stage is lowered inline at an explicit membership site through
+the ordinary expression and call lowering paths. The site's candidate register
+is bound as `value`, so short-circuiting, field selection, nested helper calls,
+and checked operation failures have the same behavior in the KIR interpreter
+and LLVM backend. Inline lowering preserves the candidate's actual record
+layout without adding a second private-function ABI.
 
 Validation lowering composes ordered stages:
 
@@ -52,9 +52,8 @@ Each stage short-circuits only after the candidate observation has completed.
 A false validation result skips later predicate stages. An executed operation
 failure propagates instead of becoming false.
 
-Internal predicate functions are emitted deterministically after source
-functions and receive stable function IDs before call sites are lowered. They
-are not exported and cannot be named from source.
+Predicate expressions may call ordinary source helpers, but predicate stages
+do not introduce exported names, new KIR opcodes, or synthetic callable ABI.
 
 ## Flow evidence and atomicity
 

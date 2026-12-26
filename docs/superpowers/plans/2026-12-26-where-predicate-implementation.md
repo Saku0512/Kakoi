@@ -4,7 +4,7 @@
 
 **Goal:** Complete static and dynamic scalar/record `where` predicate support for issues #158 and #159.
 
-**Architecture:** Validate predicate dependency graphs before lowering, compile each predicate stage as a private KIR Boolean function, and attach stage witnesses to flow facts produced by explicit membership tests. Strict writes continue to require proof and never gain an implicit runtime fallback.
+**Architecture:** Validate predicate dependency graphs before lowering, lower each predicate stage inline through ordinary KIR expression/call operations, and attach stage witnesses to flow facts produced by explicit membership tests. Strict writes continue to require proof and never gain an implicit runtime fallback.
 
 **Tech Stack:** Rust workspace, Kakoi KIR interpreter, LLVM backend, Cargo tests, Python backend-comparison harnesses.
 
@@ -79,7 +79,7 @@ git commit -m "complete predicate purity and termination checks"
 
 **Interfaces:**
 - Consumes: ordered `ValidationStage` values and ordinary `Checker` expression/call lowering.
-- Produces: private predicate function IDs and `Checker::membership` results that compose base/field checks before predicates with short-circuit control flow.
+- Produces: `Checker::membership` results that compose base/field checks before inline predicate expressions with short-circuit control flow.
 
 - [ ] **Step 1: Add failing dynamic membership tests**
 
@@ -91,19 +91,19 @@ Run: `cargo test -p kakoi-core --test predicates dynamic -- --nocapture`
 
 Expected: failure with the predicate subset gap or incorrect membership result.
 
-- [ ] **Step 3: Register private predicate functions**
+- [ ] **Step 3: Lower predicate expressions through ordinary KIR**
 
-Add a deterministic predicate-stage registry keyed by predicate `Span`. Assign function IDs after source functions, lower a single candidate parameter as contextual `value`, reuse ordinary expression and helper-call lowering, return `bool`, and keep the functions private.
+Bind the membership candidate as contextual `value` and reuse ordinary expression and helper-call lowering. Keep predicate stages internal to membership lowering and avoid a predicate-specific backend ABI or opcode.
 
 - [ ] **Step 4: Compose predicate stages in membership lowering**
 
-Extend `Checker::membership(at, candidate, domain)` so record fields remain ASCII ordered, later stages execute only after earlier true results, and an executed operation error propagates. Use `Inst::Call`, `Inst::Branch`, and `Inst::Param`; do not add a predicate-specific backend opcode.
+Extend `Checker::membership(at, candidate, domain)` so record fields remain ASCII ordered, later stages execute only after earlier true results, and an executed operation error propagates. Reuse ordinary calls and branches; do not add a predicate-specific backend opcode.
 
 - [ ] **Step 5: Verify KIR execution and IR validity**
 
 Run: `cargo test -p kakoi-core --test predicates --test functions_execution`
 
-Expected: all tests pass and `Program::verify` accepts generated private functions.
+Expected: all tests pass and `Program::verify` accepts the generated control flow.
 
 - [ ] **Step 6: Commit**
 
