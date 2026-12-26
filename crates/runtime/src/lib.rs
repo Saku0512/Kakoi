@@ -89,6 +89,18 @@ pub extern "C" fn koi_v1_field(id: u64, index: u64) -> u64 {
     store(field)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_enum(owner: u64, ptr: *const u8, len: u64) -> u64 {
+    let variant = unsafe {
+        with_global(ptr, len as usize, |bytes| {
+            std::str::from_utf8(bytes)
+                .expect("generated enum variant is UTF-8")
+                .to_owned()
+        })
+    };
+    store(Value::Enum(owner as usize, variant.into()))
+}
+
 /// The first N handles in the new arena are its N parameters in order.
 /// Recycling both buffers bounds retained slots by block size, not trips.
 #[unsafe(no_mangle)]

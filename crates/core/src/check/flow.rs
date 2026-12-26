@@ -311,6 +311,7 @@ impl<'a> Flow<'_, 'a> {
                     })
                     .unwrap_or_default(),
             ),
+            Type::Enum(_) => Fact::Either,
         }
     }
 

@@ -572,13 +572,10 @@ mod tests {
     fn selectors_use_local_bindings_before_enum_declarations() {
         let shadow =
             "type Status=enum { ok, failed }; fn main(){let Status={ok:7};print(Status.ok);}";
-        let errors = crate::check_all(shadow.as_bytes()).err().unwrap();
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.code == "UnknownName" || e.code == "InvalidOperation"),
-            "{errors:?}"
-        );
+        let program = crate::check(shadow.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        program.interpret(&mut output).unwrap();
+        assert_eq!(output, b"7\n");
 
         let wrong = "type Status=enum { ok, failed }; fn main(){print(Status.missing);}";
         let errors = crate::check_all(wrong.as_bytes()).err().unwrap();

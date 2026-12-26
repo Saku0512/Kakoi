@@ -139,6 +139,7 @@ impl<'a> Checker<'a> {
                     .unwrap_or_default()
                     .into(),
             ),
+            Type::Enum(owner) => Value::Enum(owner, "".into()),
         }
     }
 
@@ -179,6 +180,8 @@ impl<'a> Checker<'a> {
                 ty: Type::Record(e.span.0),
                 name: None,
                 fields: Some(Arc::new(fields)),
+                variants: None,
+                enum_origin: None,
                 structure: None,
                 bounds: None,
                 correction: None,
@@ -503,6 +506,7 @@ impl<'a> Checker<'a> {
                     Type::String => "string",
                     Type::Char => "char",
                     Type::Record(_) => "record",
+                    Type::Enum(_) => "enum",
                 };
                 name.map_or_else(|| base.into(), |n| format!("{n} ({base})"))
             };
@@ -828,6 +832,35 @@ impl<'a> Checker<'a> {
                 return self.record_literal(e, None);
             }
             Node::Select(value, member, at) => {
+                if let Node::Read(type_name) = value.node {
+                    if self.locals.get(type_name.0).is_none() {
+                        if let Some(Some(domain)) = self.types.get(type_name.0) {
+                            if let Some(variants) = &domain.variants {
+                                if variants.iter().any(|variant| *variant == member.0) {
+                                    let owner = match domain.ty {
+                                        Type::Enum(owner) => owner,
+                                        _ => unreachable!(),
+                                    };
+                                    let type_name = domain.name;
+                                    let constant =
+                                        self.constant(e.span, Value::Enum(owner, member.0.into()));
+                                    let id = record(&mut self.errors, constant)?;
+                                    return Some(Candidate {
+                                        id,
+                                        name: type_name,
+                                        pending: false,
+                                        knowledge: Knowledge::Constant,
+                                    });
+                                }
+                                self.errors.push(member.1.error(
+                                    DiagnosticCode::UnknownName,
+                                    format!("unknown enum variant '{}.{}'", type_name.0, member.0),
+                                ));
+                                return None;
+                            }
+                        }
+                    }
+                }
                 let receiver = self.expr(value)?;
                 let domain = self.record_domains.get(&receiver.id).cloned().or_else(|| {
                     receiver
@@ -1215,6 +1248,8 @@ impl<'a> Checker<'a> {
                 ty: self.fact(v.id).ty(),
                 name: None,
                 fields: None,
+                variants: None,
+                enum_origin: None,
                 structure: None,
                 bounds: None,
                 text: Default::default(),

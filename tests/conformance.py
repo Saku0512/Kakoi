@@ -429,11 +429,45 @@ class Conformance(unittest.TestCase):
 
     def test_other_complete_spec_programs(self):
         status, ownership = programs()
-        for source, code in [(status, b"UnsupportedCore"),
-                             (ownership, b"UnsupportedExtension")]:
-            with self.subTest(code=code):
-                self.src.write_bytes(source)
-                self.assertIn(code, self.cli("kakoi", "check", self.src, status=3))
+        self.src.write_bytes(status)
+        self.cli("kakoi", "check", self.src)
+        self.assertEqual(self.cli("kakoi", "run", self.src), b"7\n2\n")
+        with self.subTest(code=b"UnsupportedExtension"):
+            self.src.write_bytes(ownership)
+            self.assertIn(
+                b"UnsupportedExtension",
+                self.cli("kakoi", "check", self.src, status=3),
+            )
+
+    def test_enum_execution_matches_interpreter_at_all_optimization_levels(self):
+        self.src.write_text(
+            "type Coin=enum {Heads,Tails};type Alias=Coin;"
+            "type Box=struct {coin:Coin;};"
+            "fn identity(value:Coin)->Coin{return value;}"
+            "fn main(){let coin:Coin=identity(Coin.Heads);"
+            "let box:Box={coin:coin};"
+            "print(coin,coin==Coin.Heads,coin in Alias,Alias::size,box.coin);}",
+            encoding="utf-8",
+        )
+        expected = b"Heads true true 2 Heads\n"
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
+        self.src.write_text(
+            "type Coin=enum {Heads,Tails};fn main(){print(Coin.Unknown);}",
+            encoding="utf-8",
+        )
+        diagnostics = [
+            self.cli(
+                "kakoi", "run", self.src, mode, "--diagnostic-format=json", status=1
+            )
+            for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3")
+        ]
+        self.assertTrue(all(
+            json.loads(diagnostic)["code"] == "UnknownName" for diagnostic in diagnostics
+        ))
+        self.assertTrue(all(diagnostic == diagnostics[0] for diagnostic in diagnostics[1:]))
 
     def test_parse_before_feature_and_entry_errors(self):
         self.assert_rejected("type T=string[pattern:/a/]", 1, "SyntaxError", "")

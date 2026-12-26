@@ -487,6 +487,8 @@ impl<'a> Returns<'a, '_> {
             ty,
             name: None,
             fields: None,
+            variants: None,
+            enum_origin: None,
             structure: None,
             bounds: None,
             text: Default::default(),
@@ -530,6 +532,7 @@ impl<'a> Returns<'a, '_> {
 
     fn membership_compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
         match (expected.ty, actual.ty) {
+            (Type::Enum(_), Type::Enum(_)) => expected.enum_origin == actual.enum_origin,
             (Type::Record(_), Type::Record(_)) => {
                 let (Some(want), Some(have)) = (expected.fields.as_ref(), actual.fields.as_ref())
                 else {
@@ -772,6 +775,16 @@ impl<'a> Returns<'a, '_> {
             }
             Node::Metadata(name, member) => {
                 let d = record(self.errors, resolve(self.types, *name))??;
+                if let Type::Enum(_) = d.ty {
+                    if member.0 == "size" {
+                        return Some(Self::plain(Type::Int));
+                    }
+                    self.errors.push(member.1.error(
+                        DiagnosticCode::InvalidDomain,
+                        format!("enum '{}' has no {} metadata", name.0, member.0),
+                    ));
+                    return None;
+                }
                 if d.ty != Type::Int {
                     self.errors.push(member.1.gap("non-integer metadata"));
                     return None;
@@ -883,6 +896,22 @@ impl<'a> Returns<'a, '_> {
                 Some(result)
             }
             Node::Select(value, member, at) => {
+                if let Node::Read(type_name) = value.node {
+                    if self.local(type_name.0).is_none() {
+                        if let Some(Some(domain)) = self.types.get(type_name.0) {
+                            if let Some(variants) = &domain.variants {
+                                if variants.iter().any(|variant| *variant == member.0) {
+                                    return Some(domain.clone());
+                                }
+                                self.errors.push(member.1.error(
+                                    DiagnosticCode::UnknownName,
+                                    format!("unknown enum variant '{}.{}'", type_name.0, member.0),
+                                ));
+                                return None;
+                            }
+                        }
+                    }
+                }
                 let parent = self.expr(value)?;
                 let Some(fields) = parent.fields else {
                     self.errors.push(at.error(
