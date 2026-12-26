@@ -216,6 +216,15 @@ fn simultaneous_record_field_failures_follow_declaration_order() {
 }
 
 #[test]
+fn record_field_failure_precedes_cross_field_predicate_failure() {
+    let source = "type Small=int[0..1];type R=struct{x:Small;y:Small;} where value.x < value.y;
+        fn main(){let r:R={x:2,y:1};}";
+    let error = check(source.as_bytes()).unwrap_err();
+    assert_eq!(error.code, "ConstraintViolation", "{error:?}");
+    assert_eq!(&source[error.span.0..error.span.1], "2");
+}
+
+#[test]
 fn base_does_not_erase_field_type_invariance() {
     for (left, right) in [("int[0..1]", "int[1..2]"), ("int[0..1|2..3]", "int[0..3]")] {
         let source = format!(
