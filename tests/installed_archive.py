@@ -82,12 +82,12 @@ def reservations(driver, run, prefix):
                 and b"Example: " in explanation.stdout and not explanation.stderr, explanation)
 
     session = (
-        "type RoomId=int;\n"
-        "type UserId=int;\n"
-        "type GuestName=string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];\n"
-        "type Minute=int[0..1440];\n"
-        "type Status=enum{Pending,Confirmed};\n"
-        "type Reservation=struct{room:RoomId;user:UserId;guest:GuestName;"
+        "type RoomId is int;\n"
+        "type UserId is int;\n"
+        "type GuestName is string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];\n"
+        "type Minute is int[0..1440];\n"
+        "type Status is enum{Pending,Confirmed};\n"
+        "type Reservation is struct{room:RoomId;user:UserId;guest:GuestName;"
         "start:Minute;end:Minute;status:Status;} where {value.start<value.end};\n"
         "let wrong:Reservation={room:UserId(7),user:RoomId(101),guest:\"Saku\","
         "start:540,end:600,status:Status.Pending};\n"
@@ -174,7 +174,7 @@ def call_frames(driver, run):
     success = Path.cwd() / "frames-256.koi"
     failure = Path.cwd() / "frames-257.koi"
     success.write_bytes((
-        "type Digit=int[0..9]=>wrap;\n"
+        "type Digit is int[0..9]=>wrap;\n"
         "fn mark(n:int)->int{print(n);return n+?int[1..6];}\n"
         "fn pair(a:Digit,b:Digit)->Digit{print(a,b);return a+b;}\n"
         "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
@@ -236,7 +236,7 @@ def guarded_calls(driver, run):
     # skip the later draw and every remaining rank of the outer interval.
     success = Path.cwd() / "returns.koi"
     success.write_bytes((
-        "type D=int[0..9]=>wrap;type C=int[0..9]=>clamp;type B=int[0..9]=>bounce;\n"
+        "type D is int[0..9]=>wrap;type C is int[0..9]=>clamp;type B is int[0..9]=>bounce;\n"
         "fn main(){pair(mark(10),mark(20));print(first(7),first(12),?int[1..6]);"
         "print(w(12),c(12),b(12),koi_v1_add(41));"
         "print(ends(-1),ends(5),ends(12),other('b'),word(\"a\"));}\n"
@@ -279,7 +279,7 @@ def recursive_choices(driver, run):
     # own all of its bytes when the second and third calls have unwound.
     source = Path.cwd() / "再帰 choices.koi"
     source.write_bytes((
-        "type Digit=int[0..9]=>wrap;\n"
+        "type Digit is int[0..9]=>wrap;\n"
         "fn pick(n:int)->Digit{if(n==0){return ?int[0..9];}"
         "let saved=n;let x=pick(n-1);return x+saved;}\n"
         "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
@@ -305,8 +305,8 @@ def recursive_choices(driver, run):
 def records(driver, run):
     source = Path.cwd() / "記録 海.koi"
     source.write_text(
-        "type Hour=int[0..23]=>wrap;type Clock=struct{hour:Hour;label:string;};"
-        "type Dash=struct{clock:Clock;ready:bool;};"
+        "type Hour is int[0..23]=>wrap;type Clock is struct{hour:Hour;label:string;};"
+        "type Dash is struct{clock:Clock;ready:bool;};"
         "fn select(p:Dash, b:bool)->Dash{if(b){return p;}"
         "return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}"
         "fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};"
@@ -322,22 +322,22 @@ def records(driver, run):
 def string_constraints(driver, run):
     source = Path.cwd() / "文字列 constraints.koi"
     source.write_text(
-        "type C=(char['a'..'z'] | char['猫'|'🌙']) \\ char['q'];"
-        "type S=string[chars:C,pattern:/(a|猫|🌙)+/];"
+        "type C is (char['a'..'z'] | char['猫'|'🌙']) \\ char['q'];"
+        "type S is string[chars:C,pattern:/(a|猫|🌙)+/];"
         "fn valid(s:string)->bool{return s in S;}"
         'fn main(){print(valid("a猫🌙"),valid("b"),valid("q"),valid(""));}',
         encoding="utf-8",
     )
     limited = Path.cwd() / "pattern limit.koi"
     limited.write_text(
-        "type S=string[pattern:/a{999999999999999999999}/];"
+        "type S is string[pattern:/a{999999999999999999999}/];"
         "fn valid(s:string)->bool{return s in S;}"
         'fn main(){print(valid("a"));}', encoding="utf-8",
     )
     short = Path.cwd() / "pattern short.koi"
     short.write_text(
-        "type S=string[pattern:/a{999999999999999999999}/];"
-        "type R=struct{a:int[0];z:S;};"
+        "type S is string[pattern:/a{999999999999999999999}/];"
+        "type R is struct{a:int[0];z:S;};"
         "fn valid(a:int,z:string)->bool{return {a:a,z:z} in R;}"
         'fn main(){print(valid(1,"a"));}', encoding="utf-8",
     )
@@ -353,9 +353,9 @@ def string_constraints(driver, run):
 def closed_predicates(driver, run):
     source = Path.cwd() / "closed-predicates.koi"
     source.write_text(
-        "type Positive=int[0..10] where value>0;"
-        "type Small=Positive[1..5] where value<5;"
-        "type R=struct{a:int;b:int;} where value.a<value.b;"
+        "type Positive is int[0..10] where value>0;"
+        "type Small is Positive[1..5] where value<5;"
+        "type R is struct{a:int;b:int;} where value.a<value.b;"
         "fn keep(raw:struct{a:int;b:int;}){if(raw in R){let r:R=raw;print(r.a,r.b);}}"
         "fn main(){keep({a:3,b:4});keep({a:4,b:3});}", encoding="utf-8",
     )

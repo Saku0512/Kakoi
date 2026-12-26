@@ -153,9 +153,9 @@ pub(super) fn runtime() -> Result<PathBuf, String> {
 // Exercise scalar symbols, draws, block transfers and function frames in the
 // same link. An archive missing any of them must fail the installation check.
 fn link_probe() -> Result<kakoi_core::ir::Program, String> {
-    let source = br#"type N=int[0..2]=>wrap;
-        type C=int[0..2]=>clamp;
-        type B=int[0..2]=>bounce;
+    let source = br#"type N is int[0..2]=>wrap;
+        type C is int[0..2]=>clamp;
+        type B is int[0..2]=>bounce;
         fn probe(b:bool)->int { if(b){return 1;} if(!b){return 2;} }
         fn main(){
             var x=0;

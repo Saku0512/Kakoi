@@ -51,7 +51,7 @@ Example argument_order :
   Some (Some Unit,[[Int 2];[Int 3];[Int 2;Int 3]]).
 Proof. vm_compute. reflexivity. Qed.
 Example pending_result :
-  trace "type H=int[0..23]=>wrap;fn next(x:H)->H{return x+1;}
+  trace "type H is int[0..23]=>wrap;fn next(x:H)->H{return x+1;}
          fn main(){var h:H=23; print(base(h+1), next(h), h+1 in H, h+1==24);}" =
   Some (Some Unit,[[Int 24;Int 0;Truth false;Truth true]]).
 Proof. vm_compute. reflexivity. Qed.
@@ -91,7 +91,7 @@ Example wrong_args : rejects
   "fn f(x:int){print(x);}fn main(){f(true);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example nominal_mismatch : rejects
-  "type A=int[0..9];type B=int[0..9];fn f(x:A){}fn main(){let x:B=4;f(x);}" = true.
+  "type A is int[0..9];type B is int[0..9];fn f(x:A){}fn main(){let x:B=4;f(x);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example skipped_bad_expr : rejects
   "fn main(){print(false && (1/(2-2)==1));}" = true.

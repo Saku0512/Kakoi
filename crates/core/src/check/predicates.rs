@@ -959,7 +959,7 @@ mod tests {
     #[test]
     fn long_dependency_cycles_use_bounded_iterative_traversal() {
         let count = 2_048;
-        let mut source = String::from("type T=int where f0(value);");
+        let mut source = String::from("type T is int where f0(value);");
         for i in 0..count {
             let next = (i + 1) % count;
             source.push_str(&format!("fn f{i}(x:int)->bool{{return f{next}(x);}}"));

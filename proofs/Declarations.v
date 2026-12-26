@@ -25,10 +25,11 @@ Record sourceDecl := Raw { idOf:nat; tag:string; spelling:string; rhs:tokens }.
 Fixpoint separate fuel (acc:list (string*sourceDecl)) ts :=
   match fuel,ts with
   | _,[] => Some (rev acc)
-  | S k,Name kw::Name x::Mark sep::more =>
+  | S k,Name kw::Name x::sep::more =>
     let fn := String.eqb kw "fn" in
     if absent acc x && negb (String.eqb x "print") &&
-       (if fn then String.eqb sep "(" else String.eqb sep "=") then
+       (if fn then match sep with Mark "(" => true | _ => false end
+        else match sep with Name "is" => true | _ => false end) then
       let? (body,tail) := splitDecl fn 0 more in
       let id := if String.eqb x "main" then 0 else S (List.length acc) in
       separate k ((x,Raw id kw x body)::acc) tail

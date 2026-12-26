@@ -1,5 +1,5 @@
-type SourceId = int[1..999];
-type TargetId = int[1..99];
+type SourceId is int[1..999];
+type TargetId is int[1..99];
 
 fn main() {
     let source = SourceId(42);

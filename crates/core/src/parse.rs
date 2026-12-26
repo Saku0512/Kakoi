@@ -204,6 +204,7 @@ fn reserved(name: &str) -> bool {
         name,
         "type"
             | "family"
+            | "is"
             | "fn"
             | "let"
             | "var"
@@ -882,8 +883,27 @@ mod function_tests {
     use super::*;
 
     #[test]
+    fn type_and_family_declarations_use_is_instead_of_assignment() {
+        let source = "type Count is int; family Number is Count | Other; fn main() {}";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let parsed = file(&tokens).unwrap();
+        assert_eq!(parsed.decls.len(), 1);
+        assert_eq!(parsed.families.len(), 1);
+
+        for old in ["type Count = int;", "family Number = Count | Other;"] {
+            let tokens = crate::scan(old.as_bytes()).unwrap();
+            let error = match file(&tokens) {
+                Ok(_) => panic!("accepted assignment-like declaration: {old}"),
+                Err(error) => error,
+            };
+            assert_eq!(error.code, "SyntaxError", "{old}");
+            assert_eq!(&old[error.span.0..error.span.1], "=", "{old}");
+        }
+    }
+
+    #[test]
     fn declaration_predicates_retain_expressions_and_keyword_spans() {
-        let source = "type Even = int where value % 2 == 0; type Pair = struct { a: int; b: int; } where { value.a < value.b }; fn main() {}";
+        let source = "type Even is int where value % 2 == 0; type Pair is struct { a: int; b: int; } where { value.a < value.b }; fn main() {}";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let file = file(&tokens).unwrap();
         let (first, even) = file.decls[0].predicate.as_ref().unwrap();
@@ -898,7 +918,7 @@ mod function_tests {
 
     #[test]
     fn function_ast_keeps_typed_parameters_nested_calls_and_returns() {
-        let source = "fn first(x: Later) -> int { if (true) { return second(first(x)); } for (i in int[1..2]) { first(i); return; } } type Later = int; fn second(y: Later) { return; } fn main() {}";
+        let source = "fn first(x: Later) -> int { if (true) { return second(first(x)); } for (i in int[1..2]) { first(i); return; } } type Later is int; fn second(y: Later) { return; } fn main() {}";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let file = file(&tokens).unwrap();
         assert_eq!(file.functions.len(), 3);
@@ -936,7 +956,7 @@ mod function_tests {
 
     #[test]
     fn aggregates_keep_fields_variants_entries_selectors_and_byte_spans() {
-        let source = "type Clock = struct { hour: int; name: string; }; // comment\ntype Status = enum { ok, failed, }; fn main() { let x = { hour: 7, name: \"é\" }; print(x.hour); print(Status.ok); }";
+        let source = "type Clock is struct { hour: int; name: string; }; // comment\ntype Status is enum { ok, failed, }; fn main() { let x = { hour: 7, name: \"é\" }; print(x.hour); print(Status.ok); }";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         assert!(
             tokens
@@ -996,8 +1016,8 @@ mod function_tests {
     #[test]
     fn duplicate_aggregate_members_are_diagnosed() {
         for source in [
-            "type R = struct { x: int; x: int; }; fn main() {}",
-            "type E = enum { x, x }; fn main() {}",
+            "type R is struct { x: int; x: int; }; fn main() {}",
+            "type E is enum { x, x }; fn main() {}",
             "fn main() { let r = { x: 1, x: 2 }; }",
         ] {
             let tokens = crate::scan(source.as_bytes()).unwrap();
@@ -1008,8 +1028,8 @@ mod function_tests {
     #[test]
     fn malformed_aggregate_delimiters_and_members_report_syntax_errors() {
         for source in [
-            "type R = struct { x: int; fn main() {}",
-            "type E = enum { ok, failed; fn main() {}",
+            "type R is struct { x: int; fn main() {}",
+            "type E is enum { ok, failed; fn main() {}",
             "fn main() { let x = { a: 1; } ; }",
             "fn main() { let x = { a: 1 }; print(x.); }",
         ] {

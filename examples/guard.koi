@@ -1,6 +1,6 @@
-type Bonus = int[2 | 4..5];
-type Health = int[0..10] => clamp;
-type Position = int[0..10] => bounce;
+type Bonus is int[2 | 4..5];
+type Health is int[0..10] => clamp;
+type Position is int[0..10] => bounce;
 
 fn main() {
     print(Bonus::min, Bonus::max, Bonus::size);

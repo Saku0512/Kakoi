@@ -6,7 +6,7 @@ Import ListNotations.
 Open Scope nat_scope.
 
 Definition intervalTokens i a b :=
-  [Ty;Id i;Assign;IntKw;Lb;Digits a;Dots;Digits b;Rb].
+  [Ty;Id i;IsKw;IntKw;Lb;Digits a;Dots;Digits b;Rb].
 Definition clock policy body :=
   intervalTokens 1 0 23 ++ policy ++
   [FnKw;Main;Lp;Rp;Lc;VarKw;Id 2;Colon;Id 1;Assign;Digits 23;Semi] ++ body ++ [Rc].
@@ -67,7 +67,7 @@ Definition chicken := intervalTokens 2 10 99 ++
 Definition phoenix := intervalTokens 3 100 999 ++
   [Lc;Under;PolicyArrow;EvolveKw;Lp;Id 2;Rp;Semi;
       Over;PolicyArrow;ClampKw;Semi;Rc;Semi].
-Definition group kw := [kw;Id 4;Assign;Id 1;Bar;Id 2;Bar;Id 3;Semi].
+Definition group kw := [kw;Id 4;IsKw;Id 1;Bar;Id 2;Bar;Id 3;Semi].
 Definition pet := egg ++ chicken ++ phoenix ++ group FamilyKw.
 Definition petRows := [Row 1 0 9 Stop (Jump 2); Row 2 10 99 (Jump 1) (Jump 3);
                        Row 3 100 999 (Jump 2) Cap].
@@ -95,10 +95,10 @@ Example cycle_stops : advance
   (fun _ => true) 1 2 = fail CorrectionFailed.
 Proof. reflexivity. Qed.
 Example no_policy_on_family :
-  parseGroup [FamilyKw;Id 4;Assign;Id 1;Bar;Id 2;PolicyArrow;WrapKw;Semi] = None.
+  parseGroup [FamilyKw;Id 4;IsKw;Id 1;Bar;Id 2;PolicyArrow;WrapKw;Semi] = None.
 Proof. reflexivity. Qed.
 Example no_refined_member :
-  parseGroup [FamilyKw;Id 4;Assign;Id 1;Bar;Id 2;Lb;Digits 10;Rb;Semi] = None.
+  parseGroup [FamilyKw;Id 4;IsKw;Id 1;Bar;Id 2;Lb;Digits 10;Rb;Semi] = None.
 Proof. reflexivity. Qed.
 Example branch_needs_terminator : sides [Lc;Over;PolicyArrow;ClampKw;Rc;Semi] = None.
 Proof. reflexivity. Qed.
@@ -158,9 +158,9 @@ Example policy_before_attributes :
   parseProgram (clock [At;WritesKw;Lp;Digits 1;Rp;PolicyArrow;WrapKw;Semi] tick) = None.
 Proof. reflexivity. Qed.
 Example repeated_name_rejected :
-  install petRows [FamilyKw;Id 4;Assign;Id 1;Bar;Id 1;Bar;Id 3;Semi] = None.
+  install petRows [FamilyKw;Id 4;IsKw;Id 1;Bar;Id 1;Bar;Id 3;Semi] = None.
 Proof. reflexivity. Qed.
-Example single_member_rejected : parseGroup [FamilyKw;Id 4;Assign;Id 1;Semi] = None.
+Example single_member_rejected : parseGroup [FamilyKw;Id 4;IsKw;Id 1;Semi] = None.
 Proof. reflexivity. Qed.
 Example empty_domain_rejected : familyOK [Row 1 2 1 Stop (Jump 2);Row 2 3 4 Stop Stop] = false.
 Proof. reflexivity. Qed.

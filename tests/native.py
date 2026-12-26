@@ -24,7 +24,7 @@ def generated_rows(seed, count):
         hi = lo + (0 if i % 13 == 0 else rng.randint(1, 1024))
         q = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
         wrapped = lo + (a - lo) % (hi - lo + 1)
-        yield (f"type N{i}=int[{lo}..{hi}]=>wrap;",
+        yield (f"type N{i} is int[{lo}..{hi}]=>wrap;",
                f"print({a}+({b}),{a}-({b}),{a}*{b},{a}/{b},{a}%{b},N{i}({a}));",
                f"{a+b} {a-b} {a*b} {q} {a-b*q} {wrapped}\n".encode())
 
@@ -274,7 +274,7 @@ esac""")
             self.assertEqual(self.out.read_bytes(), b"old")
 
     def test_order_and_failure_at_every_level(self):
-        self.src.write_bytes(br'''type H=int[0..23]=>wrap;fn main(){var h=H(23);
+        self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){var h=H(23);
             print("a\u{0}b",base(h+1),h+1);h+=1;print(h,-7/3,-7%3,18446744073709551616+1);
             h-=1;print(h);}''')
         expected = b"a\x00b 24 0\n0 -2 -1 18446744073709551617\n23\n"
@@ -312,7 +312,7 @@ esac""")
                                       env={"KAKOI_TEST_RANKS": "bad"}), b"Saku 0\n")
 
     def test_seeded_draws_at_every_level(self):
-        self.src.write_text("""type Gap=int[-4..-2 | 2..4];
+        self.src.write_text("""type Gap is int[-4..-2 | 2..4];
             fn main(){
                 let single=?int[9];
                 let x=?Gap;
@@ -397,8 +397,8 @@ esac""")
                                      (1 if error else 0, output, expected))
 
     def test_draw_order_at_every_level(self):
-        self.src.write_text("""type Face=int[1..6]=>wrap;
-            type Gate=bool;
+        self.src.write_text("""type Face is int[1..6]=>wrap;
+            type Gate is bool;
             fn main(){
                 let singleton=?int[9];
                 let unused=?bool;
@@ -425,7 +425,7 @@ esac""")
         ])
 
     def test_nested_draws_against_reference(self):
-        self.src.write_text("""type T=int[0..10]=>clamp;
+        self.src.write_text("""type T is int[0..10]=>clamp;
             fn main(){
                 var hp:T=?int[-5..15];var x=?int[-6..4];var y=?int[2..9];
                 for(i in int[-2|1..2]){
@@ -475,7 +475,7 @@ esac""")
         # Known negative prefix [-bound..-1], then a small union whose
         # distinct ascending members Python can enumerate independently.
         tail = sorted({0, 11, 15, *range(7, 10), *range(9, 11)})
-        self.src.write_text(f"""type Gap=int[11|7..9|-{bound}..-1|9..10|-1..0|15|15];
+        self.src.write_text(f"""type Gap is int[11|7..9|-{bound}..-1|9..10|-1..0|15|15];
             fn main(){{let n:Gap=?Gap;print(n, n in Gap);}}""")
         pairs = [(0, -bound), (1 << 128, (1 << 128) - bound), (bound - 1, -1)]
         pairs.extend(enumerate(tail, bound))
@@ -563,14 +563,14 @@ esac""")
     def test_domains_and_membership_at_every_level(self):
         bound = 1 << 160
         rows = [rf"""
-            type A=int[-7..6];
-            type B=int[-2..2];
-            type Gap=A \ B;
-            type Empty=(A | B) \ A;
-            type Huge=int[-{bound}..{bound} | {bound+2}];
-            type Single=int[{bound}];
-            type W=int[0..3]=>wrap;
-            type Pair=string[len:2];
+            type A is int[-7..6];
+            type B is int[-2..2];
+            type Gap is A \ B;
+            type Empty is (A | B) \ A;
+            type Huge is int[-{bound}..{bound} | {bound+2}];
+            type Single is int[{bound}];
+            type W is int[0..3]=>wrap;
+            type Pair is string[len:2];
             fn main(){{
                 let Gap=123;
                 print(Gap,Gap::min,Gap::max,Gap::size,Empty::size);
@@ -596,9 +596,9 @@ esac""")
 
     def test_where_predicates_at_every_level(self):
         self.src.write_text("""
-            type Period=struct{start:int;end:int;}
+            type Period is struct{start:int;end:int;}
                 where ordered(value.start,value.end);
-            type Risk=int where risky(value);
+            type Risk is int where risky(value);
             fn ordered(start:int,end:int)->bool{return start<end;}
             fn risky(value:int)->bool{return 6/value>0;}
             fn show(raw:struct{start:int;end:int;}){
@@ -657,10 +657,10 @@ esac""")
 
     def test_characters_and_utf8_at_every_level(self):
         rows = [r"""
-            type Edge=char['\u{d7ff}'..'\u{e000}'|'🌙'];
-            type Letter=char['A'..'Z'|'あ'..'ん'];
-            type File=string[suffix:".koi",len:5..9];
-            type Label=File[prefix:"海",bytes:7..10];
+            type Edge is char['\u{d7ff}'..'\u{e000}'|'🌙'];
+            type Letter is char['A'..'Z'|'あ'..'ん'];
+            type File is string[suffix:".koi",len:5..9];
+            type Label is File[prefix:"海",bytes:7..10];
             fn main(){
                 var c:Letter='A';
                 var s:Label="海.koi";
@@ -705,8 +705,8 @@ esac""")
         types, rows, expected = [], [], []
         for i, (lo, hi) in enumerate([(0, 10), (-9, -4), (-1, 0), (7, 7),
                                       (-huge, huge)]):
-            types.append(f"type C{i}=int[{lo}..{hi}]=>clamp;"
-                         f"type B{i}=int[{lo}..{hi}]=>bounce;")
+            types.append(f"type C{i} is int[{lo}..{hi}]=>clamp;"
+                         f"type B{i} is int[{lo}..{hi}]=>bounce;")
             # Adding whole round trips changes only the clamp result.
             period = 2 * (hi - lo)
             cases = [(x, 0) for x in range(-23, 24, 3)]

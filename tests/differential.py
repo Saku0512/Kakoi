@@ -11,10 +11,10 @@ from unittest.mock import patch
 
 
 LEVELS = ("--interpret", "-O0", "-O1", "-O2", "-O3")
-POLICIES = r"""type Limit=int[-2..2]=>clamp;
-type Dial=int[-2..2]=>wrap;
-type Mirror=int[-2..2]=>bounce;
-type Step=int[-5|-1|1|5];
+POLICIES = r"""type Limit is int[-2..2]=>clamp;
+type Dial is int[-2..2]=>wrap;
+type Mirror is int[-2..2]=>bounce;
+type Step is int[-5|-1|1|5];
 fn main(){
     var c:Limit=2; var w:Dial=2; var b:Mirror=2;
     var tag="海";

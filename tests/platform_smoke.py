@@ -138,7 +138,7 @@ def main():
 
         functions = place / "関数 with spaces.koi"
         functions.write_text(
-            "type Digit=int[0..9]=>wrap;"
+            "type Digit is int[0..9]=>wrap;"
             "fn even(n:int)->bool{if(n==0){return true;}return odd(n-1);}"
             "fn odd(n:int)->bool{if(n==0){return false;}return even(n-1);}"
             "fn digit(n:Digit)->Digit{for(i in int[1..1000000000000000]){return n+10;}}"

@@ -1,4 +1,4 @@
-type Hour = int => wrap;
+type Hour is int => wrap;
 
 fn main() {
     var hour: Hour = 23;
