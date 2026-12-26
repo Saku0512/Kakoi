@@ -489,7 +489,7 @@ impl<'a> Parser<'a> {
             "lex" => {
                 self.range(true, true)?;
             }
-            "pattern" if value.kind == Kind::Pattern => self.pos += 1,
+            "pattern" if matches!(value.kind, Kind::Pattern(_)) => self.pos += 1,
             "prefix" | "suffix" | "contains" => {
                 let Kind::Text(text) = &value.kind else {
                     return Err(self.syntax(&format!("invalid {} constraint value", key.raw)));

@@ -215,6 +215,8 @@ This prints `2 true`. Tests run once in source order until an arm is selected. A
 
 Other scalar families, aggregates, counted draws, additional policies and extensions remain outside the executable subset. Scalar user functions and explicit returns are available in the v0.2.0 source on `main` as described above. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
+Pattern scanning stops with `ResourceLimit` when the opening slash and interior exceed 1,048,576 UTF-8 bytes. Repetition counts are retained as decimal values instead of expanding the pattern or requiring a machine-sized integer; this scanner limit does not enable pattern matching.
+
 ### Guarded writes and correlated branches
 
 `kakoi check` and `kakoi_core::validate` can check a single draw from a finite nonempty integer set or a Boolean type, including named types. They use the entire set of possible values. No sample is taken. For example, save the following as `port.koi` and run `kakoi check port.koi`.
