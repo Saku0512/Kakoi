@@ -79,6 +79,9 @@ impl<'a> Surface<'a, '_> {
                         TextRule::Len(a, b) => format!("len:{a}:{b}"),
                         TextRule::Prefix(value) => format!("prefix:{value:?}"),
                         TextRule::Suffix(value) => format!("suffix:{value:?}"),
+                        TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
+                        TextRule::Chars(_, key) => format!("chars:{key}"),
+                        TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
                     })
                     .collect::<Vec<_>>();
                 keys.sort();

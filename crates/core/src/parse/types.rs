@@ -1,8 +1,8 @@
 //! Parse type syntax before deciding whether this compiler can lower it.
 //! A syntactically valid type can still make a main signature invalid.
 use super::{
-    Constraint, Kind, Name, Parameter, Parser, ReturnType, SetOp, TextRule, Type, TypeExpr,
-    TypePart, other_scalar,
+    CharExpr, CharPart, Constraint, Kind, Name, Parameter, Parser, ReturnType, SetOp, TextRule,
+    Type, TypeExpr, TypePart, other_scalar,
 };
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::scalar_rank};
 use std::{
@@ -484,12 +484,41 @@ impl<'a> Parser<'a> {
                 ));
             }
             "chars" => {
-                self.type_expr(depth + 1)?;
+                let form = self.type_expr(depth + 1)?;
+                if let Form::Void(at) = form {
+                    return Ok(Condition::Invalid(
+                        Some(at),
+                        "chars requires a character domain",
+                    ));
+                }
+                if let Form::Scalar(ty) = form {
+                    let parts =
+                        ty.0.into_iter()
+                            .map(|part| match part {
+                                TypePart::Atom(name, constraint) => {
+                                    CharPart::Atom(name.0.to_owned(), name.1, constraint)
+                                }
+                                TypePart::Combine(op, span) => CharPart::Combine(op, span),
+                                TypePart::Record(_, span)
+                                | TypePart::Enum(_, span)
+                                | TypePart::Array(_, span) => CharPart::Other(span),
+                            })
+                            .collect();
+                    return Ok(Condition::Rule(TextRule::CharsExpr(CharExpr(parts))));
+                }
             }
             "lex" => {
                 self.range(true, true)?;
             }
-            "pattern" if value.kind == Kind::Pattern => self.pos += 1,
+            "pattern" if matches!(value.kind, Kind::Pattern(_)) => {
+                let Kind::Pattern(pattern) = &value.kind else {
+                    unreachable!()
+                };
+                self.pos += 1;
+                return Ok(Condition::Rule(TextRule::Pattern(std::sync::Arc::new(
+                    pattern.clone(),
+                ))));
+            }
             "prefix" | "suffix" | "contains" => {
                 let Kind::Text(text) = &value.kind else {
                     return Err(self.syntax(&format!("invalid {} constraint value", key.raw)));

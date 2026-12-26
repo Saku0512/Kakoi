@@ -161,10 +161,24 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
             var x=0;
             if (1 in int[0|2]) { x=1; }
             print(N(3),C(3),B(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
-                  1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k"],
+                  1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k",chars:char['a'..'z'],pattern:/o./],
                   'a' in char['a'..'z'],x,?int[1..6],?bool,probe(true));
         }"#;
     kakoi_core::check(source).map_err(|d| d.message)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn link_probe_includes_character_domain_runtime() {
+        let program = super::link_probe().unwrap();
+        assert!(crate::lower(&program).unwrap().contains("@koi_v1_chars_in"));
+        assert!(
+            crate::lower(&program)
+                .unwrap()
+                .contains("@koi_v1_pattern_matches")
+        );
+    }
 }
 
 /// Probe all components independently and then exercise the actual link

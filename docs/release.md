@@ -49,16 +49,16 @@ The [function cases](../tests/function_cases.py) add 14 shared judgments. Thirte
 
 Choose a new report path. The comparison refuses to overwrite a file. Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
 
-| v0.2.0 candidate comparison | Cases | Interpretation |
+| Current shared comparison | Cases | Interpretation |
 | --- | ---: | --- |
-| Identical primary result | 172 | Includes clock, strict write, nominal mismatch, loop diagnostics, policy checks and Unicode length |
-| Different verdict | 0 | Both checkers agree on acceptance or rejection for 172 comparable inputs |
+| Identical primary result | 173 | Includes clock, strict write, nominal mismatch, loop diagnostics, policy checks and Unicode length |
+| Different verdict | 0 | Both checkers agree on acceptance or rejection for 173 comparable inputs |
 | Different diagnostic code | 0 | All comparable primary codes match |
 | Only the span differs | 0 | All comparable primary spans match |
-| Unsupported | 2 | Pattern constraints and the probability extension |
+| Unsupported | 1 | Probability extension |
 | Resource limit | 1 | Rust stops at its nesting budget, Coq accepts |
 
-The original 144 inputs retain their source bytes, clauses and Rust expectations; 17 expanded obligations and 14 function judgments were added. The empty `if (true)` probe expects acceptance in both checkers. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. The earlier 91 additions exercise competing failures and successful controls. Before their follow-up fixes, 19 differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
+The original 144 inputs retain their source bytes and clauses; 17 expanded obligations and 14 function judgments were added. The empty `if (true)` and pattern probes now expect acceptance in both checkers. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. The earlier 91 additions exercise competing failures and successful controls. Before their follow-up fixes, 19 differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
 
 The checker records flow dependence on the failing obligation. It considers independent operands and arguments when an expression fails and retains failed bindings for duplicate detection. Registration errors use the same ordering key as body diagnostics. An occurrence within a statement identifies the operator or name even when its spelling repeats. For syntax errors the EBNF recognizer supplies the viable parse endpoints used to locate the first unexpected token.
 

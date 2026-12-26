@@ -1,4 +1,4 @@
-use kakoi_core::{Span, check, scan};
+use kakoi_core::{Kind, PatternAtom, PatternPart, Repetition, Span, check, scan};
 use std::io::{self, Write};
 
 fn reject(src: &str, code: &str, token: &str) {
@@ -33,13 +33,50 @@ fn pattern_position_and_escaping() {
                 .iter()
                 .any(|t| t.raw == literal && &src[t.span.0..t.span.1] == literal)
         );
-        reject(&src, "UnsupportedCore", "pattern");
+        check(src.as_bytes()).unwrap();
     }
-    reject(
-        r#"type T=string[len: 2, pattern: /a\/b/];fn main(){}"#,
-        "UnsupportedCore",
-        "pattern",
+    check(br#"type T=string[len: 2, pattern: /a\/b/];fn main(){}"#).unwrap();
+}
+
+#[test]
+fn pattern_tokens_preserve_structure_without_expanding_counts() {
+    let src = r"type T=string[pattern:/^(海|[^a-z\]]){0002,999999999999999999999}$/];";
+    let tokens = scan(src.as_bytes()).unwrap();
+    let pattern = tokens
+        .iter()
+        .find_map(|t| match &t.kind {
+            Kind::Pattern(p) => Some(p),
+            _ => None,
+        })
+        .unwrap();
+    assert!(pattern.anchored_start && pattern.anchored_end);
+    assert_eq!(
+        pattern.source.as_ref(),
+        r"^(海|[^a-z\]]){0002,999999999999999999999}$"
     );
+    assert_eq!(
+        pattern.parts,
+        vec![
+            PatternPart::GroupStart,
+            PatternPart::Atom(PatternAtom::Literal('海')),
+            PatternPart::Alternative,
+            PatternPart::Atom(PatternAtom::Class {
+                negated: true,
+                ranges: vec![('a', 'z'), (']', ']')]
+            }),
+            PatternPart::GroupEnd,
+            PatternPart::Repeat(Repetition {
+                min: "2".into(),
+                max: Some("999999999999999999999".into())
+            }),
+        ]
+    );
+}
+
+#[test]
+fn oversized_pattern_reports_incomplete_check() {
+    let src = format!("type T=string[pattern:/{} /];", "a".repeat(1_048_577));
+    assert_eq!(scan(src.as_bytes()).unwrap_err().code, "ResourceLimit");
 }
 
 #[test]
@@ -52,6 +89,13 @@ fn malformed_patterns_are_input_errors() {
         r"/\x/",
         r"/a{3,2}/",
         r"/(a|)/",
+        r"/(|a)/",
+        r"/()/",
+        r"/[]/",
+        r"/[a-]/",
+        r"/a{}/",
+        r"/a{,2}/",
+        r"/a|/",
         r"/a**/",
         r"/[a/",
         r"/\u{D800}/",
@@ -326,8 +370,8 @@ fn nested_syntax_failures_are_not_masked_by_outer_constructs() {
 
 #[test]
 fn type_and_expression_syntax_have_distinct_boundaries() {
+    check(b"type P=string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];fn main(){}").unwrap();
     for src in [
-        "type P=string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];",
         "type T=int {underflow => respawn(-1);overflow => wrap;};",
         "type T=int {underflow => (respawn(x));};",
         "type T=int {overflow => evolve(x)+1;};",

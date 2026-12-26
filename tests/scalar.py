@@ -15,7 +15,7 @@ from function_cases import EXECUTION, SHARED
 
 # Pin the whole executable inventory separately from the shared checker corpus.
 # A deleted case must fail before it can disappear from the success count.
-INVENTORY_SHA256 = "c2915f35586f741038188c04b6f4bfb4679ae9395da02dded2eb338d496f7245"
+INVENTORY_SHA256 = "6a9c2e2495e55db387f61494bacb495abb616778d3d785677c6c3a80fef5c5ee"
 
 
 FUNCTIONS = [c for c in SHARED if c.mode == "executable"] + list(EXECUTION)

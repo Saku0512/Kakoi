@@ -182,7 +182,7 @@ fn runtime_error(code: &str) -> ! {
     // Preserve prior output and never unwind through the native ABI.
     output(io::stdout().flush());
     let _ = writeln!(io::stderr().lock(), "Kakoi runtime error: {code}");
-    std::process::exit(1)
+    std::process::exit(if code == "ResourceLimit" { 4 } else { 1 })
 }
 
 /// # Safety
@@ -242,6 +242,8 @@ export!(koi_v1_scalar_rank, ScalarRank, x);
 export!(koi_v1_byte_count, ByteCount, x);
 export!(koi_v1_starts_with, StartsWith, x, p);
 export!(koi_v1_ends_with, EndsWith, x, p);
+export!(koi_v1_chars_in, CharsIn, x, p);
+export!(koi_v1_pattern_matches, PatternMatches, x, p);
 export!(koi_v1_both, Both, x, y);
 export!(koi_v1_scalar_count, ScalarCount, x);
 export!(koi_v1_between, Between, x, lo, hi);
@@ -395,6 +397,29 @@ fn malformed_population_exits_with_runtime_error() {
         .unwrap();
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     assert_eq!(result.stderr, b"Kakoi runtime error: InvalidDomain\n");
+}
+
+#[test]
+fn pattern_limit_stops_native_runtime_with_incomplete_status() {
+    const CHILD: &str = "KAKOI_TEST_PATTERN_LIMIT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        koi_v1_init();
+        let value = store(Value::String("a".into()));
+        let pattern = store(Value::String("a{999999999999999999999}".into()));
+        koi_v1_pattern_matches(value, pattern);
+        panic!("limited pattern returned to generated code");
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "pattern_limit_stops_native_runtime_with_incomplete_status",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(4), "{result:?}");
+    assert_eq!(result.stderr, b"Kakoi runtime error: ResourceLimit\n");
 }
 
 // An arithmetic failure terminates the native process. Isolate it so a

@@ -43,3 +43,24 @@ fn llvm_lowers_enum_variants_through_calls_and_records() {
     assert!(llvm.contains("call i64 @koi_v1_record(i64"));
     assert!(llvm.contains("call i64 @kakoi_fn1()"));
 }
+
+#[test]
+fn llvm_lowers_dynamic_string_character_membership() {
+    let src = "type S=string[chars:char['猫'|'🌙']];fn accepts(s:string)->bool{return s in S;}fn main(){print(accepts(\"猫🌙\"));}";
+    let program = check_all(src.as_bytes()).unwrap();
+    program.verify_source(src).unwrap();
+    let llvm = kakoi_llvm::lower(&program).unwrap();
+    assert!(llvm.contains("declare i64 @koi_v1_chars_in(i64, i64)"));
+    assert!(llvm.contains("call i64 @koi_v1_chars_in(i64"));
+}
+
+#[test]
+fn llvm_lowers_pattern_membership_with_ordered_checks() {
+    let src = "type S=string[bytes:1,pattern:/a+/];fn accepts(s:string)->bool{return s in S;}fn main(){print(accepts(\"a\"));}";
+    let program = check_all(src.as_bytes()).unwrap();
+    program.verify_source(src).unwrap();
+    let llvm = kakoi_llvm::lower(&program).unwrap();
+    assert!(llvm.contains("declare i64 @koi_v1_pattern_matches(i64, i64)"));
+    assert!(llvm.contains("call i64 @koi_v1_pattern_matches(i64"));
+    assert!(llvm.contains("br i1"));
+}

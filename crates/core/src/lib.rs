@@ -7,7 +7,7 @@ mod lex;
 mod parse;
 pub mod repl;
 pub mod sampling;
-pub use lex::{Kind, Token, scan};
+pub use lex::{Kind, Pattern, PatternAtom, PatternLimit, PatternPart, Repetition, Token, scan};
 pub use num_bigint::BigInt;
 
 /// Both execution paths expose the same program-output failure to the shell.

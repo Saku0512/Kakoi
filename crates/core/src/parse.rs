@@ -24,6 +24,40 @@ pub enum TextRule {
     Len(BigInt, BigInt),
     Prefix(std::sync::Arc<str>),
     Suffix(std::sync::Arc<str>),
+    CharsExpr(CharExpr),
+    Chars(
+        std::sync::Arc<crate::integer_set::IntegerSet>,
+        std::sync::Arc<str>,
+    ),
+    Pattern(std::sync::Arc<crate::Pattern>),
+}
+pub struct CharExpr(pub Vec<CharPart>);
+pub enum CharPart {
+    Atom(String, Span, Option<Constraint>),
+    Combine(SetOp, Span),
+    Other(Span),
+}
+impl CharExpr {
+    pub fn key(&self) -> String {
+        self.0
+            .iter()
+            .map(|part| match part {
+                CharPart::Atom(name, _, constraint) => {
+                    let c = match constraint {
+                        None => String::new(),
+                        Some(Constraint::Bounds { base, ranges, .. }) => {
+                            format!("{base:?}:{ranges:?}")
+                        }
+                        _ => "unsupported".into(),
+                    };
+                    format!("atom:{}:{name}:{c}", name.len())
+                }
+                CharPart::Combine(op, _) => format!("op:{}", *op as u8),
+                CharPart::Other(_) => "other".into(),
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
 }
 pub enum Constraint {
     Unsupported(Span, &'static str),

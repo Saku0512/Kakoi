@@ -215,6 +215,38 @@ fn invalid_ranges_are_not_feature_gaps() {
 }
 
 #[test]
+fn string_chars_uses_unicode_character_domains() {
+    run(
+        r#"type Name=string[chars:Allowed];
+        type Allowed=(char['a'..'z'] | char['猫'|'🌙']) \ char['q'];
+        fn valid(s:string)->bool{return s in Name;}
+        fn main(){print(valid(""),valid("猫🌙"),valid("abc"),valid("q"),valid("é"),valid("é"));}"#,
+        "true true true false false false\n",
+    );
+    run(
+        r#"type NotA=char \ char['a'];type S=string[chars:NotA];
+        fn guarded(s:string){if(s in S){let value:S=s;print(value);}}
+        fn main(){print("" in S,"🌙" in S,"a" in S);guarded("猫");}"#,
+        "true true false\n猫\n",
+    );
+    let e = check("type C=string[chars:char['a'..'z']];fn main(){let x:C=\"a猫\";}".as_bytes())
+        .unwrap_err();
+    assert_eq!(e.code, "ConstraintViolation");
+    assert!(e.evidence.unwrap().expected.contains("chars"));
+    reject("type C=string[chars:int];fn main(){}", "WrongType", "int");
+    reject(
+        "type C=string[chars:char[3]];fn main(){}",
+        "InvalidDeclaration",
+        "[3]",
+    );
+    run(
+        r#"type Alphabet=(char['a'..'z'] & char['m'..'z']) | char['\u{10ffff}'];
+        fn main(){print("m" in string[chars:Alphabet],"a" in string[chars:Alphabet],"\u{10ffff}" in string[chars:Alphabet]);}"#,
+        "true false true\n",
+    );
+}
+
+#[test]
 fn unicode_escape_diagnostic_includes_the_first_invalid_scalar() {
     for (literal, marked) in [
         (r"'\u{}'", r"'\u{}"),

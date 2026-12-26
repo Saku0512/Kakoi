@@ -253,6 +253,37 @@ def records(driver, run):
         require(result.stdout == "0 海 true\n".encode() and not result.stderr, result)
 
 
+def string_constraints(driver, run):
+    source = Path.cwd() / "文字列 constraints.koi"
+    source.write_text(
+        "type C=(char['a'..'z'] | char['猫'|'🌙']) \\ char['q'];"
+        "type S=string[chars:C,pattern:/(a|猫|🌙)+/];"
+        "fn valid(s:string)->bool{return s in S;}"
+        'fn main(){print(valid("a猫🌙"),valid("b"),valid("q"),valid(""));}',
+        encoding="utf-8",
+    )
+    limited = Path.cwd() / "pattern limit.koi"
+    limited.write_text(
+        "type S=string[pattern:/a{999999999999999999999}/];"
+        "fn valid(s:string)->bool{return s in S;}"
+        'fn main(){print(valid("a"));}', encoding="utf-8",
+    )
+    short = Path.cwd() / "pattern short.koi"
+    short.write_text(
+        "type S=string[pattern:/a{999999999999999999999}/];"
+        "type R=struct{a:int[0];z:S;};"
+        "fn valid(a:int,z:string)->bool{return {a:a,z:z} in R;}"
+        'fn main(){print(valid(1,"a"));}', encoding="utf-8",
+    )
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", source, mode)
+        require(result.stdout == b"true false false false\n" and not result.stderr, result)
+        result = run(driver, "run", short, mode)
+        require(result.stdout == b"false\n" and not result.stderr, result)
+        result = run(driver, "run", limited, mode, status=4)
+        require(not result.stdout and result.stderr == b"Kakoi runtime error: ResourceLimit\n", result)
+
+
 def exercise(prefix, target):
     suffix = ".exe" if os.name == "nt" else ""
     driver = prefix / "bin" / ("kakoi" + suffix)
@@ -282,6 +313,7 @@ def exercise(prefix, target):
     guarded_calls(driver, run)
     recursive_choices(driver, run)
     records(driver, run)
+    string_constraints(driver, run)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

@@ -198,10 +198,11 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         let mut choices = opts.seed.map_or_else(Choices::from_env, Choices::from_seed);
         ir.interpret_with(io::stdout().lock(), &mut choices)
             .map_err(|e| {
-                if e.get_ref()
-                    .is_some_and(|cause| cause.is::<kakoi_core::ir::RuntimeError>())
+                if let Some(cause) = e
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<kakoi_core::ir::RuntimeError>())
                 {
-                    (1, format!("Kakoi runtime error: {e}"))
+                    (cause.exit_status(), format!("Kakoi runtime error: {e}"))
                 } else {
                     kakoi_core::output_failure(e)
                 }

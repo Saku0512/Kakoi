@@ -1,5 +1,8 @@
 use crate::{DiagnosticCode, Result, Span};
-mod pattern;
+mod matcher;
+pub(crate) mod pattern;
+pub use matcher::PatternLimit;
+pub use pattern::{Pattern, PatternAtom, PatternPart, Repetition};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
@@ -7,7 +10,7 @@ pub enum Kind {
     Integer,
     Float,
     Char(char),
-    Pattern,
+    Pattern(Pattern),
     Text(String),
     Symbol,
     Trivia,
@@ -119,8 +122,9 @@ pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
             b'/' if delimiters.last() == Some(&"[")
                 && matches!(recent, ["[" | ",", "pattern", ":"]) =>
             {
-                i = pattern::end(s, i)?;
-                Kind::Pattern
+                let (end, parsed) = pattern::scan(s, i)?;
+                i = end;
+                Kind::Pattern(parsed)
             }
             b'/' if rest.starts_with("//") => {
                 i += rest.find(['\r', '\n']).unwrap_or(rest.len());

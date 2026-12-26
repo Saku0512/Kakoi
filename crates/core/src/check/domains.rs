@@ -13,6 +13,13 @@ pub(super) struct Domain<'a> {
     pub(super) correction: Option<Correction>,
 }
 impl Domain<'_> {
+    fn has_pattern(&self) -> bool {
+        self.text.has_pattern()
+            || self
+                .fields
+                .as_ref()
+                .is_some_and(|fields| fields.iter().any(|(_, field)| field.has_pattern()))
+    }
     pub(super) fn same_component(&self, other: &Self) -> bool {
         let same_type = self.ty == other.ty
             || matches!((self.ty, other.ty), (Type::Record(_), Type::Record(_)))
@@ -152,6 +159,19 @@ impl Default for Budget {
     }
 }
 impl Budget {
+    pub(super) fn match_pattern(
+        &mut self,
+        pattern: &crate::Pattern,
+        text: &str,
+        at: Span,
+    ) -> Result<bool> {
+        pattern
+            .match_with_budget(text, &mut self.remaining)
+            .map_err(|_| {
+                self.exhausted.get_or_insert(at);
+                at.limit()
+            })
+    }
     pub(super) fn charge_domain(&mut self, n: usize, at: Span) -> Result<()> {
         self.remaining = self.remaining.checked_sub(n).ok_or_else(|| {
             self.exhausted.get_or_insert(at);
@@ -181,6 +201,9 @@ fn atom<'a>(
                         TextRule::Len(a, b) => format!("len:{a}:{b}"),
                         TextRule::Prefix(s) => format!("prefix:{s:?}"),
                         TextRule::Suffix(s) => format!("suffix:{s:?}"),
+                        TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
+                        TextRule::Chars(_, key) => format!("chars:{key}"),
+                        TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
                     })
                     .collect::<Vec<_>>();
                 keys.sort();
@@ -209,7 +232,18 @@ fn atom<'a>(
         }
         Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
         Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
-            d.text.refine(rules, *span, budget)?;
+            let mut resolved = Vec::with_capacity(rules.len());
+            for rule in rules {
+                if let TextRule::CharsExpr(expr) = rule.as_ref() {
+                    let Some(set) = char_domain(types, expr, budget)? else {
+                        return Ok(None);
+                    };
+                    resolved.push(Rc::new(TextRule::Chars(set, expr.key().into())));
+                } else {
+                    resolved.push(rule.clone());
+                }
+            }
+            d.text.refine(&resolved, *span, budget)?;
             return Ok(Some(d));
         }
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
@@ -235,6 +269,99 @@ fn atom<'a>(
     Ok(Some(d))
 }
 
+fn char_domain(
+    types: &Types<'_>,
+    expr: &CharExpr,
+    budget: &mut Budget,
+) -> Result<Option<Arc<IntegerSet>>> {
+    let mut stack: Vec<Arc<IntegerSet>> = Vec::new();
+    for part in &expr.0 {
+        match part {
+            CharPart::Atom(name, at, constraint) => {
+                if other_scalar(name) {
+                    return Err(at.gap(name));
+                }
+                if matches!(name.as_str(), "int" | "bool" | "string" | "void") {
+                    return Err(at.error(
+                        DiagnosticCode::WrongType,
+                        "chars requires a character domain",
+                    ));
+                }
+                let parent = if name == "char" {
+                    None
+                } else {
+                    let Some(domain) = types.get(name.as_str()) else {
+                        return Err(at.error(
+                            DiagnosticCode::UnknownType,
+                            format!("unknown type '{name}'"),
+                        ));
+                    };
+                    let Some(domain) = domain else {
+                        return Ok(None);
+                    };
+                    if domain.ty != Type::Char {
+                        return Err(at.error(
+                            DiagnosticCode::WrongType,
+                            "chars requires a character domain",
+                        ));
+                    }
+                    domain.bounds.as_ref()
+                };
+                let mut set = parent.cloned().unwrap_or_else(|| {
+                    Arc::new(IntegerSet::from_intervals(vec![(
+                        0.into(),
+                        0x10f7ffu32.into(),
+                    )]))
+                });
+                if let Some(constraint) = constraint {
+                    match constraint {
+                        Constraint::Bounds {
+                            base: Type::Char,
+                            ranges,
+                            span,
+                        } => {
+                            let refinement = IntegerSet::from_intervals(ranges.clone());
+                            budget.charge_domain(set.cost() + refinement.cost(), *span)?;
+                            set = Arc::new(set.intersection(&refinement));
+                        }
+                        Constraint::Unsupported(span, name) => return Err(span.gap(name)),
+                        Constraint::Invalid(span, reason) => {
+                            return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
+                        }
+                        Constraint::Extended { at, .. } => return Err(at.gap("extended range")),
+                        Constraint::Bounds { span, .. }
+                        | Constraint::Text(span, _)
+                        | Constraint::Other(span) => {
+                            return Err(span.error(
+                                DiagnosticCode::InvalidDeclaration,
+                                "constraint does not apply to character domain",
+                            ));
+                        }
+                    }
+                }
+                stack.push(set);
+            }
+            CharPart::Combine(op, at) => {
+                let right = stack.pop().expect("parsed set operand");
+                let left = stack.pop().expect("parsed set operand");
+                budget.charge_domain(left.cost() + right.cost(), *at)?;
+                stack.push(Arc::new(match op {
+                    SetOp::Union => left.union(&right),
+                    SetOp::Intersection => left.intersection(&right),
+                    SetOp::Difference => left.difference(&right),
+                }));
+            }
+            CharPart::Other(at) => {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "chars requires a character domain",
+                ));
+            }
+        }
+    }
+    Ok(stack.pop())
+}
+
 fn combine<'a>(
     a: Domain<'a>,
     b: Domain<'a>,
@@ -245,10 +372,14 @@ fn combine<'a>(
     if a.ty != b.ty {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
     }
-    if a.ty != Type::Int {
+    if !matches!(a.ty, Type::Int | Type::Char) {
         return Err(at.gap("non-integer set operation"));
     }
-    let all = IntegerSet::all();
+    let all = if a.ty == Type::Char {
+        IntegerSet::from_intervals(vec![(0.into(), 0x10f7ffu32.into())])
+    } else {
+        IntegerSet::all()
+    };
     let left = a.bounds.as_deref().unwrap_or(&all);
     let right = b.bounds.as_deref().unwrap_or(&all);
     budget.charge_domain(left.cost() + right.cost(), at)?;
@@ -258,7 +389,7 @@ fn combine<'a>(
         SetOp::Difference => left.difference(right),
     };
     Ok(Domain {
-        ty: Type::Int,
+        ty: a.ty,
         name: None,
         fields: None,
         variants: None,
@@ -682,6 +813,27 @@ impl<'a> Checker<'a> {
             let layout = actual.iter().map(|(_, field)| field.ty).collect::<Vec<_>>();
             let mut combined = None;
             for (name, target) in expected.iter() {
+                let short = combined.filter(|_| target.has_pattern());
+                let prior_truth = short
+                    .map(|old| matches!(self.fact(old), Value::Bool(true)))
+                    .unwrap_or(true);
+                let branch = short.map(|old| {
+                    self.mark(
+                        at,
+                        Inst::Branch(
+                            old,
+                            Edge {
+                                target: 0,
+                                args: vec![],
+                            },
+                            Edge {
+                                target: 0,
+                                args: vec![],
+                            },
+                        ),
+                    )
+                });
+                let rhs = branch.map(|_| self.mark(at, Inst::Block));
                 let (index, (_, field)) = actual
                     .iter()
                     .enumerate()
@@ -706,20 +858,50 @@ impl<'a> Checker<'a> {
                 if matches!(field.ty, Type::Record(_)) {
                     self.record_domains.insert(id, field.clone());
                 }
-                let test = self
-                    .membership(
-                        at,
-                        Candidate {
-                            id,
-                            name: field.name,
-                            pending: false,
-                            knowledge: v.knowledge,
-                        },
-                        target.clone(),
-                    )?
-                    .id;
+                let was_skipped = self.skipped;
+                self.skipped |= !prior_truth && v.knowledge != Knowledge::TypeOnly;
+                let tested = self.membership(
+                    at,
+                    Candidate {
+                        id,
+                        name: field.name,
+                        pending: false,
+                        knowledge: v.knowledge,
+                    },
+                    target.clone(),
+                );
+                self.skipped = was_skipped;
+                let test = tested?.id;
                 combined = Some(match combined {
                     None => test,
+                    Some(old) if branch.is_some() => {
+                        let fact = if prior_truth {
+                            self.fact(test).clone()
+                        } else {
+                            Value::Bool(false)
+                        };
+                        let join = self.program.0.len() + 1;
+                        self.mark(
+                            at,
+                            Inst::Jump(Edge {
+                                target: join,
+                                args: vec![test],
+                            }),
+                        );
+                        self.mark(at, Inst::Block);
+                        self.program.0[branch.unwrap()].inst = Inst::Branch(
+                            old,
+                            Edge {
+                                target: rhs.unwrap(),
+                                args: vec![],
+                            },
+                            Edge {
+                                target: join,
+                                args: vec![old],
+                            },
+                        );
+                        self.push(at, Inst::Param, Some(fact))?
+                    }
                     Some(old) => self.apply(at, Op::Both, vec![old, test])?,
                 });
             }
@@ -747,7 +929,7 @@ impl<'a> Checker<'a> {
         // Each interval comparison reads the same register. No constructor,
         // pending write, or corrective policy runs during this observation.
         let id = if d.ty == Type::String {
-            d.text.membership(self, at, v.id)?
+            d.text.membership(self, at, v)?
         } else if let Some(set) = d.bounds {
             // Each pair emits two constants, a comparison and at most one union.
             self.budget.charge_domain(2 * set.cost(), at)?;
