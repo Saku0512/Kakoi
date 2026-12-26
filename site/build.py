@@ -230,12 +230,15 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
             json.dumps(search_entries, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8",
         )
+    landing_preview = (f'<p class="preview">Development preview / 開発プレビュー · '
+                       f'compiler {compiler_version} is not released / '
+                       f'コンパイラ {compiler_version} は未リリースです</p>' if preview else "")
     (output / "index.html").write_text(
         f'<!doctype html><html lang="en" data-compiler-version="{compiler_version}" data-language-edition="{language_edition}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Kakoi documentation</title><link rel="stylesheet" href="'
         + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
-        '<p class="preview">Development preview / 開発プレビュー · compiler v0.3.0 is not released / コンパイラ v0.3.0 は未リリースです</p>'
+        + landing_preview
         '<p>Choose a language / 言語を選択</p><p><a href="' + url(base, "en", "")
         + '">English</a> · <a href="' + url(base, "ja", "")
         + '">日本語</a></p></main></body></html>', encoding="utf-8")

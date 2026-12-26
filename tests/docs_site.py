@@ -158,6 +158,14 @@ if (searchEntries(Array(20).fill(entries[2]), "record", 5).length !== 5) process
             self.assertEqual(release["content"], build.RELEASES / version)
             self.assertTrue(release["content"].is_dir())
 
+    def test_qualified_release_omits_preview_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build_pages(output, "/Kakoi/v0.3.0/", "/Kakoi/", build.CONTENT,
+                              "v0.3.0", "v0.3.0", False)
+            for page in (output / "index.html", output / "en/index.html"):
+                self.assertNotIn("Development preview", page.read_text("utf-8"))
+
     def test_bilingual_tutorials_run_with_matching_compiler(self):
         verifier = build.ROOT / "scripts" / "site_walkthrough.py"
         self.assertTrue(verifier.is_file(), "missing executable documentation verifier")
