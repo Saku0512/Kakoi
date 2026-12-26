@@ -394,6 +394,59 @@ class Conformance(unittest.TestCase):
             'type T = string[pattern: /abc\n]; fn main() {}',
             1, "InvalidToken", "/abc")
 
+    def test_reservation_examples_and_diagnostics(self):
+        examples = ROOT / "examples"
+        accepted = examples / "reservation.koi"
+        expected = (
+            b"confirmed 101 7 Saku 540 600\n"
+            b"accepted 101 7 Saku 540 600\n"
+            b"rejected\n"
+            b"rejected\n"
+        )
+        for mode in (("--interpret",), ()):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", accepted, *mode), expected)
+
+        rejected = {
+            "reservation-reversed.koi": (
+                "ConstraintViolation", (b"reservation",), (b"reservation",),
+            ),
+            "reservation-empty.koi": (
+                "ConstraintViolation", (b"reservation",), (b"reservation",),
+            ),
+            # This source also reverses the interval; the field failure must win.
+            "reservation-name.koi": (
+                "ConstraintViolation", (b'""',), (b'""',),
+            ),
+            "reservation-swapped-ids.koi": (
+                "WrongType", (b"UserId(7)",), (b"UserId(7)", b"RoomId(101)"),
+            ),
+        }
+        flag = "--diagnostic-format=json"
+        for name, (code, executable_tokens, declaration_tokens) in rejected.items():
+            source = examples / "rejected" / name
+            data = source.read_bytes()
+            decisions = []
+            for declarations in ((), ("--declarations",)):
+                with self.subTest(name=name, declarations=declarations):
+                    tokens = declaration_tokens if declarations else executable_tokens
+                    raw = self.cli("kakoi", "check", *declarations, source, flag, status=1)
+                    records = [json.loads(line) for line in raw.splitlines()]
+                    self.assertEqual([record["code"] for record in records], [code] * len(tokens))
+                    self.assertEqual([
+                        data[record["span"]["start"]:record["span"]["end"]]
+                        for record in records
+                    ], list(tokens))
+                    localized = self.cli(
+                        "kakoi", "check", *declarations, source, "--lang", "ja", flag,
+                        status=1,
+                    )
+                    self.assertEqual(localized, raw)
+                    decisions.append([
+                        (record["code"], record["span"]) for record in records
+                    ])
+            self.assertEqual(decisions[0][0], decisions[1][0])
+
     def test_string_character_domains_across_execution_engines(self):
         self.src.write_text(r'''type Allowed=(char['a'..'z'] | char['猫'|'🌙']) \ char['q'];
 type Name=string[chars:Allowed];

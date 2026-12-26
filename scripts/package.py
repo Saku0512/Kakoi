@@ -28,6 +28,13 @@ NOTICES = set(NOTICE_SHA256)
 GUIDE_FILES = {
     "INSTALL.md": "docs/install.md",
     **{name: name for name in walkthrough.FILES},
+    **{name: name for name in (
+        "examples/reservation.koi",
+        "examples/rejected/reservation-reversed.koi",
+        "examples/rejected/reservation-empty.koi",
+        "examples/rejected/reservation-name.koi",
+        "examples/rejected/reservation-swapped-ids.koi",
+    )},
 }
 BATTLE_OUTPUT = (
     b"Turn 1 damage 4 HP 21\n"
@@ -36,6 +43,12 @@ BATTLE_OUTPUT = (
     b"Turn 4 damage 2 HP 8\n"
     b"Turn 5 damage 1 HP 7\n"
     b"Survived\n"
+)
+RESERVATION_OUTPUT = (
+    b"confirmed 101 7 Saku 540 600\n"
+    b"accepted 101 7 Saku 540 600\n"
+    b"rejected\n"
+    b"rejected\n"
 )
 REQUIRED = BIN | NOTICES | {RUNTIME} | set(GUIDE_FILES)
 WORKSPACE = {"kakoi-cli", "kakoi-core", "kakoi-runtime", "kakoi-llvm", "kakoi-platform"}
@@ -187,6 +200,24 @@ def smoke(path, version):
         run("kakoi", "check", battle)
         for flag in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
             run("kakoi", "run", battle, "--seed", "2026", flag, expected=BATTLE_OUTPUT)
+        reservation = prefix / "examples/reservation.koi"
+        run("kakoi", "fmt", "--check", reservation)
+        for flag in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            run("kakoi", "run", reservation, flag, expected=RESERVATION_OUTPUT)
+        for name, code in (
+            ("reservation-reversed.koi", "ConstraintViolation"),
+            ("reservation-empty.koi", "ConstraintViolation"),
+            ("reservation-name.koi", "ConstraintViolation"),
+            ("reservation-swapped-ids.koi", "WrongType"),
+        ):
+            rejected = prefix / "examples/rejected" / name
+            result = subprocess.run(
+                ["kakoi", "check", rejected, "--diagnostic-format=json"],
+                cwd=root, capture_output=True, timeout=60, env=env,
+            )
+            if (result.returncode != 1 or result.stdout or not result.stderr.endswith(b"\n")
+                    or json.loads(result.stderr)["code"] != code):
+                raise RuntimeError(f"invalid reservation diagnostic: {result!r}")
         for kind, marker in [("kir", b"Wrap"), ("llvm-ir", b"@main("), ("asm", b"main:"), ("obj", b"\x7fELF")]:
             out = root / kind
             run("kakoic", source, "--emit", kind, "-o", out)

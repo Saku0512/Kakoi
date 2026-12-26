@@ -22,6 +22,7 @@ import package
 import release
 import native_release as native
 import native_dist as dist
+import native_install
 import windows_msi
 
 
@@ -121,7 +122,9 @@ class SBOMGraph(unittest.TestCase):
 class Comparison(unittest.TestCase):
     def test_byte_transport_and_result_framing(self):
         rows = compare.inventory()
-        self.assertTrue({"clock", "strict-write", "nominal", "scalar-length", "depth-limit"}
+        self.assertTrue({"clock", "strict-write", "nominal", "scalar-length", "depth-limit",
+                         "reservation-valid", "reservation-reversed", "reservation-name",
+                         "reservation-swapped-ids"}
                         <= {r.name for r in rows})
         self.assertEqual({case.name for case in compare.expanded_inventory()},
                          set(compare.EXPANDED_NAMES))
@@ -249,6 +252,17 @@ class Comparison(unittest.TestCase):
 
 
 class Packaging(unittest.TestCase):
+    def test_reservation_examples_ship_in_every_distribution(self):
+        examples = {
+            "examples/reservation.koi",
+            "examples/rejected/reservation-reversed.koi",
+            "examples/rejected/reservation-empty.koi",
+            "examples/rejected/reservation-name.koi",
+            "examples/rejected/reservation-swapped-ids.koi",
+        }
+        self.assertLessEqual(examples, set(package.GUIDE_FILES))
+        self.assertLessEqual(examples, set(native_install.EXAMPLES))
+
     def test_bilingual_walkthrough(self):
         for name in ("README.md", "README.ja.md"):
             page = (package.ROOT / name).read_text("utf-8")
