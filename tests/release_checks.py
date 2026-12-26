@@ -265,6 +265,8 @@ class Packaging(unittest.TestCase):
         installer = (package.ROOT / "site/install.sh").read_text("utf-8")
         for name in examples:
             self.assertIn(name, installer)
+        attributes = (package.ROOT / ".gitattributes").read_text("utf-8").splitlines()
+        self.assertIn("*.koi text eol=lf", attributes)
 
     def test_bilingual_walkthrough(self):
         for name in ("README.md", "README.ja.md"):
