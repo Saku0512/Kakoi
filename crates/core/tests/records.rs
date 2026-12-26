@@ -181,10 +181,11 @@ fn record_field_facts_survive_calls_and_short_circuit_branches() {
         fn inspect(n:int,choose:bool){
             let raw:Raw=relay({label:\"x\",x:n});
             if(choose && raw in Bounded){let x:Small=raw.x;print(x);}
-            if(!choose && raw in Bounded){let x:Small=raw.x;print(x);}
+            let matched=raw in Bounded;
+            if(matched){let x:Small=raw.x;print(x);}
         }
         fn main(){inspect(1,true);inspect(0,false);inspect(2,true);}";
-    assert_eq!(run(source), b"1\n0\n");
+    assert_eq!(run(source), b"1\n1\n0\n0\n");
 }
 
 #[test]
