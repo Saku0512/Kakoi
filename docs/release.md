@@ -47,18 +47,20 @@ Seventeen named [expanded execution cases](../tests/expanded_cases.py) now also 
 
 The [function cases](../tests/function_cases.py) add 14 shared judgments. Thirteen use executable mode and one uses `Checking.check03 Fragment core None` with the same bytes as the missing-entry probe. The Rust side selects `check --declarations` for that row. Each case records its mode. The shared rows include self and mutual recursion, skipped calls, string returns, early exits from nested loops and arity errors in both directions. The five execution-only cases cover ordered and recursive draws, seeded calls and loop boundaries. Their outputs and the compiler's 256-frame limit are outside this comparison. The report lists execution-only inputs and unproved components separately.
 
+The [reservation cases](../tests/reservation_cases.py) add four byte-identical v0.3.0 judgments: one valid reservation, a reversed interval, an invalid guest name and swapped nominal IDs. Coq comparison covers the source verdict, primary code and byte span. Installed execution tests separately compare the reservation output through KIR interpretation and native `-O0` through `-O3`; this does not extend the formal claim to Rust KIR, LLVM or packaged binaries.
+
 Choose a new report path. The comparison refuses to overwrite a file. Each JSON record retains the specification clause, hex input, original expectation, ordered Rust diagnostics and both decisions. A decision contains verdict, stable code and half-open byte offsets. Coq exposes one primary diagnostic. Compare the first Rust diagnostic and check the full Rust sequence independently against its fixture. Counts use the first differing field, so a code mismatch can also have a different span.
 
 | Current shared comparison | Cases | Interpretation |
 | --- | ---: | --- |
-| Identical primary result | 173 | Includes clock, strict write, nominal mismatch, loop diagnostics, policy checks and Unicode length |
-| Different verdict | 0 | Both checkers agree on acceptance or rejection for 173 comparable inputs |
+| Identical primary result | 177 | Includes clock, strict write, nominal mismatch, loop diagnostics, policy checks, Unicode length and reservation predicates |
+| Different verdict | 0 | Both checkers agree on acceptance or rejection for 177 comparable inputs |
 | Different diagnostic code | 0 | All comparable primary codes match |
 | Only the span differs | 0 | All comparable primary spans match |
 | Unsupported | 1 | Probability extension |
 | Resource limit | 1 | Rust stops at its nesting budget, Coq accepts |
 
-The original 144 inputs retain their source bytes and clauses; 17 expanded obligations and 14 function judgments were added. The empty `if (true)` and pattern probes now expect acceptance in both checkers. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. The earlier 91 additions exercise competing failures and successful controls. Before their follow-up fixes, 19 differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
+The original 144 inputs retain their source bytes and clauses; 17 expanded obligations, 14 function judgments and four reservation judgments were added. The empty `if (true)` and pattern probes now expect acceptance in both checkers. The [earlier comparison](https://github.com/Saku0512/Kakoi/blob/dd5701a821b317219335eded17a5fe03c3dcc51a/tests/coq-differences.json) recorded four code differences and nine span differences. The earlier 91 additions exercise competing failures and successful controls. Before their follow-up fixes, 19 differed in primary code and two more differed only in span. No code, span or verdict exceptions are allowed for comparable inputs.
 
 The checker records flow dependence on the failing obligation. It considers independent operands and arguments when an expression fails and retains failed bindings for duplicate detection. Registration errors use the same ordering key as body diagnostics. An occurrence within a statement identifies the operator or name even when its spelling repeats. For syntax errors the EBNF recognizer supplies the viable parse endpoints used to locate the first unexpected token.
 

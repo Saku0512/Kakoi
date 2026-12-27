@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler [v0.2.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.2.0) is published for seven Linux, macOS and Windows targets with reusable functions, recursion and early returns. The [release tracker #91](https://github.com/Saku0512/Kakoi/issues/91) records that milestone. Native archives currently require a matching download, Python 3.11+ for installation and external LLVM/linker tools for native builds. See the [native distribution guide](docs/native_distribution.md), [release verification](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/release.md) and [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.2.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.2.0) is published for seven Linux, macOS and Windows targets with reusable functions, recursion and early returns. Compiler v0.3.0 is in final qualification under [tracker #147](https://github.com/Saku0512/Kakoi/issues/147), adding reservation records and predicates, public installers and the first release-qualified documentation site. See the [native distribution guide](docs/native_distribution.md), [release verification](docs/release.md) and [compiler changelog](CHANGELOG.md).
 
 ## What v1.0.0 must deliver
 
@@ -222,10 +222,10 @@ Model one request using nominal room and user IDs, a constrained name and a reco
 - Build the Windows MSI from the same qualified `x86_64-pc-windows-msvc` package. Include the compiler, runtime, examples, license and notices; expose an install directory and PATH choice, show the installed version in Windows Apps, and support clean uninstall and a newer-version upgrade without Python. Record the MSI's checksum, SBOM/provenance and signing status alongside the archive. Do not imply that unsigned packages are signed or suppress platform warnings.
 - Run the exact documented `curl | sh` command on clean Linux GNU/musl and Intel/Apple Silicon macOS machines, and the MSI on Windows x86-64. Check automatic target selection, stable-release resolution, a path with spaces and Unicode, `kakoi --version`, `doctor`, the clock, a native build, repeat install, interrupted download, tampered checksum, upgrade and uninstall. Require all installer assets and their checks before publishing the release. The English/Japanese Pages setup guides must show the exact commands and external prerequisites for each platform.
 
-- [ ] Accept a valid half-open interval within one day. Reject reversed and zero-length intervals, an invalid room name and a user ID passed as a room ID. Report the offending field or record rule.
-- [ ] Demonstrate a failing constant at compile time and a dynamic choice checked by a guard. Verify that membership observes the original input even when the destination has a correction policy.
-- [ ] From a clean account on each of the seven targets, use only the documented `curl | sh` command or MSI to install and run the clock and `kakoi doctor`; verify that the shell script resolves the latest stable tag and selects the correct OS/architecture/ABI package. Verify native compilation after installing the stated external toolchain. Repeat with failed, changed and interrupted downloads, then upgrade and uninstall without damaging the prior version.
-- [ ] Qualify the [GitHub Pages site](#documentation-on-github-pages) for release. Starting at either language's landing page, install Kakoi, run the clock, find `where` via search and correct a rejected reservation using the linked diagnostic page.
+- [x] Accept a valid half-open interval within one day. Reject reversed and zero-length intervals, an invalid room name and a user ID passed as a room ID. Report the offending field or record rule.
+- [x] Demonstrate a failing constant at compile time and a dynamic choice checked by a guard. Verify that membership observes the original input even when the destination has a correction policy.
+- [x] From a clean account on each of the seven targets, use only the documented `curl | sh` command or MSI to install and run the clock and `kakoi doctor`; verify that the shell script resolves the latest stable tag and selects the correct OS/architecture/ABI package. Verify native compilation after installing the stated external toolchain. Repeat with failed, changed and interrupted downloads, then upgrade and uninstall without damaging the prior version.
+- [x] Qualify the [GitHub Pages site](#documentation-on-github-pages) for release. Starting at either language's landing page, install Kakoi, run the clock, find `where` via search and correct a rejected reservation using the linked diagnostic page.
 
 ## v0.4.0
 

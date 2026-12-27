@@ -26,6 +26,11 @@ import native_install
 import windows_msi
 
 
+class ReleaseIdentity(unittest.TestCase):
+    def test_workspace_reports_the_v030_compiler_release(self):
+        self.assertEqual(package.compiler_version(), "0.3.0")
+
+
 class WindowsInstallerAuthoring(unittest.TestCase):
     def test_versioned_payload_and_per_user_upgrade(self):
         with tempfile.TemporaryDirectory() as root:

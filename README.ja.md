@@ -30,7 +30,7 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 
 ## Linux で時計を動かす
 
-glibc を使う Linux x86-64 でソースからビルドするには、[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意してください。v0.2.0 候補版には[7種類のネイティブ配布物（英語）](docs/native_distribution.md)もあります。ここではソースビルドとして、リポジトリのルートで次のコマンドを実行します。
+glibc を使う Linux x86-64 でソースからビルドするには、[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意してください。v0.3.0 候補版には[7種類のネイティブ配布物（英語）](docs/native_distribution.md)もあります。ここではソースビルドとして、リポジトリのルートで次のコマンドを実行します。
 
 ```sh
 sh scripts/install.sh
@@ -48,7 +48,7 @@ kakoi run examples/clock.koi
 
 ## サイコロの出目をボーナスに使う
 
-[日本語の入門ガイド](docs/guide.ja.md)と[英語版](docs/guide.md)では、出目の再現、識別子の UTF-8 バイト数超過の診断、所属判定で安全に代入できる条件の絞り込みを試せます。[対応表（英語）](docs/compatibility.md)は言語仕様 v0.3.0 を対象とする v0.2.0 候補版のものです。拡張機能は無効です。候補版の7種類の[対応環境](docs/native-platforms.md)を確認できます。公開済み v0.1.0 の対応環境は glibc を使う Linux x86-64 です。
+[日本語の入門ガイド](docs/guide.ja.md)と[英語版](docs/guide.md)では、出目の再現、識別子の UTF-8 バイト数超過の診断、名前付き ID・レコード・パターン・`where` 条件を使う予約の検証を試せます。[対応表（英語）](docs/compatibility.md)は言語仕様 v0.3.0 を対象とするコンパイラ v0.3.0 候補版のものです。拡張機能は無効です。候補版の7種類の[対応環境](docs/native-platforms.md)を確認できます。この候補版が承認されるまでは v0.2.0 が最新の公開版です。
 
 ## 値の制約を試す
 
@@ -68,7 +68,7 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。`main` 内では、スカラー値を使う処理に加えて、ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、スカラー値の所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字の範囲、UTF-8のバイト数、接頭辞、接尾辞を指定できます。[有限整数集合のループ](docs/compiler.md#finite-integer-loops)では、重複する値をまとめ、小さい順に1回ずつ処理します。`kakoi run examples/sum.koi` を実行すると、1 から 129 までの合計 `8385` が表示されます。このリポジトリの v0.2.0 ソースでは関数で合計を求めます。`kakoi run examples/functions.koi -O3` で[再帰と二重ループからの早期リターン](examples/functions.koi)も試せます。集約型、個数を指定する抽選には未対応です。
+どちらの実行でも `0`、`23` の順に1行ずつ表示されます。最後の検査は、99 に 2 を足した 101 が上限の 100 を超えるため失敗します。ネストした `if`・`else if`・`else` と `&&`・`||` の短絡評価を利用できます。[整数集合、要素数・最小値・最大値、所属判定](docs/compiler.md#integer-sets-and-membership) にも対応しています。整数の閉区間に範囲外の値を書き込むときは、[最も近い端点に収める `clamp` と、端点で反射させる `bounce`](docs/compiler.md#integer-boundary-policies) を指定できます。[文字と文字列の制約](docs/compiler.md#characters-and-strings)では、文字領域、UTF-8のバイト数、接頭辞、接尾辞、処理量に上限のあるパターンを指定できます。[有限整数集合のループ](docs/compiler.md#finite-integer-loops)では、重複する値をまとめ、小さい順に1回ずつ処理します。`kakoi run examples/sum.koi` を実行すると `8385` が表示され、`kakoi run examples/functions.koi -O3` では[再帰と二重ループからの早期リターン](examples/functions.koi)を試せます。`kakoi run examples/reservation.koi` は v0.3.0 のレコードと述語の例です。個数を指定する抽選には未対応です。
 
 `kakoi check` では、整数または真偽値を1つ抽選する式について、[条件による候補の絞り込みと、分岐後の変数の組み合わせ](docs/compiler.md#guarded-writes-and-correlated-branches)を検査できます。抽選で取り得る値をすべて考慮します。どちらの実行方式でも[1つの値を抽選](docs/compiler.md#single-draws)できます。`kakoi run examples/die.koi` で6面のサイコロを振れます。途中に空きがある集合で、小さい順に4番目の値を指定するには `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret` を実行します。`2` が表示されます。
 
