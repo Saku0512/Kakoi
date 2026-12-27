@@ -43,6 +43,8 @@ PAGES = (
     Page("", "Overview", "概要", "home", "home"),
     Page("setup", "Install", "インストール", "install", "docs"),
     Page("learn", "Learn", "学ぶ", "learn", "book"),
+    Page("learn/getting-started", "Getting started", "はじめに",
+         "learn", "book", "start"),
     Page("learn/clock", "First program", "最初のプログラム", "learn", "book"),
     Page("learn/reservation", "Reservation tutorial", "予約チュートリアル",
          "learn", "book", "more"),
@@ -91,6 +93,14 @@ TEXT = {
            "compiler": "コンパイラ", "edition": "言語エディション",
            "preview": "開発プレビュー · コンパイラ {version} は未リリースです"},
 }
+
+BOOK_PARTS = (
+    ("start", "Getting started", "はじめに"),
+    ("types", "Fundamental types", "基本の型"),
+    ("model", "The Kakoi model", "Kakoi のモデル"),
+    ("programs", "Building programs", "プログラムを組み立てる"),
+    ("more", "Going further", "さらに学ぶ"),
+)
 
 
 class Headings(HTMLParser):
@@ -200,6 +210,42 @@ def global_navigation(base: str, lang: str, current: Page) -> str:
         f'<button class="menu-button" type="button" aria-controls="global-links" '
         f'aria-expanded="false">{menu_label}</button>'
         f'<ul id="global-links" class="global-links">{"".join(links)}</ul></nav>'
+    )
+
+
+def book_pages() -> tuple[Page, ...]:
+    """Return the cover and listed chapters, excluding compatibility routes."""
+    return tuple(
+        page for page in PAGES
+        if page.route == "learn" or page.book_part is not None
+    )
+
+
+def book_navigation(base: str, lang: str, current: Page) -> str:
+    navigation_label = "Kakoi Book chapters" if lang == "en" else "Kakoi Book の章"
+    cover_label = "The Kakoi Book" if lang == "en" else "Kakoi Book"
+    cover = page_for("learn")
+    cover_current = ' aria-current="page"' if current == cover else ""
+    parts = []
+    for key, en_label, ja_label in BOOK_PARTS:
+        chapters = [page for page in PAGES if page.book_part == key]
+        if not chapters:
+            continue
+        part_label = en_label if lang == "en" else ja_label
+        links = "".join(
+            f'<li><a href="{url(base, lang, chapter.route)}"'
+            f'{" aria-current=\"page\"" if chapter == current else ""}>'
+            f'{escape(label(chapter, lang))}</a></li>'
+            for chapter in chapters
+        )
+        parts.append(
+            f'<section class="book-part"><h2>{escape(part_label)}</h2>'
+            f'<ol>{links}</ol></section>'
+        )
+    return (
+        f'<nav class="book-nav" aria-label="{navigation_label}">'
+        f'<a class="book-cover-link" href="{url(base, lang, cover.route)}"'
+        f'{cover_current}>{cover_label}</a>{"".join(parts)}</nav>'
     )
 
 
@@ -355,10 +401,30 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
             preview_html = f'<p class="preview" role="status">{preview_status}</p>' if preview else ""
             navigation = global_navigation(base, lang, page)
             brand_current = ' aria-current="page"' if page.section == "home" else ""
-            body_class = "page-home" if page.layout == "home" else "page-docs"
+            body_class = f"page-{page.layout}"
             article_class = "home" if page.layout == "home" else "documentation"
             if page.layout == "home":
                 page_content = render_home_layout(body, base, lang, edit)
+            elif page.layout == "book":
+                listed_pages = book_pages()
+                if page in listed_pages:
+                    book_index = listed_pages.index(page)
+                    neighbors = "".join(
+                        f'<a href="{url(base, lang, listed_pages[j].route)}">'
+                        f'{escape(t[key])}: {escape(label(listed_pages[j], lang))}</a>'
+                        for j, key in ((book_index - 1, "previous"),
+                                       (book_index + 1, "next"))
+                        if 0 <= j < len(listed_pages)
+                    )
+                else:
+                    neighbors = ""
+                page_content = f'''<div class="book-layout">
+{book_navigation(base, lang, page)}
+<main id="content" class="book-content" tabindex="-1"><article class="documentation">{body}</article>
+<nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
+<footer><a href="{escape(edit, quote=True)}">{t['edit']}</a></footer></main>
+<aside class="book-outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
+</div>'''
             else:
                 page_content = f'''<div class="layout"><nav class="chapters" aria-label="{t['menu']}">
 <details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>

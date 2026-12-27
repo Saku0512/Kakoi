@@ -1,6 +1,6 @@
 # First program
 
-The clock is a complete `.koi` program. The `Hour` type wraps a write past 23 back to 0.
+This lesson now lives in [Getting started](/Kakoi/en/learn/getting-started/#first-program). This compatibility page keeps the original source and result available for existing links.
 
 ## Source {#source}
 
@@ -16,14 +16,8 @@ fn main() {
 }
 ```
 
-The file is [examples/clock.koi](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/examples/clock.koi). Run these commands from the repository root after installing the source compiler.
-
-```sh
-kakoi check examples/clock.koi
-kakoi run examples/clock.koi --interpret
-kakoi run examples/clock.koi -O0
-```
+Run `kakoi check examples/clock.koi`, then execute it with `kakoi run examples/clock.koi --interpret` or `kakoi run examples/clock.koi -O0`.
 
 ## Expected result {#expected-result}
 
-Both runs print `Saku 0`. The `check` command succeeds without output. Continue with the [reservation tutorial](/Kakoi/en/learn/reservation/) for a valid record and a rejected interval to correct.
+Both execution modes print `Saku 0`; a successful check has no output. Continue in [Getting started](/Kakoi/en/learn/getting-started/#first-program) for the maintained lesson.

@@ -1,6 +1,6 @@
 # 最初のプログラム
 
-時計は `.koi` の完全なプログラムです。`Hour` 型では 23 を超える値を書き込むと 0 に戻ります。
+このレッスンは[はじめに](/Kakoi/ja/learn/getting-started/#first-program)へ移動しました。この互換ページでは、既存リンクのために元のソースと実行結果を引き続き確認できます。
 
 ## ソース {#source}
 
@@ -16,14 +16,8 @@ fn main() {
 }
 ```
 
-元のファイルは [examples/clock.koi](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/examples/clock.koi) です。ソースからコンパイラを導入したら、リポジトリのルートで実行してください。
-
-```sh
-kakoi check examples/clock.koi
-kakoi run examples/clock.koi --interpret
-kakoi run examples/clock.koi -O0
-```
+`kakoi check examples/clock.koi` で検査し、`kakoi run examples/clock.koi --interpret` または `kakoi run examples/clock.koi -O0` で実行します。
 
 ## 実行結果 {#expected-result}
 
-どちらの実行でも `Saku 0` が表示されます。`check` が成功すると出力はありません。次は[予約チュートリアル](/Kakoi/ja/learn/reservation/)で正しいレコードを作り、拒否された区間を修正します。
+どちらの実行方法でも `Saku 0` が表示され、検査に成功したときは出力がありません。保守されているレッスンは[はじめに](/Kakoi/ja/learn/getting-started/#first-program)で続けてください。

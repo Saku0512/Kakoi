@@ -60,6 +60,64 @@ class DocumentationSite(unittest.TestCase):
                 self.assertIn('class="explore-grid"', html)
                 self.assertIn('class="portal-footer"', html)
 
+    def test_learn_is_a_book_with_grouped_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            chapter_routes = ("learn", "learn/getting-started", "learn/reservation")
+            book_labels = {"en": "Kakoi Book chapters", "ja": "Kakoi Book の章"}
+            for lang in build.LANGUAGES:
+                for route in chapter_routes:
+                    html = (output / lang / route / "index.html").read_text("utf-8")
+                    self.assertIn('class="book-layout"', html, (lang, route))
+                    match = re.search(
+                        rf'<nav class="book-nav" aria-label="{book_labels[lang]}">(.*?)</nav>',
+                        html, re.S,
+                    )
+                    self.assertIsNotNone(match, (lang, route))
+                    navigation = match.group(1)
+                    self.assertIn('class="book-part"', navigation)
+                    self.assertEqual(navigation.count('aria-current="page"'), 1,
+                                     (lang, route))
+                    self.assertNotIn(f'/Kakoi/{lang}/learn/clock/', navigation)
+                    self.assertIn('class="book-content"', html)
+                    self.assertIn('class="book-outline"', html)
+
+                getting_started = (
+                    output / lang / "learn/getting-started/index.html"
+                ).read_text("utf-8")
+                reservation = (
+                    output / lang / "learn/reservation/index.html"
+                ).read_text("utf-8")
+                for html in (getting_started, reservation):
+                    neighbors = re.search(
+                        r'<nav class="neighbors".*?</nav>', html, re.S,
+                    )
+                    self.assertIsNotNone(neighbors, lang)
+                    self.assertNotIn(f'/Kakoi/{lang}/learn/clock/', neighbors.group(0))
+
+    def test_clock_route_remains_a_useful_compatibility_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for prefix in (Path(), Path("v0.3.0")):
+                url_prefix = "/Kakoi/v0.3.0/" if prefix.parts else "/Kakoi/"
+                for lang in build.LANGUAGES:
+                    html = (
+                        output / prefix / lang / "learn/clock/index.html"
+                    ).read_text("utf-8")
+                    self.assertIn(
+                        f'href="{url_prefix}{lang}/learn/getting-started/#first-program"',
+                        html,
+                    )
+                    self.assertIn('id="source"', html)
+                    self.assertIn('id="expected-result"', html)
+                    navigation = re.search(
+                        r'<nav class="book-nav".*?</nav>', html, re.S,
+                    )
+                    self.assertIsNotNone(navigation, (prefix, lang))
+                    self.assertNotIn(f'/{lang}/learn/clock/', navigation.group(0))
+
     def test_styles_define_kakoi_tokens_and_accessibility_fallbacks(self):
         css = (build.ROOT / "site" / "style.css").read_text("utf-8")
         for token in ("--ink", "--shell", "--ocean", "--sand", "--foam"):
@@ -431,7 +489,8 @@ if (searchEntries(Array(20).fill(entries[2]), "record", 5).length !== 5) process
             build.build(output, "/Kakoi/")
             page = output / "en" / "learn" / "index.html"
             page.write_text(page.read_text("utf-8").replace(
-                'href="/Kakoi/en/learn/clock/"', 'href="/Kakoi/en/missing/"', 1), "utf-8")
+                'href="/Kakoi/en/learn/getting-started/"',
+                'href="/Kakoi/en/missing/"', 1), "utf-8")
             with self.assertRaisesRegex(ValueError, "broken site link"):
                 build.check(output, "/Kakoi/")
 
