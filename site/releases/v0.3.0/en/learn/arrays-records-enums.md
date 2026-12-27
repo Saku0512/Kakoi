@@ -8,13 +8,24 @@ Model ordered collections, fixed records, and closed choices while preserving th
 
 `array<T>` is a finite ordered sequence of `T`. Array literals use `[a, b]`; indexing is zero-based. A destination such as `array<int>` supplies the element type, including to `[]`. Without a destination, literal inference selects one common element type before any element is finalized. An empty literal therefore needs context.
 
-Array constraints include scalar `len`, element `unique`, `sorted: asc|desc`, and outer set/predicate rules. Length counts elements. These declarations are language v0.3.0 syntax; arrays remain outside the current candidate compiler's executable subset.
+Array constraints include scalar `len`, element `unique`, `sorted: asc|desc`, and outer set/predicate rules. Length counts elements. The verified example below exercises basic arrays; consult the compiler reference for the exact boundary of advanced constraints and operations.
 
 ```text
 let values = [1, 2, 3];
 let empty: array<int> = [];
 type Pair is array<int>[len: 2];
 type OrderedNames is array<string>[len: 1..8, unique: true, sorted: asc];
+```
+
+The following complete example is checked by the documentation verifier and prints `[1, 2]` with the matching compiler.
+
+```kakoi
+type Pair is array<int>[len: 2];
+
+fn main() {
+    let pair: Pair = [1, 2];
+    print(pair);
+}
 ```
 
 ## Component invariance {#component-invariance}

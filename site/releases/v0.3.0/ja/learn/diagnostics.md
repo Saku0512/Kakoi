@@ -25,6 +25,17 @@ example.koi:4:9: ConstraintViolation [bytes 97..101]: ...
 
 `kakoi explain ConstraintViolation` でオフラインの説明と検査可能な例を取得できます。コードは大文字小文字を区別します。
 
+次の意図的に拒否されるプログラムには strict な代入先の失敗が1つあり、`ConstraintViolation` を報告しなければなりません。
+
+```kakoi
+type Hour is int[0..23];
+
+fn main() {
+    let hour: Hour = 24;
+    print(hour);
+}
+```
+
 ## 静的な失敗と実行時ガード {#static-and-runtime}
 
 不正だと分かる strict な書き込みは実行前に拒否されます。実行時候補の一部が成功でき、仕様が動的検査を許す場合は、プログラムを開始し実際の失敗時だけ停止できます。拒否が通常の入力処理である場合は所属判定ガードが適しています。ポリシーを実行せず、変更していない候補を絞り込みます。

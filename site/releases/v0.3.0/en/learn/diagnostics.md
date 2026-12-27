@@ -25,6 +25,17 @@ example.koi:4:9: ConstraintViolation [bytes 97..101]: ...
 
 Use `kakoi explain ConstraintViolation` to retrieve the offline explanation and a checkable example. Codes are case-sensitive.
 
+This intentionally rejected program has one strict destination failure and must report `ConstraintViolation`.
+
+```kakoi
+type Hour is int[0..23];
+
+fn main() {
+    let hour: Hour = 24;
+    print(hour);
+}
+```
+
 ## Static failure versus runtime guard {#static-and-runtime}
 
 A known-invalid strict write is rejected before execution. If some runtime candidates could succeed and the specification permits a dynamic check, the program can start and stop only on an actual failure. A membership guard is preferable when rejection is ordinary input handling: it narrows the unchanged candidate without invoking a policy.

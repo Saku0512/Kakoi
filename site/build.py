@@ -102,14 +102,16 @@ def label(page: Page, lang: str) -> str:
 
 
 TEXT = {
-    "en": {"skip": "Skip to content", "menu": "Chapters", "outline": "On this page",
+    "en": {"skip": "Skip to content", "menu": "Chapters", "sequence": "Page sequence",
+           "outline": "On this page",
            "edit": "Edit this page", "previous": "Previous", "next": "Next",
            "copy": "Copy", "copied": "Copied", "alternate": "日本語",
            "menu_button": "Menu",
            "search": "Search documentation", "search_results": "Search results",
            "compiler": "Compiler", "edition": "Language edition",
            "preview": "Development preview · compiler {version} is not released"},
-    "ja": {"skip": "本文へ", "menu": "章一覧", "outline": "このページの目次",
+    "ja": {"skip": "本文へ", "menu": "章一覧", "sequence": "ページの前後",
+           "outline": "このページの目次",
            "edit": "このページを編集", "previous": "前へ", "next": "次へ",
            "copy": "コピー", "copied": "コピーしました", "alternate": "English",
            "menu_button": "メニュー",
@@ -263,7 +265,7 @@ def book_navigation(base: str, lang: str, current: Page) -> str:
             for chapter in chapters
         )
         parts.append(
-            f'<section class="book-part"><h2>{escape(part_label)}</h2>'
+            f'<section class="book-part"><p class="book-part-title">{escape(part_label)}</p>'
             f'<ol>{links}</ol></section>'
         )
     return (
@@ -470,7 +472,7 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
                 page_content = f'''<div class="book-layout">
 {book_navigation(base, lang, page)}
 <main id="content" class="book-content" tabindex="-1"><article class="documentation">{body}</article>
-<nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
+<nav class="neighbors" aria-label="{t['sequence']}">{neighbors}</nav>
 </main>
 <aside class="book-outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
 </div>'''
@@ -479,7 +481,7 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
 <details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>
 <aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
 <main id="content" tabindex="-1"><article class="{article_class}">{body}</article>
-<nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
+<nav class="neighbors" aria-label="{t['sequence']}">{neighbors}</nav>
 </main>
 </div>'''
             if page.layout != "home":
@@ -546,8 +548,10 @@ def build(output: Path, base: str, published_version: str | None = None) -> None
     write_default_root(output, base, published_version)
     for version, release in DOCUMENTED_RELEASES.items():
         preview = version != qualified_version
-        build_pages(output / version, f"{base}{version}/", base, release["content"],
+        version_output = output / version
+        build_pages(version_output, f"{base}{version}/", base, release["content"],
                     version, release["edition"], preview)
+        write_default_root(version_output, f"{base}{version}/", published_version)
     check(output, base)
 
 

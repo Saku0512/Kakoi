@@ -22,17 +22,24 @@ Membership remains observational: `x in T` tests `x` and never applies `T`'s pol
 | `respawn(c)` | Replace failure with the valid constant `c`. |
 | `die` | Mark a failed value dead; this belongs to the lifetime extension. |
 
-The short form applies one built-in to every failure, for example `type Hour is int[0..23] => wrap;`. A policy block can separate directions.
+The short form applies one built-in to every failure, for example `type Hour is int[0..23] => wrap;`. The following candidate-supported example prints `0 7`.
 
 ```kakoi
-type Position is int[0..10] {
+type Level is int[0..10] => clamp;
+type Position is int[0..10] => bounce;
+
+fn main() {
+    print(Level(-2), Position(13));
+}
+```
+
+A policy block can separate directions in language v0.3.0. Directional policy blocks are outside the current candidate executable subset.
+
+```text
+type Mixed is int[0..10] {
     underflow => clamp;
     overflow => bounce;
 };
-
-fn main() {
-    print(Position(-2), Position(13));
-}
 ```
 
 Directional actions require an ordered domain with usable bounds and no unsupported gaps. `random` requires evidence that a population can be sampled. `respawn` must itself be a valid destination constant. `die`, lifetimes, and custom evolution are extension material and may be disabled.

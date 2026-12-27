@@ -8,13 +8,24 @@
 
 `array<T>` は `T` の有限な順序付き列です。配列リテラルは `[a, b]`、添字は0始まりです。`array<int>` のような代入先は要素型を与え、`[]` にも文脈を与えます。代入先がなければ、リテラル推論は各要素を確定する前に共通要素型を1つ選びます。そのため空のリテラルには文脈が必要です。
 
-配列の制約には、スカラー数の `len`、要素の `unique`、`sorted: asc|desc`、外側の集合・述語規則があります。長さは要素数です。これらは言語 v0.3.0 の構文ですが、配列は現在の候補コンパイラの実行可能範囲外です。
+配列の制約には、スカラー数の `len`、要素の `unique`、`sorted: asc|desc`、外側の集合・述語規則があります。長さは要素数です。下の検証済み例は基本的な配列を実行します。高度な制約と操作の正確な境界はコンパイラリファレンスで確認してください。
 
 ```text
 let values = [1, 2, 3];
 let empty: array<int> = [];
 type Pair is array<int>[len: 2];
 type OrderedNames is array<string>[len: 1..8, unique: true, sorted: asc];
+```
+
+次の完全な例はドキュメント検証器が対応するコンパイラで検査し、`[1, 2]` を表示します。
+
+```kakoi
+type Pair is array<int>[len: 2];
+
+fn main() {
+    let pair: Pair = [1, 2];
+    print(pair);
+}
 ```
 
 ## 部品型の不変性 {#component-invariance}

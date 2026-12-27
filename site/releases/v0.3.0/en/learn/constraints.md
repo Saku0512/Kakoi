@@ -41,6 +41,17 @@ type Hand is array<int[1..13]>[len: 5, unique: true, sorted: asc];
 
 `candidate in T` tests the original candidate; it does not run `T`'s policy. A successful runtime membership test narrows the unchanged value on the true branch and can provide evidence for a strict destination. Recomputing the expression or drawing a fresh value loses that witness.
 
+This complete supported example prints `4`.
+
+```kakoi
+type EvenDigit is int[0..9] where value % 2 == 0;
+
+fn main() {
+    let digit: EvenDigit = 4;
+    print(digit);
+}
+```
+
 ```text
 type EvenDigit is int[0..9] where value % 2 == 0;
 

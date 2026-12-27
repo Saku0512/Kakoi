@@ -41,6 +41,17 @@ type Hand is array<int[1..13]>[len: 5, unique: true, sorted: asc];
 
 `candidate in T` という所属判定は元の候補を調べ、`T` のポリシーを実行しません。実行時の所属判定に成功すると true 側で変更していない値を絞り込み、strict な代入先への根拠にできます。式を再計算したり新しく抽選したりすると、その証拠は失われます。
 
+次の完全な対応例は `4` を表示します。
+
+```kakoi
+type EvenDigit is int[0..9] where value % 2 == 0;
+
+fn main() {
+    let digit: EvenDigit = 4;
+    print(digit);
+}
+```
+
 ```text
 type EvenDigit is int[0..9] where value % 2 == 0;
 

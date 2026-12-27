@@ -1,6 +1,7 @@
 """Integration checks for the bilingual, nested GitHub Pages output."""
 
 from pathlib import Path
+from html.parser import HTMLParser
 import json
 import re
 import subprocess
@@ -16,6 +17,55 @@ import build
 
 def commands(source, language):
     return re.findall(r"```" + language + r"\n(.*?)\n```", source, re.S)
+
+
+class DocumentOutline(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.lang = ""
+        self.in_title = False
+        self.title = []
+        self.main_count = 0
+        self.heading_levels = []
+        self.image_alts = []
+        self.nav_labels = []
+        self.skip_links = 0
+        self.current_count = 0
+        self.positive_tabindex = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "html":
+            self.lang = values.get("lang", "")
+        elif tag == "title":
+            self.in_title = True
+        elif tag == "main":
+            self.main_count += 1
+        elif tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self.heading_levels.append(int(tag[1]))
+        elif tag == "img":
+            self.image_alts.append(values.get("alt"))
+        elif tag == "nav":
+            self.nav_labels.append(values.get("aria-label", ""))
+        elif tag == "a" and "skip" in values.get("class", "").split():
+            if values.get("href") == "#content":
+                self.skip_links += 1
+        if values.get("aria-current") == "page":
+            self.current_count += 1
+        if "tabindex" in values:
+            try:
+                if int(values["tabindex"]) > 0:
+                    self.positive_tabindex.append(values["tabindex"])
+            except ValueError:
+                self.positive_tabindex.append(values["tabindex"])
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title.append(data)
 
 
 class DocumentationSite(unittest.TestCase):
@@ -742,9 +792,81 @@ if (searchEntries(Array(20).fill(entries[2]), "record", 5).length !== 5) process
         verifier = build.ROOT / "scripts" / "site_walkthrough.py"
         self.assertTrue(verifier.is_file(), "missing executable documentation verifier")
         from scripts import site_walkthrough
+        expected_chapters = (
+            "getting-started", "numbers", "bool-char-string",
+            "arrays-records-enums", "constraints", "boundary-behavior",
+            "control-flow", "sets-and-sampling", "diagnostics", "reservation",
+        )
+        self.assertEqual(site_walkthrough.VERIFIED_BOOK_CHAPTERS, expected_chapters)
+        for chapter in expected_chapters:
+            pages = [
+                (build.CONTENT / lang / "learn" / f"{chapter}.md").read_text("utf-8")
+                for lang in build.LANGUAGES
+            ]
+            paired_blocks = []
+            for language in ("kakoi", "sh"):
+                blocks = [commands(page, language) for page in pages]
+                self.assertEqual(blocks[0], blocks[1], (chapter, language))
+                paired_blocks.extend(blocks[0])
+            self.assertTrue(paired_blocks or chapter == "reservation", chapter)
         compiler = build.ROOT / "target" / "debug" / "kakoi"
         self.assertTrue(compiler.is_file(), "build kakoi-cli before documentation tests")
         site_walkthrough.verify(build.ROOT, compiler)
+
+    def test_every_generated_page_has_a_valid_document_outline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for page in output.rglob("*.html"):
+                parser = DocumentOutline()
+                parser.feed(page.read_text("utf-8"))
+                relative = page.relative_to(output)
+                expected_lang = next(
+                    (part for part in relative.parts if part in build.LANGUAGES), "en",
+                )
+                self.assertEqual(parser.lang, expected_lang, relative)
+                self.assertTrue("".join(parser.title).strip(), relative)
+                self.assertEqual(parser.main_count, 1, relative)
+                self.assertEqual(parser.heading_levels.count(1), 1, relative)
+                self.assertTrue(parser.heading_levels, relative)
+                self.assertEqual(parser.heading_levels[0], 1, relative)
+                for previous, current in zip(
+                        parser.heading_levels, parser.heading_levels[1:]):
+                    self.assertLessEqual(current, previous + 1,
+                                         (relative, parser.heading_levels))
+                self.assertTrue(all(alt is not None for alt in parser.image_alts), relative)
+                self.assertTrue(all(parser.nav_labels), (relative, parser.nav_labels))
+                self.assertEqual(len(parser.nav_labels), len(set(parser.nav_labels)),
+                                 (relative, parser.nav_labels))
+                self.assertEqual(parser.skip_links, 1, relative)
+                self.assertGreaterEqual(parser.current_count, 1, relative)
+                self.assertFalse(parser.positive_tabindex, relative)
+
+    def test_final_book_search_and_version_matrix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            chapters = tuple(page.route for page in build.book_pages()[1:])
+            self.assertEqual(len(chapters), 15)
+            for prefix in (Path(), Path("v0.3.0")):
+                url_prefix = "/Kakoi/v0.3.0/" if prefix.parts else "/Kakoi/"
+                for lang in build.LANGUAGES:
+                    index = json.loads(
+                        (output / prefix / f"search-index.{lang}.json").read_text("utf-8")
+                    )
+                    for query in (
+                        "rational", "where", "MissingEvidence", "wrap", "Reservation",
+                    ):
+                        matches = [entry for entry in index
+                                   if query.casefold() in entry["text"].casefold()]
+                        self.assertTrue(matches, (prefix, lang, query))
+                    self.assertTrue(all(entry["url"].startswith(url_prefix) for entry in index),
+                                    (prefix, lang))
+                    for route in chapters:
+                        self.assertTrue(
+                            (output / prefix / lang / route / "index.html").is_file(),
+                            (prefix, lang, route),
+                        )
 
     def test_invalid_site_links_fail_the_build(self):
         with tempfile.TemporaryDirectory() as tmp:

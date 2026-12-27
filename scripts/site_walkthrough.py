@@ -16,10 +16,42 @@ LANGUAGE_GUIDES = (
     "site/releases/v0.3.0/en/language.md",
     "site/releases/v0.3.0/ja/language.md",
 )
+VERIFIED_BOOK_CHAPTERS = (
+    "getting-started",
+    "numbers",
+    "bool-char-string",
+    "arrays-records-enums",
+    "constraints",
+    "boundary-behavior",
+    "control-flow",
+    "sets-and-sampling",
+    "diagnostics",
+    "reservation",
+)
+ACCEPTED_BOOK_EXAMPLES = {
+    "getting-started": (b"Saku 0\n", []),
+    "numbers": (b"256\n", []),
+    "bool-char-string": (b"true K Kakoi\n", []),
+    "arrays-records-enums": (b"[1, 2]\n", []),
+    "constraints": (b"4\n", []),
+    "boundary-behavior": (b"0 7\n", []),
+    "control-flow": (b"15\n", []),
+    "sets-and-sampling": (b"1 6 6 4\n", ["--seed", "2026"]),
+}
+REJECTED_BOOK_EXAMPLES = {
+    "diagnostics": (1, "ConstraintViolation"),
+}
 
 
 def console_blocks(source: str) -> list[str]:
     return re.findall(r"^```console\n(.*?)^```$", source, re.MULTILINE | re.DOTALL)
+
+
+def fenced_blocks(source: str, language: str) -> list[str]:
+    return re.findall(
+        rf"^```{re.escape(language)}\n(.*?)^```$", source,
+        re.MULTILINE | re.DOTALL,
+    )
 
 
 def local_targets(source: str, language: str) -> set[str]:
@@ -39,7 +71,55 @@ def run(compiler: Path, root: Path, args: list[str], status: int = 0):
     return result
 
 
+def verify_book_examples(root: Path, compiler: Path) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        examples = Path(directory)
+        for chapter in VERIFIED_BOOK_CHAPTERS:
+            sources = [
+                (root / "site" / "releases" / "v0.3.0" / language / "learn"
+                 / f"{chapter}.md").read_text("utf-8")
+                for language in ("en", "ja")
+            ]
+            blocks = [fenced_blocks(source, "kakoi") for source in sources]
+            if blocks[0] != blocks[1]:
+                raise ValueError(f"{chapter}: bilingual Kakoi examples disagree")
+            if chapter == "reservation":
+                continue
+            if not blocks[0]:
+                raise ValueError(f"{chapter}: missing verified Kakoi example")
+            sample = examples / f"{chapter}.koi"
+            sample.write_text(blocks[0][0], encoding="utf-8")
+            if chapter in ACCEPTED_BOOK_EXAMPLES:
+                expected, extra = ACCEPTED_BOOK_EXAMPLES[chapter]
+                checked = run(compiler, root, ["check", str(sample)])
+                if checked.stdout or checked.stderr:
+                    raise ValueError(f"{chapter}: successful check must be silent")
+                executed = run(
+                    compiler, root,
+                    ["run", str(sample), *extra, "--interpret"],
+                )
+                if executed.stdout != expected or executed.stderr:
+                    raise ValueError(
+                        f"{chapter}: output changed: {executed!r}, expected {expected!r}"
+                    )
+            else:
+                status, code = REJECTED_BOOK_EXAMPLES[chapter]
+                rejected = run(
+                    compiler, root,
+                    ["check", str(sample), "--diagnostic-format=json"],
+                    status=status,
+                )
+                if rejected.stdout or not rejected.stderr.endswith(b"\n"):
+                    raise ValueError(f"{chapter}: invalid diagnostic stream")
+                record = json.loads(rejected.stderr)
+                if record.get("code") != code:
+                    raise ValueError(
+                        f"{chapter}: diagnostic changed: {record!r}, expected {code}"
+                    )
+
+
 def verify(root: Path, compiler: Path) -> None:
+    verify_book_examples(root, compiler)
     pages = [(root / name).read_text("utf-8") for name in GUIDES]
     blocks = [console_blocks(page) for page in pages]
     if not blocks[0] or blocks[0] != blocks[1]:

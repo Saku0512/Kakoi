@@ -22,17 +22,24 @@
 | `respawn(c)` | 正しい定数 `c` で失敗を置き換えます。 |
 | `die` | 失敗値を dead にします。寿命拡張の機能です。 |
 
-短い形式は `type Hour is int[0..23] => wrap;` のように、1つの組み込み動作をすべての失敗へ適用します。ポリシーブロックでは方向を分けられます。
+短い形式は `type Hour is int[0..23] => wrap;` のように、1つの組み込み動作をすべての失敗へ適用します。次の候補コンパイラ対応例は `0 7` を表示します。
 
 ```kakoi
-type Position is int[0..10] {
+type Level is int[0..10] => clamp;
+type Position is int[0..10] => bounce;
+
+fn main() {
+    print(Level(-2), Position(13));
+}
+```
+
+言語 v0.3.0 のポリシーブロックでは方向を分けられます。方向付きポリシーブロックは現在の候補版の実行可能範囲外です。
+
+```text
+type Mixed is int[0..10] {
     underflow => clamp;
     overflow => bounce;
 };
-
-fn main() {
-    print(Position(-2), Position(13));
-}
 ```
 
 方向付きアクションには、利用可能な境界を持ち、未対応の穴がない順序付き領域が必要です。`random` には母集団を抽選できる根拠が必要です。`respawn` の定数自体が正しい代入先定数でなければなりません。`die`、寿命、独自の進化は拡張機能で、無効なことがあります。

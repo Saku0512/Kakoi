@@ -44,7 +44,7 @@ details summary { font-weight: 700; cursor: pointer; }
 .book-nav, .book-outline { align-self: start; position: sticky; inset-block-start: 5rem; max-block-size: calc(100dvh - 6rem); overflow: auto; scrollbar-gutter: stable; }
 .book-cover-link { display: block; margin-block-end: 1rem; border-block-end: .2rem solid var(--shell); padding: .45rem .6rem; color: #123941; font-size: 1.1rem; font-weight: 800; text-decoration: none; }
 .book-part { margin-block: 1rem; }
-.book-part h2 { margin: 0; border: 0; padding: .2rem .6rem; color: #53636a; font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; }
+.book-part-title { margin: 0; border: 0; padding: .2rem .6rem; color: #53636a; font-size: .78rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
 .book-part ol, .book-outline ul { margin: .35rem 0; padding: 0; list-style: none; }
 .book-part a, .book-outline a { display: block; border-radius: .3rem; padding: .38rem .6rem; text-decoration: none; }
 .book-nav a[aria-current="page"] { background: var(--foam); color: #123941; font-weight: 800; box-shadow: inset .25rem 0 var(--shell); }
