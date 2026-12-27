@@ -20,7 +20,7 @@ The rules in this edition govern conformance. A change to the grammar, required 
 
 The [conformance rules](#conformance-and-limits) distinguish required diagnostics from implementation limits. In a block containing negative examples, check each marked error separately with its prerequisites. Successful results describe the corresponding program with erroneous statements omitted. A rejected program never starts execution.
 
-**Migrating from Draft 0.2.** The grammar is unchanged. The [reference analysis](#reference-facts) fixes the evidence used for acceptance. Code that relied on a more powerful solver may need an explicit membership guard. A rejected check has a [primary diagnostic](#primary-diagnostic). A check interrupted by a resource limit is [incomplete](#completed-and-incomplete-checks). Optimizations must preserve both static decisions and observable effects.
+**Migrating from Draft 0.2.** Type and family declarations now use `is` between the name and definition; `=` remains the value-assignment operator. The [reference analysis](#reference-facts) fixes the evidence used for acceptance. Code that relied on a more powerful solver may need an explicit membership guard. A rejected check has a [primary diagnostic](#primary-diagnostic). A check interrupted by a resource limit is [incomplete](#completed-and-incomplete-checks). Optimizations must preserve both static decisions and observable effects.
 
 ## Contents
 

@@ -1,4 +1,4 @@
-(* Computations on Draft 0.2 token streams. The negative witnesses change
+(* Computations on v0.3.0 token streams. The negative witnesses change
    one grammar or validation rule at a time. *)
 From Coq Require Import List ZArith QArith.QArith QArith.Qcanon.
 Require Import Kakoi Domains Effects Programs Frontend Surface FamilyCheck Forms.
