@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) enum ValidationStage<'a> {
     Bounds(Arc<IntegerSet>),
+    Rational(Arc<RationalSet>),
     Text(text::TextRules),
     Predicate(Span, Rc<Expr<'a>>),
 }
@@ -112,6 +113,7 @@ pub(super) struct Domain<'a> {
     pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
+    pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
 }
 pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
@@ -137,6 +139,19 @@ impl FixedInt {
 }
 
 impl Domain<'_> {
+    pub(super) fn rational_violation(
+        &self,
+        Name(dest, at): Name<'_>,
+        n: &crate::Rational,
+    ) -> Diagnostic {
+        let expected = self.name.unwrap_or("rational constraint");
+        at.error(
+            DiagnosticCode::ConstraintViolation,
+            format!("'{dest}' requires {expected}, got value {n}"),
+        )
+        .with_evidence(dest, expected.to_owned(), n.to_string())
+    }
+
     pub(super) fn plain(ty: Type, width: Option<FixedInt>) -> Self {
         let bounds = width.map(FixedInt::bounds);
         let mut stages = ValidationStages::default();
@@ -153,6 +168,7 @@ impl Domain<'_> {
             structure: None,
             stages,
             post_predicate_constraints: false,
+            rational: None,
             bounds,
             correction: None,
             text: Default::default(),
@@ -178,6 +194,7 @@ impl Domain<'_> {
             || self.variants != other.variants
             || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
+            || self.rational != other.rational
             || self.post_predicate_constraints != other.post_predicate_constraints
             || !self.stages.same_predicates(&other.stages)
             || !self.text.same_structure(&other.text)
@@ -237,6 +254,15 @@ impl Domain<'_> {
             }
             Type::String => actual.text.implies(&self.text, at, budget),
             Type::Bool | Type::Float => Ok(true),
+            Type::Rational => {
+                let Some(target) = &self.rational else {
+                    return Ok(true);
+                };
+                let all = RationalSet::all();
+                let source = actual.rational.as_deref().unwrap_or(&all);
+                budget.charge_domain(source.points.len() + target.points.len(), at)?;
+                Ok(source.combine(target, SetOp::Difference).empty())
+            }
             Type::Record(_) => {
                 let Some((want, have)) = self.fields.as_ref().zip(actual.fields.as_ref()) else {
                     return Ok(false);
@@ -276,11 +302,11 @@ pub(super) fn resolve<'a>(
             ));
         }
         "int" => Type::Int,
+        "rational" => Type::Rational,
         "float" => Type::Float,
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
-        _ if other_scalar(name) => return Err(span.gap(name)),
         _ => {
             return types.get(name).cloned().ok_or_else(|| {
                 span.error(
@@ -342,6 +368,21 @@ fn atom<'a>(
     if constraint.is_some() && d.stages.has_predicates() {
         d.post_predicate_constraints = true;
     }
+    if d.ty == Type::Rational {
+        let span_set = constraint.and_then(RationalSet::from_constraint);
+        if let Some((at, set)) = span_set {
+            let set = Arc::new(set);
+            d.stages.push(ValidationStage::Rational(set.clone()));
+            d.rational = Some(if let Some(parent) = d.rational {
+                budget.charge_domain(parent.points.len() + set.points.len(), at)?;
+                Arc::new(parent.combine(&set, SetOp::Intersection))
+            } else {
+                set
+            });
+            d.correction = None;
+            return Ok(Some(d));
+        }
+    }
     if let Some(constraint) = constraint {
         let key = match constraint {
             Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
@@ -376,7 +417,7 @@ fn atom<'a>(
         Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
             return Err(at.gap("extended range"));
         }
-        Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char) => {
+        Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char | Type::Rational) => {
             return Err(at.error(
                 DiagnosticCode::InvalidDeclaration,
                 "alternatives must match the base type",
@@ -405,6 +446,7 @@ fn atom<'a>(
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
         Some(
             Constraint::Bounds { span, .. }
+            | Constraint::Rational(span, _)
             | Constraint::Text(span, _)
             | Constraint::Extended { span, .. },
         ) => {
@@ -435,11 +477,11 @@ fn char_domain(
     for part in &expr.0 {
         match part {
             CharPart::Atom(name, at, constraint) => {
-                if other_scalar(name) {
-                    return Err(at.gap(name));
-                }
                 if FixedInt::parse(name).is_some()
-                    || matches!(name.as_str(), "int" | "float" | "bool" | "string" | "void")
+                    || matches!(
+                        name.as_str(),
+                        "int" | "rational" | "float" | "bool" | "string" | "void"
+                    )
                 {
                     return Err(at.error(
                         DiagnosticCode::WrongType,
@@ -493,6 +535,7 @@ fn char_domain(
                         Constraint::Extended { at, .. } => return Err(at.gap("extended range")),
                         Constraint::Bounds { span, .. }
                         | Constraint::Text(span, _)
+                        | Constraint::Rational(span, _)
                         | Constraint::Other(span) => {
                             return Err(span.error(
                                 DiagnosticCode::InvalidDeclaration,
@@ -537,6 +580,17 @@ fn combine<'a>(
     if a.ty != b.ty {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
     }
+    if a.ty == Type::Rational {
+        let all = RationalSet::all();
+        let left = a.rational.as_deref().unwrap_or(&all);
+        let right = b.rational.as_deref().unwrap_or(&all);
+        budget.charge_domain(left.points.len() + right.points.len(), at)?;
+        let set = Arc::new(left.combine(right, op));
+        let mut result = resolve(&HashMap::new(), Name("rational", at))?.unwrap();
+        result.stages.push(ValidationStage::Rational(set.clone()));
+        result.rational = Some(set);
+        return Ok(result);
+    }
     if !matches!(a.ty, Type::Int | Type::Char) {
         return Err(at.gap("non-integer set operation"));
     }
@@ -577,6 +631,7 @@ fn combine<'a>(
         correction: None,
         text: Default::default(),
         bounds: Some(set),
+        rational: None,
     })
 }
 
@@ -648,6 +703,7 @@ pub(super) fn domain<'a>(
                     structure: None,
                     stages: Default::default(),
                     post_predicate_constraints: false,
+                    rational: None,
                     bounds: None,
                     correction: None,
                     text: Default::default(),
@@ -679,6 +735,7 @@ pub(super) fn domain<'a>(
                     stages: Default::default(),
                     post_predicate_constraints: false,
                     text: Default::default(),
+                    rational: None,
                     bounds: None,
                     correction: None,
                 })
@@ -775,9 +832,8 @@ pub(super) fn declarations<'a>(
                 reverse[j].push(i);
             } else if !matches!(
                 name.0,
-                "int" | "float" | "bool" | "string" | "char" | "void"
+                "int" | "rational" | "float" | "bool" | "string" | "char" | "void"
             ) && FixedInt::parse(name.0).is_none()
-                && !other_scalar(name.0)
                 && !index.contains_key(name.0)
                 && !invalid_types.contains(name.0)
                 && !d
@@ -947,6 +1003,42 @@ impl<'a> Checker<'a> {
                     Some(test) => Ok(test),
                 }
             }
+            ValidationStage::Rational(set) => {
+                self.budget.charge_domain(set.points.len(), at)?;
+                let mut included = set.initial;
+                let mut previous = None;
+                let mut tests = vec![];
+                for (p, &(point, after)) in &set.points {
+                    let bound = self.constant(at, Value::Rational(p.clone()))?;
+                    if included {
+                        let upper = self.apply(at, Op::Lt, vec![value.id, bound])?;
+                        tests.push(if let Some(lower) = previous {
+                            let lower = self.apply(at, Op::Gt, vec![value.id, lower])?;
+                            self.apply(at, Op::Both, vec![lower, upper])?
+                        } else {
+                            upper
+                        });
+                    }
+                    if point {
+                        tests.push(self.apply(at, Op::Eq, vec![value.id, bound])?);
+                    }
+                    previous = Some(bound);
+                    included = after;
+                }
+                if included {
+                    let Some(lower) = previous else {
+                        return self.constant(at, Value::Bool(true));
+                    };
+                    tests.push(self.apply(at, Op::Gt, vec![value.id, lower])?);
+                }
+                let mut terms = tests.into_iter();
+                let Some(first) = terms.next() else {
+                    return self.constant(at, Value::Bool(false));
+                };
+                terms.try_fold(first, |result, test| {
+                    self.apply(at, Op::Either, vec![result, test])
+                })
+            }
             ValidationStage::Text(rules) => rules.membership(self, at, value),
             ValidationStage::Predicate(predicate_at, predicate) => {
                 self.predicate_test(*predicate_at, value, domain, predicate)
@@ -1051,6 +1143,27 @@ impl<'a> Checker<'a> {
                 format!("enum '{}' has no {} metadata", name.0, member.0),
             ));
             return None;
+        }
+        if d.ty == Type::Rational {
+            if d.stages.has_predicates() {
+                return self.unsupported(member.1, "metadata with predicates");
+            }
+            let result = d.rational.as_ref().and_then(|set| set.metadata(member.0));
+            let Some(value) = result else {
+                self.errors.push(member.1.error(
+                    DiagnosticCode::InvalidDomain,
+                    format!("{} has no {} for this domain", name.0, member.0),
+                ));
+                return None;
+            };
+            let reg = self.constant(span, value);
+            return Some(Candidate {
+                id: record(&mut self.errors, reg)?,
+                width: None,
+                name: if member.0 == "size" { None } else { d.name },
+                knowledge: Knowledge::Constant,
+                pending: false,
+            });
         }
         if d.ty != Type::Int {
             return self.unsupported(member.1, "non-integer metadata");

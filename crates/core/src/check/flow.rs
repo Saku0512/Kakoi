@@ -12,6 +12,7 @@ mod numbers;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Fact {
     Int(Arc<IntegerSet>),
+    Rational(Arc<RationalSet>),
     Exact(Value),
     Either,
     Float(Arc<IntegerSet>),
@@ -35,6 +36,7 @@ fn nonempty(set: &IntegerSet) -> bool {
 impl Fact {
     fn exact(v: Value) -> Self {
         match v {
+            Value::Rational(n) => Self::Rational(Arc::new(RationalSet::point(n))),
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
             Value::Record(_, fields) => Self::Record(
                 fields
@@ -359,6 +361,12 @@ impl<'a> Flow<'_, 'a> {
                             .collect()
                     })
                     .unwrap_or_default(),
+            ),
+            Type::Rational => Fact::Rational(
+                domain
+                    .rational
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(RationalSet::all())),
             ),
             Type::Enum(_) => Fact::Either,
         };
@@ -720,6 +728,11 @@ impl<'a> Flow<'_, 'a> {
                 if let Some(cached) = self.metadata.get(&e.span) {
                     return Ok(same(cached.clone()));
                 }
+                if let Ok(Some(d)) = resolve(&self.c.types, *name) {
+                    if let Some(set) = d.rational {
+                        return Ok(same(set.metadata(member.0).map(Fact::exact)));
+                    }
+                }
                 let value = resolve(&self.c.types, *name)
                     .ok()
                     .flatten()
@@ -740,7 +753,17 @@ impl<'a> Flow<'_, 'a> {
                 for arg in args {
                     let outer = self.enter_site(arg.span);
                     let mut v = self.expr(arg, paths)?;
-                    if (name.0 == "base" && args.len() == 1 && !self.invalid.contains(&name.1))
+                    if name.0 == "rational" && args.len() == 1 {
+                        for fact in v.iter_mut().flatten() {
+                            if let Fact::Int(input) = fact.raw() {
+                                let set = self.rational_conversion(arg.span, input)?;
+                                *fact = Fact::Rational(Arc::new(set));
+                            }
+                        }
+                        out = Some(v);
+                    } else if (name.0 == "base"
+                        && args.len() == 1
+                        && !self.invalid.contains(&name.1))
                         || self.c.destinations.contains_key(&arg.span)
                     {
                         self.write(arg.span, &mut v, paths)?;
@@ -832,6 +855,63 @@ impl<'a> Flow<'_, 'a> {
         })
     }
 
+    fn rational_conversion(&mut self, at: Span, input: &IntegerSet) -> Result<RationalSet> {
+        let Some(count) = input.cardinality() else {
+            return Ok(RationalSet::all());
+        };
+        self.cost(at, usize::try_from(count).map_err(|_| at.limit())?)?;
+        let mut image = RationalSet::default();
+        for (lo, hi) in input.runs() {
+            let mut n = lo.clone();
+            while n <= hi {
+                self.c.charge_integer(at, &n)?;
+                image.points.insert(n.clone().into(), (true, false));
+                n += 1;
+            }
+        }
+        Ok(image)
+    }
+
+    fn rational_arithmetic(
+        &mut self,
+        at: Span,
+        op: Op,
+        a: &RationalSet,
+        b: &RationalSet,
+    ) -> Result<RationalSet> {
+        if !a.finite() || !b.finite() {
+            return Ok(RationalSet::all());
+        }
+        let right_len = if op == Op::Neg { 1 } else { b.points.len() };
+        self.cost(at, a.points.len().saturating_mul(right_len))?;
+        let mut image = RationalSet::default();
+        for x in a.points.keys() {
+            if op == Op::Neg {
+                let n = -x;
+                self.c.charge_integer(at, n.numer())?;
+                self.c.charge_integer(at, n.denom())?;
+                image.points.insert(n, (true, false));
+                continue;
+            }
+            let x = Value::Rational(x.clone());
+            for y in b.points.keys() {
+                let y = Value::Rational(y.clone());
+                let args = [&x, &y];
+                let result = match op.eval(&args) {
+                    Ok(value) => value,
+                    Err("ZeroDivisor") => continue,
+                    Err(_) => unreachable!("checked rational operator"),
+                };
+                self.c.charge_fact(at, Some(&result))?;
+                let Value::Rational(n) = result else {
+                    unreachable!("rational arithmetic result")
+                };
+                image.points.insert(n, (true, false));
+            }
+        }
+        Ok(image)
+    }
+
     fn calculate(
         &mut self,
         at: Span,
@@ -847,6 +927,16 @@ impl<'a> Flow<'_, 'a> {
         let mut zero = vec![];
         for (l, r) in left.into_iter().zip(right) {
             let operands = (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw));
+            if let (Some(Fact::Rational(a)), Some(Fact::Rational(b))) = operands {
+                if op == Op::Div && b.singleton().is_some_and(|v| v.numer() == &BigInt::ZERO) {
+                    zero.push(out.len());
+                    out.push(None);
+                } else {
+                    let image = self.rational_arithmetic(at, op, a, b)?;
+                    out.push(Some(Fact::Rational(Arc::new(image))));
+                }
+                continue;
+            }
             if let (
                 Some(Fact::Exact(a @ Value::Float(_))),
                 Some(Fact::Exact(b @ Value::Float(_))),
@@ -974,6 +1064,30 @@ impl<'a> Flow<'_, 'a> {
                             )
                             .with_evidence(name.0, expected, actual),
                         );
+                    }
+                    (inside, outside)
+                }
+                Fact::Rational(input) if d.ty == Type::Rational => {
+                    let Some(target) = &d.rational else {
+                        good |= predicates_proven;
+                        unknown |= !predicates_proven;
+                        continue;
+                    };
+                    self.cost(at, input.points.len() + target.points.len())?;
+                    let inside = !input.combine(target, SetOp::Intersection).empty();
+                    let outside = !input.combine(target, SetOp::Difference).empty();
+                    if outside && failure.is_none() {
+                        failure = Some(if let Some(n) = input.singleton() {
+                            d.rational_violation(name, n)
+                        } else {
+                            at.error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{}' may fall outside its rational bounds", name.0),
+                            )
+                        });
+                    }
+                    if !inside && !outside {
+                        continue;
                     }
                     (inside, outside)
                 }

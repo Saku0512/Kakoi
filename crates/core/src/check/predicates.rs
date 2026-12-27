@@ -66,7 +66,7 @@ fn may_have_candidate(domain: &Domain<'_>) -> bool {
             .bounds
             .as_deref()
             .is_none_or(|set| set.inverted() || set.minimum().is_some()),
-        Type::Bool | Type::Float | Type::String => true,
+        Type::Rational | Type::Float | Type::Bool | Type::String => true,
         Type::Record(_) => domain
             .fields
             .as_ref()
@@ -745,6 +745,7 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
     while let Some(value) = pending.pop() {
         let cost = match value {
             Value::Int(n) => 1 + (n.bits() / 64) as usize,
+            Value::Rational(r) => 1 + ((r.numer().bits() + r.denom().bits()) / 64) as usize,
             Value::String(s) | Value::Enum(_, s) => 1 + s.len() / 8,
             Value::Record(_, fields) => {
                 pending.extend(fields.iter());
@@ -863,6 +864,16 @@ fn evaluate<'d, 'a>(
                 }
             }
             Ok(plain(Value::Bool(*and)))
+        }
+        ClosedExpr::Call(_, "rational", args) if args.len() == 1 => {
+            let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            match arg.value {
+                Value::Int(n) => Ok(plain(Value::Rational(n.into()))),
+                v @ Value::Rational(_) => Ok(plain(v)),
+                _ => Ok(None),
+            }
         }
         ClosedExpr::Call(_, "float", args) if args.len() == 1 => {
             let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {

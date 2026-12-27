@@ -24,6 +24,7 @@ pub const LLVM: &str = "19.1.7";
 fn symbol(op: Op) -> &'static str {
     use Op::*;
     match op {
+        ToRational => "to_rational",
         Neg => "neg",
         Not => "not",
         Add => "add",
@@ -218,6 +219,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 let text = v.to_string();
                 let kind = match v.ty() {
                     Type::Int => 0,
+                    Type::Rational => 3,
                     Type::Bool => 1,
                     Type::String => 2,
                     Type::Char | Type::Float => unreachable!("handled above"),

@@ -143,6 +143,15 @@ impl<'a> Flow<'_, 'a> {
                 }
                 Ok((yes, no, Fact::Record(narrowed)))
             }
+            (Fact::Rational(source), Type::Rational) => {
+                let Some(target) = &domain.rational else {
+                    return Ok((true, false, fact.clone()));
+                };
+                self.cost(at, source.points.len() + target.points.len())?;
+                let yes = source.combine(target, SetOp::Intersection);
+                let no = source.combine(target, SetOp::Difference);
+                Ok((!yes.empty(), !no.empty(), Fact::Rational(Arc::new(yes))))
+            }
             (Fact::Int(source), Type::Int) => {
                 let Some(target) = domain.bounds.as_ref() else {
                     return Ok((true, false, fact.clone()));
@@ -228,6 +237,64 @@ impl<'a> Flow<'_, 'a> {
             }
         }
         Test::both()
+    }
+
+    fn rational_comparison(
+        &mut self,
+        at: Span,
+        args: &[Expr<'a>],
+        op: Op,
+        a: &RationalSet,
+        b: &RationalSet,
+    ) -> Result<Test<'a>> {
+        self.cost(at, a.points.len() + b.points.len())?;
+        for (i, input, other) in [(0, a, b), (1, b, a)] {
+            if let Some(bound) = other.singleton() {
+                let condition = RationalSet::comparison(op, bound.clone(), i == 1);
+                let yes = input.combine(&condition, SetOp::Intersection);
+                let no = input.combine(&condition, SetOp::Difference);
+                let key =
+                    binding(&args[i]).filter(|_| self.c.constants.contains(&args[1 - i].span));
+                return Ok(Test {
+                    yes: !yes.empty(),
+                    no: !no.empty(),
+                    update: key.map(|k| {
+                        (
+                            k,
+                            Some(Fact::Rational(Arc::new(yes))),
+                            Some(Fact::Rational(Arc::new(no))),
+                        )
+                    }),
+                });
+            }
+        }
+        if !a.finite() || !b.finite() {
+            return Ok(Test::both());
+        }
+        let (Some((alo, _)), Some((ahi, _)), Some((blo, _)), Some((bhi, _))) = (
+            a.points.first_key_value(),
+            a.points.last_key_value(),
+            b.points.first_key_value(),
+            b.points.last_key_value(),
+        ) else {
+            return Ok(Test::default());
+        };
+        // Both finite sets have multiple points here. Ordering depends only on
+        // their extrema, and equality is possible exactly on the intersection.
+        let (yes, no) = match op {
+            Op::Eq => (!a.combine(b, SetOp::Intersection).empty(), true),
+            Op::Ne => (true, !a.combine(b, SetOp::Intersection).empty()),
+            Op::Lt => (alo < bhi, ahi >= blo),
+            Op::Le => (alo <= bhi, ahi > blo),
+            Op::Gt => (ahi > blo, alo <= bhi),
+            Op::Ge => (ahi >= blo, alo < bhi),
+            _ => unreachable!("comparison operator"),
+        };
+        Ok(Test {
+            yes,
+            no,
+            update: None,
+        })
     }
 
     fn text_test(
@@ -380,6 +447,26 @@ impl<'a> Flow<'_, 'a> {
                             return Ok(Test::default());
                         };
                         let test = match fact.raw() {
+                            Fact::Rational(set) if domain.ty == Type::Rational => {
+                                if let Some(target) = &domain.rational {
+                                    self.cost(*at, set.points.len() + target.points.len())?;
+                                    let yes = set.combine(target, SetOp::Intersection);
+                                    let no = set.combine(target, SetOp::Difference);
+                                    Test {
+                                        yes: !yes.empty(),
+                                        no: !no.empty(),
+                                        update: binding(lhs).map(|k| {
+                                            (
+                                                k,
+                                                Some(Fact::Rational(Arc::new(yes))),
+                                                Some(Fact::Rational(Arc::new(no))),
+                                            )
+                                        }),
+                                    }
+                                } else {
+                                    Test::known(true)
+                                }
+                            }
                             Fact::Int(set) if domain.ty == Type::Int => {
                                 if let Some(target) = &domain.bounds {
                                     self.cost(*at, set.cost() + target.cost())?;
@@ -532,6 +619,9 @@ impl<'a> Flow<'_, 'a> {
                                     no,
                                     update: None,
                                 }
+                            }
+                            (Some(Fact::Rational(a)), Some(Fact::Rational(b))) => {
+                                self.rational_comparison(*at, args, *op, &a, &b)?
                             }
                             (Some(Fact::Exact(a)), Some(Fact::Exact(b))) if a.ty() == b.ty() => {
                                 Test::known(compare(&a, &b))

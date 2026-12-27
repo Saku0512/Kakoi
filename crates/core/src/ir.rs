@@ -15,6 +15,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     Int,
+    Rational,
     Float,
     Bool,
     Char,
@@ -25,6 +26,7 @@ pub enum Type {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
     Int(BigInt),
+    Rational(crate::Rational),
     Float(Binary64),
     Bool(bool),
     Char(char),
@@ -33,9 +35,18 @@ pub enum Value {
     Enum(usize, Arc<str>),
 }
 impl Value {
+    pub(crate) fn is_zero(&self) -> bool {
+        match self {
+            Self::Int(n) => n == &BigInt::ZERO,
+            Self::Rational(n) => n.numer() == &BigInt::ZERO,
+            _ => false,
+        }
+    }
+
     pub fn ty(&self) -> Type {
         match self {
             Self::Int(_) => Type::Int,
+            Self::Rational(_) => Type::Rational,
             Self::Float(_) => Type::Float,
             Self::Bool(_) => Type::Bool,
             Self::Char(_) => Type::Char,
@@ -49,6 +60,7 @@ impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Int(n) => n.fmt(f),
+            Self::Rational(n) => n.fmt(f),
             Self::Float(n) => n.fmt(f),
             Self::Bool(b) => b.fmt(f),
             Self::Char(c) => c.fmt(f),
@@ -70,6 +82,7 @@ impl fmt::Display for Value {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
+    ToRational,
     Neg,
     Not,
     Add,
@@ -121,6 +134,9 @@ impl Op {
         use Op::*;
         use Type::*;
         match (self, args) {
+            (ToRational, [Int])
+            | (Neg, [Rational])
+            | (Add | Sub | Mul | Div, [Rational, Rational]) => Some(Rational),
             (Neg, [Float]) | (Add | Sub | Mul | Div, [Float, Float]) => Some(Float),
             (Neg, [Int])
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
@@ -139,6 +155,13 @@ impl Op {
         use Op::*;
         use Value::*;
         match (self, args) {
+            (ToRational, [Int(a)]) => Ok(Rational(crate::Rational::from_integer(a.clone()))),
+            (Neg, [Rational(a)]) => Ok(Rational(-a)),
+            (Add, [Rational(a), Rational(b)]) => Ok(Rational(a + b)),
+            (Sub, [Rational(a), Rational(b)]) => Ok(Rational(a - b)),
+            (Mul, [Rational(a), Rational(b)]) => Ok(Rational(a * b)),
+            (Div, [Rational(_), Rational(b)]) if b.numer() == &BigInt::ZERO => Err("ZeroDivisor"),
+            (Div, [Rational(a), Rational(b)]) => Ok(Rational(a / b)),
             (Neg, [Int(a)]) => Ok(Int(-a)),
             (Neg, [Float(a)]) => Ok(Float(Binary64::new(-a.get()))),
             (op, [Float(a), Float(b)]) => {

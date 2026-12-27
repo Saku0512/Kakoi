@@ -59,7 +59,16 @@ impl CharExpr {
             .join(";")
     }
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RationalRange {
+    pub lo: Option<crate::Rational>,
+    pub hi: Option<crate::Rational>,
+    pub include_lo: bool,
+    pub include_hi: bool,
+}
+
 pub enum Constraint {
+    Rational(Span, Vec<RationalRange>),
     Unsupported(Span, &'static str),
     Text(Span, Vec<std::rc::Rc<TextRule>>),
     Bounds {
@@ -74,6 +83,7 @@ pub enum Constraint {
         base: Type,
         at: Span,
         unbounded: bool,
+        rational: Option<Vec<RationalRange>>,
     },
 }
 #[derive(Clone, Copy)]
@@ -223,16 +233,13 @@ fn reserved(name: &str) -> bool {
             | "base"
             | "typeof"
             | "int"
+            | "rational"
             | "float"
             | "bool"
             | "char"
             | "string"
             | "void"
     ) || FixedInt::parse(name).is_some()
-        || other_scalar(name)
-}
-pub(super) fn other_scalar(name: &str) -> bool {
-    name == "rational"
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -568,13 +575,11 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(Name(t.raw, t.span));
         }
-        if other_scalar(t.raw) {
-            self.defer(t.span.gap(t.raw));
-            self.pos += 1;
-            return Ok(Name(t.raw, t.span));
-        }
         if FixedInt::parse(t.raw).is_some()
-            || matches!(t.raw, "int" | "float" | "bool" | "char" | "string" | "base")
+            || matches!(
+                t.raw,
+                "int" | "rational" | "float" | "bool" | "char" | "string" | "base"
+            )
         {
             self.pos += 1;
             Ok(Name(t.raw, t.span))
@@ -767,7 +772,6 @@ impl<'a> Parser<'a> {
                 } else {
                     self.callee()?
                 };
-                let op = self.peek();
                 if !matches!(name.0, "base" | "typeof") && self.take("::") {
                     if !matches!(self.peek().raw, "min" | "max" | "size") {
                         return Err(self.syntax("expected min, max or size"));
@@ -775,11 +779,7 @@ impl<'a> Parser<'a> {
                     self.recover_gaps = true;
                     let member = self.peek();
                     self.pos += 1;
-                    if other_scalar(name.0) {
-                        Node::Unsupported(op.span, "type metadata", vec![])
-                    } else {
-                        Node::Metadata(name, Name(member.raw, member.span))
-                    }
+                    Node::Metadata(name, Name(member.raw, member.span))
                 } else if self.take("(") {
                     Node::Call(name, self.args(depth)?)
                 } else if reserved(name.0) {

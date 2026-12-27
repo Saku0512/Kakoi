@@ -377,11 +377,10 @@ impl<'a> Resolver<'a, '_> {
             ));
         } else if !matches!(
             name.0,
-            "" | "print" | "base" | "int" | "float" | "bool" | "char" | "string"
+            "" | "print" | "base" | "int" | "rational" | "float" | "bool" | "char" | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
             && FixedInt::parse(name.0).is_none()
-            && !other_scalar(name.0)
         {
             self.errors.push(name.1.error(
                 DiagnosticCode::UnknownName,
@@ -705,6 +704,14 @@ impl<'a> Returns<'a, '_> {
             return None;
         }
         if let (Some(expected), Some(Some(actual))) = (&target, values.first()) {
+            if name.0 == "rational" && actual.ty == Type::Int && actual.name.is_none() {
+                if let (Some(at), Some(&input)) = (site, self.closed.get(&args[0].span)) {
+                    let converted = self.scalar.apply(at, Op::ToRational, vec![input]);
+                    let id = record(self.errors, converted)?;
+                    self.remember(at, id);
+                }
+                return target;
+            }
             if !Self::compatible(expected, actual) {
                 self.require(args[0].span, expected, actual);
                 return None;
@@ -817,6 +824,15 @@ impl<'a> Returns<'a, '_> {
                         format!("enum '{}' has no {} metadata", name.0, member.0),
                     ));
                     return None;
+                }
+                if d.ty == Type::Rational {
+                    let value = self.scalar.metadata(*name, *member, expr.span);
+                    self.errors.append(&mut self.scalar.errors);
+                    let value = value?;
+                    self.remember(expr.span, value.id);
+                    let mut domain = Self::plain(self.scalar.fact(value.id).ty());
+                    domain.name = value.name;
+                    return Some(domain);
                 }
                 if d.ty != Type::Int {
                     self.errors.push(member.1.gap("non-integer metadata"));
@@ -1013,9 +1029,10 @@ impl<'a> Returns<'a, '_> {
                     let id = record(self.errors, self.scalar.apply(*at, *op, regs))?;
                     self.remember(expr.span, id);
                 } else if matches!(op, Op::Div | Op::Rem)
-                    && self.closed.get(&args[1].span).is_some_and(
-                        |&id| matches!(self.scalar.fact(id), Value::Int(n) if n == &BigInt::ZERO),
-                    )
+                    && self
+                        .closed
+                        .get(&args[1].span)
+                        .is_some_and(|&id| self.scalar.fact(id).is_zero())
                 {
                     self.errors.push(
                         at.error(DiagnosticCode::ZeroDivisor, "division or remainder by zero"),
