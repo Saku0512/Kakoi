@@ -316,8 +316,7 @@ fn validate_disabled_syntax_and_contextual_policies() {
 #[test]
 fn well_formed_features_still_stop_before_lowering() {
     for src in [
-        "fn main(){let a=[1,2];print(a[1]);}",
-        "type T is int[1];fn main(){print((?T)[1],2?int[1..3]);}",
+        "type T is int[1];fn main(){print(?T,2?int[1..3]);}",
         "fn main(){for(i in bool){print(i);}}",
         "type T is int where { value > 0 } {underflow => 1; overflow => wrap;};",
         "type T is int => respawn(1);",

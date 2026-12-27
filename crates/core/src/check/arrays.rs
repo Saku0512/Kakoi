@@ -24,16 +24,20 @@ impl<'a> Checker<'a> {
         let mut regs = Vec::with_capacity(elements.len());
         let mut knowledge = Knowledge::Constant;
         for expr in elements {
-            let value = self.contextual(expr, context)?;
+            let Some(value) = self.contextual(expr, context) else {
+                continue;
+            };
             if context.is_none() {
-                let actual = self.infer(value)?;
+                let Some(actual) = self.infer(value) else {
+                    continue;
+                };
                 if let Some(previous) = &inferred {
                     if !actual.same_component(previous) {
                         self.errors.push(expr.span.error(
                             DiagnosticCode::WrongType,
                             "array elements have different types",
                         ));
-                        return None;
+                        continue;
                     }
                 } else {
                     inferred = Some(actual);
@@ -41,9 +45,14 @@ impl<'a> Checker<'a> {
             }
             let element = context.or(inferred.as_ref())?;
             let result = self.write(Name("array element", expr.span), element, value);
-            let checked = record(&mut self.errors, result)?;
+            let Some(checked) = record(&mut self.errors, result) else {
+                continue;
+            };
             regs.push(checked.id);
             knowledge = knowledge.max(checked.knowledge);
+        }
+        if regs.len() != elements.len() {
+            return None;
         }
         let Some(element) = context.cloned().or(inferred) else {
             self.errors.push(at.error(
