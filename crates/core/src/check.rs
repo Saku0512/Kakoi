@@ -199,7 +199,6 @@ impl<'a> Checker<'a> {
                 bounds: None,
                 correction: None,
                 text: Default::default(),
-                array: Default::default(),
             }
         };
         let fields = domain.fields.as_ref()?;
@@ -625,7 +624,7 @@ impl<'a> Checker<'a> {
                 && (d.bounds.is_some()
                     || d.rational.is_some()
                     || !d.text.unrestricted()
-                    || d.array.is_some())
+                    || d.stages.array_rules().is_some())
             {
                 self.flow_sites.insert(span.0);
             }
@@ -656,7 +655,11 @@ impl<'a> Checker<'a> {
         }
         if v.knowledge == Knowledge::Constant {
             if let Value::Array(_, values) = value {
-                if let Some(reason) = d.array.as_deref().and_then(|rules| rules.violation(values)) {
+                if let Some(reason) = d
+                    .stages
+                    .array_rules()
+                    .and_then(|rules| rules.violation(values))
+                {
                     let expected = d.name.unwrap_or("array constraint");
                     return Err(span
                         .error(

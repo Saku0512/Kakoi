@@ -99,6 +99,15 @@ impl<'a> ValidationStages<'a> {
         self.predicate_count != 0
     }
 
+    pub(super) fn array_rules(&self) -> Option<&ArrayRules> {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref()).find_map(
+            |node| match &node.stage {
+                ValidationStage::Array(rules) => Some(rules.as_ref()),
+                _ => None,
+            },
+        )
+    }
+
     pub(super) fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
         std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref()).filter_map(
             |node| match &node.stage {
@@ -165,7 +174,6 @@ pub(super) struct Domain<'a> {
     pub(super) stages: ValidationStages<'a>,
     pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
-    pub(super) array: Option<Arc<ArrayRules>>,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
@@ -236,7 +244,6 @@ impl<'a> Domain<'a> {
             bounds,
             correction: None,
             text: Default::default(),
-            array: Default::default(),
         }
     }
 
@@ -264,7 +271,6 @@ impl<'a> Domain<'a> {
             || self.post_predicate_constraints != other.post_predicate_constraints
             || !self.stages.same_predicates(&other.stages)
             || !self.text.same_structure(&other.text)
-            || self.array != other.array
         {
             return false;
         }
@@ -747,7 +753,6 @@ fn combine<'a>(
         post_predicate_constraints: false,
         correction: None,
         text: Default::default(),
-        array: Default::default(),
         bounds: Some(set),
         rational: None,
     })
@@ -874,7 +879,6 @@ fn array_domain<'a>(
     }
     domain.structure = Some(rules.key().into());
     let rules = Arc::new(rules);
-    domain.array = Some(rules.clone());
     domain.stages.push(ValidationStage::Array(rules));
     Ok(Some(domain))
 }
@@ -921,7 +925,6 @@ pub(super) fn domain<'a>(
                     bounds: None,
                     correction: None,
                     text: Default::default(),
-                    array: Default::default(),
                 })
             }
             TypePart::Enum(variants, at) => {
@@ -952,7 +955,6 @@ pub(super) fn domain<'a>(
                     stages: Default::default(),
                     post_predicate_constraints: false,
                     text: Default::default(),
-                    array: Default::default(),
                     rational: None,
                     bounds: None,
                     correction: None,
