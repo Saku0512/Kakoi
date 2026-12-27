@@ -1,5 +1,6 @@
 name: Pages documentation
 on:
+  workflow_dispatch: {}
   push:
     branches: [release/v0.3.0]
   release:
@@ -11,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publication:
-    if: "(github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0') || (github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' && github.event.release.prerelease == false)"
+    if: "(github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0') || (github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' && github.event.release.prerelease == false) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -34,6 +35,7 @@ jobs:
             -H 'X-GitHub-Api-Version: 2022-11-28' \
             "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.3.0")
           if [ "$status" = 404 ]; then
+            test "$GITHUB_EVENT_NAME" = push
             echo "mode=preview" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -53,8 +55,13 @@ jobs:
               raise SystemExit(10)
           PY
           case "$result" in
-            0) echo "mode=none" >> "$GITHUB_OUTPUT" ;;
-            10) echo "mode=preview" >> "$GITHUB_OUTPUT" ;;
+            0)
+              if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+                echo "mode=release" >> "$GITHUB_OUTPUT"
+              else
+                echo "mode=none" >> "$GITHUB_OUTPUT"
+              fi ;;
+            10) test "$GITHUB_EVENT_NAME" = push && echo "mode=preview" >> "$GITHUB_OUTPUT" || exit 1 ;;
             *) exit "$result" ;;
           esac
   build:
@@ -65,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
+          ref: ${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.3.0' || github.sha }}
           persist-credentials: false
       - name: Install static Markdown renderer
         run: |

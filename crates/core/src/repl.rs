@@ -88,7 +88,7 @@ impl Session {
             }
         }
         let mut names = vec![];
-        let program = match check::lower_with_exports(file, Some(&mut names)) {
+        let program = match check::lower_with_exports(file, Some((&source, &mut names))) {
             Ok(program) => program,
             Err(errors) => return Ok(rejected(errors, start)),
         };

@@ -133,6 +133,10 @@ kakoic examples/clock.koi -O1 --emit llvm-ir -o clock.ll
 
 Before publishing an artifact, the backend checks for the native target triple and data layout and a definition of `main` in the LLVM text, the native main label in assembly and a file-backed code section in an ELF, Mach-O or COFF object. ELF executable entries must fall within the file-backed part of an executable load segment; Mach-O and PE entries must fall within native executable code. These [format checks](../crates/llvm/src/artifact.rs) catch common link and configuration errors. They do not validate every machine instruction or guarantee that the target has the required dynamic libraries.
 
+## Fixed-width integers in the v0.4.0 compiler branch
+
+Use `i8`, `i16`, `i32`, `i64` or their unsigned `u` counterparts as a type or constructor. For example, `let n = u8(255);` is valid and `print(n + 1);` prints 256. Storing that sum in a `u8` destination fails its upper-bound check. An inferred mutable binding initialized directly from `n` keeps the eight-bit destination. KIR and native code use the existing arbitrary-precision integer operations for intermediates.
+
 ## Scalar IR contract
 
 Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a register number. Operands must refer to earlier steps with results. Reuse is legal. No instruction can refer to itself, a later step or a print result. A program may be empty. Each instruction has a nonempty half-open byte span with endpoints representable as offsets in a Rust slice. Spans may overlap, repeat or occur out of order. While the original source is available, `verify_source` also checks its bounds and UTF-8 boundaries. A detached program carries no source text.
