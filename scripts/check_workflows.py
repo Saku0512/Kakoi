@@ -17,7 +17,8 @@ PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/head
 PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
 PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' "
                  "&& github.event.release.prerelease == false")
-PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE})"
+PAGES_DISPATCH = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/v0.3.0'"
+PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE}) || ({PAGES_DISPATCH})"
 PAGES_BUILD = "needs.publication.outputs.mode != 'none'"
 PAGES_DEPLOY = "needs.publication.outputs.mode != 'none' && needs.build.result == 'success'"
 PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
@@ -245,7 +246,7 @@ def documentation_site(doc):
 
 def pages_preview(doc):
     require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]},
-                          "release": {"types": ["published"]}}
+                          "release": {"types": ["published"]}, "workflow_dispatch": {}}
             and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
             and set(doc["jobs"]) == {"publication", "build", "deploy"},
             "Pages must publish only the reviewed branch or stable release event")
