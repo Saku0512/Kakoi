@@ -4,6 +4,16 @@ Compiler versions follow [Semantic Versioning](https://semver.org/). The [langua
 
 ## Unreleased
 
+### Compiler v0.3.0
+
+- Add nominal records with checked fields, field access, simple enums and aggregate flow facts across calls, branches and assignments.
+- Add Unicode character-domain constraints and bounded whole-string patterns. Exhausted pattern work reports `ResourceLimit` instead of a mismatch.
+- Add pure terminating `where` predicates for scalar and record types, including ordered base/field/predicate validation and guarded evidence for the original input.
+- Ship and execute the reservation example and its failures through the interpreter, native `-O0` through `-O3`, installed archives and the shared Rust/Coq comparison.
+- Publish bilingual, searchable and versioned documentation for the language subset, diagnostics and installation. Keep compiler v0.3.0 distinct from the independently versioned language edition v0.3.0.
+- Add a verified POSIX `install.sh` flow for Linux and macOS and a per-user Windows x86-64 MSI. Qualify repeat installation, rollback, upgrade and removal while preserving an existing installation on failure.
+- Retain seven target-specific native archives with checksums, SPDX SBOMs, dependency and notice inventories, provenance and protected publication gates. Windows packages remain unsigned and may trigger platform warnings.
+
 ### Compiler v0.2.0
 
 - Verify all seven native distributions against their installed tests and publish them together with checksums, target-specific SBOMs and provenance through the [protected release workflow](docs/release.md#publication).
