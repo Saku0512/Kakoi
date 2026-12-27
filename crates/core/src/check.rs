@@ -1163,7 +1163,12 @@ impl<'a> Checker<'a> {
                         .error(DiagnosticCode::InternalError, "missing session value"),
                 ]);
             };
-            exports.push(value.name.map(str::to_owned));
+            exports.push(value.name.map(str::to_owned).or_else(|| {
+                value.width.map(|width| match width {
+                    FixedInt::Signed(bits) => format!("i{bits}"),
+                    FixedInt::Unsigned(bits) => format!("u{bits}"),
+                })
+            }));
             regs.push(value.id);
         }
         self.mark(crate::repl::EXPORT, Inst::Print(regs));
