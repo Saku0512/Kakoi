@@ -32,6 +32,44 @@ class DocumentationSite(unittest.TestCase):
             self.assertNotIn("Choose a language", root)
             self.assertNotIn("言語を選択", root)
 
+    def test_homepage_is_a_portal_not_a_document_chapter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            stable_ids = ("hero", "why-kakoi", "model-example", "choose-a-path",
+                          "explore-kakoi")
+            for lang in build.LANGUAGES:
+                html = (output / lang / "index.html").read_text("utf-8")
+                self.assertNotIn('class="chapters"', html)
+                self.assertNotIn('class="outline"', html)
+                self.assertEqual(html.count("<h1"), 1)
+                for anchor in stable_ids:
+                    self.assertIn(f'id="{anchor}"', html, (lang, anchor))
+                self.assertIn('class="button primary"', html)
+                self.assertIn(f'href="/Kakoi/{lang}/setup/"', html)
+                self.assertIn('class="button secondary"', html)
+                self.assertIn(f'href="/Kakoi/{lang}/learn/"', html)
+                self.assertIn('class="version-link"', html)
+                why = re.search(r'<section class="why-kakoi".*?</section>', html, re.S)
+                self.assertIsNotNone(why, lang)
+                self.assertEqual(why.group(0).count('<article class="why-item">'), 3)
+                self.assertIn("int[0..23] =&gt; wrap", html)
+                paths = re.search(r'<section class="path-grid".*?</section>', html, re.S)
+                self.assertIsNotNone(paths, lang)
+                self.assertEqual(paths.group(0).count('<article class="path-item">'), 4)
+                self.assertIn('class="explore-grid"', html)
+                self.assertIn('class="portal-footer"', html)
+
+    def test_styles_define_kakoi_tokens_and_accessibility_fallbacks(self):
+        css = (build.ROOT / "site" / "style.css").read_text("utf-8")
+        for token in ("--ink", "--shell", "--ocean", "--sand", "--foam"):
+            self.assertIn(f"{token}:", css)
+        self.assertIn("clamp(", css)
+        self.assertIn("prefers-reduced-motion", css)
+        self.assertIn("forced-colors", css)
+        self.assertNotIn("@import", css)
+        self.assertNotRegex(css, r"url\(['\"]?https?://")
+
     def test_pages_use_the_kakoi_mark_as_favicon_and_brand(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)

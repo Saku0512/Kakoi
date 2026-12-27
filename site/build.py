@@ -283,6 +283,36 @@ def render(source: Path) -> str:
     return result.stdout
 
 
+def portal_footer(base: str, lang: str, edit_url: str) -> str:
+    other = "ja" if lang == "en" else "en"
+    if lang == "en":
+        documentation = "Documentation"
+        specification = "Language specification"
+        repository = "Repository"
+        alternate = "日本語"
+        edit = "Edit this page"
+    else:
+        documentation = "ドキュメント"
+        specification = "言語仕様"
+        repository = "リポジトリ"
+        alternate = "English"
+        edit = "このページを編集"
+    return f'''<footer class="portal-footer"><div class="footer-inner">
+<a href="{url(base, lang, 'learn')}">{documentation}</a>
+<a href="{url(base, lang, 'reference/language')}">{specification}</a>
+<a href="https://github.com/Saku0512/Kakoi">{repository}</a>
+<a lang="{other}" hreflang="{other}" href="{url(base, other, '')}">{alternate}</a>
+<a href="{escape(edit_url, quote=True)}">{edit}</a>
+</div></footer>'''
+
+
+def render_home_layout(body: str, base: str, lang: str, edit_url: str) -> str:
+    return (
+        f'<main id="content" tabindex="-1"><article class="home">{body}</article></main>'
+        f'{portal_footer(base, lang, edit_url)}'
+    )
+
+
 def build_pages(output: Path, base: str, site_base: str, content: Path,
                 compiler_version: str, language_edition: str, preview: bool) -> None:
     output.mkdir(parents=True, exist_ok=True)
@@ -324,8 +354,19 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
             preview_status = t["preview"].format(version=compiler_version)
             preview_html = f'<p class="preview" role="status">{preview_status}</p>' if preview else ""
             navigation = global_navigation(base, lang, page)
+            brand_current = ' aria-current="page"' if page.section == "home" else ""
             body_class = "page-home" if page.layout == "home" else "page-docs"
             article_class = "home" if page.layout == "home" else "documentation"
+            if page.layout == "home":
+                page_content = render_home_layout(body, base, lang, edit)
+            else:
+                page_content = f'''<div class="layout"><nav class="chapters" aria-label="{t['menu']}">
+<details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>
+<aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
+<main id="content" tabindex="-1"><article class="{article_class}">{body}</article>
+<nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
+<footer><a href="{escape(edit, quote=True)}">{t['edit']}</a></footer></main>
+</div>'''
             page_html = f'''<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -337,17 +378,11 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
 <link rel="alternate" hreflang="{lang}" href="{url(base, lang, route)}">
 <script src="{base}site.js" defer></script></head>
 <body class="{body_class}" data-compiler-version="{compiler_version}" data-language-edition="{language_edition}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
-<header class="site-header"><a class="brand" href="{url(base, lang, '')}"><img src="{base}favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<header class="site-header"><a class="brand" href="{url(base, lang, '')}"{brand_current}><img src="{base}favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
 {navigation}{search}{versions}<nav class="locale" aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, route)}">{t['alternate']}</a></nav></header>
 {preview_html}
 <p class="release-context"><span>{t['compiler']}: {compiler_version}</span><span>{t['edition']}: {language_edition}</span></p>
-<div class="layout"><nav class="chapters" aria-label="{t['menu']}">
-<details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>
-<aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
-<main id="content" tabindex="-1"><article class="{article_class}">{body}</article>
-<nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
-<footer><a href="{escape(edit, quote=True)}">{t['edit']}</a></footer></main>
-</div>
+{page_content}
 <script type="application/json" id="copy-labels">{{"copy":"{t['copy']}","copied":"{t['copied']}"}}</script>
 </body></html>'''
             destination = output / lang / route / "index.html"
