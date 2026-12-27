@@ -353,26 +353,51 @@ def render(source: Path) -> str:
     return result.stdout
 
 
-def portal_footer(base: str, lang: str, edit_url: str) -> str:
+def portal_footer(base: str, lang: str, edit_url: str, route: str = "") -> str:
     other = "ja" if lang == "en" else "en"
     if lang == "en":
         documentation = "Documentation"
+        project = "Project"
+        policies = "Policies"
+        tools = "Tools"
+        reference = "Reference"
         specification = "Language specification"
         repository = "Repository"
+        releases = "Releases"
+        contribute = "Contribute"
+        security = "Security"
+        license_label = "License"
         alternate = "日本語"
         edit = "Edit this page"
     else:
         documentation = "ドキュメント"
+        project = "プロジェクト"
+        policies = "ポリシー"
+        tools = "ツール"
+        reference = "リファレンス"
         specification = "言語仕様"
         repository = "リポジトリ"
+        releases = "リリース"
+        contribute = "コントリビュート"
+        security = "セキュリティ"
+        license_label = "ライセンス"
         alternate = "English"
         edit = "このページを編集"
     return f'''<footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="{documentation}"><h2>{documentation}</h2>
 <a href="{url(base, lang, 'learn')}">{documentation}</a>
-<a href="{url(base, lang, 'reference/language')}">{specification}</a>
+<a href="{url(base, lang, 'tools')}">{tools}</a>
+<a href="{url(base, lang, 'reference')}">{reference}</a>
+<a href="{url(base, lang, 'reference/language')}">{specification}</a></nav>
+<nav class="footer-group" aria-label="{project}"><h2>{project}</h2>
 <a href="https://github.com/Saku0512/Kakoi">{repository}</a>
-<a lang="{other}" hreflang="{other}" href="{url(base, other, '')}">{alternate}</a>
-<a href="{escape(edit_url, quote=True)}">{edit}</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">{releases}</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/CONTRIBUTING.md">{contribute}</a></nav>
+<nav class="footer-group" aria-label="{policies}"><h2>{policies}</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/SECURITY.md">{security}</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/LICENSE">{license_label}</a></nav>
+<div class="footer-utility"><a lang="{other}" hreflang="{other}" href="{url(base, other, route)}">{alternate}</a>
+<a href="{escape(edit_url, quote=True)}">{edit}</a></div>
 </div></footer>'''
 
 
@@ -446,7 +471,7 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
 {book_navigation(base, lang, page)}
 <main id="content" class="book-content" tabindex="-1"><article class="documentation">{body}</article>
 <nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
-<footer><a href="{escape(edit, quote=True)}">{t['edit']}</a></footer></main>
+</main>
 <aside class="book-outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
 </div>'''
             else:
@@ -455,8 +480,10 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
 <aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
 <main id="content" tabindex="-1"><article class="{article_class}">{body}</article>
 <nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
-<footer><a href="{escape(edit, quote=True)}">{t['edit']}</a></footer></main>
+</main>
 </div>'''
+            if page.layout != "home":
+                page_content += portal_footer(base, lang, edit, route)
             page_html = f'''<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

@@ -310,6 +310,77 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn(f'{url_prefix}{lang}/learn/diagnostics/', neighbors)
                     self.assertIn(f'{url_prefix}{lang}/learn/next-steps/', neighbors)
 
+    def test_language_tools_and_reference_are_distinct_portal_destinations(self):
+        for lang in build.LANGUAGES:
+            language = (build.CONTENT / lang / "language.md").read_text("utf-8")
+            tools = (build.CONTENT / lang / "tools.md").read_text("utf-8")
+            reference = (build.CONTENT / lang / "reference.md").read_text("utf-8")
+
+            for route in (
+                "learn/philosophy", "learn/types", "learn/constraints",
+                "learn/boundary-behavior", "learn/control-flow", "learn/next-steps",
+            ):
+                self.assertIn(f"](/Kakoi/{lang}/{route}/)", language, (lang, route))
+            for anchor in (
+                "types-and-constraints", "static-checking", "boundary-behavior",
+                "conformance-and-limits",
+            ):
+                self.assertIn(
+                    f"](/Kakoi/{lang}/reference/language/#{anchor})", language,
+                    (lang, anchor),
+                )
+            for command in (
+                "kakoi check", "kakoi run --interpret", "kakoi build", "kakoi fmt",
+                "kakoi repl", "kakoi explain", "kakoi doctor",
+            ):
+                self.assertIn(f"`{command}`", tools, (lang, command))
+            self.assertIn(f"](/Kakoi/{lang}/reference/cli/", tools)
+            self.assertIn(f"](/Kakoi/{lang}/reference/compiler/", tools)
+
+            for route in (
+                "reference/language", "reference/compiler", "reference/cli", "diagnostics",
+            ):
+                self.assertIn(f"](/Kakoi/{lang}/{route}/", reference, (lang, route))
+            for overview in (language, tools, reference):
+                self.assertNotIn("```ebnf", overview)
+                self.assertLess(len(overview), 12000)
+
+    def test_portal_footer_has_project_and_policy_links(self):
+        link_names = {
+            "en": (
+                "Documentation", "Repository", "Releases", "Contribute",
+                "Security", "License", "日本語", "Edit this page",
+            ),
+            "ja": (
+                "ドキュメント", "リポジトリ", "リリース", "コントリビュート",
+                "セキュリティ", "ライセンス", "English", "このページを編集",
+            ),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for lang in build.LANGUAGES:
+                for page in build.PAGES:
+                    html = (output / lang / page.route / "index.html").read_text("utf-8")
+                    footer = re.search(
+                        r'<footer class="portal-footer">.*?</footer>', html, re.S,
+                    )
+                    self.assertIsNotNone(footer, (lang, page.route))
+                    markup = footer.group(0)
+                    for name in link_names[lang]:
+                        self.assertIn(f">{name}</a>", markup, (lang, page.route, name))
+                    for target in (
+                        "https://github.com/Saku0512/Kakoi",
+                        "https://github.com/Saku0512/Kakoi/releases",
+                        "CONTRIBUTING.md", "SECURITY.md", "LICENSE",
+                    ):
+                        self.assertIn(target, markup, (lang, page.route, target))
+                    other = "ja" if lang == "en" else "en"
+                    self.assertIn(
+                        f'hreflang="{other}" href="/Kakoi/{other}/'
+                        f'{page.route + "/" if page.route else ""}"', markup,
+                    )
+
     def test_styles_define_kakoi_tokens_and_accessibility_fallbacks(self):
         css = (build.ROOT / "site" / "style.css").read_text("utf-8")
         for token in ("--ink", "--shell", "--ocean", "--sand", "--foam"):

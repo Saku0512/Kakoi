@@ -1,10 +1,46 @@
-# Language reference
+# The Kakoi language
 
-These pages describe compiler v0.3.0 implementing part of language edition v0.3.0. A language edition and a compiler release are separate versions. The [complete language specification](/Kakoi/en/reference/language/) is broader than the supported compiler subset.
+Kakoi describes admissible values and boundary behavior in types. This overview maps ideas to the explanatory Book and to normative specification sections. Language edition v0.3.0 and compiler release v0.3.0 are separate versions; support limits belong to the compiler reference.
+
+## Values first {#values-first}
+
+A type is a set of valid stored values. Constraints narrow the set, a name gives it nominal identity, and a policy chooses an eligible response when a destination receives an out-of-domain candidate. Start with [Design philosophy](/Kakoi/en/learn/philosophy/) and [Type map](/Kakoi/en/learn/types/), then use the normative [Types and constraints](/Kakoi/en/reference/language/#types-and-constraints).
+
+## Constraints and evidence {#constraints-and-evidence}
+
+Intervals, alternatives, string/array conditions, and pure `where` predicates describe domains. Membership observes the original value and can narrow an unchanged candidate; it never runs a correction policy. Learn from [Constraints](/Kakoi/en/learn/constraints/) and confirm decisions under [Static checking](/Kakoi/en/reference/language/#static-checking).
+
+## Boundaries are explicit {#boundaries}
+
+Strict rejection is the default. Eligible domains can use directional correction or whole-domain replacement, but a policy never enlarges the stored domain or fixes incompatible identity. [Boundary behavior](/Kakoi/en/learn/boundary-behavior/) explains the model; [Boundary behavior in the specification](/Kakoi/en/reference/language/#boundary-behavior) defines exact eligibility.
+
+## Programs preserve the model {#programs}
+
+Bindings, fields, elements, parameters, and returns are typed destinations. Conditions and membership supply flow evidence; finite loops enumerate proven domains; function calls check both arguments and results. Continue with [Control flow and functions](/Kakoi/en/learn/control-flow/).
+
+## Records {#records}
+
+`struct` defines a fixed set of named fields. Record literals construct every field against its destination, and a pure predicate can relate completed fields. Component types remain invariant after construction. The [aggregate chapter](/Kakoi/en/learn/arrays-records-enums/) explains the model.
+
+## Enums {#enums}
+
+`enum` defines a closed set of distinct variants selected through the type name. Simple variants are in the candidate compiler subset; weights and broader sampling rules remain separately documented language features.
+
+## Character sets {#character-sets}
+
+`char` contains one Unicode scalar. A named character domain can constrain every scalar in a string through `chars`, independently from scalar `len` and UTF-8 `bytes`.
+
+## Patterns {#patterns}
+
+`string[pattern: /.../]` applies Kakoi's bounded whole-string pattern language. The candidate supports the documented regular subset without captures, backreferences, lookaround, or flags.
+
+## Where predicates {#where-predicates}
+
+A pure terminating `where` predicate filters a scalar or completed record after ordinary component checks. Its implicit `value` is the candidate. Validation cannot perform I/O, draws, or writes.
 
 ## Supported example {#supported-example}
 
-Type declarations use `is` between the name and definition; `=` remains the value-assignment operator. This complete program combines a simple enum, a Unicode character domain, `chars`, a pattern, a record and a pure `where` predicate. The documentation test checks and interprets these exact bytes with the compiler from this release branch; it prints `confirmed ABC 540 600`.
+This complete program uses only the documented compiler v0.3.0 candidate subset. The documentation verifier checks and interprets the exact bytes and expects `confirmed ABC 540 600`.
 
 ```kakoi
 type Status is enum { pending, confirmed };
@@ -20,30 +56,8 @@ fn main() {
 }
 ```
 
-## Records {#records}
+## Specification, implementation, and limits {#compiler-limits}
 
-`struct` declares a fixed record shape. Record literals name every field, field access uses `.`, and completed record writes keep component types invariant. Compiler v0.3.0 supports construction, selection, equality-compatible membership and guard narrowing for the reservation subset. Arrays and record mutation remain deferred.
+The language edition includes arrays, exact rationals, floats, counted and weighted sampling, and separately gated extensions. The candidate compiler implements a documented subset; an otherwise valid unsupported core construct reports `UnsupportedCore`. Resource exhaustion reports an incomplete check rather than acceptance or rejection.
 
-## Enums {#enums}
-
-`enum` declares distinct, payload-free variants such as `type Status is enum { pending, confirmed };`. Select a variant as `Status.confirmed`. The compiler supports simple variants, printing and equality; payload variants and exhaustive pattern matching are deferred.
-
-## Character sets {#character-sets}
-
-A `char` range is a set of Unicode scalar values. `string[chars: Allowed]` requires every scalar in a string to belong to the named character domain. This is separate from `len`, which counts scalars, and `bytes`, which counts UTF-8 bytes.
-
-## Patterns {#patterns}
-
-`string[pattern: /.../]` matches the entire Unicode scalar sequence. The supported regular subset includes literals, classes, groups, alternatives and bounded quantifiers. It has no captures, backreferences, lookaround or flags. Pattern delimiters and bytes are preserved by the formatter.
-
-## Where predicates {#where-predicates}
-
-A pure `where` predicate filters a scalar or completed record. In `where { value.start < value.end }`, `value` is the candidate record. Field constraints run before the record predicate, so an invalid guest name is diagnosed before a reversed interval. Predicates cannot perform I/O, draws or writes.
-
-## Compiler limits {#compiler-limits}
-
-The compiler limits tokens, literal digits, nesting, loop-rank transfers, flow alternatives and analysis work. A limit reached before a decision exits with status 4 and `ResourceLimit`; it is not acceptance or rejection. Runtime calls allow 256 active frames including `main`. See the [compiler limits](/Kakoi/en/reference/compiler/#results-and-limits) for exact bounds.
-
-## Deferred features {#deferred-features}
-
-The v0.3.0 compiler does not implement arrays, record mutation, enum payloads, exhaustive matching, counted draws or extensions. Valid source using an unimplemented core construct reports `UnsupportedCore` with status 3. Do not use the language specification alone as a compiler support matrix.
+Use [Next steps](/Kakoi/en/learn/next-steps/) to choose the right document and [Conformance and limits](/Kakoi/en/reference/language/#conformance-and-limits) for the normative boundary. Use the [compiler reference](/Kakoi/en/reference/compiler/) for implemented source and exact resource limits.
