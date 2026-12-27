@@ -6,7 +6,7 @@ pub(super) enum ValidationStage<'a> {
     Bounds(Arc<IntegerSet>),
     Rational(Arc<RationalSet>),
     Text(text::TextRules),
-    Array(ArrayRules),
+    Array(Arc<ArrayRules>),
     Predicate(Span, Rc<Expr<'a>>),
 }
 
@@ -165,7 +165,7 @@ pub(super) struct Domain<'a> {
     pub(super) stages: ValidationStages<'a>,
     pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
-    pub(super) array: ArrayRules,
+    pub(super) array: Option<Arc<ArrayRules>>,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
@@ -873,7 +873,8 @@ fn array_domain<'a>(
         ));
     }
     domain.structure = Some(rules.key().into());
-    domain.array = rules.clone();
+    let rules = Arc::new(rules);
+    domain.array = Some(rules.clone());
     domain.stages.push(ValidationStage::Array(rules));
     Ok(Some(domain))
 }
