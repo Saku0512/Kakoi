@@ -25,7 +25,7 @@ enum Fact {
     Record(Vec<Option<Fact>>),
     // Predicate stages proven for this exact unchanged payload by a declared
     // domain or a successful explicit membership test.
-    Validated(Box<Fact>, Arc<Vec<(usize, usize)>>),
+    Validated(Box<Fact>, Arc<Vec<(usize, usize)>>, Arc<Vec<String>>),
 }
 // Each site records whether the predicate held for this value.
 type TextSites = Arc<Vec<(usize, bool)>>;
@@ -67,21 +67,21 @@ impl Fact {
 
     fn raw(&self) -> &Self {
         match self {
-            Self::Validated(value, _) => value.raw(),
+            Self::Validated(value, _, _) => value.raw(),
             value => value,
         }
     }
 
     fn raw_mut(&mut self) -> &mut Self {
         match self {
-            Self::Validated(value, _) => value.raw_mut(),
+            Self::Validated(value, _, _) => value.raw_mut(),
             value => value,
         }
     }
 
     fn witnesses(&self) -> &[(usize, usize)] {
         match self {
-            Self::Validated(_, witnesses) => witnesses,
+            Self::Validated(_, witnesses, _) => witnesses,
             _ => &[],
         }
     }
@@ -95,17 +95,46 @@ impl Fact {
         witnesses.sort_unstable();
         witnesses.dedup();
         let raw = match self {
-            Self::Validated(value, _) => *value,
+            Self::Validated(value, _, arrays) => {
+                return Self::Validated(value, Arc::new(witnesses), arrays);
+            }
             value => value,
         };
-        Self::Validated(Box::new(raw), Arc::new(witnesses))
+        Self::Validated(Box::new(raw), Arc::new(witnesses), Arc::new(vec![]))
     }
 
-    fn proves(&self, required: &[Span]) -> bool {
+    fn with_array_witnesses(self, required: &[String]) -> Self {
+        if required.is_empty() {
+            return self;
+        }
+        let mut witnesses = match &self {
+            Self::Validated(_, _, witnesses) => witnesses.as_ref().clone(),
+            _ => vec![],
+        };
+        witnesses.extend_from_slice(required);
+        witnesses.sort();
+        witnesses.dedup();
+        match self {
+            Self::Validated(value, predicates, _) => {
+                Self::Validated(value, predicates, Arc::new(witnesses))
+            }
+            value => Self::Validated(Box::new(value), Arc::new(vec![]), Arc::new(witnesses)),
+        }
+    }
+
+    fn proves(&self, required: &[Span], required_arrays: &[String]) -> bool {
         let witnesses = self.witnesses();
-        required
+        let predicates = required
             .iter()
-            .all(|stage| witnesses.contains(&(stage.0, stage.1)))
+            .all(|stage| witnesses.contains(&(stage.0, stage.1)));
+        let arrays: &[String] = match self {
+            Self::Validated(_, _, witnesses) => witnesses.as_slice(),
+            _ => &[],
+        };
+        predicates
+            && required_arrays
+                .iter()
+                .all(|rule| arrays.binary_search(rule).is_ok())
     }
 }
 
@@ -381,7 +410,9 @@ impl<'a> Flow<'_, 'a> {
             Type::Enum(_) | Type::Array(_) => Fact::Either,
         };
         let predicates = domain.stages.predicate_ids().collect::<Vec<_>>();
+        let arrays = domain.stages.array_rule_keys();
         fact.with_witnesses(&predicates)
+            .with_array_witnesses(&arrays)
     }
 
     // The first pass checks nominal identity. Keep only the payload rules.
@@ -1126,6 +1157,7 @@ impl<'a> Flow<'_, 'a> {
         }
         let needs_proof = self.c.proof_sites.contains(&at);
         let required_predicates = d.stages.predicate_ids().collect::<Vec<_>>();
+        let required_arrays = d.stages.array_rule_keys();
         let mut unknown = needs_proof
             && values
                 .iter()
@@ -1135,7 +1167,8 @@ impl<'a> Flow<'_, 'a> {
         let mut failure = None;
         for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
             let Some(fact) = slot else { continue };
-            let predicates_proven = !needs_proof || fact.proves(&required_predicates);
+            let predicates_proven =
+                !needs_proof || fact.proves(&required_predicates, &required_arrays);
             let (inside, outside) = match fact.raw_mut() {
                 Fact::Int(_) if d.ty == Type::Int && d.bounds.is_none() => (true, false),
                 Fact::Float(_) if d.ty == Type::Float => (true, false),
@@ -1237,6 +1270,11 @@ impl<'a> Flow<'_, 'a> {
                     continue;
                 }
                 Fact::Array(_) if matches!(d.ty, Type::Array(_)) => (true, false),
+                Fact::Either if matches!(d.ty, Type::Array(_)) => {
+                    unknown |= !predicates_proven;
+                    good |= predicates_proven;
+                    continue;
+                }
                 Fact::Record(_) if matches!(d.ty, Type::Record(_)) => (true, false),
                 Fact::Exact(v) if v.ty() == d.ty => {
                     let invalid = match v {

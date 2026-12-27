@@ -239,12 +239,20 @@ fn interpreter_propagates_both_output_errors() {
 
 #[test]
 fn nested_constraints_respect_the_type_budget() {
-    let src = format!(
-        "type T is {}string{};fn main(){{}}",
-        "string[chars:".repeat(100),
-        "]".repeat(100)
-    );
-    assert_eq!(check(src.as_bytes()).unwrap_err().code, "ResourceLimit");
+    std::thread::Builder::new()
+        .name("nested-type-budget".into())
+        .stack_size(4 * 1024 * 1024)
+        .spawn(|| {
+            let src = format!(
+                "type T is {}string{};fn main(){{}}",
+                "string[chars:".repeat(100),
+                "]".repeat(100)
+            );
+            assert_eq!(check(src.as_bytes()).unwrap_err().code, "ResourceLimit");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]

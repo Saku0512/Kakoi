@@ -65,14 +65,18 @@ impl<'a> Test<'a> {
         }
     }
 
-    fn require_predicates(
+    fn require_proofs(
         mut self,
         key: Option<&'a str>,
         original: &Fact,
         required: &[Span],
+        required_arrays: &[String],
         known: Option<bool>,
     ) -> Self {
-        if required.is_empty() || !self.yes || original.proves(required) {
+        if required.is_empty() && required_arrays.is_empty()
+            || !self.yes
+            || original.proves(required, required_arrays)
+        {
             return self;
         }
         if known == Some(false) {
@@ -83,7 +87,8 @@ impl<'a> Test<'a> {
             .take()
             .and_then(|(_, yes, _)| yes)
             .unwrap_or_else(|| original.clone())
-            .with_witnesses(required);
+            .with_witnesses(required)
+            .with_array_witnesses(required_arrays);
         self.yes = true;
         self.no = known != Some(true);
         self.update = key.map(|name| (name, Some(narrowed), Some(original.clone())));
@@ -439,6 +444,7 @@ impl<'a> Flow<'_, 'a> {
                     return Ok((vec![], vec![], paths));
                 };
                 let required = domain.stages.predicate_ids().collect::<Vec<_>>();
+                let required_arrays = domain.stages.array_rule_keys();
                 let known = self.c.known_guards.get(&e.span).copied();
                 values
                     .into_iter()
@@ -557,9 +563,20 @@ impl<'a> Flow<'_, 'a> {
                                         .map(|key| (key, Some(narrowed), Some(fact.clone()))),
                                 }
                             }
+                            Fact::Array(_) | Fact::Either
+                                if matches!(domain.ty, Type::Array(_)) =>
+                            {
+                                Test::both()
+                            }
                             _ => Test::default(),
                         };
-                        Ok(test.require_predicates(binding(lhs), &fact, &required, known))
+                        Ok(test.require_proofs(
+                            binding(lhs),
+                            &fact,
+                            &required,
+                            &required_arrays,
+                            known,
+                        ))
                     })
                     .collect::<Result<_>>()?
             }
