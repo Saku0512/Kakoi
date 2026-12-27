@@ -172,6 +172,17 @@ class Tools(unittest.TestCase):
             self.assertEqual(out, b"3\n")
             self.assertIn(f"{code} [bytes {i}..{j}]".encode(), err)
 
+    def test_session_keeps_inferred_and_contextual_array_types(self):
+        script = (
+            b"type Hour is int[0..23]=>wrap;\n"
+            b"let xs=[Hour(24)];\n"
+            b"var grid:array<array<Hour>>=[[], xs];\n"
+            b"print(xs[0],grid[1][0]);\n"
+            b"fn first(row:array<Hour>)->Hour{return row[0];}\n"
+            b"first(xs)\n"
+        )
+        self.assertEqual(self.cli("repl", data=script), (b"0 0\n0\n", b""))
+
     def test_session_implicit_return_without_bindings(self):
         script = b"fn twice(n:int)->int{return n+n;}\ntwice(21)\n"
         self.assertEqual(self.cli("repl", data=script), (b"42\n", b""))
@@ -346,6 +357,11 @@ d
         self.assertEqual(out, b"101\nConfirmed\n")
         self.assertEqual(err.count(b"WrongType"), 1)
         self.assertNotIn(b"unknown value 'confirmed'", err)
+
+    def test_repl_retains_inferred_integer_width(self):
+        out, err = self.cli("repl", data=b"var x=u8(255)\nx=256;\nx\n", status=1)
+        self.assertEqual(out, b"255\n")
+        self.assertIn(b"ConstraintViolation", err)
 
     def test_repl_rollback(self):
         script = b"""type T is int[0..3];

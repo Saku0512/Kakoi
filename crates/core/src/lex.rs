@@ -8,7 +8,7 @@ pub use pattern::{Pattern, PatternAtom, PatternPart, Repetition};
 pub enum Kind {
     Word,
     Integer,
-    Float,
+    Float(crate::Binary64),
     Char(char),
     Pattern(Pattern),
     Text(String),
@@ -156,7 +156,14 @@ pub(crate) fn scan_text(s: &str) -> Result<Vec<Token<'_>>> {
                 i += rest.bytes().take_while(u8::is_ascii_digit).count();
                 if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
                     i += 1 + s[i + 1..].bytes().take_while(u8::is_ascii_digit).count();
-                    Kind::Float
+                    let value: f64 = s[start..i].parse().expect("decimal digits and point");
+                    if value.is_infinite() {
+                        return Err(Span(start, i).error(
+                            DiagnosticCode::InvalidToken,
+                            "float literal rounds to infinity",
+                        ));
+                    }
+                    Kind::Float(crate::Binary64::new(value))
                 } else {
                     Kind::Integer
                 }

@@ -1,4 +1,5 @@
 mod aggregate;
+mod arrays;
 mod blocks;
 mod control;
 mod domains;
@@ -8,7 +9,7 @@ mod loops;
 mod predicates;
 mod text;
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
-use crate::{integer_set::IntegerSet, sampling::Population};
+use crate::{integer_set::IntegerSet, rational_set::RationalSet, sampling::Population};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
 use std::{
     collections::{HashMap, HashSet},
@@ -31,6 +32,7 @@ enum Knowledge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate<'a> {
     id: Reg,
+    width: Option<FixedInt>,
     name: Option<&'a str>,
     pending: bool,
     knowledge: Knowledge,
@@ -117,7 +119,8 @@ struct Checker<'a> {
     // A draw has a type placeholder here. The flow pass owns its payload
     // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
-    record_domains: HashMap<Reg, Domain<'a>>,
+    aggregate_domains: HashMap<Reg, Domain<'a>>,
+    index_elements: HashMap<Span, Arc<Domain<'a>>>,
     selections: HashMap<Span, usize>,
     record_orders: HashMap<Span, Vec<usize>>,
     record_membership_sources: HashMap<Span, Domain<'a>>,
@@ -127,9 +130,12 @@ impl<'a> Checker<'a> {
     fn placeholder(domain: &Domain<'a>) -> Value {
         match domain.ty {
             Type::Int => Value::Int(BigInt::ZERO),
+            Type::Rational => Value::Rational(BigInt::ZERO.into()),
+            Type::Float => Value::Float(crate::Binary64::new(0.0)),
             Type::Bool => Value::Bool(false),
             Type::Char => Value::Char('\0'),
             Type::String => Value::String("".into()),
+            Type::Array(ty) => Value::Array(ty, Arc::from([])),
             Type::Record(owner) => Value::Record(
                 owner,
                 domain
@@ -163,11 +169,7 @@ impl<'a> Checker<'a> {
                     .and_then(|d| d.fields.as_ref())
                     .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
                     .map(|(_, field)| field);
-                if matches!(value.node, Node::Record(..)) && field.is_some() {
-                    self.record_literal(value, field)
-                } else {
-                    self.expr(value)
-                }
+                self.contextual(value, field)
             })
             .collect::<Vec<_>>();
         let domain = if let Some(expected) = expected {
@@ -176,20 +178,24 @@ impl<'a> Checker<'a> {
             }
             expected.clone()
         } else {
-            let fields = entries
+            let mut fields = entries
                 .iter()
                 .zip(&values)
                 .map(|((name, _), value)| Some((name.0, self.infer((*value)?)?)))
                 .collect::<Option<Vec<_>>>()?;
             Domain {
-                ty: Type::Record(e.span.0),
+                ty: self.budget.record_layout(e.span, &mut fields),
+                width: None,
                 name: None,
+                annotation: None,
+                element: None,
                 fields: Some(Arc::new(fields)),
                 variants: None,
                 enum_origin: None,
                 structure: None,
                 stages: Default::default(),
                 post_predicate_constraints: false,
+                rational: None,
                 bounds: None,
                 correction: None,
                 text: Default::default(),
@@ -208,9 +214,18 @@ impl<'a> Checker<'a> {
                 })
                 .collect(),
         );
-        let mut regs = Vec::with_capacity(fields.len());
+        let mut regs = vec![0; fields.len()];
         let mut knowledge = Knowledge::Constant;
-        for (name, field) in fields.iter() {
+        let write_order = self
+            .budget
+            .record_write_order
+            .get(&domain.annotation.unwrap_or(e.span))
+            .cloned();
+        for position in 0..fields.len() {
+            let slot = write_order
+                .as_ref()
+                .map_or(position, |order| order[position]);
+            let (name, field) = &fields[slot];
             let Some((index, (_, value))) = entries
                 .iter()
                 .enumerate()
@@ -222,7 +237,7 @@ impl<'a> Checker<'a> {
             let result = self.write(Name(*name, value.span), field, candidate);
             let checked = record(&mut self.errors, result)?;
             knowledge = knowledge.max(checked.knowledge);
-            regs.push(checked.id);
+            regs[slot] = checked.id;
         }
         if entries.len() != fields.len() {
             return None;
@@ -249,9 +264,10 @@ impl<'a> Checker<'a> {
             Some(fact),
         );
         let id = record(&mut self.errors, result)?;
-        self.record_domains.insert(id, domain.clone());
+        self.aggregate_domains.insert(id, domain.clone());
         Some(Candidate {
             id,
+            width: domain.width,
             name: domain.name,
             pending: false,
             knowledge,
@@ -264,7 +280,7 @@ impl<'a> Checker<'a> {
         destination: &Domain<'a>,
         value: Candidate<'a>,
     ) -> Result<Candidate<'a>> {
-        let Some(source) = self.record_domains.get(&value.id).cloned() else {
+        let Some(source) = self.aggregate_domains.get(&value.id).cloned() else {
             return Ok(value);
         };
         let (Some(want), Some(have)) = (destination.fields.as_ref(), source.fields.as_ref()) else {
@@ -325,9 +341,10 @@ impl<'a> Checker<'a> {
             },
             Some(fact),
         )?;
-        self.record_domains.insert(id, destination.clone());
+        self.aggregate_domains.insert(id, destination.clone());
         Ok(Candidate {
             id,
+            width: destination.width,
             name: destination.name,
             pending: false,
             knowledge: value.knowledge,
@@ -374,7 +391,8 @@ impl<'a> Checker<'a> {
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
-            record_domains: HashMap::new(),
+            aggregate_domains: HashMap::new(),
+            index_elements: HashMap::new(),
             selections: HashMap::new(),
             record_orders: HashMap::new(),
             record_membership_sources: HashMap::new(),
@@ -388,6 +406,9 @@ impl<'a> Checker<'a> {
     fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
         if let Some(Value::Int(n)) = fact {
             self.charge_integer(span, n)?;
+        } else if let Some(Value::Rational(r)) = fact {
+            self.charge_integer(span, r.numer())?;
+            self.charge_integer(span, r.denom())?;
         }
         Ok(())
     }
@@ -441,9 +462,55 @@ impl<'a> Checker<'a> {
         })?;
         self.push(span, Inst::Apply(op, args), Some(value))
     }
+    fn check_comparison_components(&mut self, span: Span, domain: &Domain<'a>) -> Result<()> {
+        let components = domain.element.iter().map(Arc::as_ref).chain(
+            domain
+                .fields
+                .iter()
+                .flat_map(|fields| fields.iter().map(|(_, field)| field)),
+        );
+        for field in components {
+            self.budget.charge_domain(1, span)?;
+            if field.ty == Type::Float {
+                let nan = Value::Float(crate::Binary64::new(f64::NAN));
+                match self.check_predicate_stages(Name("component", span), field, nan) {
+                    Err(error) if error.code == "ConstraintViolation" => {}
+                    Err(error) => return Err(error),
+                    Ok(()) => {
+                        return Err(span.error(
+                            DiagnosticCode::InvalidOperation,
+                            "aggregate comparison requires float components to exclude NaN",
+                        ));
+                    }
+                }
+            } else {
+                self.check_comparison_components(span, field)?;
+            }
+        }
+        Ok(())
+    }
     fn operation(&mut self, op: Op, span: Span, args: &[Candidate<'a>]) -> Result<Candidate<'a>> {
+        if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge)
+            && matches!(self.fact(args[0].id), Value::Array(..))
+        {
+            if let Some((a, b)) = self.infer(args[0]).zip(self.infer(args[1])) {
+                self.check_comparison_components(span, &a)?;
+                self.check_comparison_components(span, &b)?;
+                if !a.comparison_compatible(&b, !matches!(op, Op::Eq | Op::Ne)) {
+                    return Err(span.error(
+                        DiagnosticCode::InvalidOperation,
+                        "incompatible array comparison",
+                    ));
+                }
+            }
+        }
         let mut name = None;
         for arg in args {
+            if matches!(op, Op::Eq | Op::Ne) && matches!(self.fact(arg.id), Value::Record(..)) {
+                if let Some(domain) = self.infer(*arg) {
+                    self.check_comparison_components(span, &domain)?;
+                }
+            }
             if let Some(n) = arg.name {
                 if name.is_some_and(|x| x != n) {
                     return Err(span.error(
@@ -460,8 +527,8 @@ impl<'a> Checker<'a> {
         if self.symbolic
             && knowledge != Knowledge::Constant
             && matches!(op, Op::Div | Op::Rem)
-            && !(args[1].knowledge == Knowledge::Constant
-                && matches!(self.fact(args[1].id), Value::Int(n) if n != &BigInt::ZERO))
+            && matches!(self.fact(args[1].id).ty(), Type::Int | Type::Rational)
+            && !(args[1].knowledge == Knowledge::Constant && !self.fact(args[1].id).is_zero())
         {
             self.flow_sites.insert(span.0);
         }
@@ -474,6 +541,8 @@ impl<'a> Checker<'a> {
             let placeholder = match op.result(&types) {
                 Some(Type::Bool) => Value::Bool(false),
                 Some(Type::Int) => Value::Int(BigInt::ZERO),
+                Some(Type::Rational) => Value::Rational(BigInt::ZERO.into()),
+                Some(Type::Float) => Value::Float(crate::Binary64::new(0.0)),
                 _ => {
                     return Err(span.error(
                         DiagnosticCode::InvalidOperation,
@@ -491,6 +560,7 @@ impl<'a> Checker<'a> {
         Ok(Candidate {
             id,
             name,
+            width: None,
             pending: name.is_some(),
             knowledge,
         })
@@ -510,15 +580,30 @@ impl<'a> Checker<'a> {
         } else {
             v
         };
+        if let Some((expected, actual)) = d.element.as_ref().zip(
+            self.aggregate_domains
+                .get(&v.id)
+                .and_then(|d| d.element.as_ref()),
+        ) {
+            if !expected.same_component(actual) {
+                return Err(span.error(
+                    DiagnosticCode::WrongType,
+                    "completed array has incompatible element type",
+                ));
+            }
+        }
         let mut id = v.id;
         let value = self.facts[id].as_ref().unwrap();
         if d.ty != value.ty() || v.name.is_some() && v.name != d.name {
             let describe = |name: Option<&str>, ty: Type| {
                 let base = match ty {
                     Type::Int => "int",
+                    Type::Rational => "rational",
+                    Type::Float => "float",
                     Type::Bool => "bool",
                     Type::String => "string",
                     Type::Char => "char",
+                    Type::Array(_) => "array",
                     Type::Record(_) => "record",
                     Type::Enum(_) => "enum",
                 };
@@ -536,7 +621,7 @@ impl<'a> Checker<'a> {
         if self.symbolic {
             if v.knowledge != Knowledge::Constant
                 && d.correction.is_none()
-                && (d.bounds.is_some() || !d.text.unrestricted())
+                && (d.bounds.is_some() || d.rational.is_some() || !d.text.unrestricted())
             {
                 self.flow_sites.insert(span.0);
             }
@@ -559,6 +644,7 @@ impl<'a> Checker<'a> {
             }
             return Ok(Candidate {
                 id,
+                width: d.width,
                 name: d.name,
                 pending: false,
                 knowledge: v.knowledge,
@@ -567,6 +653,7 @@ impl<'a> Checker<'a> {
         // Type-only inputs still need an executable correction instruction.
         if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
             return Ok(Candidate {
+                width: d.width,
                 name: d.name,
                 pending: false,
                 ..v
@@ -578,6 +665,10 @@ impl<'a> Checker<'a> {
                 d.text
                     .check(s, d.name, dest, span, &mut self.budget)
                     .map_err(|e| e.in_flow(flow))?;
+            }
+        } else if let (Value::Rational(n), Some(set)) = (value, d.rational.as_ref()) {
+            if !(self.skipped && flow || set.contains(n)) {
+                return Err(d.rational_violation(Name(dest, span), n).in_flow(flow));
             }
         } else if let Some(set) = d.bounds.as_deref() {
             let (measure, base) = match value {
@@ -618,6 +709,7 @@ impl<'a> Checker<'a> {
         }
         Ok(Candidate {
             id,
+            width: d.width,
             name: d.name,
             pending: false,
             knowledge: v.knowledge,
@@ -668,6 +760,14 @@ impl<'a> Checker<'a> {
                             .with_evidence(dest, expected, actual));
                     }
                 }
+                ValidationStage::Rational(set) => {
+                    let Value::Rational(n) = &candidate else {
+                        return self.defer_predicate(span);
+                    };
+                    if !set.contains(n) {
+                        return Err(d.rational_violation(Name(dest, span), n));
+                    }
+                }
                 ValidationStage::Text(rules) => {
                     let Value::String(text) = &candidate else {
                         return self.defer_predicate(span);
@@ -691,6 +791,7 @@ impl<'a> Checker<'a> {
                                     format!("a string of {} UTF-8 bytes", text.len())
                                 }
                                 Value::String(text) => format!("{text:?}"),
+                                Value::Array(..) => "an array".into(),
                                 Value::Record(..) => "a record".into(),
                                 _ => candidate.to_string(),
                             };
@@ -769,6 +870,7 @@ impl<'a> Checker<'a> {
         used: bool,
     ) -> Option<Candidate<'a>> {
         let signature = self.call_sigs.get(name).cloned();
+        let constructor = self.types.get(name).cloned().flatten();
         let values = args
             .iter()
             .enumerate()
@@ -776,12 +878,9 @@ impl<'a> Checker<'a> {
                 let expected = signature
                     .as_ref()
                     .and_then(|sig| sig.parameters.get(i))
-                    .map(|(_, d)| d);
-                if matches!(arg.node, Node::Record(..)) && expected.is_some() {
-                    self.record_literal(arg, expected)
-                } else {
-                    self.expr(arg)
-                }
+                    .map(|(_, d)| d)
+                    .or(constructor.as_ref());
+                self.contextual(arg, expected)
             })
             .collect::<Vec<_>>();
         if let Some(local) = self.locals.get(name) {
@@ -831,11 +930,12 @@ impl<'a> Checker<'a> {
                     let fact = Self::placeholder(&result);
                     let pushed = self.push(span, inst, Some(fact));
                     let id = record(&mut self.errors, pushed)?;
-                    if matches!(result.ty, Type::Record(_)) {
-                        self.record_domains.insert(id, result.clone());
+                    if matches!(result.ty, Type::Record(_) | Type::Array(_)) {
+                        self.aggregate_domains.insert(id, result.clone());
                     }
                     return Some(Candidate {
                         id,
+                        width: result.width,
                         name: result.name,
                         pending: false,
                         knowledge: Knowledge::Flow,
@@ -851,9 +951,6 @@ impl<'a> Checker<'a> {
                 "'print' cannot supply a call result",
             ));
             return None;
-        }
-        if other_scalar(name) {
-            return self.unsupported(span, name);
         }
         if name == "main"
             && !self.recovering_entry
@@ -898,12 +995,17 @@ impl<'a> Checker<'a> {
             return None;
         };
         let v = *values.first()?;
+        if name == "rational" && v.name.is_none() && self.fact(v.id).ty() == Type::Int {
+            let converted = self.operation(Op::ToRational, span, &[v]);
+            return record(&mut self.errors, converted);
+        }
         if let Some(d) = target {
             let result = self.write(Name(name, arg.span), &d, v);
             record(&mut self.errors, result)
         } else {
             Some(Candidate {
                 id: v.id,
+                width: v.width,
                 name: None,
                 pending: false,
                 knowledge: v.knowledge,
@@ -957,10 +1059,9 @@ impl<'a> Checker<'a> {
                 }
                 return self.unsupported(*span, feature);
             }
-            Node::Record(entries) => {
-                let _ = entries;
-                return self.record_literal(e, None);
-            }
+            Node::Array(elements) => return self.array_literal(e.span, elements, None),
+            Node::Apply(Op::Index, at, args) => return self.index(e.span, *at, args),
+            Node::Record(_) => return self.record_literal(e, None),
             Node::Select(value, member, at) => {
                 if let Node::Read(type_name) = value.node {
                     if self.locals.get(type_name.0).is_none() {
@@ -977,6 +1078,7 @@ impl<'a> Checker<'a> {
                                     let id = record(&mut self.errors, constant)?;
                                     return Some(Candidate {
                                         id,
+                                        width: None,
                                         name: type_name,
                                         pending: false,
                                         knowledge: Knowledge::Constant,
@@ -992,11 +1094,15 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let receiver = self.expr(value)?;
-                let domain = self.record_domains.get(&receiver.id).cloned().or_else(|| {
-                    receiver
-                        .name
-                        .and_then(|name| self.types.get(name).cloned().flatten())
-                });
+                let domain = self
+                    .aggregate_domains
+                    .get(&receiver.id)
+                    .cloned()
+                    .or_else(|| {
+                        receiver
+                            .name
+                            .and_then(|name| self.types.get(name).cloned().flatten())
+                    });
                 let Some(domain) = domain else {
                     return self.unsupported(*at, "member selection");
                 };
@@ -1024,11 +1130,12 @@ impl<'a> Checker<'a> {
                     Some(fact),
                 );
                 let id = record(&mut self.errors, result)?;
-                if matches!(selected.ty, Type::Record(_)) {
-                    self.record_domains.insert(id, selected.clone());
+                if matches!(selected.ty, Type::Record(_) | Type::Array(_)) {
+                    self.aggregate_domains.insert(id, selected.clone());
                 }
                 return Some(Candidate {
                     id,
+                    width: selected.width,
                     name: selected.name,
                     pending: false,
                     knowledge: receiver.knowledge,
@@ -1054,6 +1161,7 @@ impl<'a> Checker<'a> {
                 self.push(*at, Inst::Draw(population), Some(placeholder))
                     .map(|id| Candidate {
                         id,
+                        width: d.width,
                         name: d.name,
                         knowledge: Knowledge::TypeOnly,
                         pending: false,
@@ -1061,6 +1169,7 @@ impl<'a> Checker<'a> {
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
+                width: None,
                 name: None,
                 pending: false,
                 knowledge: Knowledge::Constant,
@@ -1133,7 +1242,7 @@ impl<'a> Checker<'a> {
 
     fn export_values(
         &mut self,
-        exports: &mut Vec<Option<String>>,
+        (source, exports): (&str, &mut Vec<Option<String>>),
     ) -> std::result::Result<(), Vec<Diagnostic>> {
         // Feed the final values through ordinary block liveness and
         // register remapping. The session intercepts this one observation
@@ -1149,7 +1258,22 @@ impl<'a> Checker<'a> {
                         .error(DiagnosticCode::InternalError, "missing session value"),
                 ]);
             };
-            exports.push(value.name.map(str::to_owned));
+            exports.push(
+                value
+                    .name
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        value.width.map(|width| match width {
+                            FixedInt::Signed(bits) => format!("i{bits}"),
+                            FixedInt::Unsigned(bits) => format!("u{bits}"),
+                        })
+                    })
+                    .or_else(|| {
+                        let domain = local.domain.as_ref()?;
+                        domain.element.as_ref()?;
+                        domain.session_type(source)
+                    }),
+            );
             regs.push(value.id);
         }
         self.mark(crate::repl::EXPORT, Inst::Print(regs));
@@ -1223,11 +1347,7 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .and_then(|expr| {
                             let domain = self.return_domain.clone();
-                            if matches!(expr.node, Node::Record(..)) {
-                                self.record_literal(expr, domain.as_ref())
-                            } else {
-                                self.expr(expr)
-                            }
+                            self.contextual(expr, domain.as_ref())
                         })
                         .and_then(|v| {
                             if let Some(domain) = self.return_domain.clone() {
@@ -1264,11 +1384,7 @@ impl<'a> Checker<'a> {
                     Annotation::Scalar(ty) => self.domain(ty),
                     _ => None,
                 };
-                let candidate = if matches!(expr.node, Node::Record(..)) {
-                    self.record_literal(expr, annotated.as_ref())
-                } else {
-                    self.expr(expr)
-                };
+                let candidate = self.contextual(expr, annotated.as_ref());
                 let valid_kind = !matches!(annotation, Annotation::Scalar(_))
                     && self.recover_gaps
                     && self.errors.len() == before;
@@ -1302,11 +1418,7 @@ impl<'a> Checker<'a> {
                     .locals
                     .get(dest.0)
                     .and_then(|local| local.domain.clone());
-                let rhs = if matches!(expr.node, Node::Record(..)) {
-                    self.record_literal(expr, expected.as_ref())
-                } else {
-                    self.expr(expr)
-                };
+                let rhs = self.contextual(expr, expected.as_ref());
                 let Some(local) = self.locals.get_mut(dest.0) else {
                     self.missing_local(*dest);
                     return;
@@ -1371,22 +1483,10 @@ impl<'a> Checker<'a> {
     fn infer(&self, v: Candidate<'a>) -> Option<Domain<'a>> {
         match v.name {
             Some(n) => self.types[n].clone(),
-            None if self.record_domains.contains_key(&v.id) => {
-                self.record_domains.get(&v.id).cloned()
+            None if self.aggregate_domains.contains_key(&v.id) => {
+                self.aggregate_domains.get(&v.id).cloned()
             }
-            None => Some(Domain {
-                ty: self.fact(v.id).ty(),
-                name: None,
-                fields: None,
-                variants: None,
-                enum_origin: None,
-                structure: None,
-                stages: Default::default(),
-                post_predicate_constraints: false,
-                bounds: None,
-                text: Default::default(),
-                correction: None,
-            }),
+            None => Some(Domain::plain(self.fact(v.id).ty(), v.width)),
         }
     }
 }
@@ -1419,7 +1519,7 @@ fn lower_module<'a>(
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
     mut budget: Budget,
-    mut exports: Option<&mut Vec<Option<String>>>,
+    mut exports: Option<(&str, &mut Vec<Option<String>>)>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let signatures = file
@@ -1476,8 +1576,8 @@ fn lower_module<'a>(
             let fact = Checker::placeholder(d);
             let pushed = c.push(name.1, Inst::Param, Some(fact));
             if let Some(id) = record(&mut c.errors, pushed) {
-                if matches!(d.ty, Type::Record(_)) {
-                    c.record_domains.insert(id, d.clone());
+                if matches!(d.ty, Type::Record(_) | Type::Array(_)) {
+                    c.aggregate_domains.insert(id, d.clone());
                 }
                 c.locals.insert(
                     name.0,
@@ -1487,6 +1587,7 @@ fn lower_module<'a>(
                         domain: Some(d.clone()),
                         value: Some(Candidate {
                             id,
+                            width: d.width,
                             name: d.name,
                             pending: false,
                             knowledge: Knowledge::Flow,
@@ -1560,6 +1661,7 @@ fn lower_module<'a>(
                 Inst::Apply(_, args)
                 | Inst::Print(args)
                 | Inst::Call { args, .. }
+                | Inst::Array { elements: args, .. }
                 | Inst::Record { fields: args, .. } => {
                     for reg in args {
                         *reg += offset;
@@ -1636,7 +1738,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
 
 pub(crate) fn lower_with_exports(
     mut file: File,
-    exports: Option<&mut Vec<Option<String>>>,
+    exports: Option<(&str, &mut Vec<Option<String>>)>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     if let Some((span, _)) = file.decls.iter().find_map(|decl| decl.predicate.as_ref()) {
