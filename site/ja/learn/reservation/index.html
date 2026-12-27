@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>予約チュートリアル · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/reservation/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/reservation/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-compiler-version="v0.4.0" data-language-edition="v0.4.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/ja/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/ja/setup/">インストール</a></li><li><a href="/Kakoi/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/learn/reservation/">English</a></nav></header>
+<p class="release-context"><span>コンパイラ: v0.4.0</span><span>言語エディション: v0.4.0</span></p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/ja/learn/">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/ja/learn/boundary-behavior/">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/ja/learn/reservation/" aria-current="page">予約チュートリアル</a></li><li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="予約チュートリアル">予約チュートリアル</h1>
+<h2 id="learning-objective">学習目標</h2>
+<p>名前上の同一性、部品制約、レコード述語、所属判定による入力処理、安定診断を1つの検証済みモデルで応用します。</p>
+<h2 id="start-from-clock">時計から始める</h2>
+<p>先に<a href="/Kakoi/ja/learn/getting-started/#first-program">はじめに</a>を完了してください。<code>kakoi check</code> が成功すると何も表示せず、どちらの実行経路も <code>Saku 0</code> を表示します。予約モデルでは、同じ代入先中心の考え方を複数フィールドへ広げます。</p>
+<h2 id="model-a-reservation">予約をモデル化する</h2>
+<p>完全な<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/examples/reservation.koi">正しい予約ソース</a>は、識別子、テキスト、時刻、外部リクエストの形を分離します。</p>
+<pre class="kakoi"><code>type RoomId is int;
+type UserId is int;
+type GuestName is string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
+type Minute is int[0..1440];
+type Reservation is struct {
+    room: RoomId;
+    user: UserId;
+    guest: GuestName;
+    start: Minute;
+    end: Minute;
+} where { value.start &lt; value.end };</code></pre>
+<p><code>RoomId</code> と <code>UserId</code> はどちらも <code>int</code> でも別個の型です。<code>GuestName</code> はスカラー長と有界パターンを組み合わせます。各 <code>Minute</code> フィールドが1日の境界を先に検査し、その後 <code>Reservation</code> の述語が <code>start</code> と <code>end</code> を比較します。</p>
+<p>別の <code>Request</code> レコードは、より広いフィールド型で外部入力を表します。<code>admit</code> は <code>raw in Reservation</code> を質問として使います。正しいリクエストは accepted 側へ進み、通常の不正入力は修正ポリシーを実行せず rejected 側へ進みます。</p>
+<pre class="console"><code>$ kakoi run examples/reservation.koi --interpret
+confirmed 101 7 Saku 540 600
+accepted 101 7 Saku 540 600
+rejected
+rejected</code></pre>
+<p>1行目は直接の正しい構築、2行目は正しい外部形状のリクエストです。長さ0の区間と空の宿泊者名は、プログラムを停止せず所属判定で拒否されます。</p>
+<h2 id="correct-an-interval">拒否された区間を修正する</h2>
+<p><a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/examples/rejected/reservation-reversed.koi">拒否される逆順区間</a>は、<code>Reservation</code> へ <code>start: 600</code> と <code>end: 540</code> を直接書き込みます。各部品型は正しいものの、最後のレコード述語が false です。</p>
+<pre class="console"><code>$ kakoi check examples/rejected/reservation-reversed.koi --diagnostic-format=json
+ConstraintViolation</code></pre>
+<p>値を <code>start: 540, end: 600</code> に変更します。半開区間の滞在時間が正になり、<code>kakoi check</code> は何も表示せず成功します。<code>RoomId(...)</code> と <code>UserId(...)</code> は対応するフィールドに残してください。入れ替えると、区間とは別の <code>WrongType</code> になります。</p>
+<h2 id="common-mistake">よくある間違い</h2>
+<p>逆順区間へポリシーを追加し、業務入力を暗黙に変えることで「修正」しないでください。逆順が不正入力、利用者向け検証、意図した正規化のどれかを決め、その境界を明示的にモデル化します。</p>
+<h2 id="exercise">練習</h2>
+<p>1から8の <code>PartySize</code> と対応するリクエストフィールドを追加します。正しい2、不正な0の所属判定、不正値の直接構築を試し、各検査の前に分岐または診断を予想してください。</p>
+<h2 id="verification-boundary">検証する範囲</h2>
+<p>ドキュメント検証器は、対応するコンパイラで正しいプログラムと拒否される JSON 検査を実行します。出力バイトと診断コード・範囲の動作を英語・日本語で比較し、現在のランタイム規則の下で検査済みプログラムを動かします。</p>
+<p>これは対象例への根拠であり、Rust コンパイラ全体、LLVM への変換、ランタイム、生成された全実行ファイルの証明ではありません。v0.4.0 コンパイラ範囲外の言語機能は Book で別に明記します。</p>
+<h2 id="reference">リファレンス</h2>
+<p><a href="/Kakoi/ja/reference/language/#types-and-constraints">型と制約</a>、<a href="/Kakoi/ja/reference/language/#static-checking">静的検査</a>、<a href="/Kakoi/ja/diagnostics/">診断ディレクトリ</a>を参照してください。</p>
+<h2 id="next">次の章</h2>
+<p><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a>へ進み、Book、正確なリファレンス、ツール、適合記録、ロードマップを使い分けます。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/ja/learn/diagnostics/">前へ: 診断を読む</a><a href="/Kakoi/ja/learn/next-steps/">次へ: 次のステップ</a></nav>
+</main>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#start-from-clock">時計から始める</a></li><li><a href="#model-a-reservation">予約をモデル化する</a></li><li><a href="#correct-an-interval">拒否された区間を修正する</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#verification-boundary">検証する範囲</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/ja/tools/">ツール</a>
+<a href="/Kakoi/ja/reference/">リファレンス</a>
+<a href="/Kakoi/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/en/learn/reservation/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/main/site/ja/learn/reservation/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

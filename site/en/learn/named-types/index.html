@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Named types · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/named-types/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/named-types/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-compiler-version="v0.4.0" data-language-edition="v0.4.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/named-types/">日本語</a></nav></header>
+<p class="release-context"><span>Compiler: v0.4.0</span><span>Language edition: v0.4.0</span></p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/en/learn/types/">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/" aria-current="page">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="named-types">Named types</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Use names to separate concepts with identical representations, refine a named domain without losing identity, and make every identity change explicit.</p>
+<h2 id="distinct-identities">Every declaration is distinct</h2>
+<p><code>type</code> introduces nominal identity. <code>HP</code> and <code>Battery</code> below admit the same base integers, but their values are not interchangeable. This protects APIs from mixing concepts that happen to share a representation.</p>
+<pre class="kakoi"><code>type HP is int[0..100];
+type Battery is int[0..100];
+
+fn main() {
+    let battery: Battery = 80;
+    let health: HP = HP(base(battery));
+    print(health);
+}</code></pre>
+<p>An unnamed, base-compatible value may enter a named destination if it satisfies the constraints or policy. An already named value cannot silently take a different name.</p>
+<h2 id="constructors-and-base">Constructors and nominal conversion</h2>
+<p><code>HP(x)</code> is a constructor. It performs a destination check and applies <code>HP</code>'s eligible boundary policy. To perform a nominal conversion from <code>Battery</code> to <code>HP</code>, write <code>HP(base(battery))</code>: <code>base</code> explicitly removes the source's outer name, then the constructor establishes the destination name.</p>
+<p><code>base</code> preserves the primitive category and nested identities. On a record or array it removes only the outer name, not field or element types. On an unnamed value it changes nothing.</p>
+<h2 id="refinements">Direct refinements</h2>
+<p><code>Hour[0..11]</code> is a direct refinement of <code>Hour</code>: it keeps the <code>Hour</code> identity and intersects its value domain. A write directly to that refinement is strict even if <code>Hour</code> has <code>wrap</code>. To give the smaller domain its own correction policy, declare a new named type instead.</p>
+<pre class="text"><code>type Hour is int[0..23] =&gt; wrap;
+let early: Hour[0..11] = 9;
+let rejected: Hour[0..11] = 25;  // strict refinement; does not wrap
+type Morning is Hour[0..11] =&gt; wrap;</code></pre>
+<p>Named aggregates follow the same outer-identity rules plus component invariance. A constructor cannot use flow facts to change an existing component type.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not use <code>base</code> merely to silence an error. It is an explicit semantic decision to discard the outer concept name. Place it where that boundary is meaningful and immediately construct the intended destination when appropriate.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Define <code>Celsius</code> and <code>Percentage</code> over the same integer interval. Confirm that direct assignment fails, then write a conversion function whose name explains why the identity change is valid.</p>
+<h2 id="reference">Reference</h2>
+<p>See the normative <a href="/Kakoi/en/reference/language/#types-and-constraints">Types and constraints</a> rules for declarations, refinements, and constructors.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/en/learn/constraints/">Constraints</a> to describe precise subsets of those types.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/arrays-records-enums/">Previous: Arrays, records, and enums</a><a href="/Kakoi/en/learn/constraints/">Next: Constraints</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#distinct-identities">Every declaration is distinct</a></li><li><a href="#constructors-and-base">Constructors and nominal conversion</a></li><li><a href="#refinements">Direct refinements</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/named-types/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/main/site/en/learn/named-types/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

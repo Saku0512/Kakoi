@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Constraints · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/constraints/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/constraints/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-compiler-version="v0.4.0" data-language-edition="v0.4.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/constraints/">日本語</a></nav></header>
+<p class="release-context"><span>Compiler: v0.4.0</span><span>Language edition: v0.4.0</span></p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/en/learn/types/">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/" aria-current="page">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="constraints">Constraints</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Read interval syntax precisely, combine finite alternatives and structural conditions, and understand when membership supplies evidence for a later write.</p>
+<h2 id="ranges">Closed, open, and stepped ranges</h2>
+<p><code>[a..b]</code> includes both endpoints. Parentheses exclude an endpoint: <code>(a..b]</code>, <code>[a..b)</code>, and <code>(a..b)</code> are open and half-open forms. Omitting a bound produces <code>[..b]</code> or <code>[a..]</code>. A positive <code>step N</code> selects every Nth value from the lower anchor.</p>
+<pre class="text"><code>int[1..6]                 // 1 through 6
+int[0..10 step 2]         // 0, 2, 4, 6, 8, 10
+float[0.0..1.0)           // includes 0.0, excludes 1.0
+char[&#39;a&#39;..&#39;z&#39;]            // Unicode scalar order</code></pre>
+<p>Reversed bounds denote an empty set. Fixed-width bases still impose their own limits. Rational intervals use exact rational constants; not every bounded interval is finite or eligible for iteration and sampling.</p>
+<h2 id="alternatives">Points, alternatives, and set expressions</h2>
+<p>Vertical bars inside one constraint list alternatives: <code>int[1 | 4..6 | 10]</code>. At the type-expression level, <code>|</code> is union, <code>&amp;</code> is intersection, and <code>\</code> is difference. The resulting domain keeps holes; its minimum, maximum, and size are computed from distinct admitted values only when the required evidence exists.</p>
+<h2 id="structured-conditions">String and array conditions</h2>
+<p>Strings can constrain <code>len</code>, UTF-8 <code>bytes</code>, allowed <code>chars</code>, bounded <code>pattern</code>, <code>prefix</code>, <code>suffix</code>, <code>contains</code>, and lexical range. Arrays use <code>len</code>, <code>unique</code>, and <code>sorted</code>, while their element type remains invariant. Conditions in one list all hold; duplicate keys that would contradict the constraint structure are invalid declarations.</p>
+<pre class="text"><code>type FileId is string[
+    len: 8,
+    bytes: 8..10,
+    prefix: &quot;id-&quot;,
+    suffix: &quot;.koi&quot;
+];
+type Hand is array&lt;int[1..13]&gt;[len: 5, unique: true, sorted: asc];</code></pre>
+<h2 id="predicates-and-membership">Predicates, membership, and narrowing</h2>
+<p><code>where</code> adds a pure terminating predicate after ordinary base and component checks. Its implicit candidate is <code>value</code>. A predicate can relate record fields or call eligible validation helpers, but validation may not perform arbitrary effects or recurse without a termination proof.</p>
+<p><code>candidate in T</code> tests the original candidate; it does not run <code>T</code>'s policy. A successful runtime membership test narrows the unchanged value on the true branch and can provide evidence for a strict destination. Recomputing the expression or drawing a fresh value loses that witness.</p>
+<p>This complete supported example prints <code>4</code>.</p>
+<pre class="kakoi"><code>type EvenDigit is int[0..9] where value % 2 == 0;
+
+fn main() {
+    let digit: EvenDigit = 4;
+    print(digit);
+}</code></pre>
+<pre class="text"><code>type EvenDigit is int[0..9] where value % 2 == 0;
+
+fn keep(raw: int) -&gt; EvenDigit {
+    if (raw in EvenDigit) {
+        return raw;
+    }
+    return 0;
+}</code></pre>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not read <code>a..b</code> as universally finite. An exact rational interval has infinitely many values, and an opaque predicate can prevent the checker from proving countability even over a finite-looking cover.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Write an integer domain containing 2 and every multiple of 3 from 6 through 30, but not 18. Then write a membership guard that stores an unchanged input in that type.</p>
+<h2 id="reference">Reference</h2>
+<p>See the normative <a href="/Kakoi/en/reference/language/#types-and-constraints">Types and constraints</a>, <a href="/Kakoi/en/reference/language/#static-checking">Static checking</a>, and <a href="/Kakoi/en/reference/language/#sets-and-sampling">Sets and sampling</a> summaries.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a> to decide what a destination does when a candidate is outside its domain.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/named-types/">Previous: Named types</a><a href="/Kakoi/en/learn/boundary-behavior/">Next: Boundary behavior</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#ranges">Closed, open, and stepped ranges</a></li><li><a href="#alternatives">Points, alternatives, and set expressions</a></li><li><a href="#structured-conditions">String and array conditions</a></li><li><a href="#predicates-and-membership">Predicates, membership, and narrowing</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/constraints/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/main/site/en/learn/constraints/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

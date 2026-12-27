@@ -17,8 +17,8 @@ class Selection(unittest.TestCase):
     def test_complete_input_sets(self):
         for mode, files in [
             ("docs", {"ROADMAP.md", "docs/benchmarks.md"}),
-            ("docs", {"site/build.py", "site/releases/v0.3.0/ja/learn.md", "site/style.css"}),
-            ("full", {".github/workflows/docs-site.yml", "site/site.js"}),
+            ("docs", {"site/en/learn/index.html", "site/ja/learn/index.html", "site/style.css"}),
+            ("full", {".github/workflows/docs-site.yml", "site/assets/site.js"}),
             ("native", {"README.ja.md", "docs/tutorial.md", "docs/install.md"}),
             ("native", {"docs/guide.md", "docs/guide.ja.md", "docs/compatibility.md"}),
             ("full", {"scripts/walkthrough.py"}),

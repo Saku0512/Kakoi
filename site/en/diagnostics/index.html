@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Diagnostics · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/diagnostics/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/diagnostics/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-docs" data-compiler-version="v0.4.0" data-language-edition="v0.4.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/">Learn</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/" aria-current="page">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/diagnostics/">日本語</a></nav></header>
+<p class="release-context"><span>Compiler: v0.4.0</span><span>Language edition: v0.4.0</span></p>
+<div class="layout"><nav class="chapters" aria-label="Chapters">
+<details open><summary>Chapters</summary><ul><li><a href="/Kakoi/en/">Overview</a></li><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/">Learn</a></li><li><a href="/Kakoi/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li><li><a href="/Kakoi/en/learn/types/">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li><li><a href="/Kakoi/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a></li><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li><li><a href="/Kakoi/en/learn/clock/">First program</a></li><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/diagnostics/" aria-current="page">Diagnostics</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="/Kakoi/en/reference/language/">Language specification</a></li><li><a href="/Kakoi/en/reference/compiler/">Compiler reference</a></li><li><a href="/Kakoi/en/reference/cli/">CLI commands</a></li></ul></details></nav>
+<aside class="outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#constraint-violation">ConstraintViolation</a></li><li><a href="#wrong-type">WrongType</a></li><li><a href="#resource-limit">ResourceLimit</a></li><li><a href="#other-codes">Other codes</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article class="documentation"><h1 id="diagnostics">Diagnostics</h1>
+<p>Use <code>kakoi check FILE --diagnostic-format=json</code> for stable machine-readable records. The JSON <code>code</code> and byte span are compatibility fields; human wording may change. Add <code>--lang ja</code> for Japanese text diagnostics. JSON remains language-independent.</p>
+<h2 id="constraint-violation">ConstraintViolation</h2>
+<p>The value cannot be written to the destination constraint. Check the destination range, text conditions or <code>where</code> predicate. In the reservation tutorial, change the reversed interval to <code>start: 540, end: 600</code>.</p>
+<h2 id="wrong-type">WrongType</h2>
+<p>The source and destination types are incompatible. Nominal types stay distinct even when their underlying values match. Construct <code>RoomId(101)</code> for <code>room</code> and <code>UserId(7)</code> for <code>user</code>; do not swap them.</p>
+<h2 id="resource-limit">ResourceLimit</h2>
+<p>The compiler reached a work limit before deciding the program. Exit status 4 is incomplete checking, not a source rejection. Reduce the input or analysis complexity and report a reproducible case if ordinary source reaches this limit.</p>
+<h2 id="other-codes">Other codes</h2>
+<p><code>InvalidToken</code> and <code>SyntaxError</code> cover scanning and grammar failures. <code>InvalidDeclaration</code>, <code>DependencyCycle</code> and <code>UnknownType</code> cover declarations. <code>InvalidOperation</code>, <code>InvalidPolicy</code>, <code>MissingEvidence</code>, <code>PredicateError</code> and <code>MissingReturn</code> cover later checks. <code>UnsupportedCore</code> identifies a valid core feature outside this compiler release. Run <code>kakoi explain CODE</code> for the offline reference.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/tools/">Previous: Tools</a><a href="/Kakoi/en/reference/">Next: Reference</a></nav>
+</main>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/diagnostics/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/main/site/en/diagnostics/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

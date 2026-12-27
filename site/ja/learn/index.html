@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>学ぶ · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-compiler-version="v0.4.0" data-language-edition="v0.4.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/ja/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/ja/setup/">インストール</a></li><li><a href="/Kakoi/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/learn/">English</a></nav></header>
+<p class="release-context"><span>コンパイラ: v0.4.0</span><span>言語エディション: v0.4.0</span></p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/ja/learn/" aria-current="page">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/ja/learn/boundary-behavior/">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="kakoi-book">Kakoi Book</h1>
+<p>この本は Kakoi 言語エディション v0.4.0 の体系的な学習ルートです。Kakoi を初めて使うプログラマーと、型を中心に信頼できるデータを扱う設計を検討する読者の両方を対象にしています。</p>
+<blockquote>
+<p>Kakoi v0.4.0 は現在の安定版です。本書の例はこのリポジトリのコンパイラで検査し、実装上の制限が関係する場所では明記します。</p>
+</blockquote>
+<h2 id="reading-modes">読み方を選ぶ</h2>
+<h3 id="mode-sequential">最初から順に読む</h3>
+<p>コンパイラを導入し、時計プログラムを動かしてから章を順番に進みます。背景にあるモデルを使える段階で、必要な構文を導入するルートです。</p>
+<h3 id="mode-types">型システムを一巡する</h3>
+<p>ほかの言語の経験がある場合は、基本の型と制約から始め、実践プログラムに戻って境界の動作を文脈の中で確認できます。</p>
+<h3 id="mode-handbook">ハンドブックとして使う</h3>
+<p>章ナビゲーションとページ内目次から、必要な概念へ直接移動できます。厳密な文法、診断、CLI の動作、コンパイラの制限は<a href="/Kakoi/ja/reference/">リファレンス</a>にまとめています。</p>
+<h2 id="getting-started">Part I：基礎</h2>
+<ul>
+<li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a>で、正しい値の集合、制約、境界ポリシー、保守的な証明境界を学びます。</li>
+<li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a>で、インストールから完全な <code>.koi</code> 時計まで進み、検査・インタープリタ実行・ネイティブ実行を比較します。</li>
+<li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a>で、<code>let</code>、<code>var</code>、注釈、推論、宣言型とフロー型、名前上の同一性、コンストラクタ、<code>base</code> を扱います。</li>
+</ul>
+<h2 id="fundamental-types">Part II：基本の型</h2>
+<ul>
+<li><a href="/Kakoi/ja/learn/types/">型の全体像</a>で、すべてのプリミティブ型、集約カテゴリ、結果専用の <code>void</code> を一覧します。</li>
+<li><a href="/Kakoi/ja/learn/numbers/">数値</a>で、任意精度・固定幅整数、binary64 の <code>float</code>、正確な <code>rational</code> 値を学びます。</li>
+<li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a>で、論理、Unicode スカラ、UTF-8 バイト数、テキスト制約を学びます。</li>
+</ul>
+<h2 id="domain-modeling">Part III：ドメインモデリング</h2>
+<ul>
+<li><a href="/Kakoi/ja/learn/arrays-records-enums/">配列・レコード・列挙</a>で、集約の形、リテラル推論、部品型の不変性、バリアント、重みを学びます。</li>
+<li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a>で、名前上の同一性、直接の絞り込み、コンストラクタ、<code>base</code> による意図的な変換を学びます。</li>
+<li><a href="/Kakoi/ja/learn/constraints/">制約</a>で、区間、選択肢、構造条件、述語、所属判定、絞り込みを扱います。</li>
+<li><a href="/Kakoi/ja/learn/boundary-behavior/">境界動作</a>で、strict な拒否、方向付き修正、置換、独自分岐、拡張アクションを比較します。</li>
+</ul>
+<h2 id="programs-and-evidence">Part IV：プログラムと根拠</h2>
+<ul>
+<li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a>で、スコープ付き条件、短絡論理、有限ループ、呼び出し、戻り値、再帰上限を学びます。</li>
+<li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a>で、集合代数、メタデータ、決定的列挙、直接・個数指定抽選、シード、重みを扱います。</li>
+<li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a>で、不正値、証明不足、互換性のない型、未対応機能、未完了の検査を区別します。</li>
+</ul>
+<h2 id="going-further">Part V：応用と続き</h2>
+<ul>
+<li><a href="/Kakoi/ja/learn/reservation/">予約チュートリアル</a>で、名前付きフィールド、テキスト・区間制約、レコード述語、入力の所属判定、安定診断を組み合わせます。</li>
+<li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a>で、Book から正確な言語・コンパイラ・CLI・ツール・適合・ロードマップの境界へ進みます。</li>
+</ul>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/ja/learn/philosophy/">次へ: 設計思想</a></nav>
+</main>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#reading-modes">読み方を選ぶ</a></li><li><a href="#mode-sequential">最初から順に読む</a></li><li><a href="#mode-types">型システムを一巡する</a></li><li><a href="#mode-handbook">ハンドブックとして使う</a></li><li><a href="#getting-started">Part I：基礎</a></li><li><a href="#fundamental-types">Part II：基本の型</a></li><li><a href="#domain-modeling">Part III：ドメインモデリング</a></li><li><a href="#programs-and-evidence">Part IV：プログラムと根拠</a></li><li><a href="#going-further">Part V：応用と続き</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/ja/tools/">ツール</a>
+<a href="/Kakoi/ja/reference/">リファレンス</a>
+<a href="/Kakoi/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/en/learn/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/main/site/ja/learn/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

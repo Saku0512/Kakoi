@@ -11,14 +11,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install static Markdown renderer
+      - name: Install site toolchain
+        run: npm ci --ignore-scripts
+      - name: Compile and validate the static site
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pandoc
-      - name: Build and validate the project-path site
-        run: |
+          npm run build:site
           cargo build --locked -p kakoi-cli
-          python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"
           PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v
           python3 -B tests/public_install.py -v
       - name: Retain PR site preview
@@ -26,6 +24,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-site-${{ github.sha }}
-          path: ${{ runner.temp }}/kakoi-site/
+          path: site/
           if-no-files-found: error
           retention-days: 7

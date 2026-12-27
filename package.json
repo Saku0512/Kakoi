@@ -1,0 +1,11 @@
+{
+  "name": "kakoi-documentation",
+  "private": true,
+  "scripts": {
+    "build:site": "tsc -p tsconfig.site.json",
+    "check:site": "tsc -p tsconfig.site.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}

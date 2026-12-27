@@ -14,8 +14,8 @@ ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
-PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
-PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' "
+PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.4.0'"
+PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.4.0' "
                  "&& github.event.release.prerelease == false")
 PAGES_DISPATCH = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
 PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE}) || ({PAGES_DISPATCH})"
@@ -230,22 +230,21 @@ def documentation_site(doc):
     first, install, build, preview = job["steps"]
     checkout(first)
     require("if" not in install and "if" not in build
-            and install.get("run", "").splitlines() == [
-                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+            and install.get("run") == "npm ci --ignore-scripts"
             and build.get("run", "").splitlines() == [
+                "npm run build:site",
                 "cargo build --locked -p kakoi-cli",
-                'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
             and preview.get("if") == "github.event_name == 'pull_request'"
             and preview.get("uses", "").startswith("actions/upload-artifact@")
-            and preview.get("with", {}).get("path") == "${{ runner.temp }}/kakoi-site/"
+            and preview.get("with", {}).get("path") == "site/"
             and preview["with"].get("if-no-files-found") == "error",
             "documentation build or preview was removed")
 
 
 def pages_preview(doc):
-    require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]},
+    require(doc["on"] == {"push": {"branches": ["release/v0.4.0"]},
                           "release": {"types": ["published"]}, "workflow_dispatch": {}}
             and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
             and set(doc["jobs"]) == {"publication", "build", "deploy"},
@@ -258,7 +257,7 @@ def pages_preview(doc):
     mode = publication["steps"][0]
     require(mode.get("id") == "mode"
             and mode.get("env") == {"GH_TOKEN": "${{ github.token }}"}
-            and 'https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.3.0' in
+            and 'https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.4.0' in
             mode.get("run", "")
             and 'echo "mode=release" >> "$GITHUB_OUTPUT"' in mode["run"]
             and 'echo "mode=preview" >> "$GITHUB_OUTPUT"' in mode["run"]
@@ -271,24 +270,18 @@ def pages_preview(doc):
     first, install, render, upload = build["steps"]
     checkout(first)
     require(first.get("with") == {
-                "ref": "${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.3.0' || github.sha }}",
+                "ref": "${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.4.0' || github.sha }}",
                 "persist-credentials": "false"}
             and "if" not in install and "if" not in render and "if" not in upload
-            and install.get("run", "").splitlines() == [
-                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
-            and render.get("env") == {
-                "PUBLISHED_VERSION": "${{ needs.publication.outputs.mode == 'release' && 'v0.3.0' || '' }}"}
+            and install.get("run") == "npm ci --ignore-scripts"
+            and "env" not in render
             and render.get("run", "").splitlines() == [
+                "npm run build:site",
                 "cargo build --locked -p kakoi-cli",
-                'if [ -n "$PUBLISHED_VERSION" ]; then',
-                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site" --published-version "$PUBLISHED_VERSION" --compiler "$PWD/target/debug/kakoi"',
-                "else",
-                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
-                "fi",
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
             and upload.get("uses") == "actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf"
-            and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
+            and upload.get("with") == {"path": "site/"},
             "Pages artifact must contain the checked site")
     require(deploy.get("needs") == ["publication", "build"] and deploy.get("if") == PAGES_DEPLOY
             and deploy.get("environment") == {
@@ -470,7 +463,7 @@ def dependabot(root):
             and {u["package-ecosystem"] for u in updates} == {"cargo", "github-actions"},
             "both dependency ecosystems must be covered")
     for update in updates:
-        require(update["directory"] == "/" and update["target-branch"] == "release/v0.3.0"
+        require(update["directory"] == "/" and update["target-branch"] == "release/v0.4.0"
                 and update["schedule"]["interval"] == "weekly"
                 and update.get("open-pull-requests-limit") != "0", "invalid update scope")
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]

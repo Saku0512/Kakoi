@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Arrays, records, and enums · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/arrays-records-enums/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/arrays-records-enums/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-compiler-version="v0.4.0" data-language-edition="v0.4.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/arrays-records-enums/">日本語</a></nav></header>
+<p class="release-context"><span>Compiler: v0.4.0</span><span>Language edition: v0.4.0</span></p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/en/learn/types/">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/en/learn/arrays-records-enums/" aria-current="page">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="arrays-records-and-enums">Arrays, records, and enums</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Model ordered collections, fixed records, and closed choices while preserving the exact types of every component.</p>
+<h2 id="arrays">Arrays and literal inference</h2>
+<p><code>array&lt;T&gt;</code> is a finite ordered sequence of <code>T</code>. Array literals use <code>[a, b]</code>; indexing is zero-based. A destination such as <code>array&lt;int&gt;</code> supplies the element type, including to <code>[]</code>. Without a destination, literal inference selects one common element type before any element is finalized. An empty literal therefore needs context.</p>
+<p>Array constraints include scalar <code>len</code>, element <code>unique</code>, <code>sorted: asc|desc</code>, and outer set/predicate rules. Length counts elements. The verified example below exercises basic arrays; consult the compiler reference for the exact boundary of advanced constraints and operations.</p>
+<pre class="text"><code>let values = [1, 2, 3];
+let empty: array&lt;int&gt; = [];
+type Pair is array&lt;int&gt;[len: 2];
+type OrderedNames is array&lt;string&gt;[len: 1..8, unique: true, sorted: asc];</code></pre>
+<p>The following complete example is checked by the documentation verifier and prints <code>[1, 2]</code> with the matching compiler.</p>
+<pre class="kakoi"><code>type Pair is array&lt;int&gt;[len: 2];
+
+fn main() {
+    let pair: Pair = [1, 2];
+    print(pair);
+}</code></pre>
+<h2 id="component-invariance">Component invariance</h2>
+<p>Component invariance means a completed array can enter another destination only when its element type is structurally the same. Flow facts about current values do not change that type. An <code>array&lt;int&gt;</code> does not become <code>array&lt;Hour&gt;</code> merely because every stored integer happens to fit; rebuild it with an <code>Hour</code> destination so each element performs a real write.</p>
+<p>Literal inference can preserve one shared nominal element identity. Mixing named and unnamed elements without an expected element type is rejected rather than silently stripping the name.</p>
+<h2 id="records">Records and field identity</h2>
+<p><code>struct { field: Type; }</code> defines a fixed record shape. A record literal is <code>{ field: value }</code>. Field order does not change the shape, but field names and field types must match exactly for a completed record write. This struct field identity prevents a record with a plain <code>int</code> field from being treated as one whose field is an <code>Hour</code>.</p>
+<pre class="text"><code>type Window is struct {
+    title: string[len: 1..80];
+    width: u16[1..];
+    height: u16[1..];
+} where value.width &lt;= 7680 &amp;&amp; value.height &lt;= 4320;
+
+let window: Window = { title: &quot;Kakoi&quot;, width: 1280, height: 720 };</code></pre>
+<p>A record predicate can relate fields in ways component constraints cannot. The candidate is exposed as <code>value</code>; validation must be pure and terminating.</p>
+<h2 id="enums">Enum variants and weights</h2>
+<p><code>enum { idle, running, failed }</code> defines a closed set of distinct variants. Qualify one through its named enum, such as <code>State.running</code>. Every enum definition has its own underlying variant domain.</p>
+<pre class="text"><code>type State is enum { idle, running, failed };
+type Weather is enum {
+    clear @weight(6),
+    rain @weight(3),
+    storm @weight(1),
+};</code></pre>
+<p>The <code>@weight</code> annotation supplies positive integer sampling weight for enum variants. Weighted sampling follows language rules but is outside the current executable subset. A simple unweighted enum is supported.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not expect an outer constructor or <code>base</code> call to rebuild component types. It changes only the outer identity; array elements and record fields remain invariant.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Define a three-element RGB array with <code>u8</code> elements, then a <code>Pixel</code> record containing that array and integer coordinates. Identify which writes construct components and which move a completed aggregate.</p>
+<h2 id="reference">Reference</h2>
+<p>See the normative <a href="/Kakoi/en/reference/language/#types-and-constraints">Types and constraints</a> grammar and aggregate summary.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/en/learn/named-types/">Named types</a> to add identity and refine an existing domain.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/bool-char-string/">Previous: Bool, char, and string</a><a href="/Kakoi/en/learn/named-types/">Next: Named types</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#arrays">Arrays and literal inference</a></li><li><a href="#component-invariance">Component invariance</a></li><li><a href="#records">Records and field identity</a></li><li><a href="#enums">Enum variants and weights</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/arrays-records-enums/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/main/site/en/learn/arrays-records-enums/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>
