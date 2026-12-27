@@ -133,13 +133,14 @@ impl<'a> Surface<'a, '_> {
                         refinements.push(Self::constraint_key(constraint));
                     }
                     let Some(decl) = self.decls.get(name.0) else {
-                        break if matches!(name.0, "int" | "bool" | "char" | "string")
+                        break if matches!(name.0, "int" | "float" | "bool" | "char" | "string")
                             || other_scalar(name.0)
                         {
                             Shape::Scalar(
                                 owner,
                                 match name.0 {
                                     "int" => Some(Type::Int),
+                                    "float" => Some(Type::Float),
                                     "bool" => Some(Type::Bool),
                                     "char" => Some(Type::Char),
                                     "string" => Some(Type::String),

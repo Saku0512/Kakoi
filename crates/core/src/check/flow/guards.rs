@@ -436,6 +436,11 @@ impl<'a> Flow<'_, 'a> {
                                     result => Test::known(result.is_ok()),
                                 }
                             }
+                            Fact::Exact(Value::Float(_)) | Fact::Float
+                                if domain.ty == Type::Float =>
+                            {
+                                Test::known(true)
+                            }
                             Fact::Exact(Value::Bool(_)) | Fact::Either
                                 if domain.ty == Type::Bool =>
                             {
@@ -525,6 +530,11 @@ impl<'a> Flow<'_, 'a> {
                                 self.text_test(args, 1, *op, *at, sites, v)?
                             }
                             (Some(Fact::Text(_)), Some(Fact::Text(_)))
+                            | (
+                                Some(Fact::Float),
+                                Some(Fact::Float | Fact::Exact(Value::Float(_))),
+                            )
+                            | (Some(Fact::Exact(Value::Float(_))), Some(Fact::Float))
                             | (Some(Fact::Either), Some(Fact::Either)) => Test::both(),
                             (Some(Fact::Either), Some(Fact::Exact(b @ Value::Bool(_)))) => {
                                 Test::boolean(

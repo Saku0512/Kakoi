@@ -127,6 +127,7 @@ impl<'a> Checker<'a> {
     fn placeholder(domain: &Domain<'a>) -> Value {
         match domain.ty {
             Type::Int => Value::Int(BigInt::ZERO),
+            Type::Float => Value::Float(crate::Binary64::new(0.0)),
             Type::Bool => Value::Bool(false),
             Type::Char => Value::Char('\0'),
             Type::String => Value::String("".into()),
@@ -441,9 +442,39 @@ impl<'a> Checker<'a> {
         })?;
         self.push(span, Inst::Apply(op, args), Some(value))
     }
+    fn require_record_equality(&mut self, span: Span, domain: &Domain<'a>) -> Result<()> {
+        if let Some(fields) = &domain.fields {
+            self.budget.charge_domain(fields.len(), span)?;
+            for (_, field) in fields.iter() {
+                if field.ty == Type::Float {
+                    // Scalar IEEE comparison is partial. A component is eligible
+                    // only when its refinements exclude the single Kakoi NaN.
+                    let nan = Value::Float(crate::Binary64::new(f64::NAN));
+                    match self.check_predicate_stages(Name("field", span), field, nan) {
+                        Err(error) if error.code == "ConstraintViolation" => {}
+                        Err(error) => return Err(error),
+                        Ok(()) => {
+                            return Err(span.error(
+                                DiagnosticCode::InvalidOperation,
+                                "record equality requires float fields to exclude NaN",
+                            ));
+                        }
+                    }
+                } else {
+                    self.require_record_equality(span, field)?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn operation(&mut self, op: Op, span: Span, args: &[Candidate<'a>]) -> Result<Candidate<'a>> {
         let mut name = None;
         for arg in args {
+            if matches!(op, Op::Eq | Op::Ne) && matches!(self.fact(arg.id), Value::Record(..)) {
+                if let Some(domain) = self.infer(*arg) {
+                    self.require_record_equality(span, &domain)?;
+                }
+            }
             if let Some(n) = arg.name {
                 if name.is_some_and(|x| x != n) {
                     return Err(span.error(
@@ -460,6 +491,7 @@ impl<'a> Checker<'a> {
         if self.symbolic
             && knowledge != Knowledge::Constant
             && matches!(op, Op::Div | Op::Rem)
+            && self.fact(args[1].id).ty() == Type::Int
             && !(args[1].knowledge == Knowledge::Constant
                 && matches!(self.fact(args[1].id), Value::Int(n) if n != &BigInt::ZERO))
         {
@@ -474,6 +506,7 @@ impl<'a> Checker<'a> {
             let placeholder = match op.result(&types) {
                 Some(Type::Bool) => Value::Bool(false),
                 Some(Type::Int) => Value::Int(BigInt::ZERO),
+                Some(Type::Float) => Value::Float(crate::Binary64::new(0.0)),
                 _ => {
                     return Err(span.error(
                         DiagnosticCode::InvalidOperation,
@@ -516,6 +549,7 @@ impl<'a> Checker<'a> {
             let describe = |name: Option<&str>, ty: Type| {
                 let base = match ty {
                     Type::Int => "int",
+                    Type::Float => "float",
                     Type::Bool => "bool",
                     Type::String => "string",
                     Type::Char => "char",

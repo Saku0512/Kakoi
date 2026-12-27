@@ -37,6 +37,50 @@ class Conformance(unittest.TestCase):
         for mode in [("--interpret",), ()]:
             self.assertEqual(self.cli("kakoi", "run", self.src, *mode), expected)
 
+    def test_binary64_across_execution_engines(self):
+        subnormal = "0." + "0" * 323 + "5"
+        # Exactly halfway between the largest finite number and overflow.
+        overflow = 2**1024 - 2**970
+        largest_display = "17976931348623157" + "0" * 292 + ".0"
+        halfway = "1.00000000000000011102230246251565404236316680908203125"
+        next_halfway = "1.00000000000000033306690738754696212708950042724609375"
+        self.src.write_text(f"""type Amount is float;
+            fn show(x:float, y:float) {{
+                let n=x/y;
+                print(n,n==n,n!=n,n<n,n<=n,n>n,n>=n);
+            }}
+            fn product(a:float,b:float)->float {{return a*b-1.0;}}
+            fn main() {{
+                print({halfway},{next_halfway},1000000000000000.25);
+                print({overflow - 1}.0,{overflow - 1}.0*2.0,9007199254740992.0+1.0);
+                print(0.1+0.2,{subnormal},{subnormal}/2.0,-{subnormal}/2.0);
+                print(float(base(Amount(-0.0))),0.0==-0.0,-0.0<0.0);
+                show(0.0,0.0);show(1.0,-0.0);show(1.0,0.0);
+                print(product(1.000000007450580596923828125,0.999999992549419403076171875));
+            }}""", encoding="utf-8")
+        expected = (f"1.0 1.0000000000000004 1000000000000000.2\n"
+                    f"{largest_display} Infinity 9007199254740992.0\n"
+                    f"0.30000000000000004 {subnormal} 0.0 -0.0\n"
+                    "-0.0 true false\nNaN false true false false false false\n"
+                    "-Infinity true false false true false true\n"
+                    "Infinity true false false true false true\n0.0\n").encode()
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
+    def test_binary64_diagnostics_across_execution_engines(self):
+        for expr, code in [("float(1)", "WrongType"), ("int(1.0)", "WrongType"),
+                           ("1.0+1", "InvalidOperation"), ("2.0%1.0", "InvalidOperation"),
+                           (f"{2**1024 - 2**970}.0", "InvalidToken")]:
+            self.src.write_text(f"fn main(){{print({expr});}}", encoding="utf-8")
+            flags = ["--diagnostic-format=json"]
+            expected = self.cli("kakoi", "check", self.src, *flags, status=1)
+            self.assertEqual(json.loads(expected)["code"], code)
+            for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+                with self.subTest(expr=expr, mode=mode):
+                    self.assertEqual(self.cli("kakoi", "run", self.src, mode, *flags, status=1),
+                                     expected)
+
     def assert_rejected(self, src, status, code, token):
         data = src.encode()
         self.src.write_bytes(data)

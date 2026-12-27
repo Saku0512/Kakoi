@@ -13,6 +13,7 @@ enum Fact {
     Int(Arc<IntegerSet>),
     Exact(Value),
     Either,
+    Float,
     // Empty domains have no extrema and must never become unbounded.
     Empty,
     Char(Arc<IntegerSet>),
@@ -332,6 +333,7 @@ impl<'a> Flow<'_, 'a> {
         }
         let fact = match domain.ty {
             Type::Bool => Fact::Either,
+            Type::Float => Fact::Float,
             Type::String => {
                 self.remember_text(at, domain);
                 Fact::Text(Arc::new(vec![(at.0, true)]))
@@ -843,9 +845,28 @@ impl<'a> Flow<'_, 'a> {
         let mut out = vec![];
         let mut zero = vec![];
         for (l, r) in left.into_iter().zip(right) {
-            let (Some(Fact::Int(a)), Some(Fact::Int(b))) =
-                (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw))
-            else {
+            let operands = (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw));
+            if let (
+                Some(Fact::Exact(a @ Value::Float(_))),
+                Some(Fact::Exact(b @ Value::Float(_))),
+            ) = operands
+            {
+                let args = [a, b];
+                let value = op.eval(if op == Op::Neg { &args[..1] } else { &args });
+                out.push(value.ok().map(Fact::exact));
+                continue;
+            }
+            if matches!(
+                operands,
+                (
+                    Some(Fact::Float | Fact::Exact(Value::Float(_))),
+                    Some(Fact::Float | Fact::Exact(Value::Float(_)))
+                )
+            ) {
+                out.push(Some(Fact::Float));
+                continue;
+            }
+            let (Some(Fact::Int(a)), Some(Fact::Int(b))) = operands else {
                 out.push(None);
                 continue;
             };
@@ -915,6 +936,7 @@ impl<'a> Flow<'_, 'a> {
             let predicates_proven = !needs_proof || fact.proves(&required_predicates);
             let (inside, outside) = match fact.raw_mut() {
                 Fact::Int(_) if d.ty == Type::Int && d.bounds.is_none() => (true, false),
+                Fact::Float if d.ty == Type::Float => (true, false),
                 Fact::Int(input) if d.ty == Type::Int => {
                     let Some(target) = &d.bounds else {
                         continue;
