@@ -114,6 +114,15 @@ pub(super) struct Domain<'a> {
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
+pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
+    match member {
+        "size" => set.cardinality(),
+        "min" => set.minimum().cloned(),
+        "max" => set.maximum(),
+        _ => None,
+    }
+}
+
 impl FixedInt {
     pub(super) fn bounds(self) -> Arc<IntegerSet> {
         let (lo, hi) = match self {
@@ -1052,12 +1061,7 @@ impl<'a> Checker<'a> {
                 )?;
             }
         }
-        let value = set.and_then(|set| match member.0 {
-            "size" => set.cardinality(),
-            "min" => set.minimum().cloned(),
-            "max" => set.maximum(),
-            _ => unreachable!(),
-        });
+        let value = set.and_then(|set| integer_metadata(set, member.0));
         let Some(n) = value else {
             self.errors.push(member.1.error(
                 DiagnosticCode::InvalidDomain,

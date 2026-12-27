@@ -831,12 +831,7 @@ impl<'a> Returns<'a, '_> {
                         )?;
                     }
                 }
-                let value = set.and_then(|set| match member.0 {
-                    "size" => set.cardinality(),
-                    "min" => set.minimum().cloned(),
-                    "max" => set.maximum(),
-                    _ => unreachable!(),
-                });
+                let value = set.and_then(|set| domains::integer_metadata(set, member.0));
                 if value.is_none() {
                     self.errors.push(member.1.error(
                         DiagnosticCode::InvalidDomain,

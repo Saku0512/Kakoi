@@ -53,3 +53,52 @@ fn widths_survive_base_and_refinements_but_unnamed_arithmetic_widens() {
     );
     rejects("let x:u8[0..300]=256;", "ConstraintViolation");
 }
+
+#[test]
+fn closed_predicates_check_fixed_width_conversions_metadata_and_membership() {
+    let source = b"type T is u16 where value in u8[2..6] && u8(value) <= u8::max && i8::min < 0 && u8::size == 256; fn main(){print(T(4));}";
+    let mut output = vec![];
+    check(source).unwrap().interpret(&mut output).unwrap();
+    assert_eq!(output, b"4\n");
+    for (predicate, code) in [
+        ("value in u8", "ConstraintViolation"),
+        ("u8(value) <= u8::max", "PredicateError"),
+    ] {
+        let source = format!("type T is u16 where {predicate};fn main(){{print(T(256));}}");
+        assert_eq!(check(source.as_bytes()).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn predicate_effects_use_the_nearest_binding_and_reachable_width_ranks() {
+    for (body, expected) in [
+        (
+            "if(true){let x=0-1;if(x<0){print(x);}}return true;",
+            Some("InvalidEffect"),
+        ),
+        ("for(i in u8[256..300]){print(1);}return true;", None),
+        (
+            "for(i in u8[0..0]){return true;}print(1);return true;",
+            None,
+        ),
+        (
+            "for(i in i8[-130..-128]){print(1);}return true;",
+            Some("InvalidEffect"),
+        ),
+    ] {
+        let source = format!(
+            "type T is u8 where ok(value);fn ok(x:u8)->bool{{{body}}}fn main(){{print(1 in T);}}"
+        );
+        match expected {
+            Some(code) => assert_eq!(check(source.as_bytes()).unwrap_err().code, code),
+            None => {
+                let mut output = vec![];
+                check(source.as_bytes())
+                    .unwrap()
+                    .interpret(&mut output)
+                    .unwrap();
+                assert_eq!(output, b"true\n");
+            }
+        }
+    }
+}

@@ -174,7 +174,7 @@ pub enum Node<'a> {
     Record(Vec<(Name<'a>, Expr<'a>)>),
     Select(Box<Expr<'a>>, Name<'a>, Span),
     Metadata(Name<'a>, Name<'a>),
-    Membership(Span, Box<Expr<'a>>, TypeExpr<'a>),
+    Membership(Span, Box<Expr<'a>>, std::rc::Rc<TypeExpr<'a>>),
     Read(Name<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
     Apply(Op, Span, Vec<Expr<'a>>),
@@ -848,7 +848,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             self.recover_gaps = true;
             let node = match self.ty()? {
-                Some(ty) => Node::Membership(span, Box::new(left), ty),
+                Some(ty) => Node::Membership(span, Box::new(left), std::rc::Rc::new(ty)),
                 None => Node::Unsupported(span, "membership", vec![left]),
             };
             left = self.expression(t.span, node)?;
