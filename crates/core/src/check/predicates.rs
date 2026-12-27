@@ -38,12 +38,26 @@ fn known_bool(expr: &Expr<'_>) -> Option<bool> {
     }
 }
 
-fn certainly_empty(ty: &TypeExpr<'_>) -> bool {
-    matches!(ty.0.as_slice(), [TypePart::Atom(Name("int" | "char", _), Some(Constraint::Bounds { ranges, .. }))] if ranges.iter().all(|(lo, hi)| lo > hi))
-}
-
-fn certainly_nonempty(ty: &TypeExpr<'_>) -> bool {
-    matches!(ty.0.as_slice(), [TypePart::Atom(Name("int" | "char", _), Some(Constraint::Bounds { ranges, .. }))] if ranges.iter().any(|(lo, hi)| lo <= hi))
+fn loop_nonempty(ty: &TypeExpr<'_>) -> Option<bool> {
+    let [TypePart::Atom(Name(name, _), constraint)] = ty.0.as_slice() else {
+        return None;
+    };
+    match (FixedInt::parse(name), constraint) {
+        (Some(_), None) => Some(true),
+        (Some(width), Some(Constraint::Bounds { ranges, .. })) => {
+            let set = width.bounds();
+            let (min, max) = (set.minimum()?, set.maximum()?);
+            Some(
+                ranges
+                    .iter()
+                    .any(|(lo, hi)| lo <= hi && lo <= &max && hi >= min),
+            )
+        }
+        (None, Some(Constraint::Bounds { ranges, .. })) if matches!(*name, "int" | "char") => {
+            Some(ranges.iter().any(|(lo, hi)| lo <= hi))
+        }
+        _ => None,
+    }
 }
 
 fn may_have_candidate(domain: &Domain<'_>) -> bool {
@@ -52,7 +66,7 @@ fn may_have_candidate(domain: &Domain<'_>) -> bool {
             .bounds
             .as_deref()
             .is_none_or(|set| set.inverted() || set.minimum().is_some()),
-        Type::Bool | Type::String | Type::Array(_) => true,
+        Type::Rational | Type::Float | Type::Bool | Type::String | Type::Array(_) => true,
         Type::Record(_) => domain
             .fields
             .as_ref()
@@ -68,7 +82,10 @@ fn integer_bounds(types: &Types<'_>, ty: &TypeExpr<'_>) -> Option<(BigInt, BigIn
     let [TypePart::Atom(Name(name, _), constraint)] = ty.0.as_slice() else {
         return None;
     };
-    let inherited = if *name == "int" {
+    let width = FixedInt::parse(name).map(FixedInt::bounds);
+    let inherited = if let Some(set) = width.as_deref() {
+        Some(set)
+    } else if *name == "int" {
         None
     } else {
         let domain = types.get(name)?.as_ref()?;
@@ -148,10 +165,12 @@ impl<'a> Scanner<'a, '_> {
         match &expr.node {
             Node::Lit(Value::Int(value)) => Some((value.clone(), value.clone())),
             Node::Read(name) => self
-                .integer_bounds
+                .scopes
                 .iter()
+                .zip(&self.integer_bounds)
                 .rev()
-                .find_map(|scope| scope.get(name.0).cloned()),
+                .find(|(scope, _)| scope.contains(name.0))
+                .and_then(|(_, bounds)| bounds.get(name.0).cloned()),
             _ => None,
         }
     }
@@ -329,13 +348,14 @@ impl<'a> Scanner<'a, '_> {
                 }
                 Stmt::Set(name, _, value) => {
                     self.expr(value);
-                    if let Some(scope) = self
-                        .integer_bounds
-                        .iter_mut()
+                    if let Some((_, bounds)) = self
+                        .scopes
+                        .iter()
+                        .zip(&mut self.integer_bounds)
                         .rev()
-                        .find(|scope| scope.contains_key(name.0))
+                        .find(|(scope, _)| scope.contains(name.0))
                     {
-                        scope.remove(name.0);
+                        bounds.remove(name.0);
                     }
                     if self.certain {
                         self.effects.push((name.1, "mutation"));
@@ -359,7 +379,8 @@ impl<'a> Scanner<'a, '_> {
                     if let Some(ty) = ty {
                         self.ty(ty);
                     }
-                    if !ty.as_ref().is_some_and(certainly_empty) {
+                    let nonempty = ty.as_ref().and_then(loop_nonempty);
+                    if nonempty != Some(false) {
                         let before = self.certain;
                         self.certain = before;
                         self.scopes.push(HashSet::from([name.0]));
@@ -368,7 +389,7 @@ impl<'a> Scanner<'a, '_> {
                         self.integer_bounds.pop();
                         self.scopes.pop();
                         let body_falls_through = self.certain;
-                        let may_skip = !ty.as_ref().is_some_and(certainly_nonempty);
+                        let may_skip = nonempty != Some(true);
                         self.certain = body_falls_through || (before && may_skip);
                     }
                 }
@@ -596,6 +617,7 @@ enum ClosedExpr<'a> {
     Apply(Span, Op, Vec<ClosedExpr<'a>>),
     Logic(Span, bool, Vec<ClosedExpr<'a>>),
     Call(Span, &'a str, Vec<ClosedExpr<'a>>),
+    IntMembership(Span, Box<ClosedExpr<'a>>, Rc<TypeExpr<'a>>),
     Unsupported(Span),
 }
 
@@ -613,6 +635,20 @@ impl<'a> ClosedExpr<'a> {
             Node::Logic { and, terms, .. } => {
                 Self::Logic(expr.span, *and, terms.iter().map(Self::from_expr).collect())
             }
+            Node::Metadata(name, member) => FixedInt::parse(name.0)
+                .and_then(|width| domains::integer_metadata(&width.bounds(), member.0))
+                .map_or(Self::Unsupported(expr.span), |n| {
+                    Self::Lit(expr.span, Value::Int(n))
+                }),
+            Node::Membership(_, arg, ty)
+                if ty.0.iter().all(|part| match part {
+                    TypePart::Atom(name, _) => FixedInt::parse(name.0).is_some(),
+                    TypePart::Combine(..) => true,
+                    _ => false,
+                }) =>
+            {
+                Self::IntMembership(expr.span, Box::new(Self::from_expr(arg)), Rc::clone(ty))
+            }
             Node::Call(name, args) => Self::Call(
                 expr.span,
                 name.0,
@@ -629,6 +665,7 @@ impl<'a> ClosedExpr<'a> {
             | Self::Select(span, _, _)
             | Self::Apply(span, _, _)
             | Self::Logic(span, _, _)
+            | Self::IntMembership(span, _, _)
             | Self::Call(span, _, _)
             | Self::Unsupported(span) => *span,
         }
@@ -708,12 +745,13 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
     while let Some(value) = pending.pop() {
         let cost = match value {
             Value::Int(n) => 1 + (n.bits() / 64) as usize,
+            Value::Rational(r) => 1 + ((r.numer().bits() + r.denom().bits()) / 64) as usize,
             Value::String(s) | Value::Enum(_, s) => 1 + s.len() / 8,
             Value::Array(_, fields) | Value::Record(_, fields) => {
                 pending.extend(fields.iter());
                 1 + fields.len()
             }
-            Value::Bool(_) | Value::Char(_) => 1,
+            Value::Bool(_) | Value::Float(_) | Value::Char(_) => 1,
         };
         budget.charge_domain(cost, at)?;
     }
@@ -827,7 +865,65 @@ fn evaluate<'d, 'a>(
             }
             Ok(plain(Value::Bool(*and)))
         }
+        ClosedExpr::Call(_, "rational", args) if args.len() == 1 => {
+            let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            match arg.value {
+                Value::Int(n) => Ok(plain(Value::Rational(n.into()))),
+                v @ Value::Rational(_) => Ok(plain(v)),
+                _ => Ok(None),
+            }
+        }
+        ClosedExpr::Call(_, "float", args) if args.len() == 1 => {
+            let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            match arg.value {
+                value @ Value::Float(_) => Ok(plain(value)),
+                _ => Ok(None),
+            }
+        }
+        ClosedExpr::IntMembership(_, arg, ty) => {
+            let Some(view) = evaluate(arg, candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            let Value::Int(n) = view.value else {
+                return Ok(None);
+            };
+            let mut errors = Vec::new();
+            let target = domain(&Types::new(), ty, &mut errors, budget);
+            if let Some(error) = errors.into_iter().next() {
+                return Err(error);
+            }
+            let Some(target) = target else {
+                return Ok(None);
+            };
+            if let Some(set) = target.bounds {
+                budget.charge_domain(set.cost(), at)?;
+                Ok(plain(Value::Bool(set.contains(&n))))
+            } else {
+                Ok(plain(Value::Bool(true)))
+            }
+        }
         ClosedExpr::Call(_, name, args) => {
+            if let (Some(width), [arg]) = (FixedInt::parse(name), args.as_slice()) {
+                let Some(view) = evaluate(arg, candidate, functions, locals, depth, budget)? else {
+                    return Ok(None);
+                };
+                let Value::Int(n) = view.value else {
+                    return Ok(None);
+                };
+                let bounds = width.bounds();
+                budget.charge_domain(bounds.cost(), at)?;
+                if !bounds.contains(&n) {
+                    return Err(at.error(
+                        DiagnosticCode::ConstraintViolation,
+                        format!("{n} is outside {name}"),
+                    ));
+                }
+                return Ok(plain(Value::Int(n)));
+            }
             if depth >= 256 {
                 return Ok(None);
             }

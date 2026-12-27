@@ -166,3 +166,40 @@ fn rejects_invalid_elements_positions_and_ambiguous_empty_literals() {
         );
     }
 }
+
+#[test]
+fn arrays_keep_numeric_categories_and_infer_a_common_integer_width() {
+    let source = "fn take(xs:array<u8>){print(xs[1]);}
+        fn mixed(xs:array<int>){print(xs);}
+        fn main(){
+            take([u8(1),u8(2)]);
+            mixed([u8(255),-1]); mixed([1,i16(-2)]);
+            let r=[rational(1)/rational(3),rational(2)];print(r[0],r[0]<r[1]);
+            let f=[1.0,2.5];print(f[1]);
+        }";
+    assert_eq!(run(source), b"2\n[255, -1]\n[1, -2]\n1/3 true\n2.5\n");
+    let invalid = "fn main(){let xs=[u8(1)];var n=xs[0];n=256;}";
+    assert!(
+        check_all(invalid.as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "ConstraintViolation")
+    );
+}
+
+#[test]
+fn float_array_comparison_requires_total_elements_and_respects_signed_zero() {
+    for expr in ["xs==xs", "xs<xs"] {
+        let source = format!("fn main(){{let xs:array<float>=[]; print({expr});}}");
+        assert!(
+            check_all(source.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|e| e.code == "InvalidOperation")
+        );
+    }
+    let source = "type F is float where value==value;
+        fn main(){let a:array<F>=[-0.0,-2.0]; let b:array<F>=[0.0,-1.0];
+        let c:array<F>=[0.0,-2.0]; print(a<b,a==c,a!=c);}";
+    assert_eq!(run(source), b"true true false\n");
+}

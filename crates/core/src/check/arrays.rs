@@ -1,6 +1,26 @@
 use super::*;
 
-impl Domain<'_> {
+impl<'a> Domain<'a> {
+    pub(super) fn infer_element(inferred: &mut Option<Self>, mut next: Self) -> bool {
+        if next.ty == Type::Int && next.name.is_none() {
+            let width = match inferred {
+                Some(previous) if previous.ty == Type::Int && previous.name.is_none() => {
+                    next.width.filter(|width| Some(*width) == previous.width)
+                }
+                Some(_) => return false,
+                None => next.width,
+            };
+            next = Self::plain(Type::Int, width);
+        } else if inferred
+            .as_ref()
+            .is_some_and(|previous| !previous.same_component(&next))
+        {
+            return false;
+        }
+        *inferred = Some(next);
+        true
+    }
+
     pub(super) fn comparison_compatible(&self, other: &Self, ordered: bool) -> bool {
         if self.name.zip(other.name).is_some_and(|(a, b)| a != b) {
             return false;
@@ -38,7 +58,13 @@ impl Domain<'_> {
                 ty.push('}');
                 ty
             }
-            Type::Int => "int".into(),
+            Type::Int => match self.width {
+                Some(FixedInt::Signed(bits)) => format!("i{bits}"),
+                Some(FixedInt::Unsigned(bits)) => format!("u{bits}"),
+                None => "int".into(),
+            },
+            Type::Float => "float".into(),
+            Type::Rational => "rational".into(),
             Type::Bool => "bool".into(),
             Type::String => "string".into(),
             Type::Char => "char".into(),
@@ -119,6 +145,7 @@ impl<'a> Checker<'a> {
                 let id = record(&mut self.errors, result)?;
                 Some(Candidate {
                     id,
+                    width: None,
                     name: domain.name,
                     knowledge: Knowledge::Constant,
                     pending: false,
@@ -148,16 +175,12 @@ impl<'a> Checker<'a> {
                 let Some(actual) = self.infer(value) else {
                     continue;
                 };
-                if let Some(previous) = &inferred {
-                    if !actual.same_component(previous) {
-                        self.errors.push(expr.span.error(
-                            DiagnosticCode::WrongType,
-                            "array elements have different types",
-                        ));
-                        continue;
-                    }
-                } else {
-                    inferred = Some(actual);
+                if !Domain::infer_element(&mut inferred, actual) {
+                    self.errors.push(expr.span.error(
+                        DiagnosticCode::WrongType,
+                        "array elements have different types",
+                    ));
+                    continue;
                 }
             }
             let element = context.or(inferred.as_ref())?;
@@ -192,6 +215,7 @@ impl<'a> Checker<'a> {
         self.aggregate_domains.insert(id, domain);
         Some(Candidate {
             id,
+            width: None,
             name,
             pending: false,
             knowledge,
@@ -257,6 +281,7 @@ impl<'a> Checker<'a> {
         }
         Some(Candidate {
             id,
+            width: element.width,
             name: element.name,
             pending: false,
             knowledge,

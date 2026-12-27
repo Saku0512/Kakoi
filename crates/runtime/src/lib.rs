@@ -77,6 +77,8 @@ pub extern "C" fn koi_v1_array(kind: u64, owner: u64, depth: u64) -> u64 {
         3 => Leaf::String,
         4 => Leaf::Record(owner as usize),
         5 => Leaf::Enum(owner as usize),
+        6 => Leaf::Float,
+        7 => Leaf::Rational,
         _ => unreachable!("verified array element type"),
     };
     let items = INCOMING.with_borrow_mut(std::mem::take);
@@ -185,6 +187,7 @@ pub unsafe extern "C" fn koi_v1_literal(ptr: *const u8, len: usize, kind: u8) ->
                 0 => Value::Int(s.parse().expect("bad integer")),
                 1 => Value::Bool(s.parse().expect("bad boolean")),
                 2 => Value::String(s.into()),
+                3 => Value::Rational(s.parse().expect("bad rational")),
                 _ => unreachable!("bad literal type"),
             }
         })
@@ -197,6 +200,13 @@ pub extern "C" fn koi_v1_char(scalar: u32) -> u64 {
     store(Value::Char(
         char::from_u32(scalar).expect("verified character literal"),
     ))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_float(bits: u64) -> u64 {
+    store(Value::Float(kakoi_core::Binary64::new(f64::from_bits(
+        bits,
+    ))))
 }
 
 fn runtime_error(code: &str) -> ! {
@@ -244,6 +254,7 @@ macro_rules! export {
     };
 }
 export!(koi_v1_index, Index, array, index);
+export!(koi_v1_to_rational, ToRational, x);
 export!(koi_v1_neg, Neg, x);
 export!(koi_v1_not, Not, x);
 export!(koi_v1_add, Add, x, y);

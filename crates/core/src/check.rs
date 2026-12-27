@@ -9,7 +9,7 @@ mod loops;
 mod predicates;
 mod text;
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
-use crate::{integer_set::IntegerSet, sampling::Population};
+use crate::{integer_set::IntegerSet, rational_set::RationalSet, sampling::Population};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
 use std::{
     collections::{HashMap, HashSet},
@@ -32,6 +32,7 @@ enum Knowledge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate<'a> {
     id: Reg,
+    width: Option<FixedInt>,
     name: Option<&'a str>,
     pending: bool,
     knowledge: Knowledge,
@@ -129,6 +130,8 @@ impl<'a> Checker<'a> {
     fn placeholder(domain: &Domain<'a>) -> Value {
         match domain.ty {
             Type::Int => Value::Int(BigInt::ZERO),
+            Type::Rational => Value::Rational(BigInt::ZERO.into()),
+            Type::Float => Value::Float(crate::Binary64::new(0.0)),
             Type::Bool => Value::Bool(false),
             Type::Char => Value::Char('\0'),
             Type::String => Value::String("".into()),
@@ -182,6 +185,7 @@ impl<'a> Checker<'a> {
                 .collect::<Option<Vec<_>>>()?;
             Domain {
                 ty: self.budget.record_layout(e.span, &mut fields),
+                width: None,
                 name: None,
                 annotation: None,
                 element: None,
@@ -191,6 +195,7 @@ impl<'a> Checker<'a> {
                 structure: None,
                 stages: Default::default(),
                 post_predicate_constraints: false,
+                rational: None,
                 bounds: None,
                 correction: None,
                 text: Default::default(),
@@ -262,6 +267,7 @@ impl<'a> Checker<'a> {
         self.aggregate_domains.insert(id, domain.clone());
         Some(Candidate {
             id,
+            width: domain.width,
             name: domain.name,
             pending: false,
             knowledge,
@@ -338,6 +344,7 @@ impl<'a> Checker<'a> {
         self.aggregate_domains.insert(id, destination.clone());
         Ok(Candidate {
             id,
+            width: destination.width,
             name: destination.name,
             pending: false,
             knowledge: value.knowledge,
@@ -399,6 +406,9 @@ impl<'a> Checker<'a> {
     fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
         if let Some(Value::Int(n)) = fact {
             self.charge_integer(span, n)?;
+        } else if let Some(Value::Rational(r)) = fact {
+            self.charge_integer(span, r.numer())?;
+            self.charge_integer(span, r.denom())?;
         }
         Ok(())
     }
@@ -452,11 +462,40 @@ impl<'a> Checker<'a> {
         })?;
         self.push(span, Inst::Apply(op, args), Some(value))
     }
+    fn check_comparison_components(&mut self, span: Span, domain: &Domain<'a>) -> Result<()> {
+        let components = domain.element.iter().map(Arc::as_ref).chain(
+            domain
+                .fields
+                .iter()
+                .flat_map(|fields| fields.iter().map(|(_, field)| field)),
+        );
+        for field in components {
+            self.budget.charge_domain(1, span)?;
+            if field.ty == Type::Float {
+                let nan = Value::Float(crate::Binary64::new(f64::NAN));
+                match self.check_predicate_stages(Name("component", span), field, nan) {
+                    Err(error) if error.code == "ConstraintViolation" => {}
+                    Err(error) => return Err(error),
+                    Ok(()) => {
+                        return Err(span.error(
+                            DiagnosticCode::InvalidOperation,
+                            "aggregate comparison requires float components to exclude NaN",
+                        ));
+                    }
+                }
+            } else {
+                self.check_comparison_components(span, field)?;
+            }
+        }
+        Ok(())
+    }
     fn operation(&mut self, op: Op, span: Span, args: &[Candidate<'a>]) -> Result<Candidate<'a>> {
         if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge)
             && matches!(self.fact(args[0].id), Value::Array(..))
         {
             if let Some((a, b)) = self.infer(args[0]).zip(self.infer(args[1])) {
+                self.check_comparison_components(span, &a)?;
+                self.check_comparison_components(span, &b)?;
                 if !a.comparison_compatible(&b, !matches!(op, Op::Eq | Op::Ne)) {
                     return Err(span.error(
                         DiagnosticCode::InvalidOperation,
@@ -467,6 +506,11 @@ impl<'a> Checker<'a> {
         }
         let mut name = None;
         for arg in args {
+            if matches!(op, Op::Eq | Op::Ne) && matches!(self.fact(arg.id), Value::Record(..)) {
+                if let Some(domain) = self.infer(*arg) {
+                    self.check_comparison_components(span, &domain)?;
+                }
+            }
             if let Some(n) = arg.name {
                 if name.is_some_and(|x| x != n) {
                     return Err(span.error(
@@ -483,8 +527,8 @@ impl<'a> Checker<'a> {
         if self.symbolic
             && knowledge != Knowledge::Constant
             && matches!(op, Op::Div | Op::Rem)
-            && !(args[1].knowledge == Knowledge::Constant
-                && matches!(self.fact(args[1].id), Value::Int(n) if n != &BigInt::ZERO))
+            && matches!(self.fact(args[1].id).ty(), Type::Int | Type::Rational)
+            && !(args[1].knowledge == Knowledge::Constant && !self.fact(args[1].id).is_zero())
         {
             self.flow_sites.insert(span.0);
         }
@@ -497,6 +541,8 @@ impl<'a> Checker<'a> {
             let placeholder = match op.result(&types) {
                 Some(Type::Bool) => Value::Bool(false),
                 Some(Type::Int) => Value::Int(BigInt::ZERO),
+                Some(Type::Rational) => Value::Rational(BigInt::ZERO.into()),
+                Some(Type::Float) => Value::Float(crate::Binary64::new(0.0)),
                 _ => {
                     return Err(span.error(
                         DiagnosticCode::InvalidOperation,
@@ -514,6 +560,7 @@ impl<'a> Checker<'a> {
         Ok(Candidate {
             id,
             name,
+            width: None,
             pending: name.is_some(),
             knowledge,
         })
@@ -551,6 +598,8 @@ impl<'a> Checker<'a> {
             let describe = |name: Option<&str>, ty: Type| {
                 let base = match ty {
                     Type::Int => "int",
+                    Type::Rational => "rational",
+                    Type::Float => "float",
                     Type::Bool => "bool",
                     Type::String => "string",
                     Type::Char => "char",
@@ -572,7 +621,7 @@ impl<'a> Checker<'a> {
         if self.symbolic {
             if v.knowledge != Knowledge::Constant
                 && d.correction.is_none()
-                && (d.bounds.is_some() || !d.text.unrestricted())
+                && (d.bounds.is_some() || d.rational.is_some() || !d.text.unrestricted())
             {
                 self.flow_sites.insert(span.0);
             }
@@ -595,6 +644,7 @@ impl<'a> Checker<'a> {
             }
             return Ok(Candidate {
                 id,
+                width: d.width,
                 name: d.name,
                 pending: false,
                 knowledge: v.knowledge,
@@ -603,6 +653,7 @@ impl<'a> Checker<'a> {
         // Type-only inputs still need an executable correction instruction.
         if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
             return Ok(Candidate {
+                width: d.width,
                 name: d.name,
                 pending: false,
                 ..v
@@ -614,6 +665,10 @@ impl<'a> Checker<'a> {
                 d.text
                     .check(s, d.name, dest, span, &mut self.budget)
                     .map_err(|e| e.in_flow(flow))?;
+            }
+        } else if let (Value::Rational(n), Some(set)) = (value, d.rational.as_ref()) {
+            if !(self.skipped && flow || set.contains(n)) {
+                return Err(d.rational_violation(Name(dest, span), n).in_flow(flow));
             }
         } else if let Some(set) = d.bounds.as_deref() {
             let (measure, base) = match value {
@@ -654,6 +709,7 @@ impl<'a> Checker<'a> {
         }
         Ok(Candidate {
             id,
+            width: d.width,
             name: d.name,
             pending: false,
             knowledge: v.knowledge,
@@ -702,6 +758,14 @@ impl<'a> Checker<'a> {
                                 format!("'{dest}' requires {expected}, got {actual}"),
                             )
                             .with_evidence(dest, expected, actual));
+                    }
+                }
+                ValidationStage::Rational(set) => {
+                    let Value::Rational(n) = &candidate else {
+                        return self.defer_predicate(span);
+                    };
+                    if !set.contains(n) {
+                        return Err(d.rational_violation(Name(dest, span), n));
                     }
                 }
                 ValidationStage::Text(rules) => {
@@ -871,6 +935,7 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Candidate {
                         id,
+                        width: result.width,
                         name: result.name,
                         pending: false,
                         knowledge: Knowledge::Flow,
@@ -886,9 +951,6 @@ impl<'a> Checker<'a> {
                 "'print' cannot supply a call result",
             ));
             return None;
-        }
-        if other_scalar(name) {
-            return self.unsupported(span, name);
         }
         if name == "main"
             && !self.recovering_entry
@@ -933,12 +995,17 @@ impl<'a> Checker<'a> {
             return None;
         };
         let v = *values.first()?;
+        if name == "rational" && v.name.is_none() && self.fact(v.id).ty() == Type::Int {
+            let converted = self.operation(Op::ToRational, span, &[v]);
+            return record(&mut self.errors, converted);
+        }
         if let Some(d) = target {
             let result = self.write(Name(name, arg.span), &d, v);
             record(&mut self.errors, result)
         } else {
             Some(Candidate {
                 id: v.id,
+                width: v.width,
                 name: None,
                 pending: false,
                 knowledge: v.knowledge,
@@ -1011,6 +1078,7 @@ impl<'a> Checker<'a> {
                                     let id = record(&mut self.errors, constant)?;
                                     return Some(Candidate {
                                         id,
+                                        width: None,
                                         name: type_name,
                                         pending: false,
                                         knowledge: Knowledge::Constant,
@@ -1067,6 +1135,7 @@ impl<'a> Checker<'a> {
                 }
                 return Some(Candidate {
                     id,
+                    width: selected.width,
                     name: selected.name,
                     pending: false,
                     knowledge: receiver.knowledge,
@@ -1092,6 +1161,7 @@ impl<'a> Checker<'a> {
                 self.push(*at, Inst::Draw(population), Some(placeholder))
                     .map(|id| Candidate {
                         id,
+                        width: d.width,
                         name: d.name,
                         knowledge: Knowledge::TypeOnly,
                         pending: false,
@@ -1099,6 +1169,7 @@ impl<'a> Checker<'a> {
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
+                width: None,
                 name: None,
                 pending: false,
                 knowledge: Knowledge::Constant,
@@ -1187,11 +1258,22 @@ impl<'a> Checker<'a> {
                         .error(DiagnosticCode::InternalError, "missing session value"),
                 ]);
             };
-            exports.push(value.name.map(str::to_owned).or_else(|| {
-                let domain = local.domain.as_ref()?;
-                domain.element.as_ref()?;
-                domain.session_type(source)
-            }));
+            exports.push(
+                value
+                    .name
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        value.width.map(|width| match width {
+                            FixedInt::Signed(bits) => format!("i{bits}"),
+                            FixedInt::Unsigned(bits) => format!("u{bits}"),
+                        })
+                    })
+                    .or_else(|| {
+                        let domain = local.domain.as_ref()?;
+                        domain.element.as_ref()?;
+                        domain.session_type(source)
+                    }),
+            );
             regs.push(value.id);
         }
         self.mark(crate::repl::EXPORT, Inst::Print(regs));
@@ -1404,21 +1486,7 @@ impl<'a> Checker<'a> {
             None if self.aggregate_domains.contains_key(&v.id) => {
                 self.aggregate_domains.get(&v.id).cloned()
             }
-            None => Some(Domain {
-                ty: self.fact(v.id).ty(),
-                name: None,
-                annotation: None,
-                element: None,
-                fields: None,
-                variants: None,
-                enum_origin: None,
-                structure: None,
-                stages: Default::default(),
-                post_predicate_constraints: false,
-                bounds: None,
-                text: Default::default(),
-                correction: None,
-            }),
+            None => Some(Domain::plain(self.fact(v.id).ty(), v.width)),
         }
     }
 }
@@ -1519,6 +1587,7 @@ fn lower_module<'a>(
                         domain: Some(d.clone()),
                         value: Some(Candidate {
                             id,
+                            width: d.width,
                             name: d.name,
                             pending: false,
                             knowledge: Knowledge::Flow,

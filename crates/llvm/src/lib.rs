@@ -25,6 +25,7 @@ fn symbol(op: Op) -> &'static str {
     use Op::*;
     match op {
         Index => "index",
+        ToRational => "to_rational",
         Neg => "neg",
         Not => "not",
         Add => "add",
@@ -181,6 +182,17 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 {reg}, i8 zeroext {present})\n  ret i64 %rv{id}").unwrap();
             }
             Inst::Trap => body.push_str("  call void @koi_v1_trap()\n  unreachable\n"),
+            Inst::Const(Value::Float(x)) => {
+                if declared.insert("float") {
+                    header.push_str("declare i64 @koi_v1_float(i64)\n");
+                }
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_float(i64 {})",
+                    x.get().to_bits()
+                )
+                .unwrap();
+            }
             Inst::Const(Value::Char(c)) => {
                 if declared.insert("char") {
                     header.push_str("declare i64 @koi_v1_char(i32)\n");
@@ -208,9 +220,10 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 let text = v.to_string();
                 let kind = match v.ty() {
                     Type::Int => 0,
+                    Type::Rational => 3,
                     Type::Bool => 1,
                     Type::String => 2,
-                    Type::Char => unreachable!("handled above"),
+                    Type::Char | Type::Float => unreachable!("handled above"),
                     Type::Array(_) => return Err("array constants require construction".into()),
                     Type::Record(_) => return Err("record constants require construction".into()),
                     Type::Enum(_) => unreachable!("handled above"),
@@ -240,6 +253,8 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                     Leaf::String => (3, 0),
                     Leaf::Record(id) => (4, id),
                     Leaf::Enum(id) => (5, id),
+                    Leaf::Float => (6, 0),
+                    Leaf::Rational => (7, 0),
                 };
                 writeln!(
                     body,

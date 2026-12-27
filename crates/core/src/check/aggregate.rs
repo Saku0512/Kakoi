@@ -70,6 +70,7 @@ struct Surface<'a, 'b> {
 impl<'a> Surface<'a, '_> {
     fn constraint_key(constraint: &Constraint) -> String {
         match constraint {
+            Constraint::Rational(_, ranges) => format!("Rational:{ranges:?}"),
             Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
             Constraint::Text(_, rules) => {
                 let mut keys = rules
@@ -130,22 +131,39 @@ impl<'a> Surface<'a, '_> {
                 }
                 TypePart::Atom(name, constraint) => {
                     if let Some(constraint) = constraint {
-                        refinements.push(Self::constraint_key(constraint));
+                        refinements.push(constraint);
                     }
                     let Some(decl) = self.decls.get(name.0) else {
-                        break if matches!(name.0, "int" | "bool" | "char" | "string")
-                            || other_scalar(name.0)
+                        break if matches!(
+                            name.0,
+                            "int" | "rational" | "float" | "bool" | "char" | "string"
+                        ) || FixedInt::parse(name.0).is_some()
                         {
                             Shape::Scalar(
                                 owner,
                                 match name.0 {
+                                    _ if FixedInt::parse(name.0).is_some() => Some(Type::Int),
                                     "int" => Some(Type::Int),
+                                    "rational" => Some(Type::Rational),
+                                    "float" => Some(Type::Float),
                                     "bool" => Some(Type::Bool),
                                     "char" => Some(Type::Char),
                                     "string" => Some(Type::String),
                                     _ => None,
                                 },
-                                refinements,
+                                refinements
+                                    .into_iter()
+                                    .map(|c| {
+                                        if name.0 == "rational" {
+                                            if let Some((_, set)) = RationalSet::from_constraint(c)
+                                            {
+                                                return format!("rational:{set:?}");
+                                            }
+                                        }
+                                        Self::constraint_key(c)
+                                    })
+                                    .chain(FixedInt::parse(name.0).map(|_| name.0.to_owned()))
+                                    .collect(),
                             )
                         } else {
                             Shape::Other

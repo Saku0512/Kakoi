@@ -358,6 +358,11 @@ d
         self.assertEqual(err.count(b"WrongType"), 1)
         self.assertNotIn(b"unknown value 'confirmed'", err)
 
+    def test_repl_retains_inferred_integer_width(self):
+        out, err = self.cli("repl", data=b"var x=u8(255)\nx=256;\nx\n", status=1)
+        self.assertEqual(out, b"255\n")
+        self.assertIn(b"ConstraintViolation", err)
+
     def test_repl_rollback(self):
         script = b"""type T is int[0..3];
 var n=T(2);

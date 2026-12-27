@@ -126,6 +126,7 @@ impl<'a> Checker<'a> {
                 at,
                 Candidate {
                     id: if take { b.id } else { a.id },
+                    width: None,
                     name,
                     pending: name.is_some(),
                     knowledge: if take {
