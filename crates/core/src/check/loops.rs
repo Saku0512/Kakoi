@@ -168,7 +168,11 @@ impl<'a> Checker<'a> {
         let mut params = vec![];
         for (&key, input) in slots.iter().zip(inputs) {
             let fact = input.map(|v| self.fact(v.id).clone());
+            let domain = input.and_then(|v| self.aggregate_domains.get(&v.id).cloned());
             let id = self.push(at, Inst::Param, fact)?;
+            if let Some(domain) = domain {
+                self.aggregate_domains.insert(id, domain);
+            }
             if let Some(v) = &mut self.locals.get_mut(key).unwrap().value {
                 v.id = id;
             }

@@ -66,7 +66,7 @@ fn may_have_candidate(domain: &Domain<'_>) -> bool {
             .bounds
             .as_deref()
             .is_none_or(|set| set.inverted() || set.minimum().is_some()),
-        Type::Rational | Type::Float | Type::Bool | Type::String => true,
+        Type::Rational | Type::Float | Type::Bool | Type::String | Type::Array(_) => true,
         Type::Record(_) => domain
             .fields
             .as_ref()
@@ -140,7 +140,7 @@ fn definitely_fails(expr: &Expr<'_>) -> bool {
             }
             false
         }
-        Node::Apply(_, _, args) => args.iter().any(definitely_fails),
+        Node::Array(args) | Node::Apply(_, _, args) => args.iter().any(definitely_fails),
         Node::Record(entries) => entries.iter().any(|(_, value)| definitely_fails(value)),
         Node::Select(value, _, _) => definitely_fails(value),
         Node::Call(..)
@@ -304,7 +304,7 @@ impl<'a> Scanner<'a, '_> {
                     self.effects.push((*at, "draw"));
                 }
             }
-            Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
+            Node::Array(args) | Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
                 }
@@ -747,7 +747,7 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
             Value::Int(n) => 1 + (n.bits() / 64) as usize,
             Value::Rational(r) => 1 + ((r.numer().bits() + r.denom().bits()) / 64) as usize,
             Value::String(s) | Value::Enum(_, s) => 1 + s.len() / 8,
-            Value::Record(_, fields) => {
+            Value::Array(_, fields) | Value::Record(_, fields) => {
                 pending.extend(fields.iter());
                 1 + fields.len()
             }

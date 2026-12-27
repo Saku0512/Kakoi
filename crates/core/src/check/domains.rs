@@ -105,6 +105,9 @@ pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) width: Option<FixedInt>,
     pub(super) name: Option<&'a str>,
+    // Original aggregate annotation for persisting an inferred REPL binding.
+    pub(super) annotation: Option<Span>,
+    pub(super) element: Option<Arc<Domain<'a>>>,
     pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
     pub(super) enum_origin: Option<usize>,
@@ -138,7 +141,15 @@ impl FixedInt {
     }
 }
 
-impl Domain<'_> {
+impl<'a> Domain<'a> {
+    pub(super) fn array(element: Self) -> Self {
+        let ty = Type::Array(ArrayType::of(element.ty));
+        Self {
+            element: Some(Arc::new(element)),
+            ..Self::plain(ty, None)
+        }
+    }
+
     pub(super) fn rational_violation(
         &self,
         Name(dest, at): Name<'_>,
@@ -161,6 +172,8 @@ impl Domain<'_> {
         Self {
             ty,
             width,
+            element: None,
+            annotation: None,
             name: None,
             fields: None,
             variants: None,
@@ -177,6 +190,7 @@ impl Domain<'_> {
 
     fn has_pattern(&self) -> bool {
         self.text.has_pattern()
+            || self.element.as_ref().is_some_and(|e| e.has_pattern())
             || self
                 .fields
                 .as_ref()
@@ -200,6 +214,9 @@ impl Domain<'_> {
             || !self.text.same_structure(&other.text)
         {
             return false;
+        }
+        if let Some((a, b)) = self.element.as_ref().zip(other.element.as_ref()) {
+            return a.same_component(b);
         }
         match (self.fields.as_ref(), other.fields.as_ref()) {
             (None, None) => true,
@@ -252,6 +269,11 @@ impl Domain<'_> {
                 let outside = source.difference(target);
                 Ok(!outside.inverted() && outside.minimum().is_none())
             }
+            Type::Array(_) => Ok(self
+                .element
+                .as_ref()
+                .zip(actual.element.as_ref())
+                .is_some_and(|(a, b)| a.same_component(b))),
             Type::String => actual.text.implies(&self.text, at, budget),
             Type::Bool | Type::Float => Ok(true),
             Type::Rational => {
@@ -323,17 +345,44 @@ pub(super) fn resolve<'a>(
 // Aliases share immutable sets, including when scopes fork.
 pub(super) struct Budget {
     remaining: usize,
+    record_layouts: HashMap<Vec<(String, Type)>, usize>,
+    pub(super) record_write_order: HashMap<Span, Vec<usize>>,
     pub(super) exhausted: Option<Span>,
 }
 impl Default for Budget {
     fn default() -> Self {
         Self {
             remaining: 1_048_576,
+            record_layouts: HashMap::new(),
+            record_write_order: HashMap::new(),
             exhausted: None,
         }
     }
 }
 impl Budget {
+    // Anonymous record positions must agree even across independent array
+    // literals and function signatures. Nominal types are checked separately.
+    pub(super) fn record_layout(&mut self, at: Span, fields: &mut [(&str, Domain<'_>)]) -> Type {
+        if !fields.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            let names: Vec<_> = fields.iter().map(|(name, _)| *name).collect();
+            fields.sort_by(|a, b| a.0.cmp(b.0));
+            self.record_write_order.entry(at).or_insert_with(|| {
+                names
+                    .into_iter()
+                    .map(|name| {
+                        fields
+                            .binary_search_by_key(&name, |(n, _)| *n)
+                            .expect("record field")
+                    })
+                    .collect()
+            });
+        }
+        let layout = fields
+            .iter()
+            .map(|(name, field)| (name.to_string(), field.ty))
+            .collect();
+        Type::Record(*self.record_layouts.entry(layout).or_insert(at.0))
+    }
     pub(super) fn match_pattern(
         &mut self,
         pattern: &crate::Pattern,
@@ -614,6 +663,8 @@ fn combine<'a>(
         ty: a.ty,
         width: a.width.filter(|_| a.width == b.width),
         name: None,
+        annotation: None,
+        element: None,
         fields: None,
         variants: None,
         enum_origin: None,
@@ -633,38 +684,6 @@ fn combine<'a>(
         bounds: Some(set),
         rational: None,
     })
-}
-
-fn references<'a>(
-    types: &Types<'a>,
-    expr: &TypeExpr<'a>,
-    errors: &mut Vec<Diagnostic>,
-    budget: &mut Budget,
-) {
-    if expr
-        .0
-        .iter()
-        .all(|part| matches!(part, TypePart::Atom(..) | TypePart::Combine(..)))
-    {
-        domain(types, expr, errors, budget);
-        return;
-    }
-    for part in &expr.0 {
-        match part {
-            TypePart::Atom(name, constraint) => {
-                record(errors, atom(types, *name, constraint.as_ref(), budget));
-            }
-            TypePart::Record(fields, _) => {
-                for field in fields {
-                    if let Some(ty) = &field.ty {
-                        references(types, ty, errors, budget);
-                    }
-                }
-            }
-            TypePart::Array(element, _) => references(types, element, errors, budget),
-            TypePart::Enum(..) | TypePart::Combine(..) => {}
-        }
-    }
 }
 
 pub(super) fn domain<'a>(
@@ -693,10 +712,12 @@ pub(super) fn domain<'a>(
                             .map(|d| (field.name.0, d))
                     })
                     .collect::<Option<Vec<_>>>();
-                resolved.map(|fields| Domain {
-                    ty: Type::Record(at.0),
+                resolved.map(|mut fields| Domain {
+                    ty: budget.record_layout(*at, &mut fields),
                     width: None,
                     name: None,
+                    annotation: Some(*at),
+                    element: None,
                     fields: Some(Arc::new(fields)),
                     variants: None,
                     enum_origin: None,
@@ -728,6 +749,8 @@ pub(super) fn domain<'a>(
                     ty: Type::Enum(at.0),
                     width: None,
                     name: None,
+                    annotation: None,
+                    element: None,
                     fields: None,
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
                     enum_origin: Some(at.0),
@@ -740,11 +763,11 @@ pub(super) fn domain<'a>(
                     correction: None,
                 })
             }
-            TypePart::Array(element, at) => {
-                references(types, element, errors, budget);
-                errors.push(Span(at.0, at.0 + 5).gap("array type execution"));
-                None
-            }
+            TypePart::Array(element, at) => domain(types, element, errors, budget).map(|element| {
+                let mut array = Domain::array(element);
+                array.annotation = Some(*at);
+                array
+            }),
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
@@ -1201,9 +1224,12 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
+        if matches!(d.ty, Type::Array(_)) {
+            return Err(at.gap("array membership"));
+        }
         if let Type::Record(_) = d.ty {
             let source = self
-                .record_domains
+                .aggregate_domains
                 .get(&v.id)
                 .cloned()
                 .or_else(|| v.name.and_then(|n| self.types.get(n).cloned().flatten()));
@@ -1285,8 +1311,8 @@ impl<'a> Checker<'a> {
                     },
                     Some(fact),
                 )?;
-                if matches!(field.ty, Type::Record(_)) {
-                    self.record_domains.insert(id, field.clone());
+                if matches!(field.ty, Type::Record(_) | Type::Array(_)) {
+                    self.aggregate_domains.insert(id, field.clone());
                 }
                 let was_skipped = self.skipped;
                 self.skipped |= !prior_truth && v.knowledge != Knowledge::TypeOnly;

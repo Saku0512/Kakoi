@@ -197,6 +197,12 @@ impl<'a> Surface<'a, '_> {
     // order, even when the source lists them in a different order. The
     // parser has already reported duplicate entry names at their own spans.
     fn record_fields(&mut self, expected: &Shape<'a>, value: &Expr<'a>) {
+        if let (Shape::Array(element), Node::Array(values)) = (expected, &value.node) {
+            for value in values {
+                self.record_fields(element, value);
+            }
+            return;
+        }
         let (Shape::Record(_, fields), Node::Record(entries)) = (expected, &value.node) else {
             return;
         };
@@ -227,8 +233,8 @@ impl<'a> Surface<'a, '_> {
     }
 
     fn completed_write(&mut self, expected: &Shape<'a>, actual: &Shape<'a>, value: &Expr<'a>) {
-        if matches!(expected, Shape::Record(..) | Shape::Array(..))
-            && !matches!(value.node, Node::Record(..))
+        if matches!(expected, Shape::Record(..))
+            && !matches!(value.node, Node::Record(..) | Node::Array(..))
             && !expected.accepts_completed(actual)
         {
             self.errors.push(value.span.error(
@@ -369,7 +375,13 @@ impl<'a> Surface<'a, '_> {
                     Shape::Other => Shape::Other,
                 }
             }
-            Node::Unsupported(_, "index selector", operands) if operands.len() == 2 => {
+            Node::Array(elements) => {
+                let mut shapes = elements.iter().map(|e| self.expr(e));
+                let element = shapes.next().unwrap_or(Shape::Other);
+                shapes.for_each(drop);
+                Shape::Array(Box::new(element))
+            }
+            Node::Apply(Op::Index, _, operands) => {
                 let base = self.expr(&operands[0]);
                 self.expr(&operands[1]);
                 if let Shape::Array(element) = base {

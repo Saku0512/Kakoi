@@ -172,6 +172,17 @@ class Tools(unittest.TestCase):
             self.assertEqual(out, b"3\n")
             self.assertIn(f"{code} [bytes {i}..{j}]".encode(), err)
 
+    def test_session_keeps_inferred_and_contextual_array_types(self):
+        script = (
+            b"type Hour is int[0..23]=>wrap;\n"
+            b"let xs=[Hour(24)];\n"
+            b"var grid:array<array<Hour>>=[[], xs];\n"
+            b"print(xs[0],grid[1][0]);\n"
+            b"fn first(row:array<Hour>)->Hour{return row[0];}\n"
+            b"first(xs)\n"
+        )
+        self.assertEqual(self.cli("repl", data=script), (b"0 0\n0\n", b""))
+
     def test_session_implicit_return_without_bindings(self):
         script = b"fn twice(n:int)->int{return n+n;}\ntwice(21)\n"
         self.assertEqual(self.cli("repl", data=script), (b"42\n", b""))

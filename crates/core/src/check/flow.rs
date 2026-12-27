@@ -21,6 +21,7 @@ enum Fact {
     Char(Arc<IntegerSet>),
     // String rules witnessed on this path only.
     Text(TextSites),
+    Array(Arc<[Option<Fact>]>),
     Record(Vec<Option<Fact>>),
     // Predicate stages proven for this exact unchanged payload by a declared
     // domain or a successful explicit membership test.
@@ -38,6 +39,13 @@ impl Fact {
         match v {
             Value::Rational(n) => Self::Rational(Arc::new(RationalSet::point(n))),
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
+            Value::Array(_, items) => Self::Array(
+                items
+                    .iter()
+                    .cloned()
+                    .map(|v| Some(Self::exact(v)))
+                    .collect(),
+            ),
             Value::Record(_, fields) => Self::Record(
                 fields
                     .iter()
@@ -267,7 +275,9 @@ impl Pending<'_, '_> {
                 .map(|(_, value)| self.expr(value))
                 .min()
                 .unwrap_or(usize::MAX),
-            Node::Call(_, args) | Node::Unsupported(_, _, args) => self.args(args),
+            Node::Array(args) | Node::Call(_, args) | Node::Unsupported(_, _, args) => {
+                self.args(args)
+            }
             _ => usize::MAX,
         };
         here.min(children)
@@ -368,7 +378,7 @@ impl<'a> Flow<'_, 'a> {
                     .clone()
                     .unwrap_or_else(|| Arc::new(RationalSet::all())),
             ),
-            Type::Enum(_) => Fact::Either,
+            Type::Enum(_) | Type::Array(_) => Fact::Either,
         };
         let predicates = domain.stages.predicate_ids().collect::<Vec<_>>();
         fact.with_witnesses(&predicates)
@@ -789,8 +799,13 @@ impl<'a> Flow<'_, 'a> {
                 }
                 vec![None; paths.len()]
             }
-            Node::Record(entries) => {
-                for (_, value) in entries {
+            Node::Array(_) | Node::Record(_) => {
+                let entries = match &e.node {
+                    Node::Array(items) => items.iter().collect::<Vec<_>>(),
+                    Node::Record(fields) => fields.iter().map(|(_, field)| field).collect(),
+                    _ => unreachable!(),
+                };
+                for &value in &entries {
                     let outer = self.enter_site(value.span);
                     let mut values = self.expr(value, paths)?;
                     if self.c.destinations.contains_key(&value.span) {
@@ -811,6 +826,8 @@ impl<'a> Flow<'_, 'a> {
                         parts.reverse();
                         if path.stopped || parts.iter().any(Option::is_none) {
                             None
+                        } else if matches!(e.node, Node::Array(_)) {
+                            Some(Fact::Array(parts.into()))
                         } else if let Some(order) = order {
                             Some(Fact::Record(
                                 order
@@ -837,6 +854,10 @@ impl<'a> Flow<'_, 'a> {
                     })
                     .collect()
             }
+            Node::Apply(Op::Index, at, args) => {
+                let (arrays, indices) = self.operands(args, paths)?;
+                self.index(e.span, *at, arrays, indices, paths)?
+            }
             Node::Apply(op, at, args)
                 if matches!(
                     op,
@@ -853,6 +874,99 @@ impl<'a> Flow<'_, 'a> {
                 self.boolean_values(e, paths)?
             }
         })
+    }
+
+    fn index(
+        &mut self,
+        site: Span,
+        at: Span,
+        arrays: Values,
+        indices: Values,
+        paths: &mut Paths<'a>,
+    ) -> Result<Values> {
+        let element = self.c.index_elements.get(&site).cloned();
+        let declared = element.map(|d| self.declared(at, &d));
+        let mut out = Vec::with_capacity(paths.len());
+        let mut alternatives = Vec::new();
+        let mut invalid = Vec::new();
+        let mut possible = false;
+        for ((array, index), path) in arrays.iter().zip(&indices).zip(paths.iter()) {
+            if path.stopped || path.failed {
+                out.push(None);
+                continue;
+            }
+            let index = index.as_ref().map(Fact::raw);
+            if array.is_some()
+                && matches!(index, Some(Fact::Int(set)) if set.maximum().is_some_and(|n| n < BigInt::ZERO))
+            {
+                invalid.push(out.len());
+                out.push(None);
+                continue;
+            }
+            let (Some(Fact::Array(parts)), Some(Fact::Int(set))) =
+                (array.as_ref().map(Fact::raw), index)
+            else {
+                out.push(declared.clone());
+                possible = true;
+                continue;
+            };
+            self.cost(at, parts.len() + set.cost())?;
+            let mut candidates = parts
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| set.contains(&BigInt::from(*i)))
+                .map(|(_, v)| v.as_ref());
+            let Some(first) = candidates.next() else {
+                invalid.push(out.len());
+                out.push(None);
+                continue;
+            };
+            possible = true;
+            let mut merged = first.cloned();
+            let mut distinct = std::collections::BTreeSet::new();
+            for other in candidates {
+                match (merged.as_ref(), other) {
+                    (Some(Fact::Int(a)), Some(Fact::Int(b))) => {
+                        self.cost(at, a.cost() + b.cost())?;
+                        merged = Some(Fact::Int(Arc::new(a.union(b))));
+                    }
+                    (a, b) if a == b => {}
+                    (_, b) if distinct.insert(b) => {
+                        // Keep structural and scalar alternatives intact so
+                        // subsequent selectors can use their component facts.
+                        if paths.len() + alternatives.len() >= MAX_PATHS {
+                            return Err(at.limit());
+                        }
+                        self.cost(at, path.cost())?;
+                        alternatives.push((path.clone(), b.cloned()));
+                    }
+                    _ => {}
+                }
+            }
+            out.push(merged);
+        }
+        if !invalid.is_empty() && !possible {
+            self.report(
+                at.error(
+                    DiagnosticCode::ConstraintViolation,
+                    "array index is out of bounds",
+                )
+                .in_flow(true),
+            );
+        }
+        for i in invalid {
+            if possible {
+                paths[i].stopped = true;
+            } else {
+                paths[i].failed = true;
+            }
+        }
+        for (path, value) in alternatives {
+            paths.push(path);
+            out.push(value);
+        }
+        self.retire_failed(paths);
+        Ok(out)
     }
 
     fn rational_conversion(&mut self, at: Span, input: &IntegerSet) -> Result<RationalSet> {
@@ -1122,6 +1236,7 @@ impl<'a> Flow<'_, 'a> {
                     }
                     continue;
                 }
+                Fact::Array(_) if matches!(d.ty, Type::Array(_)) => (true, false),
                 Fact::Record(_) if matches!(d.ty, Type::Record(_)) => (true, false),
                 Fact::Exact(v) if v.ty() == d.ty => {
                     let invalid = match v {

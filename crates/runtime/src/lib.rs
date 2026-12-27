@@ -3,7 +3,7 @@
 //! pointers escape a call. Edges stage live values before the arena is recycled.
 #![deny(unsafe_op_in_unsafe_fn)]
 use kakoi_core::{
-    ir::{MAX_CALL_FRAMES, Op, Value},
+    ir::{ArrayType, Leaf, MAX_CALL_FRAMES, Op, Value},
     sampling::{Choices, Population},
 };
 use std::{
@@ -66,6 +66,29 @@ pub extern "C" fn koi_v1_condition(id: u64) -> u8 {
 pub extern "C" fn koi_v1_stage(id: u64) {
     let value = ARENA.with_borrow(|a| a[id as usize].clone());
     INCOMING.with_borrow_mut(|next| next.push(value));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_array(kind: u64, owner: u64, depth: u64) -> u64 {
+    let leaf = match kind {
+        0 => Leaf::Int,
+        1 => Leaf::Bool,
+        2 => Leaf::Char,
+        3 => Leaf::String,
+        4 => Leaf::Record(owner as usize),
+        5 => Leaf::Enum(owner as usize),
+        6 => Leaf::Float,
+        7 => Leaf::Rational,
+        _ => unreachable!("verified array element type"),
+    };
+    let items = INCOMING.with_borrow_mut(std::mem::take);
+    store(Value::Array(
+        ArrayType {
+            leaf,
+            depth: depth as usize,
+        },
+        items.into(),
+    ))
 }
 
 /// Transfer a staged ordered field list into a new owned record value.
@@ -230,6 +253,7 @@ macro_rules! export {
         }
     };
 }
+export!(koi_v1_index, Index, array, index);
 export!(koi_v1_to_rational, ToRational, x);
 export!(koi_v1_neg, Neg, x);
 export!(koi_v1_not, Not, x);

@@ -7,7 +7,7 @@ mod macho;
 mod pe;
 mod target;
 mod toolchain;
-use kakoi_core::ir::{Edge, Inst, Op, Program, Type, Value};
+use kakoi_core::ir::{Edge, Inst, Leaf, Op, Program, Type, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -24,6 +24,7 @@ pub const LLVM: &str = "19.1.7";
 fn symbol(op: Op) -> &'static str {
     use Op::*;
     match op {
+        Index => "index",
         ToRational => "to_rational",
         Neg => "neg",
         Not => "not",
@@ -223,6 +224,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                     Type::Bool => 1,
                     Type::String => 2,
                     Type::Char | Type::Float => unreachable!("handled above"),
+                    Type::Array(_) => return Err("array constants require construction".into()),
                     Type::Record(_) => return Err("record constants require construction".into()),
                     Type::Enum(_) => unreachable!("handled above"),
                 };
@@ -234,10 +236,37 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 )
                 .unwrap();
             }
+            Inst::Array { ty, elements } => {
+                if declared.insert("array") {
+                    header.push_str("declare i64 @koi_v1_array(i64, i64, i64)\n");
+                }
+                if !ir.has_blocks() && declared.insert("stage") {
+                    header.push_str("declare void @koi_v1_stage(i64)\n");
+                }
+                for reg in elements {
+                    writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+                }
+                let (kind, owner) = match ty.leaf {
+                    Leaf::Int => (0, 0),
+                    Leaf::Bool => (1, 0),
+                    Leaf::Char => (2, 0),
+                    Leaf::String => (3, 0),
+                    Leaf::Record(id) => (4, id),
+                    Leaf::Enum(id) => (5, id),
+                    Leaf::Float => (6, 0),
+                    Leaf::Rational => (7, 0),
+                };
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_array(i64 {kind}, i64 {owner}, i64 {})",
+                    ty.depth
+                )
+                .unwrap();
+            }
             Inst::Record { owner, fields, .. } => {
                 if declared.insert("record") {
                     header.push_str("declare i64 @koi_v1_record(i64, i64)\n");
-                    if !ir.has_blocks() {
+                    if !ir.has_blocks() && declared.insert("stage") {
                         header.push_str("declare void @koi_v1_stage(i64)\n");
                     }
                 }

@@ -299,6 +299,33 @@ esac""")
                           "-o", self.out, status=5, env=env))
             self.assertEqual(self.out.read_bytes(), b"old")
 
+    def test_checked_array_index_evaluation_order(self):
+        prefix = (
+            b"fn mark(i:int)->int{print(i);return i;}"
+            b"fn rows()->array<array<int>>{return [[mark(4),mark(5)]];}"
+        )
+        for index, status, expected in [
+            (0, 0, b"4\n5\n0\n1\n5\n"),
+            (-1, 1, b"4\n5\n-1\n"),
+            (1, 1, b"4\n5\n1\n"),
+        ]:
+            self.src.write_bytes(prefix + f"fn main(){{print(rows()[mark({index})][mark(1)]);}}".encode())
+            for mode in ("--interpret", "-O0", "-O3"):
+                with self.subTest(index=index, mode=mode):
+                    p = subprocess.run(["kakoi", "run", self.src, mode], cwd=self.root,
+                                       env=self.env, capture_output=True, timeout=45)
+                    self.assertEqual(p.returncode, status, p.stderr)
+                    self.assertEqual(p.stdout, expected)
+                    self.assertEqual(p.stderr, b"Kakoi runtime error: IndexOutOfBounds\n" if status else b"")
+
+    def test_anonymous_record_arrays_cross_return_and_parameter_boundaries(self):
+        self.src.write_bytes(b"fn make()->array<struct{z:int;a:bool;}>{return [{a:true,z:9}];}"
+                             b"fn take(xs:array<struct{a:bool;z:int;}>,i:int){print(xs[i].z,xs[i].a);}"
+                             b"fn main(){take(make(),0);}")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"9 true\n")
+
     def test_order_and_failure_at_every_level(self):
         self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){var h=H(23);
             print("a\u{0}b",base(h+1),h+1);h+=1;print(h,-7/3,-7%3,18446744073709551616+1);

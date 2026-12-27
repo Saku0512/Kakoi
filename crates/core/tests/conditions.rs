@@ -253,7 +253,7 @@ fn independent_errors_survive_unsupported_control_flow_features() {
         );
     }
     for body in [
-        "if(false){print([1,2]);}else{print(3);}",
+        "if(false){print(2?bool);}else{print(3);}",
         "print(true||2?bool);",
     ] {
         let src = format!("fn main(){{{body}}}");
