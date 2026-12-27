@@ -828,15 +828,12 @@ fn membership_compatible(expected: &Domain<'_>, actual: &Domain<'_>) -> bool {
 
 fn array_domain<'a>(
     element: Domain<'a>,
-    constraint: Option<&Constraint>,
+    constraint: &Constraint,
     at: Span,
     budget: &mut Budget,
 ) -> Result<Option<Domain<'a>>> {
     let mut domain = Domain::array(element);
     domain.annotation = Some(at);
-    let Some(constraint) = constraint else {
-        return Ok(Some(domain));
-    };
     let (span, parsed) = match constraint {
         Constraint::Array(span, rules) => (*span, rules),
         Constraint::Invalid(span, reason) => {
@@ -960,14 +957,17 @@ pub(super) fn domain<'a>(
                     correction: None,
                 })
             }
-            TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
-                .and_then(|element| {
-                    record(
-                        errors,
-                        array_domain(element, constraint.as_ref(), *at, budget),
-                    )
-                    .flatten()
-                }),
+            TypePart::Array(element, at, constraint) => {
+                domain(types, element, errors, budget).and_then(|element| {
+                    if let Some(constraint) = constraint {
+                        record(errors, array_domain(element, constraint, *at, budget)).flatten()
+                    } else {
+                        let mut array = Domain::array(element);
+                        array.annotation = Some(*at);
+                        Some(array)
+                    }
+                })
+            }
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
