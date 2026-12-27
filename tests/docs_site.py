@@ -136,6 +136,7 @@ class DocumentationSite(unittest.TestCase):
             self.assertNotIn("Development preview", source, page)
             self.assertNotIn("開発プレビュー", source, page)
             self.assertNotIn('class="preview"', source, page)
+            self.assertNotIn('class="release-context"', source, page)
 
     def test_every_page_has_a_valid_accessible_outline(self):
         for page in html_pages():
@@ -272,6 +273,9 @@ class DocumentationSite(unittest.TestCase):
         css = (SITE / "style.css").read_text("utf-8")
         colors = dict(re.findall(r"(--[\w-]+):\s*(#[0-9a-fA-F]{6})", css))
         self.assertGreaterEqual(contrast_ratio(colors["--shell"], "#ffffff"), 4.5)
+        self.assertGreaterEqual(
+            contrast_ratio(colors["--code-text"], colors["--code-bg"]), 4.5,
+        )
         self.assertGreaterEqual(contrast_ratio(colors["--focus"], colors["--ink"]), 3.0)
         self.assertGreaterEqual(contrast_ratio(colors["--focus-outer"], "#ffffff"), 3.0)
         self.assertIn("prefers-reduced-motion", css)
