@@ -99,13 +99,9 @@ impl<'a> ValidationStages<'a> {
         self.predicate_count != 0
     }
 
-    pub(super) fn array_rules(&self) -> Option<&ArrayRules> {
-        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref()).find_map(
-            |node| match &node.stage {
-                ValidationStage::Array(rules) => Some(rules.as_ref()),
-                _ => None,
-            },
-        )
+    pub(super) fn has_array_rules(&self) -> bool {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .any(|node| matches!(node.stage, ValidationStage::Array(_)))
     }
 
     pub(super) fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
@@ -476,6 +472,11 @@ fn atom<'a>(
     if constraint.is_some() && d.stages.has_predicates() {
         d.post_predicate_constraints = true;
     }
+    if d.element.is_some() {
+        if let Some(constraint) = constraint {
+            return array_domain(d, constraint, name.1, budget);
+        }
+    }
     if d.ty == Type::Rational {
         let span_set = constraint.and_then(RationalSet::from_constraint);
         if let Some((at, set)) = span_set {
@@ -832,22 +833,37 @@ fn membership_compatible(expected: &Domain<'_>, actual: &Domain<'_>) -> bool {
 }
 
 fn array_domain<'a>(
-    element: Domain<'a>,
+    mut domain: Domain<'a>,
     constraint: &Constraint,
     at: Span,
     budget: &mut Budget,
 ) -> Result<Option<Domain<'a>>> {
-    let mut domain = Domain::array(element);
-    domain.annotation = Some(at);
     let (span, parsed) = match constraint {
         Constraint::Array(span, rules) => (*span, rules),
+        Constraint::Text(span, parsed) => {
+            let rules = parsed
+                .iter()
+                .map(|rule| match rule.as_ref() {
+                    TextRule::Len(lo, hi) => Some(ArrayRule::Len(lo.clone(), hi.clone())),
+                    TextRule::Unique(value) => Some(ArrayRule::Unique(*value)),
+                    TextRule::Sorted(order) => Some(ArrayRule::Sorted(*order)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    span.error(
+                        DiagnosticCode::InvalidDeclaration,
+                        "only len, unique and sorted apply to arrays",
+                    )
+                })?;
+            return array_domain(domain, &Constraint::Array(*span, rules), at, budget);
+        }
         Constraint::Invalid(span, reason) => {
             return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
         }
         Constraint::Unsupported(span, feature) => return Err(span.gap(feature)),
         Constraint::Bounds { span, .. }
         | Constraint::Rational(span, _)
-        | Constraint::Text(span, _)
         | Constraint::Extended { span, .. }
         | Constraint::Other(span) => {
             return Err(span.error(
@@ -877,7 +893,15 @@ fn array_domain<'a>(
             "sorted requires Ord on the array element type",
         ));
     }
-    domain.structure = Some(rules.key().into());
+    domain.annotation.get_or_insert(at);
+    domain.structure = Some(
+        format!(
+            "{};array:{}",
+            domain.structure.as_deref().unwrap_or(""),
+            rules.key()
+        )
+        .into(),
+    );
     let rules = Arc::new(rules);
     domain.stages.push(ValidationStage::Array(rules));
     Ok(Some(domain))
@@ -962,15 +986,15 @@ pub(super) fn domain<'a>(
             }
             TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
                 .and_then(|element| {
+                    let mut array = Domain::array(element);
+                    array.annotation = Some(*at);
                     if let Some(constraint) = constraint {
                         record(
                             errors,
-                            array_domain(element, constraint.as_ref(), *at, budget),
+                            array_domain(array, constraint.as_ref(), *at, budget),
                         )
                         .flatten()
                     } else {
-                        let mut array = Domain::array(element);
-                        array.annotation = Some(*at);
                         Some(array)
                     }
                 }),

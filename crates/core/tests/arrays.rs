@@ -231,6 +231,31 @@ fn array_constraints_apply_after_element_correction() {
 }
 
 #[test]
+fn named_array_refinements_preserve_inherited_constraints() {
+    let source = "type Raw is array<int>[len:2..3];
+        type Ordered is Raw[sorted:asc];
+        type Distinct is Ordered[unique:true];
+        fn main(){
+            print([1,2] in Distinct,[1,1] in Distinct,[2,1] in Distinct);
+            print([1] in Distinct,[1,2,3,4] in Distinct);
+        }";
+    assert_eq!(run(source), b"true false false\nfalse false\n");
+
+    for source in [
+        "type Raw is array<int>;type Bad is Raw[bytes:2];fn main(){}",
+        "type Raw is array<float>;type Bad is Raw[unique:true];fn main(){}",
+    ] {
+        assert!(
+            check_all(source.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|error| error.code == "InvalidDeclaration"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn array_constraints_require_element_capabilities_at_declaration() {
     for source in [
         "type Bad is array<float>[unique:true];fn main(){}",

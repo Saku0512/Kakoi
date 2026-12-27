@@ -624,7 +624,7 @@ impl<'a> Checker<'a> {
                 && (d.bounds.is_some()
                     || d.rational.is_some()
                     || !d.text.unrestricted()
-                    || d.stages.array_rules().is_some())
+                    || d.stages.has_array_rules())
             {
                 self.flow_sites.insert(span.0);
             }
@@ -655,18 +655,18 @@ impl<'a> Checker<'a> {
         }
         if v.knowledge == Knowledge::Constant {
             if let Value::Array(_, values) = value {
-                if let Some(reason) = d
-                    .stages
-                    .array_rules()
-                    .and_then(|rules| rules.violation(values))
-                {
-                    let expected = d.name.unwrap_or("array constraint");
-                    return Err(span
-                        .error(
-                            DiagnosticCode::ConstraintViolation,
-                            format!("'{dest}' requires {expected}: {reason}"),
-                        )
-                        .with_evidence(dest, expected.to_owned(), reason));
+                for stage in d.stages.ordered(span, &mut self.budget)? {
+                    if let domains::ValidationStage::Array(rules) = stage {
+                        if let Some(reason) = rules.violation(values) {
+                            let expected = d.name.unwrap_or("array constraint");
+                            return Err(span
+                                .error(
+                                    DiagnosticCode::ConstraintViolation,
+                                    format!("'{dest}' requires {expected}: {reason}"),
+                                )
+                                .with_evidence(dest, expected.to_owned(), reason));
+                        }
+                    }
                 }
             }
         }
