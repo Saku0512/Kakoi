@@ -26,6 +26,6 @@ Kakoi uses one command-line driver for checking, interpreting, native builds, fo
 
 ## Test and reproduce {#test-and-reproduce}
 
-`kakoi test` runs the project test workflow defined by the selected compiler. For a single documented example, prefer explicit `check` and both `run` paths. Add `--seed N` to replay draws, record `kakoi --version`, and compare stdout, stderr, and exit status.
+`sh scripts/check.sh` runs the repository's complete check workflow from a source checkout; it is a repository script, not a `kakoi` subcommand. For a single documented example, prefer explicit `check` and both `run` paths. Add `--seed N` to replay draws, record `kakoi --version`, and compare stdout, stderr, and exit status.
 
 Tools report what the current compiler implements. For the language definition—including valid features outside that subset—use the [complete language specification](/Kakoi/en/reference/language/).

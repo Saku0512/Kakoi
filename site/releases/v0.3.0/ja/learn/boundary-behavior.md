@@ -68,4 +68,4 @@ type Mixed is int[0..10] {
 
 ## 次の章 {#next}
 
-[予約チュートリアル](/Kakoi/ja/learn/reservation/)で短い応用モデルを確認し、その後にプログラム構築の章へ進みます。
+[制御フローと関数](/Kakoi/ja/learn/control-flow/)へ進み、制約付きの値をプログラム構築で使います。

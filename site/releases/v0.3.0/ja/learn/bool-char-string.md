@@ -47,4 +47,4 @@ fn main() {
 
 ## 次の章 {#next}
 
-[予約チュートリアル](/Kakoi/ja/learn/reservation/)で考え方を応用します。続く Book パートでは、集約と制約の規則を詳しく扱います。
+[配列・レコード・列挙](/Kakoi/ja/learn/arrays-records-enums/)へ進み、これらのスカラー型から集約値を組み立てます。

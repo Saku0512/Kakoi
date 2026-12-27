@@ -53,7 +53,7 @@ The compiler follows possible values through branches and reports when a destina
 
 `Hour` accepts only 0 through 23. Adding one at 23 does not leave an invalid value behind: its declared `wrap` policy stores 0.
 
-[Start with this program](/Kakoi/en/learn/clock/){.text-link}
+[Start with this program](/Kakoi/en/learn/getting-started/#first-program){.text-link}
 </div>
 
 ```kakoi

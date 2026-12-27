@@ -19,6 +19,19 @@ def commands(source, language):
     return re.findall(r"```" + language + r"\n(.*?)\n```", source, re.S)
 
 
+def contrast_ratio(first, second):
+    def luminance(color):
+        channels = [int(color[index:index + 2], 16) / 255
+                    for index in (1, 3, 5)]
+        linear = [channel / 12.92 if channel <= 0.04045
+                  else ((channel + 0.055) / 1.055) ** 2.4
+                  for channel in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    lighter, darker = sorted((luminance(first), luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
 class DocumentOutline(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -110,6 +123,14 @@ class DocumentationSite(unittest.TestCase):
                 self.assertIn('class="explore-grid"', html)
                 self.assertIn('class="portal-footer"', html)
 
+    def test_homepage_first_program_link_starts_the_authored_book_sequence(self):
+        for lang in build.LANGUAGES:
+            source = build.page_source(build.CONTENT, lang, "").read_text("utf-8")
+            self.assertIn(
+                f"](/Kakoi/{lang}/learn/getting-started/#first-program)", source,
+            )
+            self.assertNotIn(f"](/Kakoi/{lang}/learn/clock/)", source)
+
     def test_learn_is_a_book_with_grouped_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
@@ -197,6 +218,29 @@ class DocumentationSite(unittest.TestCase):
                 else "関数の結果がないことだけ"
             )
             self.assertIn(absence, combined)
+
+    def test_authored_next_links_follow_the_registered_book_order(self):
+        chapters = build.book_pages()[1:]
+        for lang in build.LANGUAGES:
+            for current, following in zip(chapters, chapters[1:]):
+                source = build.page_source(
+                    build.CONTENT, lang, current.route,
+                ).read_text("utf-8")
+                section = re.search(
+                    r"^## .* \{#next\}\s*$\n(.*?)(?=^## |\Z)",
+                    source,
+                    re.M | re.S,
+                )
+                self.assertIsNotNone(section, (lang, current.route))
+                links = re.findall(
+                    rf"\]\((/Kakoi/{lang}/learn/[^)#]+/)(?:#[^)]*)?\)",
+                    section.group(1),
+                )
+                self.assertTrue(links, (lang, current.route))
+                self.assertEqual(
+                    links[0], f"/Kakoi/{lang}/{following.route}/",
+                    (lang, current.route),
+                )
 
     def test_book_chapter_contracts(self):
         routes = (
@@ -440,6 +484,47 @@ class DocumentationSite(unittest.TestCase):
         self.assertIn("forced-colors", css)
         self.assertNotIn("@import", css)
         self.assertNotRegex(css, r"url\(['\"]?https?://")
+
+    def test_brand_and_focus_colors_meet_contrast_thresholds(self):
+        css = (build.ROOT / "site" / "style.css").read_text("utf-8")
+        colors = dict(re.findall(r"(--[\w-]+):\s*(#[0-9a-fA-F]{6})", css))
+        self.assertGreaterEqual(contrast_ratio(colors["--shell"], "#ffffff"), 4.5)
+        self.assertGreaterEqual(
+            contrast_ratio(colors["--focus"], colors["--ink"]), 3.0,
+        )
+        self.assertGreaterEqual(
+            contrast_ratio(colors["--focus-outer"], "#ffffff"), 3.0,
+        )
+        self.assertGreaterEqual(
+            contrast_ratio(colors["--focus-outer"], colors["--sand"]), 3.0,
+        )
+        self.assertIn("box-shadow: 0 0 0 6px var(--focus-outer)", css)
+
+    def test_documented_top_level_commands_match_the_cli_inventory(self):
+        result = subprocess.run(
+            [str(build.ROOT / "target" / "debug" / "kakoi"), "--help"],
+            cwd=build.ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        inventory = set(re.findall(
+            r"(?:^Usage: kakoi |\| )([a-z][a-z-]+)", result.stdout,
+        ))
+        self.assertEqual(
+            inventory,
+            {"check", "explain", "fmt", "repl", "build", "run", "doctor"},
+        )
+        for lang in build.LANGUAGES:
+            sources = [
+                build.page_source(build.CONTENT, lang, route).read_text("utf-8")
+                for route in ("tools", "learn/next-steps")
+            ]
+            documented = set(re.findall(
+                r"\bkakoi\s+([a-z][a-z-]+)", "\n".join(sources),
+            ))
+            self.assertLessEqual(documented, inventory, (lang, documented - inventory))
+            self.assertIn("sh scripts/check.sh", sources[0])
 
     def test_pages_use_the_kakoi_mark_as_favicon_and_brand(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,7 +8,7 @@ Know where the Book ends, where normative language rules begin, and how to verif
 
 - [Language specification](/Kakoi/en/reference/language/) defines the v0.3.0 syntax, static decisions, value sets, observable behavior, extensions, and conformance obligations.
 - [Compiler reference](/Kakoi/en/reference/compiler/) documents the selected implementation, supported subset, native targets, optimization contract, work limits, and release qualification.
-- [CLI reference](/Kakoi/en/reference/cli/) is the exact command directory for `check`, `run`, `build`, `fmt`, `test`, `repl`, `doctor`, and `explain`.
+- [CLI reference](/Kakoi/en/reference/cli/) is the exact command directory for `check`, `run`, `build`, `fmt`, `repl`, `doctor`, and `explain`.
 - [Tools](/Kakoi/en/tools/) gives the shorter workflow-oriented entry points.
 - [Diagnostics](/Kakoi/en/diagnostics/) maps stable codes to causes and repairs.
 

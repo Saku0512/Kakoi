@@ -47,4 +47,4 @@ See the normative [Types and constraints](/Kakoi/en/reference/language/#types-an
 
 ## Next chapter {#next}
 
-Apply these ideas in the [Reservation tutorial](/Kakoi/en/learn/reservation/). The following Book part expands the aggregate and constraint rules in full.
+Continue with [Arrays, records, and enums](/Kakoi/en/learn/arrays-records-enums/) to build aggregate values from these scalar types.

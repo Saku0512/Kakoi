@@ -68,4 +68,4 @@ The complete eligibility, direction, and finalization rules are in [Boundary beh
 
 ## Next chapter {#next}
 
-Continue to the [Reservation tutorial](/Kakoi/en/learn/reservation/) for a compact applied model, then proceed to the program-building chapters.
+Continue to [Control flow and functions](/Kakoi/en/learn/control-flow/) and use constrained values while building programs.

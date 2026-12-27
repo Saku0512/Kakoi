@@ -8,7 +8,7 @@ Book の終点と規範的な言語規則の始点を知り、仕様機能と実
 
 - [言語仕様](/Kakoi/ja/reference/language/)は v0.3.0 の構文、静的判断、値集合、観測可能な動作、拡張、適合義務を定義します。
 - [コンパイラリファレンス](/Kakoi/ja/reference/compiler/)は、選択した実装、対応範囲、ネイティブターゲット、最適化契約、作業量上限、リリース適格性を説明します。
-- [CLI リファレンス](/Kakoi/ja/reference/cli/)は `check`、`run`、`build`、`fmt`、`test`、`repl`、`doctor`、`explain` の正確なコマンド一覧です。
+- [CLI リファレンス](/Kakoi/ja/reference/cli/)は `check`、`run`、`build`、`fmt`、`repl`、`doctor`、`explain` の正確なコマンド一覧です。
 - [ツール](/Kakoi/ja/tools/)は、作業手順ごとの短い入口です。
 - [診断](/Kakoi/ja/diagnostics/)は、安定コードを原因と修正へ対応付けます。
 

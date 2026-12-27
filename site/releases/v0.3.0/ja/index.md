@@ -53,7 +53,7 @@
 
 `Hour` が受け入れる値は0から23です。23に1を足しても不正な値は残りません。宣言した `wrap` ポリシーが0を保存します。
 
-[このプログラムから始める](/Kakoi/ja/learn/clock/){.text-link}
+[このプログラムから始める](/Kakoi/ja/learn/getting-started/#first-program){.text-link}
 </div>
 
 ```kakoi

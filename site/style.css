@@ -1,9 +1,9 @@
-:root { --ink: #181a1b; --shell: #ef2107; --ocean: #086d76; --sand: #fbf7ef; --foam: #d9f1ec; --text: #24292f; --focus: #e68a36; color-scheme: light; font: 16px/1.65 ui-sans-serif, system-ui, sans-serif; color: var(--text); background: var(--sand); }
+:root { --ink: #181a1b; --shell: #d51e08; --ocean: #086d76; --sand: #fbf7ef; --foam: #d9f1ec; --text: #24292f; --focus: #ffd166; --focus-outer: #663300; color-scheme: light; font: 16px/1.65 ui-sans-serif, system-ui, sans-serif; color: var(--text); background: var(--sand); }
 * { box-sizing: border-box; }
 body { margin: 0; }
 a { color: var(--ocean); text-underline-offset: .16em; }
 a:hover { color: #064f57; }
-:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; box-shadow: 0 0 0 6px var(--focus-outer); }
 .skip { position: absolute; top: -5rem; left: 1rem; z-index: 4; background: white; padding: .5rem; }
 .skip:focus { top: .5rem; }
 .site-header { position: sticky; inset-block-start: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .65rem clamp(.75rem, 2vw, 1.75rem); padding: .65rem clamp(1rem, 4vw, 3rem); background: var(--ink); color: white; border-block-end: 3px solid var(--shell); }
@@ -110,4 +110,4 @@ footer { margin-top: 2rem; }
 @media (max-width: 45rem) { .global-links { flex-direction: column; align-items: stretch; } .global-links a { padding-inline: .25rem; } .layout, .book-layout { display: flex; flex-direction: column; padding: 1rem; gap: .5rem; } .chapters, .outline, .book-nav, .book-outline { position: static; max-height: none; width: 100%; border-bottom: 1px solid #d4dce0; padding-bottom: .5rem; } main { width: 100%; } pre { font-size: .85rem; } .why-grid, .path-grid, .explore-grid, .footer-inner { grid-template-columns: 1fr; } }
 @media (pointer: coarse) { .global-links a, .locale a, .menu-button { min-block-size: 2.75rem; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-@media (forced-colors: active) { :focus-visible { outline-color: Highlight; } .global-links a[aria-current="page"], .book-nav a[aria-current="page"] { border-color: Highlight; } }
+@media (forced-colors: active) { :focus-visible { outline-color: Highlight; box-shadow: none; } .global-links a[aria-current="page"], .book-nav a[aria-current="page"] { border-color: Highlight; } }
