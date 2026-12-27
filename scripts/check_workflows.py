@@ -287,7 +287,7 @@ def pages_preview(doc):
                 "fi",
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
-            and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
+            and upload.get("uses") == "actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf"
             and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
             "Pages artifact must contain the checked site")
     require(deploy.get("needs") == ["publication", "build"] and deploy.get("if") == PAGES_DEPLOY
