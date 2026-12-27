@@ -1,6 +1,6 @@
 # Language reference
 
-These pages describe compiler v0.3.0 implementing part of language edition v0.3.0. A language edition and a compiler release are separate versions. The [language specification](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md) is broader than the supported compiler subset.
+These pages describe compiler v0.3.0 implementing part of language edition v0.3.0. A language edition and a compiler release are separate versions. The [complete language specification](/Kakoi/en/reference/language/) is broader than the supported compiler subset.
 
 ## Supported example {#supported-example}
 
@@ -42,7 +42,7 @@ A pure `where` predicate filters a scalar or completed record. In `where { value
 
 ## Compiler limits {#compiler-limits}
 
-The compiler limits tokens, literal digits, nesting, loop-rank transfers, flow alternatives and analysis work. A limit reached before a decision exits with status 4 and `ResourceLimit`; it is not acceptance or rejection. Runtime calls allow 256 active frames including `main`. See the [compiler limits](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#results-and-limits) for exact bounds.
+The compiler limits tokens, literal digits, nesting, loop-rank transfers, flow alternatives and analysis work. A limit reached before a decision exits with status 4 and `ResourceLimit`; it is not acceptance or rejection. Runtime calls allow 256 active frames including `main`. See the [compiler limits](/Kakoi/en/reference/compiler/#results-and-limits) for exact bounds.
 
 ## Deferred features {#deferred-features}
 

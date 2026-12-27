@@ -14,7 +14,7 @@ kakoi run examples/clock.koi --interpret
 kakoi run examples/clock.koi -O0
 ```
 
-`--interpret` uses the typed IR interpreter. `-O0` selects the native path. For the complete option reference, use [the compiler guide](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md).
+`--interpret` uses the typed IR interpreter. `-O0` selects the native path. For source support, execution behavior and diagnostics, use the [compiler reference](/Kakoi/en/reference/compiler/).
 
 ## Build an executable {#build}
 

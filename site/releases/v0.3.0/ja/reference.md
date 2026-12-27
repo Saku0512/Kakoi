@@ -4,8 +4,8 @@
 
 ## 言語 {#language}
 
-[言語ページ](/Kakoi/ja/language/)ではレコード、enum、文字集合、パターン、`where`、上限、未対応機能を説明します。[言語仕様 v0.3.0](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md)がエディションを定義します。仕様にあるすべての規則がコンパイラで利用できるとは限りません。
+[完全な言語仕様](/Kakoi/ja/reference/language/)では、字句規則、EBNF 文法、型、式、文、制約、境界ポリシー、集合、サンプリング、拡張、適合性規則をサイト内で確認できます。[言語概要](/Kakoi/ja/language/)はコンパイラ v0.3.0 の実装範囲を短くまとめています。
 
 ## ツール {#tools}
 
-**CLI コマンド** に `doctor`、`check`、`run`、`build` の入口があります。安定したコードと修正方法は[診断](/Kakoi/ja/diagnostics/)から調べられます。[コンパイラのガイド](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md)にはネイティブビルドの詳細があります。
+[コンパイラリファレンス](/Kakoi/ja/reference/compiler/)では導入、対応ソース、実行、整形、診断、上限、テストを扱います。[CLI コマンド](/Kakoi/ja/reference/cli/)では `doctor`、`check`、`run`、`build`、`fmt`、`explain` を確認でき、[診断](/Kakoi/ja/diagnostics/)では安定したコードと修正方法を引けます。

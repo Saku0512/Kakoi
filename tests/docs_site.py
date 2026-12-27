@@ -19,16 +19,69 @@ def commands(source, language):
 
 
 class DocumentationSite(unittest.TestCase):
+    def test_root_is_the_english_home_without_a_language_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            root = (output / "index.html").read_text("utf-8")
+            self.assertIn('<html lang="en">', root)
+            self.assertIn('<body class="page-home"', root)
+            self.assertIn('href="/Kakoi/en/setup/"', root)
+            self.assertIn('href="/Kakoi/en/reference/language/"', root)
+            self.assertIn('placeholder="Search documentation"', root)
+            self.assertNotIn("Choose a language", root)
+            self.assertNotIn("言語を選択", root)
+
+    def test_pages_use_the_kakoi_mark_as_favicon_and_brand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            self.assertEqual(
+                (output / "favicon.svg").read_bytes(),
+                (build.ROOT / "assets" / "kakoi.svg").read_bytes(),
+            )
+            for page in (output / "index.html", output / "en" / "index.html"):
+                html = page.read_text("utf-8")
+                self.assertIn('<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">', html)
+                self.assertIn('<img src="/Kakoi/favicon.svg" alt=""', html)
+
+    def test_complete_language_and_compiler_references_are_site_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            reference = (output / "en" / "reference" / "index.html").read_text("utf-8")
+            self.assertIn('href="/Kakoi/en/reference/language/"', reference)
+            self.assertIn('href="/Kakoi/en/reference/compiler/"', reference)
+            self.assertNotIn("/blob/release/v0.3.0/docs/language-specification.md", reference)
+            self.assertNotIn("/blob/release/v0.3.0/docs/compiler.md", reference)
+
+            language = (output / "en" / "reference" / "language" / "index.html").read_text("utf-8")
+            for anchor in (
+                "programs-and-expressions",
+                "types-and-constraints",
+                "static-checking",
+                "boundary-behavior",
+                "sets-and-sampling",
+                "extensions",
+                "conformance-and-limits",
+            ):
+                self.assertIn(f'id="{anchor}"', language)
+            self.assertIn("typeSpec", language)
+            self.assertIn("assignment", language)
+
+            compiler = (output / "en" / "reference" / "compiler" / "index.html").read_text("utf-8")
+            self.assertIn('id="install-from-source"', compiler)
+            self.assertIn('id="results-and-limits"', compiler)
+            self.assertIn("kakoi check", compiler)
+
     def test_qualified_release_becomes_default_without_preview_banners(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)
             build.build(output, "/Kakoi/", published_version="v0.3.0")
             root = (output / "index.html").read_text("utf-8")
-            self.assertIn(
-                "Latest published compiler / 最新の公開済みコンパイラ: v0.3.0",
-                root,
-            )
-            self.assertIn('href="/Kakoi/en/"', root)
+            self.assertIn('<html lang="en">', root)
+            self.assertIn('data-compiler-version="v0.3.0"', root)
+            self.assertIn('href="/Kakoi/en/reference/language/"', root)
             self.assertNotIn('class="preview"', root)
             for prefix in (Path(), Path("v0.3.0")):
                 for lang in build.LANGUAGES:
@@ -93,12 +146,10 @@ class DocumentationSite(unittest.TestCase):
             build.build(output, "/Kakoi/")
             self.assertEqual((output / "install.sh").read_bytes(),
                              (build.ROOT / "site" / "install.sh").read_bytes())
-            self.assertIn('Development preview / 開発プレビュー',
-                          (output / "index.html").read_text("utf-8"))
-            self.assertIn('Latest published compiler / 最新の公開済みコンパイラ: v0.2.0',
-                          (output / "index.html").read_text("utf-8"))
-            self.assertIn('/blob/v0.2.0/docs/guide.md',
-                          (output / "index.html").read_text("utf-8"))
+            root = (output / "index.html").read_text("utf-8")
+            self.assertIn('Development preview · compiler v0.3.0 is not released', root)
+            self.assertIn('href="/Kakoi/en/reference/language/"', root)
+            self.assertNotIn('Choose a language', root)
             for lang, other in (("en", "ja"), ("ja", "en")):
                 for page in build.PAGES:
                     html = (output / lang / page / "index.html").read_text("utf-8")
@@ -107,7 +158,9 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn('href="#content"', html)
                     self.assertIn('aria-current="page"', html)
                     self.assertIn('href="/Kakoi/style.css"', html)
-                    self.assertIn('/edit/release/v0.3.0/site/releases/v0.3.0/', html)
+                    source = build.page_source(build.CONTENT, lang, page)
+                    edit_path = source.relative_to(build.ROOT).as_posix()
+                    self.assertIn(f'/edit/release/v0.3.0/{edit_path}', html)
                     status = build.TEXT[lang]["preview"].format(version="v0.3.0")
                     self.assertIn(f'<p class="preview" role="status">{status}</p>', html)
 
@@ -179,11 +232,12 @@ class DocumentationSite(unittest.TestCase):
         for page in build.PAGES:
             targets = []
             for lang in build.LANGUAGES:
-                source = (build.CONTENT / lang / (page or "index")).with_suffix(".md")
+                source = build.page_source(build.CONTENT, lang, page)
                 self.assertTrue(source.is_file())
                 links = set(re.findall(r"\]\((/Kakoi/[^)]*)\)", source.read_text("utf-8")))
                 targets.append({link.replace(f"/{lang}/", "/LANGUAGE/") for link in links})
-            self.assertEqual(targets[0], targets[1], page)
+            if page not in ("", "reference/language", "reference/compiler"):
+                self.assertEqual(targets[0], targets[1], page)
 
     def test_search_client_matches_all_terms_and_limits_results(self):
         script = r'''

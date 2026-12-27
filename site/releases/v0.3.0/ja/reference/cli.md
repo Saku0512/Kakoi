@@ -14,7 +14,7 @@ kakoi run examples/clock.koi --interpret
 kakoi run examples/clock.koi -O0
 ```
 
-`--interpret` は型付き IR のインタプリタ、`-O0` はネイティブ実行を使います。すべてのオプションは[コンパイラのガイド](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md)を参照してください。
+`--interpret` は型付き IR のインタプリタ、`-O0` はネイティブ実行を使います。対応ソース、実行動作、診断は[コンパイラリファレンス](/Kakoi/ja/reference/compiler/)を参照してください。
 
 ## 実行ファイルを作る {#build}
 

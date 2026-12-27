@@ -1,3 +1,13 @@
+<div class="hero">
+
+# 不正な状態を、見える形に。
+
+Kakoi は制約付きの値を中心に設計された静的型付き言語です。値の規則を型に置き、プログラム全体を通してコンパイラに追跡させます。
+
+[はじめる](/Kakoi/ja/setup/){.button .primary} [言語リファレンスを読む](/Kakoi/ja/reference/language/){.button}
+
+</div>
+
 # Kakoi ドキュメント
 
 Kakoi は値の制約を型で表す静的型付け言語です。このサイトは言語エディション v0.3.0 に対するコンパイラ v0.3.0 を説明します。実行可能な例はすべて、リリース適格化済みサイトを公開する前に同じ版のコンパイラで検査します。
@@ -8,4 +18,4 @@ Kakoi は値の制約を型で表す静的型付け言語です。このサイ�
 
 ## バージョン {#versions}
 
-[言語仕様 v0.3.0](https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md)は言語のエディションです。コンパイラには別のバージョンがあり、このページはコンパイラ v0.3.0 を記録します。公開済みのコンパイラは[リリース一覧](https://github.com/Saku0512/Kakoi/releases)で確認できます。
+[言語仕様 v0.3.0](/Kakoi/ja/reference/language/)は言語のエディションです。コンパイラには別のバージョンがあり、このページはコンパイラ v0.3.0 を記録します。公開済みのコンパイラは[リリース一覧](https://github.com/Saku0512/Kakoi/releases)で確認できます。

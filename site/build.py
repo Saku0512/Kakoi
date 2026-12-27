@@ -15,7 +15,8 @@ from urllib.parse import urlsplit, unquote
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES = ROOT / "site" / "releases"
 PAGES = ("", "setup", "learn", "learn/clock", "learn/reservation", "language",
-         "diagnostics", "reference", "reference/cli")
+         "diagnostics", "reference", "reference/language", "reference/compiler",
+         "reference/cli")
 LANGUAGES = ("en", "ja")
 COMPILER_VERSION = "v0.3.0"
 LANGUAGE_EDITION = "v0.3.0"
@@ -31,10 +32,14 @@ CONTENT = DOCUMENTED_RELEASES[COMPILER_VERSION]["content"]
 LABELS = {
     "en": {"": "Overview", "setup": "Install", "learn": "Learn", "learn/clock": "First program",
            "learn/reservation": "Reservation tutorial", "language": "Language",
-           "diagnostics": "Diagnostics", "reference": "Reference", "reference/cli": "CLI commands"},
+           "diagnostics": "Diagnostics", "reference": "Reference",
+           "reference/language": "Language specification",
+           "reference/compiler": "Compiler reference", "reference/cli": "CLI commands"},
     "ja": {"": "概要", "setup": "インストール", "learn": "学ぶ", "learn/clock": "最初のプログラム",
            "learn/reservation": "予約チュートリアル", "language": "言語",
-           "diagnostics": "診断", "reference": "リファレンス", "reference/cli": "CLI コマンド"},
+           "diagnostics": "診断", "reference": "リファレンス",
+           "reference/language": "言語仕様",
+           "reference/compiler": "コンパイラリファレンス", "reference/cli": "CLI コマンド"},
 }
 TEXT = {
     "en": {"skip": "Skip to content", "menu": "Chapters", "outline": "On this page",
@@ -140,6 +145,54 @@ def url(base: str, lang: str, page: str) -> str:
     return f"{base}{lang}/{page + '/' if page else ''}"
 
 
+def page_source(content: Path, lang: str, page: str) -> Path:
+    if lang == "en" and page == "reference/language":
+        return ROOT / "docs" / "language-specification.md"
+    if lang == "en" and page == "reference/compiler":
+        return ROOT / "docs" / "compiler.md"
+    return (content / lang / (page or "index")).with_suffix(".md")
+
+
+def localize_document_links(body: str, source: Path, base: str, lang: str) -> str:
+    """Keep documentation links on-site while retaining source-code links."""
+    local_pages = {
+        (ROOT / "docs" / "language-specification.md").resolve(): "reference/language",
+        (ROOT / "docs" / "compiler.md").resolve(): "reference/compiler",
+        (ROOT / "docs" / "guide.md").resolve(): "learn",
+        (ROOT / "docs" / "guide.ja.md").resolve(): "learn",
+        (ROOT / "docs" / "tutorial.md").resolve(): "learn",
+        (ROOT / "docs" / "compatibility.md").resolve(): "diagnostics",
+        (ROOT / "docs" / "native_distribution.md").resolve(): "setup",
+        (ROOT / "docs" / "native-platforms.md").resolve(): "setup",
+        (ROOT / "docs" / "install.md").resolve(): "setup",
+        (ROOT / "README.md").resolve(): "",
+        (ROOT / "README.ja.md").resolve(): "",
+    }
+
+    def replace(match: re.Match[str]) -> str:
+        href = match.group(1)
+        if href.startswith(("#", "/", "https://", "http://", "mailto:", "tel:")):
+            return match.group(0)
+        path, marker, fragment = href.partition("#")
+        resolved = (source.parent / unquote(path)).resolve()
+        if resolved in local_pages:
+            localized_lang = "ja" if resolved == (ROOT / "README.ja.md").resolve() else lang
+            target = url(base, localized_lang, local_pages[resolved])
+            if marker:
+                target += f"#{fragment}"
+            return f'href="{target}"'
+        try:
+            relative = resolved.relative_to(ROOT).as_posix()
+        except ValueError:
+            return match.group(0)
+        target = f"https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/{relative}"
+        if marker:
+            target += f"#{fragment}"
+        return f'href="{target}"'
+
+    return re.sub(r'href="([^"]+)"', replace, body)
+
+
 def version_selector(base: str, lang: str, page: str, versions: tuple[str, ...]) -> str:
     if len(versions) < 2:
         return ""
@@ -177,13 +230,14 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
     output.mkdir(parents=True, exist_ok=True)
     for name in ("style.css", "site.js", "install.sh"):
         (output / name).write_bytes((ROOT / "site" / name).read_bytes())
+    (output / "favicon.svg").write_bytes((ROOT / "assets" / "kakoi.svg").read_bytes())
     for lang in LANGUAGES:
         search_entries = []
         for i, page in enumerate(PAGES):
-            source = content / lang / (page or "index")
-            source = source.with_suffix(".md")
+            source = page_source(content, lang, page)
             body = render(source)
             body = body.replace('href="/Kakoi/', f'href="{base}')
+            body = localize_document_links(body, source, base, lang)
             headings = Headings()
             headings.feed(body)
             t = TEXT[lang]
@@ -206,27 +260,36 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
             edit = ("https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/"
                     f"{source.relative_to(ROOT).as_posix()}")
             search = f'''<form class="search" role="search"><label for="search-{lang}">{t['search']}</label>
-<input id="search-{lang}" type="search" autocomplete="off"><div class="search-results" aria-label="{t['search_results']}" hidden></div></form>'''
+<input id="search-{lang}" type="search" autocomplete="off" placeholder="{t['search']}"><div class="search-results" aria-label="{t['search_results']}" hidden></div></form>'''
             versions = version_selector(site_base, lang, page, DOCUMENTED_VERSIONS)
             preview_status = t["preview"].format(version=compiler_version)
             preview_html = f'<p class="preview" role="status">{preview_status}</p>' if preview else ""
+            primary = "Primary" if lang == "en" else "主要ナビゲーション"
+            top_nav = "".join(
+                f'<a href="{url(base, lang, target)}">{escape(LABELS[lang][target])}</a>'
+                for target in ("setup", "learn", "reference")
+            )
+            body_class = "page-home" if page == "" else "page-docs"
+            article_class = "home" if page == "" else "documentation"
             page_html = f'''<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(LABELS[lang][page])} · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="{base}favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{base}style.css">
 <link rel="alternate" hreflang="{other}" href="{url(base, other, page)}">
 <link rel="alternate" hreflang="{lang}" href="{url(base, lang, page)}">
 <script src="{base}site.js" defer></script></head>
-<body data-compiler-version="{compiler_version}" data-language-edition="{language_edition}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
-<header><a class="brand" href="{url(base, lang, '')}">Kakoi</a>
-{search}{versions}<nav aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, page)}">{t['alternate']}</a></nav></header>
+<body class="{body_class}" data-compiler-version="{compiler_version}" data-language-edition="{language_edition}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
+<header class="site-header"><a class="brand" href="{url(base, lang, '')}"><img src="{base}favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="top-nav" aria-label="{primary}">{top_nav}</nav>{search}{versions}<nav class="locale" aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, page)}">{t['alternate']}</a></nav></header>
 {preview_html}
 <p class="release-context"><span>{t['compiler']}: {compiler_version}</span><span>{t['edition']}: {language_edition}</span></p>
 <div class="layout"><nav class="chapters" aria-label="{t['menu']}">
 <details open><summary>{t['menu']}</summary><ul>{sidebar}</ul></details></nav>
 <aside class="outline" aria-label="{t['outline']}"><details open><summary>{t['outline']}</summary><ul>{outline}</ul></details></aside>
-<main id="content" tabindex="-1"><article>{body}</article>
+<main id="content" tabindex="-1"><article class="{article_class}">{body}</article>
 <nav class="neighbors" aria-label="{t['menu']}">{neighbors}</nav>
 <footer><a href="{escape(edit, quote=True)}">{t['edit']}</a></footer></main>
 </div>
@@ -257,25 +320,9 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
 
 
 def write_default_root(output: Path, base: str, published_version: str | None = None) -> None:
-    tag = published_version or PUBLISHED_COMPILER_VERSION
-    if published_version is not None:
-        links = (f'<p><a href="{url(base, "en", "")}">English documentation</a> · '
-                 f'<a href="{url(base, "ja", "")}">日本語ドキュメント</a></p>')
-        preview = ""
-    else:
-        repository = f"https://github.com/Saku0512/Kakoi/blob/{tag}/docs/"
-        links = (f'<p><a href="{repository}guide.md">English documentation</a> · '
-                 f'<a href="{repository}guide.ja.md">日本語ドキュメント</a></p>')
-        preview = ('<p class="preview">Development preview / 開発プレビュー</p><p><a href="'
-                   + url(base, "en", "") + '">English v0.3.0 preview</a> · <a href="'
-                   + url(base, "ja", "") + '">日本語 v0.3.0 プレビュー</a></p>')
-    (output / "index.html").write_text(
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>Kakoi documentation</title><link rel="stylesheet" href="'
-        + base + 'style.css"></head><body class="welcome"><main><h1>Kakoi</h1>'
-        f'<p>Latest published compiler / 最新の公開済みコンパイラ: {tag}</p>'
-        + links + preview + '</main></body></html>', encoding="utf-8")
+    """Serve the English overview at the project root without a language gate."""
+    del base, published_version
+    (output / "index.html").write_bytes((output / "en" / "index.html").read_bytes())
 
 
 def build(output: Path, base: str, published_version: str | None = None) -> None:
