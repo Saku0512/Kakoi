@@ -68,7 +68,10 @@ fn integer_bounds(types: &Types<'_>, ty: &TypeExpr<'_>) -> Option<(BigInt, BigIn
     let [TypePart::Atom(Name(name, _), constraint)] = ty.0.as_slice() else {
         return None;
     };
-    let inherited = if *name == "int" {
+    let width = FixedInt::parse(name).map(FixedInt::bounds);
+    let inherited = if let Some(set) = width.as_deref() {
+        Some(set)
+    } else if *name == "int" {
         None
     } else {
         let domain = types.get(name)?.as_ref()?;

@@ -253,10 +253,8 @@ fn independent_errors_survive_unsupported_control_flow_features() {
         );
     }
     for body in [
-        "if(true){let x:i8=1;print(x);}",
         "if(false){print([1,2]);}else{print(3);}",
         "print(true||2?bool);",
-        "if(false){var x:i8=1;x=2;}",
     ] {
         let src = format!("fn main(){{{body}}}");
         assert_eq!(

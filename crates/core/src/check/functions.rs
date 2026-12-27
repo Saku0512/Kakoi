@@ -380,6 +380,7 @@ impl<'a> Resolver<'a, '_> {
             "" | "print" | "base" | "int" | "bool" | "char" | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
+            && FixedInt::parse(name.0).is_none()
             && !other_scalar(name.0)
         {
             self.errors.push(name.1.error(
@@ -523,19 +524,7 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn plain(ty: Type) -> Domain<'a> {
-        Domain {
-            ty,
-            name: None,
-            fields: None,
-            variants: None,
-            enum_origin: None,
-            structure: None,
-            stages: Default::default(),
-            post_predicate_constraints: false,
-            bounds: None,
-            text: Default::default(),
-            correction: None,
-        }
+        Domain::plain(ty, None)
     }
 
     fn ty(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
@@ -762,6 +751,7 @@ impl<'a> Returns<'a, '_> {
         };
         let value = Candidate {
             id,
+            width: None,
             name: None, // nominal compatibility was checked by require
             pending: false,
             knowledge: Knowledge::Constant,
@@ -857,11 +847,11 @@ impl<'a> Returns<'a, '_> {
                 let constant = self.scalar.constant(expr.span, Value::Int(value?));
                 let id = record(self.errors, constant)?;
                 self.remember(expr.span, id);
-                let mut result = Self::plain(Type::Int);
-                if member.0 != "size" {
-                    result.name = d.name;
+                if member.0 == "size" {
+                    Some(Self::plain(Type::Int))
+                } else {
+                    Some(d)
                 }
-                Some(result)
             }
             Node::Membership(at, value, ty) => {
                 let actual = self.expr(value);
@@ -1135,7 +1125,7 @@ impl<'a> Returns<'a, '_> {
                         Annotation::Scalar(_) => annotation_domain,
                         Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
                             Some(n) => self.types.get(n).cloned().flatten(),
-                            None if *mutable => Some(Self::plain(d.ty)),
+                            None if *mutable => Some(Domain::plain(d.ty, d.width)),
                             None => Some(d.clone()),
                         }),
                         Annotation::Unsupported => None,
