@@ -160,6 +160,11 @@ class DocumentationSite(unittest.TestCase):
             "learn/named-types",
             "learn/constraints",
             "learn/boundary-behavior",
+            "learn/control-flow",
+            "learn/sets-and-sampling",
+            "learn/diagnostics",
+            "learn/reservation",
+            "learn/next-steps",
         )
         required_ids = {
             "learning-objective", "common-mistake", "exercise", "next", "reference",
@@ -234,6 +239,76 @@ class DocumentationSite(unittest.TestCase):
             self.assertIn(
                 f"](/Kakoi/{lang}/reference/language/#boundary-behavior)", boundary,
             )
+
+    def test_book_has_the_approved_fifteen_chapters_in_order(self):
+        expected = (
+            "learn/philosophy",
+            "learn/getting-started",
+            "learn/bindings-and-values",
+            "learn/types",
+            "learn/numbers",
+            "learn/bool-char-string",
+            "learn/arrays-records-enums",
+            "learn/named-types",
+            "learn/constraints",
+            "learn/boundary-behavior",
+            "learn/control-flow",
+            "learn/sets-and-sampling",
+            "learn/diagnostics",
+            "learn/reservation",
+            "learn/next-steps",
+        )
+        self.assertEqual(tuple(page.route for page in build.book_pages()[1:]), expected)
+        required = (
+            "&&", "||", "for", "return", "RecursionLimit",
+            "union", "intersection", "difference", "::min", "::max", "::size",
+            "?T", "n?T", "--seed", "@weight",
+            "ConstraintViolation", "MissingEvidence", "WrongType", "ResourceLimit",
+            "Reservation", "reference/language", "reference/compiler", "reference/cli",
+        )
+        for lang in build.LANGUAGES:
+            combined = "\n".join(
+                build.page_source(build.CONTENT, lang, route).read_text("utf-8")
+                for route in expected
+            )
+            for concept in required:
+                self.assertIn(concept, combined, (lang, concept))
+            short_circuit = "short-circuit" if lang == "en" else "短絡評価"
+            finite_loops = "finite loops" if lang == "en" else "有限ループ"
+            self.assertIn(short_circuit, combined)
+            self.assertIn(finite_loops, combined)
+
+    def test_reservation_route_remains_in_the_book(self):
+        accepted = build.ROOT / "examples" / "reservation.koi"
+        rejected = build.ROOT / "examples" / "rejected" / "reservation-reversed.koi"
+        self.assertTrue(accepted.is_file())
+        self.assertTrue(rejected.is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for prefix in (Path(), Path("v0.3.0")):
+                url_prefix = "/Kakoi/v0.3.0/" if prefix.parts else "/Kakoi/"
+                for lang in build.LANGUAGES:
+                    html = (
+                        output / prefix / lang / "learn/reservation/index.html"
+                    ).read_text("utf-8")
+                    for anchor in (
+                        "start-from-clock", "model-a-reservation",
+                        "correct-an-interval", "verification-boundary",
+                    ):
+                        self.assertIn(f'id="{anchor}"', html, (prefix, lang, anchor))
+                    self.assertIn("examples/reservation.koi", html)
+                    self.assertIn("examples/rejected/reservation-reversed.koi", html)
+                    navigation = re.search(
+                        r'<nav class="book-nav".*?</nav>', html, re.S,
+                    ).group(0)
+                    reservation_url = f'{url_prefix}{lang}/learn/reservation/'
+                    self.assertEqual(navigation.count(f'href="{reservation_url}"'), 1)
+                    neighbors = re.search(
+                        r'<nav class="neighbors".*?</nav>', html, re.S,
+                    ).group(0)
+                    self.assertIn(f'{url_prefix}{lang}/learn/diagnostics/', neighbors)
+                    self.assertIn(f'{url_prefix}{lang}/learn/next-steps/', neighbors)
 
     def test_styles_define_kakoi_tokens_and_accessibility_fallbacks(self):
         css = (build.ROOT / "site" / "style.css").read_text("utf-8")

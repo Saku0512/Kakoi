@@ -37,6 +37,13 @@
 - [制約](/Kakoi/ja/learn/constraints/)で、区間、選択肢、構造条件、述語、所属判定、絞り込みを扱います。
 - [境界動作](/Kakoi/ja/learn/boundary-behavior/)で、strict な拒否、方向付き修正、置換、独自分岐、拡張アクションを比較します。
 
-## 実践の予告 {#going-further}
+## Part IV：プログラムと根拠 {#programs-and-evidence}
 
-[予約チュートリアル](/Kakoi/ja/learn/reservation/)では、正しいレコードを作り、拒否された区間を修正します。後の Part で扱う集約・境界・診断を短く先取りできます。
+- [制御フローと関数](/Kakoi/ja/learn/control-flow/)で、スコープ付き条件、短絡論理、有限ループ、呼び出し、戻り値、再帰上限を学びます。
+- [集合とサンプリング](/Kakoi/ja/learn/sets-and-sampling/)で、集合代数、メタデータ、決定的列挙、直接・個数指定抽選、シード、重みを扱います。
+- [診断を読む](/Kakoi/ja/learn/diagnostics/)で、不正値、証明不足、互換性のない型、未対応機能、未完了の検査を区別します。
+
+## Part V：応用と続き {#going-further}
+
+- [予約チュートリアル](/Kakoi/ja/learn/reservation/)で、名前付きフィールド、テキスト・区間制約、レコード述語、入力の所属判定、安定診断を組み合わせます。
+- [次のステップ](/Kakoi/ja/learn/next-steps/)で、Book から正確な言語・コンパイラ・CLI・ツール・適合・ロードマップの境界へ進みます。

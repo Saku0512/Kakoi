@@ -37,6 +37,13 @@ Use the chapter navigation and page outlines to jump to a specific concept. Exac
 - [Constraints](/Kakoi/en/learn/constraints/) covers intervals, alternatives, structural conditions, predicates, membership, and narrowing.
 - [Boundary behavior](/Kakoi/en/learn/boundary-behavior/) compares strict rejection, directional correction, replacement, custom branches, and extension actions.
 
-## Worked preview {#going-further}
+## Part IV: Programs and evidence {#programs-and-evidence}
 
-[Reservation tutorial](/Kakoi/en/learn/reservation/) builds a valid record and then corrects a rejected interval. It is a compact preview of the aggregate, boundary, and diagnostic ideas developed in later parts.
+- [Control flow and functions](/Kakoi/en/learn/control-flow/) covers scoped conditions, short-circuit logic, finite loops, calls, returns, and recursion limits.
+- [Sets and sampling](/Kakoi/en/learn/sets-and-sampling/) covers set algebra, metadata, deterministic enumeration, direct and counted draws, seeds, and weights.
+- [Reading diagnostics](/Kakoi/en/learn/diagnostics/) distinguishes invalid values, missing proof, incompatible types, unsupported features, and incomplete checks.
+
+## Part V: Apply and continue {#going-further}
+
+- [Reservation tutorial](/Kakoi/en/learn/reservation/) combines nominal fields, text and interval constraints, a record predicate, input membership, and stable diagnostics.
+- [Next steps](/Kakoi/en/learn/next-steps/) maps the Book to the exact language, compiler, CLI, tools, conformance, and roadmap boundaries.
