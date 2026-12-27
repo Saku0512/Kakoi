@@ -46,17 +46,17 @@ fn distinguish_strict_domains_and_unsupported_forms_from_invalid_policies() {
         fn main(){print(G(4),E::size);}",
         "4 0\n",
     );
-    for decl in [
-        "float[0.0..1.0]=>clamp",
-        "int[0..]=>bounce",
-        "int[0..10]{overflow=>clamp;}",
-    ] {
+    for decl in ["int[0..10]{overflow=>clamp;}"] {
         let src = format!("type T is {decl};fn main(){{}}");
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
             "UnsupportedCore",
             "{src}"
         );
+    }
+    for decl in ["int[0..]=>bounce", "float[0.0..1.0]=>clamp"] {
+        let src = format!("type T is {decl};fn main(){{}}");
+        assert_eq!(check(src.as_bytes()).unwrap_err().code, "InvalidPolicy");
     }
 }
 

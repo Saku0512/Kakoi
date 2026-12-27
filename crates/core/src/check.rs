@@ -197,6 +197,8 @@ impl<'a> Checker<'a> {
                 post_predicate_constraints: false,
                 rational: None,
                 bounds: None,
+                integer: None,
+                float: None,
                 correction: None,
                 text: Default::default(),
             }
@@ -621,7 +623,11 @@ impl<'a> Checker<'a> {
         if self.symbolic {
             if v.knowledge != Knowledge::Constant
                 && d.correction.is_none()
-                && (d.bounds.is_some() || d.rational.is_some() || !d.text.unrestricted())
+                && (d.bounds.is_some()
+                    || d.integer.is_some()
+                    || d.rational.is_some()
+                    || d.float.is_some()
+                    || !d.text.unrestricted())
             {
                 self.flow_sites.insert(span.0);
             }
@@ -669,6 +675,35 @@ impl<'a> Checker<'a> {
         } else if let (Value::Rational(n), Some(set)) = (value, d.rational.as_ref()) {
             if !(self.skipped && flow || set.contains(n)) {
                 return Err(d.rational_violation(Name(dest, span), n).in_flow(flow));
+            }
+        } else if let (Value::Float(n), Some(predicate)) = (value, d.float.as_ref()) {
+            self.budget.charge_domain(predicate.cost(), span)?;
+            if !(self.skipped && flow || predicate.contains(*n)) {
+                let expected = d.name.unwrap_or("float range constraint");
+                return Err(span
+                    .error(
+                        DiagnosticCode::ConstraintViolation,
+                        format!("'{dest}' requires {expected}, got value {n}"),
+                    )
+                    .with_evidence(dest, expected.to_owned(), n.to_string())
+                    .in_flow(flow));
+            }
+        } else if let Some(predicate) = d.integer.as_ref() {
+            let measure = match value {
+                Value::Int(n) => n.clone(),
+                Value::Char(c) => scalar_rank(*c),
+                _ => unreachable!(),
+            };
+            self.budget.charge_domain(predicate.cost(), span)?;
+            if !(self.skipped && flow || predicate.contains(&measure)) {
+                let expected = d.name.unwrap_or("range constraint");
+                return Err(span
+                    .error(
+                        DiagnosticCode::ConstraintViolation,
+                        format!("'{dest}' requires {expected}, got value {measure}"),
+                    )
+                    .with_evidence(dest, expected.to_owned(), measure.to_string())
+                    .in_flow(flow));
             }
         } else if let Some(set) = d.bounds.as_deref() {
             let (measure, base) = match value {
@@ -758,6 +793,38 @@ impl<'a> Checker<'a> {
                                 format!("'{dest}' requires {expected}, got {actual}"),
                             )
                             .with_evidence(dest, expected, actual));
+                    }
+                }
+                ValidationStage::Integer(predicate) => {
+                    let measure = match &candidate {
+                        Value::Int(n) => n.clone(),
+                        Value::Char(c) => scalar_rank(*c),
+                        _ => return self.defer_predicate(span),
+                    };
+                    self.budget.charge_domain(predicate.cost(), span)?;
+                    if !predicate.contains(&measure) {
+                        let expected = d.name.unwrap_or("range constraint");
+                        return Err(span
+                            .error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{dest}' requires {expected}, got value {measure}"),
+                            )
+                            .with_evidence(dest, expected.to_owned(), measure.to_string()));
+                    }
+                }
+                ValidationStage::Float(predicate) => {
+                    let Value::Float(value) = &candidate else {
+                        return self.defer_predicate(span);
+                    };
+                    self.budget.charge_domain(predicate.cost(), span)?;
+                    if !predicate.contains(*value) {
+                        let expected = d.name.unwrap_or("float range constraint");
+                        return Err(span
+                            .error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{dest}' requires {expected}, got value {value}"),
+                            )
+                            .with_evidence(dest, expected.to_owned(), value.to_string()));
                     }
                 }
                 ValidationStage::Rational(set) => {
@@ -1143,6 +1210,11 @@ impl<'a> Checker<'a> {
             }
             Node::Draw(at, ty) => {
                 let d = self.draw_domain(ty)?;
+                if d.integer.is_some()
+                    && d.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
+                {
+                    return self.unsupported(*at, "open or strided integer draw");
+                }
                 let (population, placeholder) = match d.ty {
                     Type::Int => {
                         let set = d.bounds.unwrap_or_else(|| Arc::new(IntegerSet::all()));

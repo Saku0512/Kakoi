@@ -71,6 +71,8 @@ impl<'a> Surface<'a, '_> {
     fn constraint_key(constraint: &Constraint) -> String {
         match constraint {
             Constraint::Rational(_, ranges) => format!("Rational:{ranges:?}"),
+            Constraint::Integer(_, base, ranges) => format!("{base:?}:{ranges:?}"),
+            Constraint::Float(_, ranges) => format!("Float:{ranges:?}"),
             Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
             Constraint::Text(_, rules) => {
                 let mut keys = rules

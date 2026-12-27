@@ -68,3 +68,33 @@ fn partial_equality_does_not_extend_to_fields() {
         .unwrap();
     assert_eq!(output, b"true false\n");
 }
+
+#[test]
+fn float_ranges_apply_open_endpoints_and_exclude_nan() {
+    let source = "type Unit is float[0.0..1.0];
+        fn test(x:float){
+            print(x in float(0.0..1.0],x in float[0.0..1.0),x in Unit);
+        }
+        fn main(){test(0.0);test(0.5);test(1.0);test(0.0/0.0);
+            print(-1.0/0.0 in float[..0.0],1.0/0.0 in float[0.0..]);
+        }";
+    let mut output = Vec::new();
+    check(source.as_bytes())
+        .unwrap()
+        .interpret(&mut output)
+        .unwrap();
+    assert_eq!(
+        output,
+        b"false true true\ntrue true true\ntrue false true\nfalse false false\ntrue true\n"
+    );
+    for source in [
+        "fn main(){let x:float(0.0..1.0]=0.0;}",
+        "fn main(){let x:float[0.0..1.0)=1.0;}",
+        "fn main(){let x:float[-1.0..1.0]=0.0/0.0;}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "ConstraintViolation"
+        );
+    }
+}

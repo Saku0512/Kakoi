@@ -585,7 +585,7 @@ impl<'a> Flow<'_, 'a> {
                     let Some(set) = ty
                         .as_ref()
                         .and_then(|t| self.c.domain(t))
-                        .filter(|d| d.ty == Type::Int)
+                        .filter(|d| d.ty == Type::Int && d.integer.is_none())
                         .and_then(|d| d.bounds)
                         .filter(|s| !s.inverted())
                     else {

@@ -233,6 +233,13 @@ impl<'a> Checker<'a> {
                 ));
             } else if domain.ty != Type::Int {
                 self.unsupported(at, "non-integer iteration");
+            } else if domain.integer.is_some()
+                && domain
+                    .bounds
+                    .as_deref()
+                    .is_some_and(|set| !set.inverted() && set.minimum().is_some())
+            {
+                self.unsupported(at, "open or strided integer iteration");
             } else if let Some(set) = domain.bounds.as_deref().filter(|s| !s.inverted()) {
                 self.budget.charge_domain(set.cost(), at)?;
                 if set.minimum().is_some() {

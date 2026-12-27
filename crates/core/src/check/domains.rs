@@ -4,9 +4,107 @@ use super::*;
 #[derive(Clone)]
 pub(super) enum ValidationStage<'a> {
     Bounds(Arc<IntegerSet>),
+    Integer(Arc<IntegerPredicate>),
+    Float(Arc<FloatPredicate>),
     Rational(Arc<RationalSet>),
     Text(text::TextRules),
     Predicate(Span, Rc<Expr<'a>>),
+}
+
+#[derive(Clone)]
+pub(super) enum FloatPredicate {
+    Ranges(Arc<[FloatRange]>),
+    Intersection(Arc<Self>, Arc<Self>),
+}
+
+impl FloatPredicate {
+    pub(super) fn contains(&self, value: crate::Binary64) -> bool {
+        match self {
+            Self::Ranges(ranges) => ranges.iter().any(|range| {
+                let value = value.get();
+                !value.is_nan()
+                    && range.lo.is_none_or(|lo| {
+                        if range.include_lo {
+                            value >= lo.get()
+                        } else {
+                            value > lo.get()
+                        }
+                    })
+                    && range.hi.is_none_or(|hi| {
+                        if range.include_hi {
+                            value <= hi.get()
+                        } else {
+                            value < hi.get()
+                        }
+                    })
+            }),
+            Self::Intersection(left, right) => left.contains(value) && right.contains(value),
+        }
+    }
+
+    pub(super) fn cost(&self) -> usize {
+        match self {
+            Self::Ranges(ranges) => 1 + 2 * ranges.len(),
+            Self::Intersection(left, right) => 1 + left.cost() + right.cost(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum IntegerPredicate {
+    Set(Arc<IntegerSet>),
+    Ranges(Arc<[IntegerRange]>),
+    Combine(SetOp, Arc<Self>, Arc<Self>),
+}
+
+impl IntegerPredicate {
+    pub(super) fn contains(&self, value: &BigInt) -> bool {
+        match self {
+            Self::Set(set) => set.contains(value),
+            Self::Ranges(ranges) => ranges.iter().any(|range| {
+                if let Some(lo) = &range.lo {
+                    if value < lo || value == lo && !range.include_lo {
+                        return false;
+                    }
+                }
+                if let Some(hi) = &range.hi {
+                    if value > hi || value == hi && !range.include_hi {
+                        return false;
+                    }
+                }
+                range.step.as_ref().is_none_or(|step| {
+                    let lo = range.lo.as_ref().expect("strided range lower bound");
+                    (value - lo) % step == BigInt::ZERO
+                })
+            }),
+            Self::Combine(op, left, right) => match op {
+                SetOp::Union => left.contains(value) || right.contains(value),
+                SetOp::Intersection => left.contains(value) && right.contains(value),
+                SetOp::Difference => left.contains(value) && !right.contains(value),
+            },
+        }
+    }
+
+    pub(super) fn cost(&self) -> usize {
+        match self {
+            Self::Set(set) => set.cost(),
+            Self::Ranges(ranges) => {
+                1 + ranges
+                    .iter()
+                    .map(|range| {
+                        range
+                            .lo
+                            .iter()
+                            .chain(&range.hi)
+                            .chain(&range.step)
+                            .map(|n| 1 + n.bits() as usize / 64)
+                            .sum::<usize>()
+                    })
+                    .sum::<usize>()
+            }
+            Self::Combine(_, left, right) => 1 + left.cost() + right.cost(),
+        }
+    }
 }
 
 struct StageNode<'a> {
@@ -116,6 +214,8 @@ pub(super) struct Domain<'a> {
     pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
+    pub(super) integer: Option<Arc<IntegerPredicate>>,
+    pub(super) float: Option<Arc<FloatPredicate>>,
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
 }
@@ -183,6 +283,8 @@ impl<'a> Domain<'a> {
             post_predicate_constraints: false,
             rational: None,
             bounds,
+            integer: None,
+            float: None,
             correction: None,
             text: Default::default(),
         }
@@ -209,6 +311,8 @@ impl<'a> Domain<'a> {
             || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
             || self.rational != other.rational
+            || self.integer.is_some() != other.integer.is_some()
+            || self.float.is_some() != other.float.is_some()
             || self.post_predicate_constraints != other.post_predicate_constraints
             || !self.stages.same_predicates(&other.stages)
             || !self.text.same_structure(&other.text)
@@ -256,6 +360,9 @@ impl<'a> Domain<'a> {
         }
         if self.correction.is_some() {
             return Ok(true);
+        }
+        if (self.integer.is_some() || self.float.is_some()) && self.structure != actual.structure {
+            return Ok(false);
         }
         match self.ty {
             Type::Int | Type::Char => {
@@ -435,6 +542,8 @@ fn atom<'a>(
     if let Some(constraint) = constraint {
         let key = match constraint {
             Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
+            Constraint::Integer(_, base, ranges) => format!("{base:?}:{ranges:?}"),
+            Constraint::Float(_, ranges) => format!("float:{ranges:?}"),
             Constraint::Text(_, rules) => {
                 let mut keys = rules
                     .iter()
@@ -473,6 +582,62 @@ fn atom<'a>(
             ));
         }
         Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
+        Some(Constraint::Integer(span, base, ranges)) if *base == d.ty => {
+            let predicate = Arc::new(IntegerPredicate::Ranges(ranges.clone().into()));
+            let all = if d.ty == Type::Char {
+                Arc::new(IntegerSet::from_intervals(vec![(
+                    0.into(),
+                    0x10f7ffu32.into(),
+                )]))
+            } else {
+                Arc::new(IntegerSet::all())
+            };
+            let parent = d.integer.clone().unwrap_or_else(|| {
+                Arc::new(IntegerPredicate::Set(
+                    d.bounds.clone().unwrap_or_else(|| all.clone()),
+                ))
+            });
+            d.integer = Some(Arc::new(IntegerPredicate::Combine(
+                SetOp::Intersection,
+                parent,
+                predicate.clone(),
+            )));
+            d.stages.push(ValidationStage::Integer(predicate));
+            let finite = ranges
+                .iter()
+                .map(|range| {
+                    let mut lo = range.lo.clone()?;
+                    let mut hi = range.hi.clone()?;
+                    if !range.include_lo {
+                        lo += 1u8;
+                    }
+                    if !range.include_hi {
+                        hi -= 1u8;
+                    }
+                    Some((lo, hi))
+                })
+                .collect::<Option<Vec<_>>>();
+            let envelope =
+                Arc::new(finite.map_or_else(|| (*all).clone(), IntegerSet::from_intervals));
+            d.bounds = Some(if let Some(parent) = d.bounds {
+                budget.charge_domain(parent.cost() + envelope.cost(), *span)?;
+                Arc::new(parent.intersection(&envelope))
+            } else {
+                envelope
+            });
+            d.correction = None;
+            return Ok(Some(d));
+        }
+        Some(Constraint::Float(_, ranges)) if d.ty == Type::Float => {
+            let predicate = Arc::new(FloatPredicate::Ranges(ranges.clone().into()));
+            d.float = Some(match d.float {
+                Some(parent) => Arc::new(FloatPredicate::Intersection(parent, predicate.clone())),
+                None => predicate.clone(),
+            });
+            d.stages.push(ValidationStage::Float(predicate));
+            d.correction = None;
+            return Ok(Some(d));
+        }
         Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
             let mut resolved = Vec::with_capacity(rules.len());
             for rule in rules {
@@ -495,6 +660,8 @@ fn atom<'a>(
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
         Some(
             Constraint::Bounds { span, .. }
+            | Constraint::Integer(span, ..)
+            | Constraint::Float(span, _)
             | Constraint::Rational(span, _)
             | Constraint::Text(span, _)
             | Constraint::Extended { span, .. },
@@ -577,12 +744,36 @@ fn char_domain(
                             budget.charge_domain(set.cost() + refinement.cost(), *span)?;
                             set = Arc::new(set.intersection(&refinement));
                         }
+                        Constraint::Integer(span, Type::Char, ranges) => {
+                            let intervals = ranges
+                                .iter()
+                                .map(|range| {
+                                    let mut lo = range.lo.clone().unwrap_or(BigInt::ZERO);
+                                    let mut hi = range
+                                        .hi
+                                        .clone()
+                                        .unwrap_or_else(|| BigInt::from(0x10f7ffu32));
+                                    if !range.include_lo {
+                                        lo += 1u8;
+                                    }
+                                    if !range.include_hi {
+                                        hi -= 1u8;
+                                    }
+                                    (lo, hi)
+                                })
+                                .collect();
+                            let refinement = IntegerSet::from_intervals(intervals);
+                            budget.charge_domain(set.cost() + refinement.cost(), *span)?;
+                            set = Arc::new(set.intersection(&refinement));
+                        }
                         Constraint::Unsupported(span, name) => return Err(span.gap(name)),
                         Constraint::Invalid(span, reason) => {
                             return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
                         }
                         Constraint::Extended { at, .. } => return Err(at.gap("extended range")),
                         Constraint::Bounds { span, .. }
+                        | Constraint::Integer(span, ..)
+                        | Constraint::Float(span, _)
                         | Constraint::Text(span, _)
                         | Constraint::Rational(span, _)
                         | Constraint::Other(span) => {
@@ -648,17 +839,34 @@ fn combine<'a>(
     } else {
         IntegerSet::all()
     };
+    let custom = a.integer.is_some() || b.integer.is_some();
+    let left_exact = a.integer.clone().unwrap_or_else(|| {
+        Arc::new(IntegerPredicate::Set(
+            a.bounds.clone().unwrap_or_else(|| Arc::new(all.clone())),
+        ))
+    });
+    let right_exact = b.integer.clone().unwrap_or_else(|| {
+        Arc::new(IntegerPredicate::Set(
+            b.bounds.clone().unwrap_or_else(|| Arc::new(all.clone())),
+        ))
+    });
     let left = a.bounds.as_deref().unwrap_or(&all);
     let right = b.bounds.as_deref().unwrap_or(&all);
     budget.charge_domain(left.cost() + right.cost(), at)?;
     let set = match op {
         SetOp::Union => left.union(right),
         SetOp::Intersection => left.intersection(right),
+        SetOp::Difference if custom => left.clone(),
         SetOp::Difference => left.difference(right),
     };
     let set = Arc::new(set);
     let mut stages = ValidationStages::default();
-    stages.push(ValidationStage::Bounds(set.clone()));
+    let integer = custom.then(|| Arc::new(IntegerPredicate::Combine(op, left_exact, right_exact)));
+    if let Some(predicate) = &integer {
+        stages.push(ValidationStage::Integer(predicate.clone()));
+    } else {
+        stages.push(ValidationStage::Bounds(set.clone()));
+    }
     Ok(Domain {
         ty: a.ty,
         width: a.width.filter(|_| a.width == b.width),
@@ -682,6 +890,8 @@ fn combine<'a>(
         correction: None,
         text: Default::default(),
         bounds: Some(set),
+        integer,
+        float: None,
         rational: None,
     })
 }
@@ -726,6 +936,8 @@ pub(super) fn domain<'a>(
                     post_predicate_constraints: false,
                     rational: None,
                     bounds: None,
+                    integer: None,
+                    float: None,
                     correction: None,
                     text: Default::default(),
                 })
@@ -760,6 +972,8 @@ pub(super) fn domain<'a>(
                     text: Default::default(),
                     rational: None,
                     bounds: None,
+                    integer: None,
+                    float: None,
                     correction: None,
                 })
             }
@@ -969,6 +1183,160 @@ pub(super) fn declarations<'a>(
 }
 
 impl<'a> Checker<'a> {
+    fn integer_predicate_test(
+        &mut self,
+        at: Span,
+        input: Reg,
+        predicate: &Arc<IntegerPredicate>,
+    ) -> Result<Reg> {
+        let mut pending = vec![(predicate.as_ref(), false)];
+        let mut results = vec![];
+        while let Some((current, visited)) = pending.pop() {
+            match current {
+                IntegerPredicate::Combine(_, left, right) if !visited => {
+                    pending.push((current, true));
+                    pending.push((right, false));
+                    pending.push((left, false));
+                }
+                IntegerPredicate::Combine(op, _, _) => {
+                    let right = results.pop().expect("integer predicate rhs");
+                    let left = results.pop().expect("integer predicate lhs");
+                    results.push(match op {
+                        SetOp::Union => self.apply(at, Op::Either, vec![left, right])?,
+                        SetOp::Intersection => self.apply(at, Op::Both, vec![left, right])?,
+                        SetOp::Difference => {
+                            let not = self.apply(at, Op::Not, vec![right])?;
+                            self.apply(at, Op::Both, vec![left, not])?
+                        }
+                    });
+                }
+                IntegerPredicate::Set(set) => {
+                    let mut combined = None;
+                    for (lo, hi) in set.runs() {
+                        let lower = self.constant(at, Value::Int(lo.clone()))?;
+                        let upper = self.constant(at, Value::Int(hi))?;
+                        let test = self.apply(at, Op::Between, vec![input, lower, upper])?;
+                        combined = Some(match combined {
+                            None => test,
+                            Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                        });
+                    }
+                    let test = match combined {
+                        None => self.constant(at, Value::Bool(set.inverted()))?,
+                        Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test])?,
+                        Some(test) => test,
+                    };
+                    results.push(test);
+                }
+                IntegerPredicate::Ranges(ranges) => {
+                    let mut alternatives = None;
+                    for range in ranges.iter() {
+                        let mut test = None;
+                        if let Some(lo) = &range.lo {
+                            let bound = self.constant(at, Value::Int(lo.clone()))?;
+                            let op = if range.include_lo { Op::Ge } else { Op::Gt };
+                            test = Some(self.apply(at, op, vec![input, bound])?);
+                        }
+                        if let Some(hi) = &range.hi {
+                            let bound = self.constant(at, Value::Int(hi.clone()))?;
+                            let op = if range.include_hi { Op::Le } else { Op::Lt };
+                            let upper = self.apply(at, op, vec![input, bound])?;
+                            test = Some(match test {
+                                Some(lower) => self.apply(at, Op::Both, vec![lower, upper])?,
+                                None => upper,
+                            });
+                        }
+                        if let Some(step) = &range.step {
+                            let lo = self.constant(
+                                at,
+                                Value::Int(range.lo.as_ref().expect("stride lower").clone()),
+                            )?;
+                            let distance = self.apply(at, Op::Sub, vec![input, lo])?;
+                            let step = self.constant(at, Value::Int(step.clone()))?;
+                            let remainder = self.apply(at, Op::Rem, vec![distance, step])?;
+                            let zero = self.constant(at, Value::Int(BigInt::ZERO))?;
+                            let stride = self.apply(at, Op::Eq, vec![remainder, zero])?;
+                            test = Some(match test {
+                                Some(bounds) => self.apply(at, Op::Both, vec![bounds, stride])?,
+                                None => stride,
+                            });
+                        }
+                        let test = match test {
+                            Some(test) => test,
+                            None => self.constant(at, Value::Bool(true))?,
+                        };
+                        alternatives = Some(match alternatives {
+                            Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                            None => test,
+                        });
+                    }
+                    results.push(match alternatives {
+                        Some(test) => test,
+                        None => self.constant(at, Value::Bool(false))?,
+                    });
+                }
+            }
+        }
+        Ok(results.pop().expect("integer predicate result"))
+    }
+
+    fn float_predicate_test(
+        &mut self,
+        at: Span,
+        input: Reg,
+        predicate: &Arc<FloatPredicate>,
+    ) -> Result<Reg> {
+        let mut pending = vec![(predicate.as_ref(), false)];
+        let mut results = vec![];
+        while let Some((current, visited)) = pending.pop() {
+            match current {
+                FloatPredicate::Intersection(left, right) if !visited => {
+                    pending.push((current, true));
+                    pending.push((right, false));
+                    pending.push((left, false));
+                }
+                FloatPredicate::Intersection(_, _) => {
+                    let right = results.pop().expect("float predicate rhs");
+                    let left = results.pop().expect("float predicate lhs");
+                    results.push(self.apply(at, Op::Both, vec![left, right])?);
+                }
+                FloatPredicate::Ranges(ranges) => {
+                    let mut alternatives = None;
+                    for range in ranges.iter() {
+                        let mut test = None;
+                        if let Some(lo) = range.lo {
+                            let bound = self.constant(at, Value::Float(lo))?;
+                            let op = if range.include_lo { Op::Ge } else { Op::Gt };
+                            test = Some(self.apply(at, op, vec![input, bound])?);
+                        }
+                        if let Some(hi) = range.hi {
+                            let bound = self.constant(at, Value::Float(hi))?;
+                            let op = if range.include_hi { Op::Le } else { Op::Lt };
+                            let upper = self.apply(at, op, vec![input, bound])?;
+                            test = Some(match test {
+                                Some(lower) => self.apply(at, Op::Both, vec![lower, upper])?,
+                                None => upper,
+                            });
+                        }
+                        let test = match test {
+                            Some(test) => test,
+                            None => self.apply(at, Op::Eq, vec![input, input])?,
+                        };
+                        alternatives = Some(match alternatives {
+                            Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                            None => test,
+                        });
+                    }
+                    results.push(match alternatives {
+                        Some(test) => test,
+                        None => self.constant(at, Value::Bool(false))?,
+                    });
+                }
+            }
+        }
+        Ok(results.pop().expect("float predicate result"))
+    }
+
     fn predicate_test(
         &mut self,
         at: Span,
@@ -1025,6 +1393,19 @@ impl<'a> Checker<'a> {
                     Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test]),
                     Some(test) => Ok(test),
                 }
+            }
+            ValidationStage::Integer(predicate) => {
+                self.budget.charge_domain(predicate.cost(), at)?;
+                let input = if domain.ty == Type::Char {
+                    self.apply(at, Op::ScalarRank, vec![value.id])?
+                } else {
+                    value.id
+                };
+                self.integer_predicate_test(at, input, predicate)
+            }
+            ValidationStage::Float(predicate) => {
+                self.budget.charge_domain(predicate.cost(), at)?;
+                self.float_predicate_test(at, value.id, predicate)
             }
             ValidationStage::Rational(set) => {
                 self.budget.charge_domain(set.points.len(), at)?;
@@ -1191,7 +1572,7 @@ impl<'a> Checker<'a> {
         if d.ty != Type::Int {
             return self.unsupported(member.1, "non-integer metadata");
         }
-        let set = d.bounds.as_deref();
+        let set = d.integer.is_none().then_some(d.bounds.as_deref()).flatten();
         if member.0 == "size" {
             if let Some(set) = set {
                 record(

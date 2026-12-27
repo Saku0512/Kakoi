@@ -808,6 +808,12 @@ impl<'a> Returns<'a, '_> {
             }
             Node::Draw(at, ty) => {
                 let d = self.population(ty)?;
+                if d.integer.is_some()
+                    && d.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
+                {
+                    self.errors.push(at.gap("open or strided integer draw"));
+                    return None;
+                }
                 match d.ty {
                     Type::Bool => Some(d),
                     Type::Int => {
@@ -852,7 +858,7 @@ impl<'a> Returns<'a, '_> {
                     self.errors.push(member.1.gap("non-integer metadata"));
                     return None;
                 }
-                let set = d.bounds.as_deref();
+                let set = d.integer.is_none().then_some(d.bounds.as_deref()).flatten();
                 if member.0 == "size" {
                     if let Some(set) = set {
                         record(
@@ -1408,7 +1414,14 @@ impl<'a> Returns<'a, '_> {
                     let d = ty.as_ref().and_then(|ty| self.population(ty));
                     if let Some(d) = &d {
                         if d.ty == Type::Int {
-                            if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
+                            if d.integer.is_some()
+                                && d.bounds
+                                    .as_deref()
+                                    .is_some_and(|set| !set.inverted() && set.minimum().is_some())
+                            {
+                                self.errors
+                                    .push(at.gap("open or strided integer iteration"));
+                            } else if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
                                 self.errors.push(at.error(
                                     DiagnosticCode::InvalidDomain,
                                     "iteration requires a finite integer domain",
@@ -1425,6 +1438,7 @@ impl<'a> Returns<'a, '_> {
                     }
                     let definitely_nonempty = d.as_ref().is_some_and(|d| {
                         d.ty == Type::Int
+                            && d.integer.is_none()
                             && d.bounds
                                 .as_deref()
                                 .is_some_and(|set| !set.inverted() && set.minimum().is_some())

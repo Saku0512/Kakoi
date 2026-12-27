@@ -198,12 +198,7 @@ fn invalid_ranges_are_not_feature_gaps() {
             "{src}"
         );
     }
-    for ty in [
-        "char['a'..]",
-        "char(..'z']",
-        "string[bytes:..4]",
-        "string[len:1..4 step 2]",
-    ] {
+    for ty in ["string[bytes:..4]", "string[len:1..4 step 2]"] {
         let src = format!("type T is {ty};fn main(){{}}");
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
@@ -211,6 +206,11 @@ fn invalid_ranges_are_not_feature_gaps() {
             "{src}"
         );
     }
+    run(
+        "fn main(){print('a' in char('a'..'c'],'b' in char('a'..'c'],
+            'z' in char[..'z'),'猫' in char['猫'..]);}",
+        "false true false true\n",
+    );
     reject(
         "type T is char['a'..'z' step 2];fn main(){let x=;}",
         "SyntaxError",
