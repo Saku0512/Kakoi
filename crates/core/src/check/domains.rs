@@ -963,7 +963,11 @@ pub(super) fn domain<'a>(
             TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
                 .and_then(|element| {
                     if let Some(constraint) = constraint {
-                        record(errors, array_domain(element, constraint, *at, budget)).flatten()
+                        record(
+                            errors,
+                            array_domain(element, constraint.as_ref(), *at, budget),
+                        )
+                        .flatten()
                     } else {
                         let mut array = Domain::array(element);
                         array.annotation = Some(*at);

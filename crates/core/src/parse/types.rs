@@ -73,6 +73,25 @@ enum ParsedConstraint {
     Unsupported(Diagnostic),
 }
 
+fn array_constraint(constraint: Constraint) -> Constraint {
+    let Constraint::Text(span, rules) = constraint else {
+        return constraint;
+    };
+    let rules = rules
+        .iter()
+        .map(|rule| match rule.as_ref() {
+            TextRule::Len(lo, hi) => Some(ArrayRule::Len(lo.clone(), hi.clone())),
+            TextRule::Unique(value) => Some(ArrayRule::Unique(*value)),
+            TextRule::Sorted(order) => Some(ArrayRule::Sorted(*order)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    rules.map_or_else(
+        || Constraint::Invalid(span, "only len, unique and sorted apply to arrays"),
+        |rules| Constraint::Array(span, rules),
+    )
+}
+
 impl<'a> Parser<'a> {
     /// Consume the signature and opening brace before checking the function
     /// name. Preserve parameter names for recovery in an invalid entry.
@@ -340,31 +359,7 @@ impl<'a> Parser<'a> {
                 if let TypePart::Atom(_, slot) = &mut ty.0[0] {
                     *slot = Some(constraint);
                 } else if let TypePart::Array(_, _, slot) = &mut ty.0[0] {
-                    *slot = Some(match constraint {
-                        Constraint::Text(span, rules) => {
-                            let array = rules
-                                .iter()
-                                .map(|rule| match rule.as_ref() {
-                                    TextRule::Len(lo, hi) => {
-                                        Some(ArrayRule::Len(lo.clone(), hi.clone()))
-                                    }
-                                    TextRule::Unique(value) => Some(ArrayRule::Unique(*value)),
-                                    TextRule::Sorted(order) => Some(ArrayRule::Sorted(*order)),
-                                    _ => None,
-                                })
-                                .collect::<Option<Vec<_>>>();
-                            array.map_or_else(
-                                || {
-                                    Constraint::Invalid(
-                                        span,
-                                        "only len, unique and sorted apply to arrays",
-                                    )
-                                },
-                                |rules| Constraint::Array(span, rules),
-                            )
-                        }
-                        other => other,
-                    });
+                    *slot = Some(Box::new(array_constraint(constraint)));
                 } else if let Constraint::Invalid(at, reason) = constraint {
                     self.defer(at.error(DiagnosticCode::InvalidDeclaration, reason));
                 } else {

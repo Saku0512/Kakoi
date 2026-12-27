@@ -16,7 +16,7 @@ pub enum TypePart<'a> {
     Atom(Name<'a>, Option<Constraint>),
     Record(Vec<Parameter<'a>>, Span),
     Enum(Vec<Name<'a>>, Span),
-    Array(Box<TypeExpr<'a>>, Span, Option<Constraint>),
+    Array(Box<TypeExpr<'a>>, Span, Option<Box<Constraint>>),
     Combine(SetOp, Span),
 }
 pub enum TextRule {
