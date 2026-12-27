@@ -47,6 +47,7 @@ const copyLabels = document.querySelector<HTMLScriptElement>("#copy-labels");
 if (copyLabels?.textContent) {
   const labels = JSON.parse(copyLabels.textContent) as { copy: string; copied: string };
   for (const block of document.querySelectorAll<HTMLPreElement>("pre")) {
+    if (block.hasAttribute("data-no-copy")) continue;
     const code = block.querySelector<HTMLElement>("code");
     if (!code) continue;
     const button = document.createElement("button");

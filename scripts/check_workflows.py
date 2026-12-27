@@ -230,7 +230,10 @@ def documentation_site(doc):
     first, install, build, preview = job["steps"]
     checkout(first)
     require("if" not in install and "if" not in build
-            and install.get("run") == "npm ci --ignore-scripts"
+            and install.get("run", "").splitlines() == [
+                "npm ci --ignore-scripts",
+                "rustup target add wasm32-unknown-unknown",
+                "cargo install wasm-bindgen-cli --version 0.2.131 --locked"]
             and build.get("run", "").splitlines() == [
                 "npm run build:site",
                 "cargo build --locked -p kakoi-cli",
@@ -273,7 +276,10 @@ def pages_preview(doc):
                 "ref": "${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.4.0' || github.sha }}",
                 "persist-credentials": "false"}
             and "if" not in install and "if" not in render and "if" not in upload
-            and install.get("run") == "npm ci --ignore-scripts"
+            and install.get("run", "").splitlines() == [
+                "npm ci --ignore-scripts",
+                "rustup target add wasm32-unknown-unknown",
+                "cargo install wasm-bindgen-cli --version 0.2.131 --locked"]
             and "env" not in render
             and render.get("run", "").splitlines() == [
                 "npm run build:site",
@@ -445,7 +451,7 @@ def dependencies(config):
     require(config["advisories"].get("yanked") == "deny"
             and config["advisories"].get("unmaintained") == "all"
             and not config["advisories"].get("ignore"), "unexpected advisory exception")
-    require(set(config["licenses"]["allow"]) == {"MIT", "Apache-2.0"}
+    require(set(config["licenses"]["allow"]) == {"MIT", "Apache-2.0", "Unicode-3.0"}
             and not config["licenses"].get("exceptions"), "unexpected license policy")
     require(all(config["bans"].get(k) == "deny" for k in ("multiple-versions", "wildcards")),
             "unexpected dependency bans")

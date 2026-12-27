@@ -5,10 +5,13 @@ Japanese pages live under `site/ja/`, and every route owns its checked-in
 `index.html`. Shared presentation and behavior live in `style.css` and
 `src/site.ts`. There is no Markdown renderer or site generator.
 
-Install the pinned TypeScript compiler and compile the browser script:
+Install the pinned TypeScript compiler and the WebAssembly toolchain, then
+compile the browser scripts and playground interpreter:
 
 ```sh
 npm ci
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
 npm run build:site
 ```
 
@@ -20,9 +23,13 @@ npm run dev:site
 
 Vite opens `http://127.0.0.1:5173/Kakoi/`. Saving HTML, CSS, JSON, or TypeScript
 automatically reloads the page. Vite transforms `src/site.ts` directly, so a
-manual TypeScript build is not needed while the server is running.
+manual TypeScript build is not needed while the server is running. After
+changing `crates/playground` or `kakoi-core`, run `npm run build:playground`;
+the development server reloads the regenerated WebAssembly automatically.
 
-The compiler writes `site/assets/site.js`. GitHub Pages publishes `site/` directly.
+The TypeScript compiler writes browser modules under `site/assets/`, and
+`wasm-bindgen` writes the playground module under `site/assets/wasm/`. GitHub
+Pages builds these assets and publishes `site/` directly.
 Links use the `/Kakoi/` project prefix. For an exact local preview, expose the
 site through a temporary `/Kakoi/` mount:
 

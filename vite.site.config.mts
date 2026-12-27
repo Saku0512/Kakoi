@@ -5,8 +5,12 @@ import { defineConfig } from "vite";
 
 const productionEntry = "/Kakoi/assets/site.js";
 const developmentEntry = "/src/site.ts";
+const playgroundEntry = "/Kakoi/assets/playground.js";
+const playgroundDevelopmentEntry = "/src/playground.ts";
+const playgroundWorker = "/Kakoi/assets/playground-worker.js";
+const playgroundDevelopmentWorker = "/Kakoi/src/playground-worker.ts";
 const siteRoot = fileURLToPath(new URL("./site/", import.meta.url));
-const reloadableExtensions = new Set([".css", ".html", ".json", ".ts"]);
+const reloadableExtensions = new Set([".css", ".html", ".js", ".json", ".ts", ".wasm"]);
 
 function siteSnapshot(directory = siteRoot, files = new Map<string, string>()) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -37,7 +41,10 @@ function developmentHtml(html: string) {
     /<(?:img|link)\b[^>]*>/g,
     (tag) => tag.replace(/(href|src)="\/Kakoi\//g, '$1="/'),
   );
-  return assetsWithoutProjectPrefix.replace(productionEntry, developmentEntry);
+  return assetsWithoutProjectPrefix
+    .replace(productionEntry, developmentEntry)
+    .replace(playgroundEntry, playgroundDevelopmentEntry)
+    .replace(playgroundWorker, playgroundDevelopmentWorker);
 }
 
 export default defineConfig({
@@ -55,10 +62,13 @@ export default defineConfig({
     {
       name: "kakoi-development-typescript",
       apply: "serve",
-      transformIndexHtml(html) {
-        // Vite adds `base` to asset URLs, while checked-in production HTML
-        // already includes it. Strip it only from Vite-processed asset tags.
-        return developmentHtml(html);
+      transformIndexHtml: {
+        order: "pre",
+        handler(html) {
+          // Vite adds `base` to asset URLs, while checked-in production HTML
+          // already includes it. Strip it only from Vite-processed asset tags.
+          return developmentHtml(html);
+        },
       },
     },
     {

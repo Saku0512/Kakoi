@@ -32,6 +32,8 @@ const copyLabels = document.querySelector("#copy-labels");
 if (copyLabels?.textContent) {
     const labels = JSON.parse(copyLabels.textContent);
     for (const block of document.querySelectorAll("pre")) {
+        if (block.hasAttribute("data-no-copy"))
+            continue;
         const code = block.querySelector("code");
         if (!code)
             continue;

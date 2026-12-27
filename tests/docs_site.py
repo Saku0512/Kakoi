@@ -112,6 +112,10 @@ class DocumentationSite(unittest.TestCase):
         for path in (
             SITE / "index.html", SITE / "en/index.html", SITE / "ja/index.html",
             SITE / "style.css", SITE / "src/site.ts", SITE / "assets/site.js",
+            SITE / "src/playground.ts", SITE / "src/playground-worker.ts",
+            SITE / "assets/playground.js", SITE / "assets/playground-worker.js",
+            SITE / "assets/wasm/kakoi_playground.js",
+            SITE / "assets/wasm/kakoi_playground_bg.wasm",
             ROOT / "package.json", ROOT / "tsconfig.site.json",
             ROOT / "vite.site.config.mts",
         ):
@@ -120,8 +124,9 @@ class DocumentationSite(unittest.TestCase):
     def test_languages_have_the_same_direct_routes(self):
         routes = [set(route_files(language)) for language in LANGUAGES]
         self.assertEqual(routes[0], routes[1])
-        self.assertEqual(len(routes[0]), 26)
+        self.assertEqual(len(routes[0]), 27)
         for route in ("", "setup", "learn", "language", "tools", "diagnostics",
+                      "playground",
                       "reference", "reference/language", "reference/compiler",
                       "reference/cli"):
             self.assertIn(route, routes[0])
@@ -153,8 +158,35 @@ class DocumentationSite(unittest.TestCase):
             self.assertEqual(document.meta.get("viewport"), "width=device-width, initial-scale=1")
             self.assertEqual(document.meta.get("text-scale"), "scale")
             self.assertEqual(document.styles, ["/Kakoi/style.css"])
-            self.assertEqual(document.scripts, ["/Kakoi/assets/site.js"])
+            expected_scripts = ["/Kakoi/assets/site.js"]
+            if "/playground/" in page.as_posix():
+                expected_scripts.append("/Kakoi/assets/playground.js")
+            self.assertEqual(document.scripts, expected_scripts)
             self.assertGreaterEqual(document.current_pages, 1, page)
+
+    def test_playground_has_checked_in_webassembly_and_accessible_controls(self):
+        wasm = SITE / "assets/wasm/kakoi_playground_bg.wasm"
+        self.assertEqual(wasm.read_bytes()[:4], b"\0asm")
+        for language in LANGUAGES:
+            page = SITE / language / "playground/index.html"
+            source = page.read_text("utf-8")
+            document = parse(page)
+            self.assertIn("playground-source", document.ids)
+            self.assertIn("playground-output", document.ids)
+            self.assertIn("playground-status", document.ids)
+            self.assertIn('data-playground-worker="/Kakoi/assets/playground-worker.js"', source)
+            self.assertIn('for="playground-source"', source)
+            self.assertIn('type="submit"', source)
+            self.assertIn('aria-live="polite"', source)
+            self.assertNotIn('name="source"', source)
+            self.assertNotIn('name="seed"', source)
+        for page in html_pages():
+            language = "ja" if "/ja/" in page.as_posix() else "en"
+            self.assertIn(
+                f'href="/Kakoi/{language}/playground/"',
+                page.read_text("utf-8"),
+                page,
+            )
 
     def test_all_project_links_resolve_to_checked_in_files_and_anchors(self):
         parsed = {page: parse(page) for page in html_pages()}

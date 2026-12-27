@@ -3,8 +3,9 @@
   "private": true,
   "scripts": {
     "dev:site": "vite --config vite.site.config.mts",
-    "build:site": "tsc -p tsconfig.site.json",
-    "check:site": "tsc -p tsconfig.site.json --noEmit"
+    "build:playground": "sh scripts/build-playground.sh",
+    "build:site": "npm run build:playground && tsc -p tsconfig.site.json && tsc -p tsconfig.playground-worker.json",
+    "check:site": "tsc -p tsconfig.site.json --noEmit && tsc -p tsconfig.playground-worker.json --noEmit"
   },
   "devDependencies": {
     "typescript": "7.1.2",

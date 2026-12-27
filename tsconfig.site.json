@@ -9,5 +9,5 @@
     "outDir": "site/assets",
     "removeComments": true
   },
-  "include": ["site/src/site.ts"]
+  "include": ["site/src/site.ts", "site/src/playground.ts"]
 }

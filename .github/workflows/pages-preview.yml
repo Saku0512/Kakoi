@@ -75,7 +75,10 @@ jobs:
           ref: ${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.4.0' || github.sha }}
           persist-credentials: false
       - name: Install site toolchain
-        run: npm ci --ignore-scripts
+        run: |
+          npm ci --ignore-scripts
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version 0.2.131 --locked
       - name: Compile and validate the static site
         run: |
           npm run build:site
