@@ -151,7 +151,7 @@ class DocumentationSite(unittest.TestCase):
             self.assertIn('href="/Kakoi/en/reference/language/"', root)
             self.assertNotIn('Choose a language', root)
             for lang, other in (("en", "ja"), ("ja", "en")):
-                for page in build.PAGES:
+                for page in build.routes():
                     html = (output / lang / page / "index.html").read_text("utf-8")
                     self.assertIn(f'<html lang="{lang}">', html)
                     self.assertIn(f'hreflang="{other}" href="/Kakoi/{other}/{page + "/" if page else ""}"', html)
@@ -169,7 +169,7 @@ class DocumentationSite(unittest.TestCase):
             output = Path(tmp)
             build.build(output, "/Kakoi/")
             for lang in build.LANGUAGES:
-                for page in build.PAGES:
+                for page in build.routes():
                     relative = Path(lang) / page / "index.html"
                     current = (output / relative).read_text("utf-8")
                     release = (output / "v0.3.0" / relative).read_text("utf-8")
@@ -226,10 +226,10 @@ class DocumentationSite(unittest.TestCase):
                         self.assertIn(f'href="#{anchor}"', html)
 
     def test_all_routes_have_matching_translations(self):
-        self.assertIn("learn/reservation", build.PAGES)
-        self.assertIn("language", build.PAGES)
-        self.assertIn("diagnostics", build.PAGES)
-        for page in build.PAGES:
+        self.assertIn("learn/reservation", build.routes())
+        self.assertIn("language", build.routes())
+        self.assertIn("diagnostics", build.routes())
+        for page in build.routes():
             targets = []
             for lang in build.LANGUAGES:
                 source = build.page_source(build.CONTENT, lang, page)
@@ -238,6 +238,41 @@ class DocumentationSite(unittest.TestCase):
                 targets.append({link.replace(f"/{lang}/", "/LANGUAGE/") for link in links})
             if page not in ("", "reference/language", "reference/compiler"):
                 self.assertEqual(targets[0], targets[1], page)
+
+    def test_page_registry_has_unique_routes_and_explicit_layouts(self):
+        self.assertTrue(build.PAGES)
+        self.assertTrue(all(isinstance(page, build.Page) for page in build.PAGES))
+        registered = build.routes()
+        self.assertEqual(len(registered), len(set(registered)))
+        self.assertEqual(registered, tuple(page.route for page in build.PAGES))
+        self.assertEqual(build.page_for("learn").layout, "book")
+        self.assertEqual(build.page_for("").layout, "home")
+        self.assertEqual(build.page_for("reference").layout, "docs")
+        for page in build.PAGES:
+            self.assertTrue(page.en_label, page.route)
+            self.assertTrue(page.ja_label, page.route)
+            self.assertIn(page.section, {"home", "install", "learn", "language",
+                                         "tools", "reference"})
+            self.assertIn(page.layout, {"home", "book", "docs"})
+            for lang in build.LANGUAGES:
+                self.assertTrue(build.label(page, lang))
+                self.assertTrue(build.page_source(build.CONTENT, lang, page.route).is_file())
+
+    def test_every_internal_url_stays_inside_requested_base(self):
+        for base in ("/Kakoi/", "/"):
+            with self.subTest(base=base), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp)
+                build.build(output, base)
+                for page in output.rglob("*.html"):
+                    parser = build.Links()
+                    parser.feed(page.read_text("utf-8"))
+                    for link in parser.links:
+                        if link.startswith(("#", "https://", "http://", "mailto:", "tel:")):
+                            continue
+                        self.assertTrue(link.startswith(base), (base, page, link))
+                for relative in ("index.html", "en/learn/clock/index.html",
+                                 "ja/reference/language/index.html"):
+                    self.assertTrue((output / relative).is_file(), (base, relative))
 
     def test_search_client_matches_all_terms_and_limits_results(self):
         script = r'''

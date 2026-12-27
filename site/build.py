@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from functools import cache
 from html import escape
 from html.parser import HTMLParser
@@ -14,9 +15,6 @@ from urllib.parse import urlsplit, unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASES = ROOT / "site" / "releases"
-PAGES = ("", "setup", "learn", "learn/clock", "learn/reservation", "language",
-         "diagnostics", "reference", "reference/language", "reference/compiler",
-         "reference/cli")
 LANGUAGES = ("en", "ja")
 COMPILER_VERSION = "v0.3.0"
 LANGUAGE_EDITION = "v0.3.0"
@@ -29,18 +27,51 @@ DOCUMENTED_RELEASES = {
 }
 DOCUMENTED_VERSIONS = tuple(DOCUMENTED_RELEASES)
 CONTENT = DOCUMENTED_RELEASES[COMPILER_VERSION]["content"]
-LABELS = {
-    "en": {"": "Overview", "setup": "Install", "learn": "Learn", "learn/clock": "First program",
-           "learn/reservation": "Reservation tutorial", "language": "Language",
-           "diagnostics": "Diagnostics", "reference": "Reference",
-           "reference/language": "Language specification",
-           "reference/compiler": "Compiler reference", "reference/cli": "CLI commands"},
-    "ja": {"": "概要", "setup": "インストール", "learn": "学ぶ", "learn/clock": "最初のプログラム",
-           "learn/reservation": "予約チュートリアル", "language": "言語",
-           "diagnostics": "診断", "reference": "リファレンス",
-           "reference/language": "言語仕様",
-           "reference/compiler": "コンパイラリファレンス", "reference/cli": "CLI コマンド"},
-}
+
+
+@dataclass(frozen=True)
+class Page:
+    route: str
+    en_label: str
+    ja_label: str
+    section: str
+    layout: str
+    book_part: str | None = None
+
+
+PAGES = (
+    Page("", "Overview", "概要", "home", "home"),
+    Page("setup", "Install", "インストール", "install", "docs"),
+    Page("learn", "Learn", "学ぶ", "learn", "book"),
+    Page("learn/clock", "First program", "最初のプログラム", "learn", "book"),
+    Page("learn/reservation", "Reservation tutorial", "予約チュートリアル",
+         "learn", "book", "more"),
+    Page("language", "Language", "言語", "language", "docs"),
+    Page("diagnostics", "Diagnostics", "診断", "reference", "docs"),
+    Page("reference", "Reference", "リファレンス", "reference", "docs"),
+    Page("reference/language", "Language specification", "言語仕様",
+         "reference", "docs"),
+    Page("reference/compiler", "Compiler reference", "コンパイラリファレンス",
+         "reference", "docs"),
+    Page("reference/cli", "CLI commands", "CLI コマンド", "reference", "docs"),
+)
+_PAGES_BY_ROUTE = {page.route: page for page in PAGES}
+
+
+def routes() -> tuple[str, ...]:
+    return tuple(page.route for page in PAGES)
+
+
+def page_for(route: str) -> Page:
+    return _PAGES_BY_ROUTE[route]
+
+
+def label(page: Page, lang: str) -> str:
+    if lang == "en":
+        return page.en_label
+    if lang == "ja":
+        return page.ja_label
+    raise ValueError(f"unsupported language: {lang}")
 TEXT = {
     "en": {"skip": "Skip to content", "menu": "Chapters", "outline": "On this page",
            "edit": "Edit this page", "previous": "Previous", "next": "Next",
@@ -234,7 +265,8 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
     for lang in LANGUAGES:
         search_entries = []
         for i, page in enumerate(PAGES):
-            source = page_source(content, lang, page)
+            route = page.route
+            source = page_source(content, lang, route)
             body = render(source)
             body = body.replace('href="/Kakoi/', f'href="{base}')
             body = localize_document_links(body, source, base, lang)
@@ -243,17 +275,17 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
             t = TEXT[lang]
             other = "ja" if lang == "en" else "en"
             sidebar = "".join(
-                f'<li><a href="{url(base, lang, p)}"'
-                f'{" aria-current=\"page\"" if p == page else ""}>'
-                f'{escape(LABELS[lang][p])}</a></li>' for p in PAGES
+                f'<li><a href="{url(base, lang, candidate.route)}"'
+                f'{" aria-current=\"page\"" if candidate == page else ""}>'
+                f'{escape(label(candidate, lang))}</a></li>' for candidate in PAGES
             )
             outline = "".join(
                 f'<li><a href="#{escape(anchor, quote=True)}">{escape(label)}</a></li>'
                 for anchor, label in headings.headings
             )
             neighbors = "".join(
-                f'<a href="{url(base, lang, PAGES[j])}">{escape(t[key])}: '
-                f'{escape(LABELS[lang][PAGES[j]])}</a>'
+                f'<a href="{url(base, lang, PAGES[j].route)}">{escape(t[key])}: '
+                f'{escape(label(PAGES[j], lang))}</a>'
                 for j, key in ((i - 1, "previous"), (i + 1, "next"))
                 if 0 <= j < len(PAGES)
             )
@@ -261,29 +293,29 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
                     f"{source.relative_to(ROOT).as_posix()}")
             search = f'''<form class="search" role="search"><label for="search-{lang}">{t['search']}</label>
 <input id="search-{lang}" type="search" autocomplete="off" placeholder="{t['search']}"><div class="search-results" aria-label="{t['search_results']}" hidden></div></form>'''
-            versions = version_selector(site_base, lang, page, DOCUMENTED_VERSIONS)
+            versions = version_selector(site_base, lang, route, DOCUMENTED_VERSIONS)
             preview_status = t["preview"].format(version=compiler_version)
             preview_html = f'<p class="preview" role="status">{preview_status}</p>' if preview else ""
             primary = "Primary" if lang == "en" else "主要ナビゲーション"
             top_nav = "".join(
-                f'<a href="{url(base, lang, target)}">{escape(LABELS[lang][target])}</a>'
+                f'<a href="{url(base, lang, target)}">{escape(label(page_for(target), lang))}</a>'
                 for target in ("setup", "learn", "reference")
             )
-            body_class = "page-home" if page == "" else "page-docs"
-            article_class = "home" if page == "" else "documentation"
+            body_class = "page-home" if page.layout == "home" else "page-docs"
+            article_class = "home" if page.layout == "home" else "documentation"
             page_html = f'''<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(LABELS[lang][page])} · Kakoi</title>
+<title>{escape(label(page, lang))} · Kakoi</title>
 <meta name="theme-color" content="#181a1b">
 <link rel="icon" href="{base}favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{base}style.css">
-<link rel="alternate" hreflang="{other}" href="{url(base, other, page)}">
-<link rel="alternate" hreflang="{lang}" href="{url(base, lang, page)}">
+<link rel="alternate" hreflang="{other}" href="{url(base, other, route)}">
+<link rel="alternate" hreflang="{lang}" href="{url(base, lang, route)}">
 <script src="{base}site.js" defer></script></head>
 <body class="{body_class}" data-compiler-version="{compiler_version}" data-language-edition="{language_edition}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
 <header class="site-header"><a class="brand" href="{url(base, lang, '')}"><img src="{base}favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
-<nav class="top-nav" aria-label="{primary}">{top_nav}</nav>{search}{versions}<nav class="locale" aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, page)}">{t['alternate']}</a></nav></header>
+<nav class="top-nav" aria-label="{primary}">{top_nav}</nav>{search}{versions}<nav class="locale" aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, route)}">{t['alternate']}</a></nav></header>
 {preview_html}
 <p class="release-context"><span>{t['compiler']}: {compiler_version}</span><span>{t['edition']}: {language_edition}</span></p>
 <div class="layout"><nav class="chapters" aria-label="{t['menu']}">
@@ -295,10 +327,10 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
 </div>
 <script type="application/json" id="copy-labels">{{"copy":"{t['copy']}","copied":"{t['copied']}"}}</script>
 </body></html>'''
-            destination = output / lang / page / "index.html"
+            destination = output / lang / route / "index.html"
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(page_html, encoding="utf-8")
-            sections = SearchSections(url(base, lang, page))
+            sections = SearchSections(url(base, lang, route))
             sections.feed(body)
             search_entries.extend(sections.finish())
         (output / f"search-index.{lang}.json").write_text(
