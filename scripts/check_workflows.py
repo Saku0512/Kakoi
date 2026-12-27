@@ -296,7 +296,7 @@ def pages_preview(doc):
             and deploy.get("permissions") == PAGES_PERMISSIONS
             and deploy.get("steps") == [{
                 "id": "deployment",
-                "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"}],
+                "uses": "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346"}],
             "Pages write access must be isolated to the checked release deployment")
 
 
