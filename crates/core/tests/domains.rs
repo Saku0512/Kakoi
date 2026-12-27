@@ -415,6 +415,29 @@ fn open_and_strided_writes_reject_gaps_and_excluded_endpoints() {
 }
 
 #[test]
+fn open_float_constraints_require_dynamic_evidence() {
+    let source = "fn take(x:float(0.0..1.0]){print(x);}fn pass(x:float){take(x);}\
+                  fn main(){pass(0.0);}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "MissingEvidence"
+    );
+
+    run(
+        "fn take(x:float(0.0..1.0]){print(x);}\
+         fn pass(x:float){if(x in float(0.0..1.0]){take(x);}}\
+         fn main(){pass(0.0);pass(0.5);}",
+        "0.5\n",
+    );
+    run(
+        "fn take(x:float(0.0..1.0]){print(x);}\
+         fn pass(x:float(0.0..1.0]){take(x);}\
+         fn main(){pass(0.5);}",
+        "0.5\n",
+    );
+}
+
+#[test]
 fn declaration_limits_respect_source_order_across_forward_dependencies() {
     let big = (0..1030)
         .map(|n| format!("int[{}]", 2 * n))

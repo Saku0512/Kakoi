@@ -25,7 +25,7 @@ enum Fact {
     Record(Vec<Option<Fact>>),
     // Predicate stages proven for this exact unchanged payload by a declared
     // domain or a successful explicit membership test.
-    Validated(Box<Fact>, Arc<Vec<(usize, usize)>>),
+    Validated(Box<Fact>, Arc<Vec<(usize, usize)>>, Arc<Vec<Arc<str>>>),
 }
 // Each site records whether the predicate held for this value.
 type TextSites = Arc<Vec<(usize, bool)>>;
@@ -67,45 +67,57 @@ impl Fact {
 
     fn raw(&self) -> &Self {
         match self {
-            Self::Validated(value, _) => value.raw(),
+            Self::Validated(value, ..) => value.raw(),
             value => value,
         }
     }
 
     fn raw_mut(&mut self) -> &mut Self {
         match self {
-            Self::Validated(value, _) => value.raw_mut(),
+            Self::Validated(value, ..) => value.raw_mut(),
             value => value,
         }
     }
 
     fn witnesses(&self) -> &[(usize, usize)] {
         match self {
-            Self::Validated(_, witnesses) => witnesses,
+            Self::Validated(_, witnesses, _) => witnesses,
             _ => &[],
         }
     }
 
-    fn with_witnesses(self, required: &[Span]) -> Self {
-        if required.is_empty() {
+    fn constraint_witnesses(&self) -> &[Arc<str>] {
+        match self {
+            Self::Validated(_, _, witnesses) => witnesses,
+            _ => &[],
+        }
+    }
+
+    fn with_witnesses(self, required: &[Span], constraint: Option<&Arc<str>>) -> Self {
+        if required.is_empty() && constraint.is_none() {
             return self;
         }
         let mut witnesses = self.witnesses().to_vec();
         witnesses.extend(required.iter().map(|span| (span.0, span.1)));
         witnesses.sort_unstable();
         witnesses.dedup();
+        let mut constraints = self.constraint_witnesses().to_vec();
+        constraints.extend(constraint.iter().copied().cloned());
+        constraints.sort_unstable();
+        constraints.dedup();
         let raw = match self {
-            Self::Validated(value, _) => *value,
+            Self::Validated(value, ..) => *value,
             value => value,
         };
-        Self::Validated(Box::new(raw), Arc::new(witnesses))
+        Self::Validated(Box::new(raw), Arc::new(witnesses), Arc::new(constraints))
     }
 
-    fn proves(&self, required: &[Span]) -> bool {
+    fn proves(&self, required: &[Span], constraint: Option<&Arc<str>>) -> bool {
         let witnesses = self.witnesses();
         required
             .iter()
             .all(|stage| witnesses.contains(&(stage.0, stage.1)))
+            && constraint.is_none_or(|key| self.constraint_witnesses().contains(key))
     }
 }
 
@@ -381,7 +393,7 @@ impl<'a> Flow<'_, 'a> {
             Type::Enum(_) | Type::Array(_) => Fact::Either,
         };
         let predicates = domain.stages.predicate_ids().collect::<Vec<_>>();
-        fact.with_witnesses(&predicates)
+        fact.with_witnesses(&predicates, domain.flow_constraint())
     }
 
     // The first pass checks nominal identity. Keep only the payload rules.
@@ -1126,6 +1138,7 @@ impl<'a> Flow<'_, 'a> {
         }
         let needs_proof = self.c.proof_sites.contains(&at);
         let required_predicates = d.stages.predicate_ids().collect::<Vec<_>>();
+        let required_constraint = needs_proof.then(|| d.flow_constraint()).flatten();
         let mut unknown = needs_proof
             && values
                 .iter()
@@ -1135,7 +1148,8 @@ impl<'a> Flow<'_, 'a> {
         let mut failure = None;
         for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
             let Some(fact) = slot else { continue };
-            let predicates_proven = !needs_proof || fact.proves(&required_predicates);
+            let predicates_proven =
+                !needs_proof || fact.proves(&required_predicates, required_constraint);
             let (inside, outside) = match fact.raw_mut() {
                 Fact::Int(_) if d.ty == Type::Int && d.bounds.is_none() => (true, false),
                 Fact::Float(_) if d.ty == Type::Float => (true, false),

@@ -242,6 +242,12 @@ impl FixedInt {
 }
 
 impl<'a> Domain<'a> {
+    pub(super) fn flow_constraint(&self) -> Option<&Arc<str>> {
+        (self.integer.is_some() || self.float.is_some())
+            .then_some(self.structure.as_ref())
+            .flatten()
+    }
+
     pub(super) fn array(element: Self) -> Self {
         let ty = Type::Array(ArrayType::of(element.ty));
         Self {
