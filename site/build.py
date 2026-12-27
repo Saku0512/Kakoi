@@ -47,6 +47,7 @@ PAGES = (
     Page("learn/reservation", "Reservation tutorial", "予約チュートリアル",
          "learn", "book", "more"),
     Page("language", "Language", "言語", "language", "docs"),
+    Page("tools", "Tools", "ツール", "tools", "docs"),
     Page("diagnostics", "Diagnostics", "診断", "reference", "docs"),
     Page("reference", "Reference", "リファレンス", "reference", "docs"),
     Page("reference/language", "Language specification", "言語仕様",
@@ -72,16 +73,20 @@ def label(page: Page, lang: str) -> str:
     if lang == "ja":
         return page.ja_label
     raise ValueError(f"unsupported language: {lang}")
+
+
 TEXT = {
     "en": {"skip": "Skip to content", "menu": "Chapters", "outline": "On this page",
            "edit": "Edit this page", "previous": "Previous", "next": "Next",
            "copy": "Copy", "copied": "Copied", "alternate": "日本語",
+           "menu_button": "Menu",
            "search": "Search documentation", "search_results": "Search results",
            "compiler": "Compiler", "edition": "Language edition",
            "preview": "Development preview · compiler {version} is not released"},
     "ja": {"skip": "本文へ", "menu": "章一覧", "outline": "このページの目次",
            "edit": "このページを編集", "previous": "前へ", "next": "次へ",
            "copy": "コピー", "copied": "コピーしました", "alternate": "English",
+           "menu_button": "メニュー",
            "search": "ドキュメントを検索", "search_results": "検索結果",
            "compiler": "コンパイラ", "edition": "言語エディション",
            "preview": "開発プレビュー · コンパイラ {version} は未リリースです"},
@@ -174,6 +179,28 @@ class SearchSections(HTMLParser):
 
 def url(base: str, lang: str, page: str) -> str:
     return f"{base}{lang}/{page + '/' if page else ''}"
+
+
+def global_navigation(base: str, lang: str, current: Page) -> str:
+    primary = "Primary" if lang == "en" else "主要ナビゲーション"
+    links = []
+    for route in ("setup", "learn", "language", "tools", "reference"):
+        target = page_for(route)
+        active = ' aria-current="page"' if current.section == target.section else ""
+        links.append(
+            f'<li><a href="{url(base, lang, route)}"{active}>'
+            f'{escape(label(target, lang))}</a></li>'
+        )
+    links.append(
+        '<li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li>'
+    )
+    menu_label = TEXT[lang]["menu_button"]
+    return (
+        f'<nav class="global-nav" aria-label="{primary}">'
+        f'<button class="menu-button" type="button" aria-controls="global-links" '
+        f'aria-expanded="false">{menu_label}</button>'
+        f'<ul id="global-links" class="global-links">{"".join(links)}</ul></nav>'
+    )
 
 
 def page_source(content: Path, lang: str, page: str) -> Path:
@@ -291,16 +318,12 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
             )
             edit = ("https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/"
                     f"{source.relative_to(ROOT).as_posix()}")
-            search = f'''<form class="search" role="search"><label for="search-{lang}">{t['search']}</label>
+            search = f'''<form class="search" role="search"><label class="search-label" for="search-{lang}">{t['search']}</label>
 <input id="search-{lang}" type="search" autocomplete="off" placeholder="{t['search']}"><div class="search-results" aria-label="{t['search_results']}" hidden></div></form>'''
             versions = version_selector(site_base, lang, route, DOCUMENTED_VERSIONS)
             preview_status = t["preview"].format(version=compiler_version)
             preview_html = f'<p class="preview" role="status">{preview_status}</p>' if preview else ""
-            primary = "Primary" if lang == "en" else "主要ナビゲーション"
-            top_nav = "".join(
-                f'<a href="{url(base, lang, target)}">{escape(label(page_for(target), lang))}</a>'
-                for target in ("setup", "learn", "reference")
-            )
+            navigation = global_navigation(base, lang, page)
             body_class = "page-home" if page.layout == "home" else "page-docs"
             article_class = "home" if page.layout == "home" else "documentation"
             page_html = f'''<!doctype html>
@@ -315,7 +338,7 @@ def build_pages(output: Path, base: str, site_base: str, content: Path,
 <script src="{base}site.js" defer></script></head>
 <body class="{body_class}" data-compiler-version="{compiler_version}" data-language-edition="{language_edition}" data-search-index="{base}search-index.{lang}.json"><a class="skip" href="#content">{t['skip']}</a>
 <header class="site-header"><a class="brand" href="{url(base, lang, '')}"><img src="{base}favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
-<nav class="top-nav" aria-label="{primary}">{top_nav}</nav>{search}{versions}<nav class="locale" aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, route)}">{t['alternate']}</a></nav></header>
+{navigation}{search}{versions}<nav class="locale" aria-label="Language"><a lang="{other}" hreflang="{other}" href="{url(base, other, route)}">{t['alternate']}</a></nav></header>
 {preview_html}
 <p class="release-context"><span>{t['compiler']}: {compiler_version}</span><span>{t['edition']}: {language_edition}</span></p>
 <div class="layout"><nav class="chapters" aria-label="{t['menu']}">

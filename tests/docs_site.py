@@ -276,7 +276,12 @@ class DocumentationSite(unittest.TestCase):
 
     def test_search_client_matches_all_terms_and_limits_results(self):
         script = r'''
-const { searchEntries, searchEntriesWhenCurrent } = require("./site/site.js");
+const {
+  closeMenuOnEscape,
+  searchEntries,
+  searchEntriesWhenCurrent,
+  setMenuState,
+} = require("./site/site.js");
 const entries = [
   {title: "ConstraintViolation", url: "/diagnostics/#constraint-violation", text: "constraint violation interval"},
   {title: "Where predicates", url: "/language/#where-predicates", text: "where predicate record"},
@@ -298,10 +303,59 @@ if (searchEntries(Array(20).fill(entries[2]), "record", 5).length !== 5) process
   current = "";
   resolveIndex(entries);
   if (await pending !== null) process.exit(5);
+
+  const attrs = new Map([["aria-expanded", "false"]]);
+  let focused = false;
+  const button = {
+    setAttribute: (name, value) => attrs.set(name, value),
+    focus: () => { focused = true; },
+  };
+  const header = {
+    setAttribute: (name, value) => attrs.set(name, value),
+    removeAttribute: (name) => attrs.delete(name),
+  };
+  const links = ["Install", "Learn", "Language", "Tools", "Reference", "GitHub"];
+  setMenuState(button, header, true);
+  if (attrs.get("aria-expanded") !== "true" || !attrs.has("data-menu-open")) process.exit(6);
+  const handled = closeMenuOnEscape({ key: "Escape" }, button, header);
+  if (!handled || attrs.get("aria-expanded") !== "false" || attrs.has("data-menu-open")) process.exit(7);
+  if (!focused || links.join("|") !== "Install|Learn|Language|Tools|Reference|GitHub") process.exit(8);
 })().catch(() => process.exit(6));
 '''
         subprocess.run(["node", "-e", script], cwd=build.ROOT, check=True,
                        capture_output=True, text=True)
+
+    def test_global_navigation_is_one_semantic_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            expected = {
+                "en": ("Install", "Learn", "Language", "Tools", "Reference", "GitHub"),
+                "ja": ("インストール", "学ぶ", "言語", "ツール", "リファレンス", "GitHub"),
+            }
+            for lang in build.LANGUAGES:
+                primary = "Primary" if lang == "en" else "主要ナビゲーション"
+                for page in build.PAGES:
+                    html = (output / lang / page.route / "index.html").read_text("utf-8")
+                    self.assertEqual(html.count('class="global-nav"'), 1, (lang, page.route))
+                    match = re.search(
+                        rf'<nav class="global-nav" aria-label="{primary}">(.*?)</nav>',
+                        html, re.S,
+                    )
+                    self.assertIsNotNone(match, (lang, page.route))
+                    navigation = match.group(1)
+                    self.assertIn('<ul id="global-links" class="global-links">', navigation)
+                    for text in expected[lang]:
+                        self.assertIn(f'>{text}</a>', navigation, (lang, page.route, text))
+                    current_count = navigation.count('aria-current="page"')
+                    self.assertEqual(current_count, 0 if page.section == "home" else 1,
+                                     (lang, page.route, page.section))
+                    self.assertIn('class="menu-button"', html)
+                    self.assertIn('aria-controls="global-links"', html)
+                    self.assertIn('aria-expanded="false"', html)
+                    self.assertIn('class="search-label"', html)
+                    self.assertEqual(html.count("<main"), 1)
+                    self.assertIn('class="locale" aria-label="Language"', html)
 
     def test_version_selector_appears_only_with_multiple_documented_releases(self):
         self.assertEqual(build.version_selector("/Kakoi/", "en", "language", ("v0.3.0",)), "")

@@ -14,9 +14,42 @@ async function searchEntriesWhenCurrent(index, query, currentQuery, limit = 8) {
   return searchEntries(entries, query, limit);
 }
 
-if (typeof module !== "undefined") module.exports = { searchEntries, searchEntriesWhenCurrent };
+function setMenuState(button, header, open) {
+  button.setAttribute("aria-expanded", String(open));
+  if (open) header.setAttribute("data-menu-open", "");
+  else header.removeAttribute("data-menu-open");
+}
+
+function closeMenuOnEscape(event, button, header) {
+  if (event.key !== "Escape") return false;
+  setMenuState(button, header, false);
+  button.focus();
+  return true;
+}
+
+if (typeof module !== "undefined") {
+  module.exports = {
+    closeMenuOnEscape,
+    searchEntries,
+    searchEntriesWhenCurrent,
+    setMenuState,
+  };
+}
 
 if (typeof document !== "undefined") {
+  const header = document.querySelector(".site-header");
+  const menuButton = document.querySelector(".menu-button");
+  if (header && menuButton) {
+    header.setAttribute("data-menu-enhanced", "");
+    setMenuState(menuButton, header, false);
+    menuButton.addEventListener("click", () => {
+      setMenuState(menuButton, header, menuButton.getAttribute("aria-expanded") !== "true");
+    });
+    header.addEventListener("keydown", (event) => {
+      closeMenuOnEscape(event, menuButton, header);
+    });
+  }
+
   const labels = JSON.parse(document.getElementById("copy-labels").textContent);
   for (const block of document.querySelectorAll("pre")) {
     const code = block.querySelector("code");
