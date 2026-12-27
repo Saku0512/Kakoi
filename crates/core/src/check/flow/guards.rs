@@ -226,6 +226,64 @@ impl<'a> Flow<'_, 'a> {
         Test::both()
     }
 
+    fn rational_comparison(
+        &mut self,
+        at: Span,
+        args: &[Expr<'a>],
+        op: Op,
+        a: &RationalSet,
+        b: &RationalSet,
+    ) -> Result<Test<'a>> {
+        self.cost(at, a.points.len() + b.points.len())?;
+        for (i, input, other) in [(0, a, b), (1, b, a)] {
+            if let Some(bound) = other.singleton() {
+                let condition = RationalSet::comparison(op, bound.clone(), i == 1);
+                let yes = input.combine(&condition, SetOp::Intersection);
+                let no = input.combine(&condition, SetOp::Difference);
+                let key =
+                    binding(&args[i]).filter(|_| self.c.constants.contains(&args[1 - i].span));
+                return Ok(Test {
+                    yes: !yes.empty(),
+                    no: !no.empty(),
+                    update: key.map(|k| {
+                        (
+                            k,
+                            Some(Fact::Rational(Arc::new(yes))),
+                            Some(Fact::Rational(Arc::new(no))),
+                        )
+                    }),
+                });
+            }
+        }
+        if !a.finite() || !b.finite() {
+            return Ok(Test::both());
+        }
+        let (Some((alo, _)), Some((ahi, _)), Some((blo, _)), Some((bhi, _))) = (
+            a.points.first_key_value(),
+            a.points.last_key_value(),
+            b.points.first_key_value(),
+            b.points.last_key_value(),
+        ) else {
+            return Ok(Test::default());
+        };
+        // Both finite sets have multiple points here. Ordering depends only on
+        // their extrema, and equality is possible exactly on the intersection.
+        let (yes, no) = match op {
+            Op::Eq => (!a.combine(b, SetOp::Intersection).empty(), true),
+            Op::Ne => (true, !a.combine(b, SetOp::Intersection).empty()),
+            Op::Lt => (alo < bhi, ahi >= blo),
+            Op::Le => (alo <= bhi, ahi > blo),
+            Op::Gt => (ahi > blo, alo <= bhi),
+            Op::Ge => (ahi >= blo, alo < bhi),
+            _ => unreachable!("comparison operator"),
+        };
+        Ok(Test {
+            yes,
+            no,
+            update: None,
+        })
+    }
+
     fn text_test(
         &mut self,
         args: &[Expr<'a>],
@@ -545,14 +603,7 @@ impl<'a> Flow<'_, 'a> {
                                 }
                             }
                             (Some(Fact::Rational(a)), Some(Fact::Rational(b))) => {
-                                if let (Some(x), Some(y)) = (a.singleton(), b.singleton()) {
-                                    Test::known(compare(
-                                        &Value::Rational(x.clone()),
-                                        &Value::Rational(y.clone()),
-                                    ))
-                                } else {
-                                    Test::both()
-                                }
+                                self.rational_comparison(*at, args, *op, &a, &b)?
                             }
                             (Some(Fact::Exact(a)), Some(Fact::Exact(b))) if a.ty() == b.ty() => {
                                 Test::known(compare(&a, &b))

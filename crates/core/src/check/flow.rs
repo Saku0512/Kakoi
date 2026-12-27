@@ -753,17 +753,7 @@ impl<'a> Flow<'_, 'a> {
                     if name.0 == "rational" && args.len() == 1 {
                         for fact in v.iter_mut().flatten() {
                             if let Fact::Int(input) = fact.raw() {
-                                let set = match (input.minimum(), input.maximum()) {
-                                    (Some(lo), Some(hi)) => {
-                                        RationalSet::from_ranges(&[RationalRange {
-                                            lo: Some(lo.clone().into()),
-                                            hi: Some(hi.into()),
-                                            include_lo: true,
-                                            include_hi: true,
-                                        }])
-                                    }
-                                    _ => RationalSet::all(),
-                                };
+                                let set = self.rational_conversion(arg.span, input)?;
                                 *fact = Fact::Rational(Arc::new(set));
                             }
                         }
@@ -862,6 +852,63 @@ impl<'a> Flow<'_, 'a> {
         })
     }
 
+    fn rational_conversion(&mut self, at: Span, input: &IntegerSet) -> Result<RationalSet> {
+        let Some(count) = input.cardinality() else {
+            return Ok(RationalSet::all());
+        };
+        self.cost(at, usize::try_from(count).map_err(|_| at.limit())?)?;
+        let mut image = RationalSet::default();
+        for (lo, hi) in input.runs() {
+            let mut n = lo.clone();
+            while n <= hi {
+                self.c.charge_integer(at, &n)?;
+                image.points.insert(n.clone().into(), (true, false));
+                n += 1;
+            }
+        }
+        Ok(image)
+    }
+
+    fn rational_arithmetic(
+        &mut self,
+        at: Span,
+        op: Op,
+        a: &RationalSet,
+        b: &RationalSet,
+    ) -> Result<RationalSet> {
+        if !a.finite() || !b.finite() {
+            return Ok(RationalSet::all());
+        }
+        let right_len = if op == Op::Neg { 1 } else { b.points.len() };
+        self.cost(at, a.points.len().saturating_mul(right_len))?;
+        let mut image = RationalSet::default();
+        for x in a.points.keys() {
+            if op == Op::Neg {
+                let n = -x;
+                self.c.charge_integer(at, n.numer())?;
+                self.c.charge_integer(at, n.denom())?;
+                image.points.insert(n, (true, false));
+                continue;
+            }
+            let x = Value::Rational(x.clone());
+            for y in b.points.keys() {
+                let y = Value::Rational(y.clone());
+                let args = [&x, &y];
+                let result = match op.eval(&args) {
+                    Ok(value) => value,
+                    Err("ZeroDivisor") => continue,
+                    Err(_) => unreachable!("checked rational operator"),
+                };
+                self.c.charge_fact(at, Some(&result))?;
+                let Value::Rational(n) = result else {
+                    unreachable!("rational arithmetic result")
+                };
+                image.points.insert(n, (true, false));
+            }
+        }
+        Ok(image)
+    }
+
     fn calculate(
         &mut self,
         at: Span,
@@ -882,16 +929,9 @@ impl<'a> Flow<'_, 'a> {
                 if op == Op::Div && b.singleton().is_some_and(|v| v.numer() == &BigInt::ZERO) {
                     zero.push(out.len());
                     out.push(None);
-                } else if let (Some(x), Some(y)) = (a.singleton(), b.singleton()) {
-                    let (x, y) = (Value::Rational(x.clone()), Value::Rational(y.clone()));
-                    let args = [&x, &y];
-                    let result = op
-                        .eval(if op == Op::Neg { &args[..1] } else { &args })
-                        .expect("checked rational operator");
-                    self.c.charge_fact(at, Some(&result))?;
-                    out.push(Some(Fact::exact(result)));
                 } else {
-                    out.push(Some(Fact::Rational(Arc::new(RationalSet::all()))));
+                    let image = self.rational_arithmetic(at, op, a, b)?;
+                    out.push(Some(Fact::Rational(Arc::new(image))));
                 }
                 continue;
             }

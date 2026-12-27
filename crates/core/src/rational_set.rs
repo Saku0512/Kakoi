@@ -2,12 +2,12 @@
 //! once at the point itself, then again immediately to its right.
 use crate::{
     Rational,
-    ir::Type,
+    ir::{Op, Type},
     parse::{Constraint, RationalRange, SetOp},
 };
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct RationalSet {
     pub(crate) initial: bool,
     pub(crate) points: BTreeMap<Rational, (bool, bool)>,
@@ -24,6 +24,33 @@ impl RationalSet {
         Self {
             initial: true,
             points: BTreeMap::new(),
+        }
+    }
+
+    // For a dense domain, an included open segment has infinitely many points.
+    pub(crate) fn finite(&self) -> bool {
+        !self.initial && self.points.values().all(|(_, after)| !after)
+    }
+
+    pub(crate) fn comparison(op: Op, bound: Rational, reversed: bool) -> Self {
+        // Membership immediately before, at, and immediately after the bound.
+        let (before, at, after) = match op {
+            Op::Eq => (false, true, false),
+            Op::Ne => (true, false, true),
+            Op::Lt => (true, false, false),
+            Op::Le => (true, true, false),
+            Op::Gt => (false, false, true),
+            Op::Ge => (false, true, true),
+            _ => unreachable!("comparison operator"),
+        };
+        let (before, after) = if reversed {
+            (after, before)
+        } else {
+            (before, after)
+        };
+        Self {
+            initial: before,
+            points: BTreeMap::from([(bound, (at, after))]),
         }
     }
 
@@ -149,11 +176,7 @@ impl RationalSet {
                 .last_key_value()
                 .filter(|(_, state)| **state == (true, false))
                 .map(|(p, _)| Value::Rational(p.clone())),
-            "size"
-                if !self.initial && self.points.values().all(|state| *state == (true, false)) =>
-            {
-                Some(Value::Int(self.points.len().into()))
-            }
+            "size" if self.finite() => Some(Value::Int(self.points.len().into())),
             _ => None,
         }
     }

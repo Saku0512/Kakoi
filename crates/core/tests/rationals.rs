@@ -1,6 +1,42 @@
 use kakoi_core::check;
 
 #[test]
+fn keep_finite_conversion_and_arithmetic_images() {
+    let program = check(b"
+        fn convert(x:int[0|2])->rational[0|2]{return rational(x);}
+        fn twice(x:rational[1/2|1])->rational[1|2]{return x*rational(2);}
+        fn neg(x:rational[1/3|1])->rational[-1|-1/3]{return -x;}
+        fn divide(x:rational[0|2])->rational[1/2]{return rational(1)/x;}
+        fn integer(x:int[1..3])->bool{return rational(x) in rational[1/2|3/2];}
+        fn main(){print(convert(2),twice(rational(1)/rational(2)),neg(rational(1)),divide(rational(2)),integer(2));}
+    ").unwrap();
+    let mut output = Vec::new();
+    program.interpret(&mut output).unwrap();
+    assert_eq!(output, b"2 1 -1 1/2 false\n");
+}
+
+#[test]
+fn rational_comparisons_narrow_both_branches_and_check_known_divisors() {
+    for guard in ["x==rational(0)", "rational(0)==x"] {
+        let source = format!(
+            "fn div(x:rational)->rational{{if({guard}){{return rational(1)/x;}}return x;}}fn main(){{}}"
+        );
+        assert_eq!(check(source.as_bytes()).unwrap_err().code, "ZeroDivisor");
+    }
+    let program = check(
+        b"
+        fn bounded(x:rational[0..1])->int{if(x<=rational(2)){return 1;}}
+        fn lower(x:rational)->rational[..0){if(rational(0)<=x){return -rational(1);}return x;}
+        fn main(){print(bounded(rational(1)),lower(-rational(2)));}
+    ",
+    )
+    .unwrap();
+    let mut output = Vec::new();
+    program.interpret(&mut output).unwrap();
+    assert_eq!(output, b"1 -2\n");
+}
+
+#[test]
 fn exact_values_and_contextual_endpoints() {
     let source = b"
         type Unit is rational[0..1];
