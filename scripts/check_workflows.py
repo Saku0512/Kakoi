@@ -17,7 +17,7 @@ PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/head
 PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
 PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' "
                  "&& github.event.release.prerelease == false")
-PAGES_DISPATCH = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/tags/v0.3.0'"
+PAGES_DISPATCH = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
 PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE}) || ({PAGES_DISPATCH})"
 PAGES_BUILD = "needs.publication.outputs.mode != 'none'"
 PAGES_DEPLOY = "needs.publication.outputs.mode != 'none' && needs.build.result == 'success'"
@@ -271,7 +271,7 @@ def pages_preview(doc):
     first, install, render, upload = build["steps"]
     checkout(first)
     require(first.get("with") == {
-                "ref": "${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}",
+                "ref": "${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.3.0' || github.sha }}",
                 "persist-credentials": "false"}
             and "if" not in install and "if" not in render and "if" not in upload
             and install.get("run", "").splitlines() == [
