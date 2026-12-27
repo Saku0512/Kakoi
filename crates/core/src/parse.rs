@@ -184,7 +184,7 @@ pub enum Node<'a> {
     Record(Vec<(Name<'a>, Expr<'a>)>),
     Select(Box<Expr<'a>>, Name<'a>, Span),
     Metadata(Name<'a>, Name<'a>),
-    Membership(Span, Box<Expr<'a>>, TypeExpr<'a>),
+    Membership(Span, Box<Expr<'a>>, std::rc::Rc<TypeExpr<'a>>),
     Read(Name<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
     Apply(Op, Span, Vec<Expr<'a>>),
@@ -233,17 +233,37 @@ fn reserved(name: &str) -> bool {
             | "base"
             | "typeof"
             | "int"
+            | "rational"
+            | "float"
             | "bool"
             | "char"
             | "string"
             | "void"
-    ) || other_scalar(name)
+    ) || FixedInt::parse(name).is_some()
 }
-pub(super) fn other_scalar(name: &str) -> bool {
-    matches!(
-        name,
-        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "float" | "rational"
-    )
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FixedInt {
+    Signed(u8),
+    Unsigned(u8),
+}
+
+impl FixedInt {
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        let (prefix, width) = name.as_bytes().split_first()?;
+        let bits = match width {
+            b"8" => 8,
+            b"16" => 16,
+            b"32" => 32,
+            b"64" => 64,
+            _ => return None,
+        };
+        match prefix {
+            b'i' => Some(Self::Signed(bits)),
+            b'u' => Some(Self::Unsigned(bits)),
+            _ => None,
+        }
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -555,14 +575,12 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(Name(t.raw, t.span));
         }
-        if other_scalar(t.raw) {
-            if t.raw != "rational" {
-                self.defer(t.span.gap(t.raw));
-            }
-            self.pos += 1;
-            return Ok(Name(t.raw, t.span));
-        }
-        if matches!(t.raw, "int" | "bool" | "char" | "string" | "base") {
+        if FixedInt::parse(t.raw).is_some()
+            || matches!(
+                t.raw,
+                "int" | "rational" | "float" | "bool" | "char" | "string" | "base"
+            )
+        {
             self.pos += 1;
             Ok(Name(t.raw, t.span))
         } else {
@@ -695,9 +713,9 @@ impl<'a> Parser<'a> {
         }
         let mut draw = false;
         let node = match &t.kind {
-            Kind::Float => {
+            Kind::Float(value) => {
                 self.pos += 1;
-                Node::Unsupported(t.span, "float", vec![])
+                Node::Lit(Value::Float(*value))
             }
             Kind::Char(c) => {
                 self.pos += 1;
@@ -754,7 +772,6 @@ impl<'a> Parser<'a> {
                 } else {
                     self.callee()?
                 };
-                let op = self.peek();
                 if !matches!(name.0, "base" | "typeof") && self.take("::") {
                     if !matches!(self.peek().raw, "min" | "max" | "size") {
                         return Err(self.syntax("expected min, max or size"));
@@ -762,11 +779,7 @@ impl<'a> Parser<'a> {
                     self.recover_gaps = true;
                     let member = self.peek();
                     self.pos += 1;
-                    if other_scalar(name.0) && name.0 != "rational" {
-                        Node::Unsupported(op.span, "type metadata", vec![])
-                    } else {
-                        Node::Metadata(name, Name(member.raw, member.span))
-                    }
+                    Node::Metadata(name, Name(member.raw, member.span))
                 } else if self.take("(") {
                     Node::Call(name, self.args(depth)?)
                 } else if reserved(name.0) {
@@ -836,7 +849,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             self.recover_gaps = true;
             let node = match self.ty()? {
-                Some(ty) => Node::Membership(span, Box::new(left), ty),
+                Some(ty) => Node::Membership(span, Box::new(left), std::rc::Rc::new(ty)),
                 None => Node::Unsupported(span, "membership", vec![left]),
             };
             left = self.expression(t.span, node)?;

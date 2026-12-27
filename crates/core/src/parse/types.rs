@@ -2,7 +2,7 @@
 //! A syntactically valid type can still make a main signature invalid.
 use super::{
     CharExpr, CharPart, Constraint, Kind, Name, Parameter, Parser, RationalRange, ReturnType,
-    SetOp, TextRule, Type, TypeExpr, TypePart, other_scalar,
+    SetOp, TextRule, Type, TypeExpr, TypePart,
 };
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::scalar_rank};
 use std::{
@@ -288,13 +288,16 @@ impl<'a> Parser<'a> {
                 )])),
                 Form::Unsupported(gap) => Form::Unsupported(gap),
             }
-        } else if other_scalar(t.raw) {
+        } else if super::FixedInt::parse(t.raw).is_some() {
             self.pos += 1;
             Form::Scalar(TypeExpr::atom(Name(t.raw, t.span)))
         } else if self.take("void") {
             Form::Void(t.span)
         } else {
-            let base = if matches!(t.raw, "int" | "bool" | "char" | "string") {
+            let base = if matches!(
+                t.raw,
+                "int" | "rational" | "float" | "bool" | "char" | "string"
+            ) {
                 self.pos += 1;
                 Name(t.raw, t.span)
             } else {
@@ -677,7 +680,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(Some((Type::Char, scalar_rank(c).into())));
         }
-        if t.kind == Kind::Float
+        if matches!(t.kind, Kind::Float(_))
             || !negative && (matches!(t.kind, Kind::Text(_)) || matches!(t.raw, "true" | "false"))
         {
             self.pos += 1;

@@ -2,7 +2,7 @@
 //! every live-in must be a parameter, including on loop back edges.
 //! Nominal checks happen before lowering. Integer correction stays explicit in the IR.
 use crate::{
-    BigInt, Span,
+    BigInt, Binary64, Span,
     sampling::{Choices, Population},
 };
 use std::{
@@ -16,6 +16,7 @@ use std::{
 pub enum Type {
     Int,
     Rational,
+    Float,
     Bool,
     Char,
     String,
@@ -26,6 +27,7 @@ pub enum Type {
 pub enum Value {
     Int(BigInt),
     Rational(crate::Rational),
+    Float(Binary64),
     Bool(bool),
     Char(char),
     String(Arc<str>),
@@ -45,6 +47,7 @@ impl Value {
         match self {
             Self::Int(_) => Type::Int,
             Self::Rational(_) => Type::Rational,
+            Self::Float(_) => Type::Float,
             Self::Bool(_) => Type::Bool,
             Self::Char(_) => Type::Char,
             Self::String(_) => Type::String,
@@ -58,6 +61,7 @@ impl fmt::Display for Value {
         match self {
             Self::Int(n) => n.fmt(f),
             Self::Rational(n) => n.fmt(f),
+            Self::Float(n) => n.fmt(f),
             Self::Bool(b) => b.fmt(f),
             Self::Char(c) => c.fmt(f),
             Self::String(s) => s.fmt(f),
@@ -133,6 +137,7 @@ impl Op {
             (ToRational, [Int])
             | (Neg, [Rational])
             | (Add | Sub | Mul | Div, [Rational, Rational]) => Some(Rational),
+            (Neg, [Float]) | (Add | Sub | Mul | Div, [Float, Float]) => Some(Float),
             (Neg, [Int])
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
             | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
@@ -158,6 +163,23 @@ impl Op {
             (Div, [Rational(_), Rational(b)]) if b.numer() == &BigInt::ZERO => Err("ZeroDivisor"),
             (Div, [Rational(a), Rational(b)]) => Ok(Rational(a / b)),
             (Neg, [Int(a)]) => Ok(Int(-a)),
+            (Neg, [Float(a)]) => Ok(Float(Binary64::new(-a.get()))),
+            (op, [Float(a), Float(b)]) => {
+                let (a, b) = (a.get(), b.get());
+                match op {
+                    Add => Ok(Float(Binary64::new(a + b))),
+                    Sub => Ok(Float(Binary64::new(a - b))),
+                    Mul => Ok(Float(Binary64::new(a * b))),
+                    Div => Ok(Float(Binary64::new(a / b))),
+                    Eq => Ok(Bool(a == b)),
+                    Ne => Ok(Bool(a != b)),
+                    Lt => Ok(Bool(a < b)),
+                    Le => Ok(Bool(a <= b)),
+                    Gt => Ok(Bool(a > b)),
+                    Ge => Ok(Bool(a >= b)),
+                    _ => Err("InvalidOperation"),
+                }
+            }
             (Not, [Bool(a)]) => Ok(Bool(!a)),
             (ScalarRank, [Char(c)]) => Ok(Int(scalar_rank(*c))),
             (ByteCount, [String(s)]) => Ok(Int(s.len().into())),
@@ -221,6 +243,13 @@ impl Op {
                 let r = offset(n, lo, &period);
                 let back = period - &r;
                 Ok(Int(lo + r.min(back)))
+            }
+            (Eq | Ne, [Record(owner, a), Record(other, b)]) if owner == other => {
+                let equal = a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| Op::Eq.eval(&[x, y]) == Ok(Bool(true)));
+                Ok(Bool(if self == Eq { equal } else { !equal }))
             }
             (op, [a, b]) if a.ty() == b.ty() => Ok(Bool(match op {
                 Eq => a == b,

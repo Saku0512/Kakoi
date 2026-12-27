@@ -31,6 +31,7 @@ enum Knowledge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate<'a> {
     id: Reg,
+    width: Option<FixedInt>,
     name: Option<&'a str>,
     pending: bool,
     knowledge: Knowledge,
@@ -128,6 +129,7 @@ impl<'a> Checker<'a> {
         match domain.ty {
             Type::Int => Value::Int(BigInt::ZERO),
             Type::Rational => Value::Rational(BigInt::ZERO.into()),
+            Type::Float => Value::Float(crate::Binary64::new(0.0)),
             Type::Bool => Value::Bool(false),
             Type::Char => Value::Char('\0'),
             Type::String => Value::String("".into()),
@@ -184,6 +186,7 @@ impl<'a> Checker<'a> {
                 .collect::<Option<Vec<_>>>()?;
             Domain {
                 ty: Type::Record(e.span.0),
+                width: None,
                 name: None,
                 fields: Some(Arc::new(fields)),
                 variants: None,
@@ -254,6 +257,7 @@ impl<'a> Checker<'a> {
         self.record_domains.insert(id, domain.clone());
         Some(Candidate {
             id,
+            width: domain.width,
             name: domain.name,
             pending: false,
             knowledge,
@@ -330,6 +334,7 @@ impl<'a> Checker<'a> {
         self.record_domains.insert(id, destination.clone());
         Ok(Candidate {
             id,
+            width: destination.width,
             name: destination.name,
             pending: false,
             knowledge: value.knowledge,
@@ -446,9 +451,39 @@ impl<'a> Checker<'a> {
         })?;
         self.push(span, Inst::Apply(op, args), Some(value))
     }
+    fn require_record_equality(&mut self, span: Span, domain: &Domain<'a>) -> Result<()> {
+        if let Some(fields) = &domain.fields {
+            self.budget.charge_domain(fields.len(), span)?;
+            for (_, field) in fields.iter() {
+                if field.ty == Type::Float {
+                    // Scalar IEEE comparison is partial. A component is eligible
+                    // only when its refinements exclude the single Kakoi NaN.
+                    let nan = Value::Float(crate::Binary64::new(f64::NAN));
+                    match self.check_predicate_stages(Name("field", span), field, nan) {
+                        Err(error) if error.code == "ConstraintViolation" => {}
+                        Err(error) => return Err(error),
+                        Ok(()) => {
+                            return Err(span.error(
+                                DiagnosticCode::InvalidOperation,
+                                "record equality requires float fields to exclude NaN",
+                            ));
+                        }
+                    }
+                } else {
+                    self.require_record_equality(span, field)?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn operation(&mut self, op: Op, span: Span, args: &[Candidate<'a>]) -> Result<Candidate<'a>> {
         let mut name = None;
         for arg in args {
+            if matches!(op, Op::Eq | Op::Ne) && matches!(self.fact(arg.id), Value::Record(..)) {
+                if let Some(domain) = self.infer(*arg) {
+                    self.require_record_equality(span, &domain)?;
+                }
+            }
             if let Some(n) = arg.name {
                 if name.is_some_and(|x| x != n) {
                     return Err(span.error(
@@ -465,6 +500,7 @@ impl<'a> Checker<'a> {
         if self.symbolic
             && knowledge != Knowledge::Constant
             && matches!(op, Op::Div | Op::Rem)
+            && matches!(self.fact(args[1].id).ty(), Type::Int | Type::Rational)
             && !(args[1].knowledge == Knowledge::Constant && !self.fact(args[1].id).is_zero())
         {
             self.flow_sites.insert(span.0);
@@ -479,6 +515,7 @@ impl<'a> Checker<'a> {
                 Some(Type::Bool) => Value::Bool(false),
                 Some(Type::Int) => Value::Int(BigInt::ZERO),
                 Some(Type::Rational) => Value::Rational(BigInt::ZERO.into()),
+                Some(Type::Float) => Value::Float(crate::Binary64::new(0.0)),
                 _ => {
                     return Err(span.error(
                         DiagnosticCode::InvalidOperation,
@@ -496,6 +533,7 @@ impl<'a> Checker<'a> {
         Ok(Candidate {
             id,
             name,
+            width: None,
             pending: name.is_some(),
             knowledge,
         })
@@ -522,6 +560,7 @@ impl<'a> Checker<'a> {
                 let base = match ty {
                     Type::Int => "int",
                     Type::Rational => "rational",
+                    Type::Float => "float",
                     Type::Bool => "bool",
                     Type::String => "string",
                     Type::Char => "char",
@@ -565,6 +604,7 @@ impl<'a> Checker<'a> {
             }
             return Ok(Candidate {
                 id,
+                width: d.width,
                 name: d.name,
                 pending: false,
                 knowledge: v.knowledge,
@@ -573,6 +613,7 @@ impl<'a> Checker<'a> {
         // Type-only inputs still need an executable correction instruction.
         if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
             return Ok(Candidate {
+                width: d.width,
                 name: d.name,
                 pending: false,
                 ..v
@@ -628,6 +669,7 @@ impl<'a> Checker<'a> {
         }
         Ok(Candidate {
             id,
+            width: d.width,
             name: d.name,
             pending: false,
             knowledge: v.knowledge,
@@ -854,6 +896,7 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Candidate {
                         id,
+                        width: result.width,
                         name: result.name,
                         pending: false,
                         knowledge: Knowledge::Flow,
@@ -869,9 +912,6 @@ impl<'a> Checker<'a> {
                 "'print' cannot supply a call result",
             ));
             return None;
-        }
-        if other_scalar(name) && name != "rational" {
-            return self.unsupported(span, name);
         }
         if name == "main"
             && !self.recovering_entry
@@ -926,6 +966,7 @@ impl<'a> Checker<'a> {
         } else {
             Some(Candidate {
                 id: v.id,
+                width: v.width,
                 name: None,
                 pending: false,
                 knowledge: v.knowledge,
@@ -999,6 +1040,7 @@ impl<'a> Checker<'a> {
                                     let id = record(&mut self.errors, constant)?;
                                     return Some(Candidate {
                                         id,
+                                        width: None,
                                         name: type_name,
                                         pending: false,
                                         knowledge: Knowledge::Constant,
@@ -1051,6 +1093,7 @@ impl<'a> Checker<'a> {
                 }
                 return Some(Candidate {
                     id,
+                    width: selected.width,
                     name: selected.name,
                     pending: false,
                     knowledge: receiver.knowledge,
@@ -1076,6 +1119,7 @@ impl<'a> Checker<'a> {
                 self.push(*at, Inst::Draw(population), Some(placeholder))
                     .map(|id| Candidate {
                         id,
+                        width: d.width,
                         name: d.name,
                         knowledge: Knowledge::TypeOnly,
                         pending: false,
@@ -1083,6 +1127,7 @@ impl<'a> Checker<'a> {
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
+                width: None,
                 name: None,
                 pending: false,
                 knowledge: Knowledge::Constant,
@@ -1171,7 +1216,12 @@ impl<'a> Checker<'a> {
                         .error(DiagnosticCode::InternalError, "missing session value"),
                 ]);
             };
-            exports.push(value.name.map(str::to_owned));
+            exports.push(value.name.map(str::to_owned).or_else(|| {
+                value.width.map(|width| match width {
+                    FixedInt::Signed(bits) => format!("i{bits}"),
+                    FixedInt::Unsigned(bits) => format!("u{bits}"),
+                })
+            }));
             regs.push(value.id);
         }
         self.mark(crate::repl::EXPORT, Inst::Print(regs));
@@ -1396,20 +1446,7 @@ impl<'a> Checker<'a> {
             None if self.record_domains.contains_key(&v.id) => {
                 self.record_domains.get(&v.id).cloned()
             }
-            None => Some(Domain {
-                ty: self.fact(v.id).ty(),
-                name: None,
-                fields: None,
-                variants: None,
-                enum_origin: None,
-                structure: None,
-                stages: Default::default(),
-                post_predicate_constraints: false,
-                rational: None,
-                bounds: None,
-                text: Default::default(),
-                correction: None,
-            }),
+            None => Some(Domain::plain(self.fact(v.id).ty(), v.width)),
         }
     }
 }
@@ -1510,6 +1547,7 @@ fn lower_module<'a>(
                         domain: Some(d.clone()),
                         value: Some(Candidate {
                             id,
+                            width: d.width,
                             name: d.name,
                             pending: false,
                             knowledge: Knowledge::Flow,

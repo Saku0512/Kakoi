@@ -377,10 +377,10 @@ impl<'a> Resolver<'a, '_> {
             ));
         } else if !matches!(
             name.0,
-            "" | "print" | "base" | "int" | "bool" | "char" | "string"
+            "" | "print" | "base" | "int" | "rational" | "float" | "bool" | "char" | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
-            && !other_scalar(name.0)
+            && FixedInt::parse(name.0).is_none()
         {
             self.errors.push(name.1.error(
                 DiagnosticCode::UnknownName,
@@ -523,20 +523,7 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn plain(ty: Type) -> Domain<'a> {
-        Domain {
-            ty,
-            name: None,
-            fields: None,
-            variants: None,
-            enum_origin: None,
-            structure: None,
-            stages: Default::default(),
-            post_predicate_constraints: false,
-            bounds: None,
-            rational: None,
-            text: Default::default(),
-            correction: None,
-        }
+        Domain::plain(ty, None)
     }
 
     fn ty(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
@@ -771,6 +758,7 @@ impl<'a> Returns<'a, '_> {
         };
         let value = Candidate {
             id,
+            width: None,
             name: None, // nominal compatibility was checked by require
             pending: false,
             knowledge: Knowledge::Constant,
@@ -859,12 +847,7 @@ impl<'a> Returns<'a, '_> {
                         )?;
                     }
                 }
-                let value = set.and_then(|set| match member.0 {
-                    "size" => set.cardinality(),
-                    "min" => set.minimum().cloned(),
-                    "max" => set.maximum(),
-                    _ => unreachable!(),
-                });
+                let value = set.and_then(|set| domains::integer_metadata(set, member.0));
                 if value.is_none() {
                     self.errors.push(member.1.error(
                         DiagnosticCode::InvalidDomain,
@@ -875,11 +858,11 @@ impl<'a> Returns<'a, '_> {
                 let constant = self.scalar.constant(expr.span, Value::Int(value?));
                 let id = record(self.errors, constant)?;
                 self.remember(expr.span, id);
-                let mut result = Self::plain(Type::Int);
-                if member.0 != "size" {
-                    result.name = d.name;
+                if member.0 == "size" {
+                    Some(Self::plain(Type::Int))
+                } else {
+                    Some(d)
                 }
-                Some(result)
             }
             Node::Membership(at, value, ty) => {
                 let actual = self.expr(value);
@@ -1010,6 +993,14 @@ impl<'a> Returns<'a, '_> {
                     return None;
                 }
                 let values = values.into_iter().flatten().collect::<Vec<_>>();
+                if matches!(op, Op::Eq | Op::Ne) {
+                    for domain in &values {
+                        record(
+                            self.errors,
+                            self.scalar.require_record_equality(*at, domain),
+                        )?;
+                    }
+                }
                 let types = values.iter().map(|v| v.ty).collect::<Vec<_>>();
                 let Some(result) = op.result(&types) else {
                     self.errors.push(at.error(
@@ -1154,7 +1145,7 @@ impl<'a> Returns<'a, '_> {
                         Annotation::Scalar(_) => annotation_domain,
                         Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
                             Some(n) => self.types.get(n).cloned().flatten(),
-                            None if *mutable => Some(Self::plain(d.ty)),
+                            None if *mutable => Some(Domain::plain(d.ty, d.width)),
                             None => Some(d.clone()),
                         }),
                         Annotation::Unsupported => None,

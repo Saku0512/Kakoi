@@ -134,14 +134,18 @@ impl<'a> Surface<'a, '_> {
                         refinements.push(constraint);
                     }
                     let Some(decl) = self.decls.get(name.0) else {
-                        break if matches!(name.0, "int" | "bool" | "char" | "string")
-                            || other_scalar(name.0)
+                        break if matches!(
+                            name.0,
+                            "int" | "rational" | "float" | "bool" | "char" | "string"
+                        ) || FixedInt::parse(name.0).is_some()
                         {
                             Shape::Scalar(
                                 owner,
                                 match name.0 {
+                                    _ if FixedInt::parse(name.0).is_some() => Some(Type::Int),
                                     "int" => Some(Type::Int),
                                     "rational" => Some(Type::Rational),
+                                    "float" => Some(Type::Float),
                                     "bool" => Some(Type::Bool),
                                     "char" => Some(Type::Char),
                                     "string" => Some(Type::String),
@@ -158,6 +162,7 @@ impl<'a> Surface<'a, '_> {
                                         }
                                         Self::constraint_key(c)
                                     })
+                                    .chain(FixedInt::parse(name.0).map(|_| name.0.to_owned()))
                                     .collect(),
                             )
                         } else {

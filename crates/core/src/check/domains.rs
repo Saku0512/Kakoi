@@ -103,6 +103,7 @@ impl<'a> ValidationStages<'a> {
 #[derive(Clone)]
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
+    pub(super) width: Option<FixedInt>,
     pub(super) name: Option<&'a str>,
     pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
@@ -115,6 +116,28 @@ pub(super) struct Domain<'a> {
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
 }
+pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
+    match member {
+        "size" => set.cardinality(),
+        "min" => set.minimum().cloned(),
+        "max" => set.maximum(),
+        _ => None,
+    }
+}
+
+impl FixedInt {
+    pub(super) fn bounds(self) -> Arc<IntegerSet> {
+        let (lo, hi) = match self {
+            Self::Signed(bits) => {
+                let half = BigInt::from(1) << (bits - 1);
+                (-&half, half - 1)
+            }
+            Self::Unsigned(bits) => (BigInt::ZERO, (BigInt::from(1) << bits) - 1),
+        };
+        Arc::new(IntegerSet::from_intervals(vec![(lo, hi)]))
+    }
+}
+
 impl Domain<'_> {
     pub(super) fn rational_violation(
         &self,
@@ -128,6 +151,30 @@ impl Domain<'_> {
         )
         .with_evidence(dest, expected.to_owned(), n.to_string())
     }
+
+    pub(super) fn plain(ty: Type, width: Option<FixedInt>) -> Self {
+        let bounds = width.map(FixedInt::bounds);
+        let mut stages = ValidationStages::default();
+        if let Some(set) = &bounds {
+            stages.push(ValidationStage::Bounds(set.clone()));
+        }
+        Self {
+            ty,
+            width,
+            name: None,
+            fields: None,
+            variants: None,
+            enum_origin: None,
+            structure: None,
+            stages,
+            post_predicate_constraints: false,
+            rational: None,
+            bounds,
+            correction: None,
+            text: Default::default(),
+        }
+    }
+
     fn has_pattern(&self) -> bool {
         self.text.has_pattern()
             || self
@@ -141,6 +188,7 @@ impl Domain<'_> {
                 && self.name.is_none()
                 && other.name.is_none();
         if !same_type
+            || self.width != other.width
             || self.name != other.name
             || self.structure != other.structure
             || self.variants != other.variants
@@ -205,7 +253,7 @@ impl Domain<'_> {
                 Ok(!outside.inverted() && outside.minimum().is_none())
             }
             Type::String => actual.text.implies(&self.text, at, budget),
-            Type::Bool => Ok(true),
+            Type::Bool | Type::Float => Ok(true),
             Type::Rational => {
                 let Some(target) = &self.rational else {
                     return Ok(true);
@@ -244,7 +292,9 @@ pub(super) fn resolve<'a>(
     types: &Types<'a>,
     Name(name, span): Name<'a>,
 ) -> Result<Option<Domain<'a>>> {
+    let width = FixedInt::parse(name);
     let ty = match name {
+        _ if width.is_some() => Type::Int,
         "void" => {
             return Err(span.error(
                 DiagnosticCode::InvalidDeclaration,
@@ -253,10 +303,10 @@ pub(super) fn resolve<'a>(
         }
         "int" => Type::Int,
         "rational" => Type::Rational,
+        "float" => Type::Float,
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
-        _ if other_scalar(name) => return Err(span.gap(name)),
         _ => {
             return types.get(name).cloned().ok_or_else(|| {
                 span.error(
@@ -266,20 +316,7 @@ pub(super) fn resolve<'a>(
             });
         }
     };
-    Ok(Some(Domain {
-        ty,
-        name: None,
-        fields: None,
-        variants: None,
-        enum_origin: None,
-        structure: None,
-        stages: Default::default(),
-        post_predicate_constraints: false,
-        rational: None,
-        bounds: None,
-        correction: None,
-        text: Default::default(),
-    }))
+    Ok(Some(Domain::plain(ty, width)))
 }
 
 // Account for work over interval boundaries, never over individual values.
@@ -440,10 +477,12 @@ fn char_domain(
     for part in &expr.0 {
         match part {
             CharPart::Atom(name, at, constraint) => {
-                if other_scalar(name) {
-                    return Err(at.gap(name));
-                }
-                if matches!(name.as_str(), "int" | "bool" | "string" | "void") {
+                if FixedInt::parse(name).is_some()
+                    || matches!(
+                        name.as_str(),
+                        "int" | "rational" | "float" | "bool" | "string" | "void"
+                    )
+                {
                     return Err(at.error(
                         DiagnosticCode::WrongType,
                         "chars requires a character domain",
@@ -573,6 +612,7 @@ fn combine<'a>(
     stages.push(ValidationStage::Bounds(set.clone()));
     Ok(Domain {
         ty: a.ty,
+        width: a.width.filter(|_| a.width == b.width),
         name: None,
         fields: None,
         variants: None,
@@ -655,6 +695,7 @@ pub(super) fn domain<'a>(
                     .collect::<Option<Vec<_>>>();
                 resolved.map(|fields| Domain {
                     ty: Type::Record(at.0),
+                    width: None,
                     name: None,
                     fields: Some(Arc::new(fields)),
                     variants: None,
@@ -685,6 +726,7 @@ pub(super) fn domain<'a>(
                 }
                 Some(Domain {
                     ty: Type::Enum(at.0),
+                    width: None,
                     name: None,
                     fields: None,
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
@@ -788,8 +830,10 @@ pub(super) fn declarations<'a>(
             if let Some(&j) = ids.get(name.0) {
                 edges[i].push(j);
                 reverse[j].push(i);
-            } else if !matches!(name.0, "int" | "bool" | "string" | "char" | "void")
-                && !other_scalar(name.0)
+            } else if !matches!(
+                name.0,
+                "int" | "rational" | "float" | "bool" | "string" | "char" | "void"
+            ) && FixedInt::parse(name.0).is_none()
                 && !index.contains_key(name.0)
                 && !invalid_types.contains(name.0)
                 && !d
@@ -1088,6 +1132,7 @@ impl<'a> Checker<'a> {
                 let result = self.constant(span, Value::Int(size.into()));
                 return Some(Candidate {
                     id: record(&mut self.errors, result)?,
+                    width: None,
                     name: None,
                     knowledge: Knowledge::Constant,
                     pending: false,
@@ -1114,6 +1159,7 @@ impl<'a> Checker<'a> {
             let reg = self.constant(span, value);
             return Some(Candidate {
                 id: record(&mut self.errors, reg)?,
+                width: None,
                 name: if member.0 == "size" { None } else { d.name },
                 knowledge: Knowledge::Constant,
                 pending: false,
@@ -1131,12 +1177,7 @@ impl<'a> Checker<'a> {
                 )?;
             }
         }
-        let value = set.and_then(|set| match member.0 {
-            "size" => set.cardinality(),
-            "min" => set.minimum().cloned(),
-            "max" => set.maximum(),
-            _ => unreachable!(),
-        });
+        let value = set.and_then(|set| integer_metadata(set, member.0));
         let Some(n) = value else {
             self.errors.push(member.1.error(
                 DiagnosticCode::InvalidDomain,
@@ -1147,6 +1188,7 @@ impl<'a> Checker<'a> {
         let result = self.constant(span, Value::Int(n));
         Some(Candidate {
             id: record(&mut self.errors, result)?,
+            width: d.width.filter(|_| member.0 != "size"),
             name: if member.0 == "size" { None } else { d.name },
             knowledge: Knowledge::Constant,
             pending: false,
@@ -1252,6 +1294,7 @@ impl<'a> Checker<'a> {
                     at,
                     Candidate {
                         id,
+                        width: field.width,
                         name: field.name,
                         pending: false,
                         knowledge: v.knowledge,
@@ -1300,6 +1343,7 @@ impl<'a> Checker<'a> {
             let id = self.validation_stages(at, v, &d, Some(id))?;
             return Ok(Candidate {
                 id,
+                width: None,
                 name: None,
                 pending: false,
                 knowledge: v.knowledge,
@@ -1318,6 +1362,7 @@ impl<'a> Checker<'a> {
         let id = self.validation_stages(at, v, &d, None)?;
         Ok(Candidate {
             id,
+            width: None,
             name: None,
             knowledge: v.knowledge,
             pending: false,

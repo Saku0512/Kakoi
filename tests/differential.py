@@ -208,6 +208,25 @@ class Differential(unittest.TestCase):
                         expected = failure("試 1 true\n170\n試 2 true\n".encode(), "ZeroDivisor")
                         checked(src, level, [*run, "--seed", "35"], expected, ranks="bad")
 
+    def test_checked_integer_widths(self):
+        bounds = [(f"{prefix}{bits}", lo, hi)
+                  for bits in (8, 16, 32, 64)
+                  for prefix, lo, hi in (("i", -(1 << (bits - 1)), (1 << (bits - 1)) - 1),
+                                         ("u", 0, (1 << bits) - 1))]
+        body = "".join(f"print({ty}({lo}),{ty}({hi}));" for ty, lo, hi in bounds)
+        expected = "".join(f"{lo} {hi}\n" for _, lo, hi in bounds).encode()
+        # A zero divisor occurs after the completed prints; no result from
+        # the failing expression can be printed or stored.
+        src = "fn main(){" + body + "print(i64(-9223372036854775808)/?i8[-1..0]);}"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "widths.koi"
+            path.write_text(src, encoding="utf-8")
+            for level in LEVELS:
+                with self.subTest(level=level):
+                    run = ["kakoi", "run", path.name, level]
+                    checked(path, level, run, (0, expected + b"9223372036854775808\n", b""), ranks="0")
+                    checked(path, level, run, failure(expected, "ZeroDivisor"), ranks="1")
+
     def test_nested_joins_and_policy_writes(self):
         self.exercise(POLICIES, policy_cases, count=216,
                       kir_draws=(b"int[-5..-5 | -1..-1 | 1..1 | 5..5]", b"bool", b"int[0..255]"))

@@ -1,6 +1,8 @@
 //! In-memory compiler for the scalar Kakoi subset.
 #![forbid(unsafe_code)]
+mod binary64;
 mod check;
+pub use binary64::Binary64;
 pub mod integer_set;
 pub mod ir;
 mod lex;

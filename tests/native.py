@@ -124,7 +124,7 @@ class Native(unittest.TestCase):
         for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
                      "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
                      "starts_with", "ends_with", "both", "draw", "seed", "to_rational",
-                     "call_enter", "call_leave", "trap"):
+                     "call_enter", "call_leave", "trap", "float"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,

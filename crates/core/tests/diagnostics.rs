@@ -323,7 +323,6 @@ fn well_formed_features_still_stop_before_lowering() {
         "type T is int where { value > 0 } {underflow => 1; overflow => wrap;};",
         "type T is int => respawn(1);",
         "type T is int[1..3] => random;",
-        "fn main(){let x=i8(1);}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,

@@ -92,6 +92,19 @@ impl<'a> Test<'a> {
 }
 
 impl<'a> Flow<'_, 'a> {
+    fn float_test(
+        &mut self,
+        at: Span,
+        binding: Option<&'a str>,
+        values: &IntegerSet,
+        op: Op,
+        point: crate::Binary64,
+    ) -> Result<Test<'a>> {
+        let target = floats::compared_to(op, point.get());
+        self.cost(at, values.cost() + target.cost())?;
+        Ok(Test::partition(binding, values, &target, floats::fact))
+    }
+
     fn record_test(
         &mut self,
         at: Span,
@@ -523,6 +536,11 @@ impl<'a> Flow<'_, 'a> {
                                     result => Test::known(result.is_ok()),
                                 }
                             }
+                            Fact::Exact(Value::Float(_)) | Fact::Float(_)
+                                if domain.ty == Type::Float =>
+                            {
+                                Test::known(true)
+                            }
                             Fact::Exact(Value::Bool(_)) | Fact::Either
                                 if domain.ty == Type::Bool =>
                             {
@@ -614,7 +632,34 @@ impl<'a> Flow<'_, 'a> {
                             (Some(Fact::Exact(v @ Value::String(_))), Some(Fact::Text(sites))) => {
                                 self.text_test(args, 1, *op, *at, sites, v)?
                             }
+                            (Some(Fact::Float(values)), Some(Fact::Exact(Value::Float(point)))) => {
+                                self.float_test(*at, binding(&args[0]), &values, *op, point)?
+                            }
+                            (Some(Fact::Exact(Value::Float(point))), Some(Fact::Float(values))) => {
+                                self.float_test(
+                                    *at,
+                                    binding(&args[1]),
+                                    &values,
+                                    floats::reversed(*op),
+                                    point,
+                                )?
+                            }
+                            (Some(Fact::Float(values)), Some(Fact::Float(_)))
+                                if binding(&args[0]).is_some()
+                                    && binding(&args[0]) == binding(&args[1]) =>
+                            {
+                                // A repeated read of NaN is still unordered with itself.
+                                let nan = floats::nan();
+                                let target = match op {
+                                    Op::Eq | Op::Le | Op::Ge => values.difference(&nan),
+                                    Op::Ne => nan,
+                                    _ => IntegerSet::from_intervals(vec![]),
+                                };
+                                self.cost(*at, values.cost() + target.cost())?;
+                                Test::partition(binding(&args[0]), &values, &target, floats::fact)
+                            }
                             (Some(Fact::Text(_)), Some(Fact::Text(_)))
+                            | (Some(Fact::Float(_)), Some(Fact::Float(_)))
                             | (Some(Fact::Either), Some(Fact::Either)) => Test::both(),
                             (Some(Fact::Either), Some(Fact::Exact(b @ Value::Bool(_)))) => {
                                 Test::boolean(

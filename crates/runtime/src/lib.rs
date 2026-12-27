@@ -179,6 +179,13 @@ pub extern "C" fn koi_v1_char(scalar: u32) -> u64 {
     ))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_float(bits: u64) -> u64 {
+    store(Value::Float(kakoi_core::Binary64::new(f64::from_bits(
+        bits,
+    ))))
+}
+
 fn runtime_error(code: &str) -> ! {
     // Preserve prior output and never unwind through the native ABI.
     output(io::stdout().flush());
