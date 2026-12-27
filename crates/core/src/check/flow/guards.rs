@@ -65,17 +65,17 @@ impl<'a> Test<'a> {
         }
     }
 
-    fn require_evidence(
+    fn require_proofs(
         mut self,
         key: Option<&'a str>,
         original: &Fact,
         required: &[Span],
-        constraint: Option<&Arc<str>>,
+        required_constraints: &[String],
         known: Option<bool>,
     ) -> Self {
-        if required.is_empty() && constraint.is_none()
+        if required.is_empty() && required_constraints.is_empty()
             || !self.yes
-            || original.proves(required, constraint)
+            || original.proves(required, required_constraints)
         {
             return self;
         }
@@ -87,7 +87,7 @@ impl<'a> Test<'a> {
             .take()
             .and_then(|(_, yes, _)| yes)
             .unwrap_or_else(|| original.clone())
-            .with_witnesses(required, constraint);
+            .with_witnesses(required, required_constraints);
         self.yes = true;
         self.no = known != Some(true);
         self.update = key.map(|name| (name, Some(narrowed), Some(original.clone())));
@@ -443,7 +443,7 @@ impl<'a> Flow<'_, 'a> {
                     return Ok((vec![], vec![], paths));
                 };
                 let required = domain.stages.predicate_ids().collect::<Vec<_>>();
-                let constraint = domain.flow_constraint();
+                let required_constraints = domain.flow_constraints();
                 let known = self.c.known_guards.get(&e.span).copied();
                 values
                     .into_iter()
@@ -572,17 +572,20 @@ impl<'a> Flow<'_, 'a> {
                                         .map(|key| (key, Some(narrowed), Some(fact.clone()))),
                                 }
                             }
+                            Fact::Array(_) | Fact::Either
+                                if matches!(domain.ty, Type::Array(_)) =>
+                            {
+                                Test::both()
+                            }
                             _ => Test::default(),
                         };
-                        Ok(
-                            test.require_evidence(
-                                binding(lhs),
-                                &fact,
-                                &required,
-                                constraint,
-                                known,
-                            ),
-                        )
+                        Ok(test.require_proofs(
+                            binding(lhs),
+                            &fact,
+                            &required,
+                            &required_constraints,
+                            known,
+                        ))
                     })
                     .collect::<Result<_>>()?
             }

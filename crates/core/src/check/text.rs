@@ -14,6 +14,7 @@ impl TextRule {
             Self::Suffix(_) => "suffix",
             Self::CharsExpr(_) | Self::Chars(..) => "chars",
             Self::Pattern(_) => "pattern",
+            Self::Unique(_) | Self::Sorted(_) => unreachable!("array rule in string domain"),
         }
     }
 
@@ -24,6 +25,7 @@ impl TextRule {
             Self::Chars(set, _) => set.cost(),
             Self::CharsExpr(_) => 1,
             Self::Pattern(pattern) => 1 + pattern.source.len() / 8,
+            Self::Unique(_) | Self::Sorted(_) => unreachable!("array rule in string domain"),
         }
     }
 }
@@ -49,6 +51,9 @@ impl TextRules {
                     TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
                     TextRule::Chars(_, key) => format!("chars:{key}"),
                     TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
+                    TextRule::Unique(_) | TextRule::Sorted(_) => {
+                        unreachable!("array rule in string domain")
+                    }
                 })
                 .collect::<Vec<_>>();
             keys.sort();
@@ -212,6 +217,9 @@ impl TextRules {
                         },
                     )
                 }
+                TextRule::Unique(_) | TextRule::Sorted(_) => {
+                    unreachable!("array rule in string domain")
+                }
             };
             let key = rule.key();
             let expected = format!("{}[{key}: {wanted}]", name.unwrap_or("string"));
@@ -282,6 +290,9 @@ impl TextRules {
                     unreachable!("character domains are resolved before lowering")
                 }
                 TextRule::Pattern(_) => unreachable!(),
+                TextRule::Unique(_) | TextRule::Sorted(_) => {
+                    unreachable!("array rule in string domain")
+                }
             };
             all = Some(match all {
                 None => test,

@@ -16,7 +16,7 @@ pub enum TypePart<'a> {
     Atom(Name<'a>, Option<Constraint>),
     Record(Vec<Parameter<'a>>, Span),
     Enum(Vec<Name<'a>>, Span),
-    Array(Box<TypeExpr<'a>>, Span),
+    Array(Box<TypeExpr<'a>>, Span, Option<Box<Constraint>>),
     Combine(SetOp, Span),
 }
 pub enum TextRule {
@@ -30,6 +30,19 @@ pub enum TextRule {
         std::sync::Arc<str>,
     ),
     Pattern(std::sync::Arc<crate::Pattern>),
+    Unique(bool),
+    Sorted(ArrayOrder),
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArrayOrder {
+    Asc,
+    Desc,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ArrayRule {
+    Len(BigInt, BigInt),
+    Unique(bool),
+    Sorted(ArrayOrder),
 }
 pub struct CharExpr(pub Vec<CharPart>);
 pub enum CharPart {
@@ -88,6 +101,7 @@ pub enum Constraint {
     Float(Span, Vec<FloatRange>),
     Unsupported(Span, &'static str),
     Text(Span, Vec<std::rc::Rc<TextRule>>),
+    Array(Span, Vec<ArrayRule>),
     Bounds {
         span: Span,
         base: Type,

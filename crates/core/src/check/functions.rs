@@ -968,10 +968,11 @@ impl<'a> Returns<'a, '_> {
                     ));
                     return None;
                 };
-                let domain = context
-                    .filter(|d| d.element.is_some())
-                    .cloned()
-                    .unwrap_or_else(|| Domain::array(element));
+                // The context supplies component destinations, while the
+                // completed literal remains an unnamed array until its outer
+                // write validates length, ordering, and uniqueness.
+                let mut domain = Domain::array(element);
+                domain.annotation = Some(expr.span);
                 if regs.len() == elements.len() {
                     let Type::Array(ty) = domain.ty else {
                         unreachable!()

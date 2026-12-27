@@ -254,6 +254,10 @@ macro_rules! export {
     };
 }
 export!(koi_v1_index, Index, array, index);
+export!(koi_v1_array_len, ArrayLen, array);
+export!(koi_v1_array_unique, ArrayUnique, array);
+export!(koi_v1_array_sorted_asc, ArraySortedAsc, array);
+export!(koi_v1_array_sorted_desc, ArraySortedDesc, array);
 export!(koi_v1_to_rational, ToRational, x);
 export!(koi_v1_neg, Neg, x);
 export!(koi_v1_not, Not, x);

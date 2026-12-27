@@ -627,9 +627,13 @@ impl<'a> Checker<'a> {
                     || d.integer.is_some()
                     || d.rational.is_some()
                     || d.float.is_some()
-                    || !d.text.unrestricted())
+                    || !d.text.unrestricted()
+                    || d.stages.has_array_rules())
             {
                 self.flow_sites.insert(span.0);
+                if d.stages.has_array_rules() {
+                    self.proof_sites.insert(span);
+                }
             }
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
@@ -655,6 +659,23 @@ impl<'a> Checker<'a> {
                 pending: false,
                 knowledge: v.knowledge,
             });
+        }
+        if v.knowledge == Knowledge::Constant {
+            if let Value::Array(_, values) = value {
+                for stage in d.stages.ordered(span, &mut self.budget)? {
+                    if let domains::ValidationStage::Array(rules) = stage {
+                        if let Some(reason) = rules.violation(values) {
+                            let expected = d.name.unwrap_or("array constraint");
+                            return Err(span
+                                .error(
+                                    DiagnosticCode::ConstraintViolation,
+                                    format!("'{dest}' requires {expected}: {reason}"),
+                                )
+                                .with_evidence(dest, expected.to_owned(), reason));
+                        }
+                    }
+                }
+            }
         }
         // Type-only inputs still need an executable correction instruction.
         if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
@@ -840,6 +861,20 @@ impl<'a> Checker<'a> {
                         return self.defer_predicate(span);
                     };
                     rules.check(text, d.name, dest, span, &mut self.budget)?;
+                }
+                ValidationStage::Array(rules) => {
+                    let Value::Array(_, values) = &candidate else {
+                        return self.defer_predicate(span);
+                    };
+                    if let Some(reason) = rules.violation(values) {
+                        let expected = d.name.unwrap_or("array constraint");
+                        return Err(span
+                            .error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{dest}' requires {expected}: {reason}"),
+                            )
+                            .with_evidence(dest, expected.to_owned(), reason));
+                    }
                 }
                 ValidationStage::Predicate(predicate_at, predicate) => {
                     match predicates::evaluate_closed(

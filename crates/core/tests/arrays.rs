@@ -203,3 +203,125 @@ fn float_array_comparison_requires_total_elements_and_respects_signed_zero() {
         let c:array<F>=[0.0,-2.0]; print(a<b,a==c,a!=c);}";
     assert_eq!(run(source), b"true true false\n");
 }
+
+#[test]
+fn array_constraints_validate_length_order_and_uniqueness() {
+    let source = "type Rooms is array<int>[len:2..4,sorted:asc,unique:true];
+        fn main(){
+            print([1,2] in Rooms,[1,1] in Rooms,[2,1] in Rooms,[1] in Rooms);
+            let empty:array<int>=[];
+            print(empty in array<int>[len:0,sorted:desc,unique:true]);
+            print([7] in array<int>[len:1,sorted:desc,unique:true]);
+            print([1,1,2] in array<int>[sorted:asc,unique:false]);
+        }";
+    assert_eq!(run(source), b"true false false false\ntrue\ntrue\ntrue\n");
+}
+
+#[test]
+fn array_constraints_apply_after_element_correction() {
+    let source = "type Hour is int[0..23]=>wrap;
+        type Schedule is array<Hour>[len:2,sorted:asc,unique:true];
+        fn main(){let ok:Schedule=[0,1];print(ok);let bad:Schedule=[0,24];}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "ConstraintViolation")
+    );
+}
+
+#[test]
+fn named_array_refinements_preserve_inherited_constraints() {
+    let source = "type Raw is array<int>[len:2..3];
+        type Ordered is Raw[sorted:asc];
+        type Distinct is Ordered[unique:true];
+        fn main(){
+            print([1,2] in Distinct,[1,1] in Distinct,[2,1] in Distinct);
+            print([1] in Distinct,[1,2,3,4] in Distinct);
+        }";
+    assert_eq!(run(source), b"true false false\nfalse false\n");
+
+    for source in [
+        "type Raw is array<int>;type Bad is Raw[bytes:2];fn main(){}",
+        "type Raw is array<float>;type Bad is Raw[unique:true];fn main(){}",
+    ] {
+        assert!(
+            check_all(source.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|error| error.code == "InvalidDeclaration"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn function_boundaries_require_outer_array_constraint_evidence() {
+    let source = "fn take(xs:array<int>[len:2]){print(xs);}
+        fn pass(xs:array<int>){take(xs);}
+        fn main(){pass([1]);}";
+    assert!(
+        check_all(source.as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|error| error.code == "MissingEvidence")
+    );
+
+    assert_eq!(
+        run("fn take(xs:array<int>[len:2]){print(xs);}
+            fn pass(xs:array<int>){if(xs in array<int>[len:2]){take(xs);}}
+            fn main(){pass([1]);pass([1,2]);}"),
+        b"[1, 2]\n"
+    );
+
+    let source = "fn duplicate(x:int){
+            let xs:array<int>[unique:true]=[x,x];print(xs);
+        }fn main(){duplicate(1);}";
+    assert!(
+        check_all(source.as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|error| error.code == "MissingEvidence")
+    );
+
+    assert!(
+        check_all(
+            "fn take(xs:array<int>[len:2]){print(xs);}
+         fn pass(xs:array<int>[len:2]){take(xs);}
+         fn main(){pass([1,2]);}"
+                .as_bytes()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn array_constraints_require_element_capabilities_at_declaration() {
+    for source in [
+        "type Bad is array<float>[unique:true];fn main(){}",
+        "type F is float where true;type Bad is array<F>[unique:true];fn main(){}",
+        "type Person is struct{id:int;};type Bad is array<Person>[sorted:asc];fn main(){}",
+        "type Kind is enum{A,B};type Bad is array<Kind>[sorted:desc];fn main(){}",
+    ] {
+        let errors = check_all(source.as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == "InvalidDeclaration"),
+            "{source}: {errors:?}"
+        );
+    }
+    assert_eq!(
+        run("type Person is struct{id:int;name:string;};
+            type Roster is array<Person>[unique:true];
+            fn main(){print([{id:1,name:\"a\"}] in Roster,
+                [{id:1,name:\"a\"},{name:\"a\",id:1}] in Roster);}"),
+        b"true false\n"
+    );
+    assert_eq!(
+        run("type F is float where value==value;
+            type Values is array<F>[sorted:asc,unique:true];
+            fn main(){print([F(1.0),F(2.0)] in Values);}"),
+        b"true\n"
+    );
+}

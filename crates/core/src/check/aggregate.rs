@@ -85,11 +85,14 @@ impl<'a> Surface<'a, '_> {
                         TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
                         TextRule::Chars(_, key) => format!("chars:{key}"),
                         TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
+                        TextRule::Unique(value) => format!("unique:{value}"),
+                        TextRule::Sorted(order) => format!("sorted:{order:?}"),
                     })
                     .collect::<Vec<_>>();
                 keys.sort();
                 format!("text:{keys:?}")
             }
+            Constraint::Array(_, rules) => format!("array:{rules:?}"),
             Constraint::Extended {
                 base, unbounded, ..
             } => format!("extended:{base:?}:{unbounded}"),
@@ -128,7 +131,7 @@ impl<'a> Surface<'a, '_> {
                 TypePart::Enum(variants, _) => {
                     break Shape::Enum(owner, variants.iter().map(|name| name.0).collect());
                 }
-                TypePart::Array(element, _) => {
+                TypePart::Array(element, _, _) => {
                     break Shape::Array(Box::new(self.shape(element, visited)));
                 }
                 TypePart::Atom(name, constraint) => {
