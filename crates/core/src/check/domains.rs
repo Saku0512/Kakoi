@@ -103,6 +103,8 @@ impl<'a> ValidationStages<'a> {
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
+    // Original aggregate annotation for persisting an inferred REPL binding.
+    pub(super) annotation: Option<Span>,
     pub(super) element: Option<Arc<Domain<'a>>>,
     pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
@@ -118,6 +120,7 @@ impl<'a> Domain<'a> {
     pub(super) fn array(element: Self) -> Self {
         Self {
             ty: Type::Array(ArrayType::of(element.ty)),
+            annotation: None,
             element: Some(Arc::new(element)),
             name: None,
             fields: None,
@@ -270,6 +273,7 @@ pub(super) fn resolve<'a>(
     Ok(Some(Domain {
         ty,
         name: None,
+        annotation: None,
         element: None,
         fields: None,
         variants: None,
@@ -547,6 +551,7 @@ fn combine<'a>(
     Ok(Domain {
         ty: a.ty,
         name: None,
+        annotation: None,
         element: None,
         fields: None,
         variants: None,
@@ -597,6 +602,7 @@ pub(super) fn domain<'a>(
                 resolved.map(|fields| Domain {
                     ty: Type::Record(at.0),
                     name: None,
+                    annotation: Some(*at),
                     element: None,
                     fields: Some(Arc::new(fields)),
                     variants: None,
@@ -627,6 +633,7 @@ pub(super) fn domain<'a>(
                 Some(Domain {
                     ty: Type::Enum(at.0),
                     name: None,
+                    annotation: None,
                     element: None,
                     fields: None,
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
@@ -639,9 +646,11 @@ pub(super) fn domain<'a>(
                     correction: None,
                 })
             }
-            TypePart::Array(element, _) => {
-                domain(types, element, errors, budget).map(Domain::array)
-            }
+            TypePart::Array(element, at) => domain(types, element, errors, budget).map(|element| {
+                let mut array = Domain::array(element);
+                array.annotation = Some(*at);
+                array
+            }),
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();

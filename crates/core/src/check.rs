@@ -183,6 +183,7 @@ impl<'a> Checker<'a> {
             Domain {
                 ty: Type::Record(e.span.0),
                 name: None,
+                annotation: None,
                 element: None,
                 fields: Some(Arc::new(fields)),
                 variants: None,
@@ -1149,7 +1150,7 @@ impl<'a> Checker<'a> {
 
     fn export_values(
         &mut self,
-        exports: &mut Vec<Option<String>>,
+        (source, exports): (&str, &mut Vec<Option<String>>),
     ) -> std::result::Result<(), Vec<Diagnostic>> {
         // Feed the final values through ordinary block liveness and
         // register remapping. The session intercepts this one observation
@@ -1165,7 +1166,11 @@ impl<'a> Checker<'a> {
                         .error(DiagnosticCode::InternalError, "missing session value"),
                 ]);
             };
-            exports.push(value.name.map(str::to_owned));
+            exports.push(value.name.map(str::to_owned).or_else(|| {
+                let domain = local.domain.as_ref()?;
+                domain.element.as_ref()?;
+                domain.session_type(source)
+            }));
             regs.push(value.id);
         }
         self.mark(crate::repl::EXPORT, Inst::Print(regs));
@@ -1381,6 +1386,7 @@ impl<'a> Checker<'a> {
             None => Some(Domain {
                 ty: self.fact(v.id).ty(),
                 name: None,
+                annotation: None,
                 element: None,
                 fields: None,
                 variants: None,
@@ -1424,7 +1430,7 @@ fn lower_module<'a>(
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
     mut budget: Budget,
-    mut exports: Option<&mut Vec<Option<String>>>,
+    mut exports: Option<(&str, &mut Vec<Option<String>>)>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     let signatures = file
@@ -1642,7 +1648,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
 
 pub(crate) fn lower_with_exports(
     mut file: File,
-    exports: Option<&mut Vec<Option<String>>>,
+    exports: Option<(&str, &mut Vec<Option<String>>)>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
     if let Some((span, _)) = file.decls.iter().find_map(|decl| decl.predicate.as_ref()) {

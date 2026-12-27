@@ -1,4 +1,5 @@
 use kakoi_core::check_all;
+use kakoi_core::ir::{Inst, Op, Type};
 
 fn run(source: &str) -> Vec<u8> {
     let ir = check_all(source.as_bytes()).unwrap();
@@ -33,6 +34,33 @@ fn dynamic_index_keeps_the_union_of_possible_elements() {
         run("fn f(i:int){let xs=[1,2];let n:int[1..2]=xs[i];print(n);} fn main(){f(1);}"),
         b"2\n"
     );
+}
+
+#[test]
+fn kir_verifies_element_and_index_operand_types() {
+    let mut ir = check_all(b"fn main(){let xs=[1];print(xs[0]);}").unwrap();
+    let array =
+        ir.0.iter()
+            .position(|s| matches!(s.inst, Inst::Array { .. }))
+            .unwrap();
+    let index =
+        ir.0.iter()
+            .position(|s| matches!(s.inst, Inst::Apply(Op::Index, _)))
+            .unwrap();
+    ir.0[index].ty = Some(Type::Bool);
+    assert!(ir.verify().is_err());
+    ir.0[index].ty = Some(Type::Int);
+    if let Inst::Apply(_, args) = &mut ir.0[index].inst {
+        args.swap(0, 1);
+    }
+    assert!(ir.verify().is_err());
+    if let Inst::Apply(_, args) = &mut ir.0[index].inst {
+        args.swap(0, 1);
+    }
+    if let Inst::Array { elements, .. } = &mut ir.0[array].inst {
+        elements.push(array);
+    }
+    assert!(ir.verify().is_err());
 }
 
 #[test]

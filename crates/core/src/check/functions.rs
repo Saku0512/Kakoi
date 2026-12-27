@@ -526,6 +526,7 @@ impl<'a> Returns<'a, '_> {
         Domain {
             ty,
             name: None,
+            annotation: None,
             element: None,
             fields: None,
             variants: None,
@@ -791,6 +792,13 @@ impl<'a> Returns<'a, '_> {
             return None;
         }
         match &expr.node {
+            Node::Lit(value @ Value::Array(..)) if context.is_some_and(|d| d.element.is_some()) => {
+                let domain = context?.clone();
+                let result = self.scalar.restore_aggregate(expr.span, value, &domain);
+                let id = record(self.errors, result)?;
+                self.remember(expr.span, id);
+                Some(domain)
+            }
             Node::Lit(value) => {
                 let id = record(self.errors, self.scalar.constant(expr.span, value.clone()))?;
                 self.remember(expr.span, id);

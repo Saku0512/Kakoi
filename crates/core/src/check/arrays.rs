@@ -1,12 +1,112 @@
 use super::*;
 
+impl Domain<'_> {
+    pub(super) fn session_type(&self, source: &str) -> Option<String> {
+        if let Some(name) = self.name {
+            return Some(name.to_owned());
+        }
+        if let Some(at) = self.annotation {
+            return source.get(at.0..at.1).map(str::to_owned);
+        }
+        Some(match self.ty {
+            Type::Array(_) => format!("array<{}>", self.element.as_ref()?.session_type(source)?),
+            Type::Record(_) => {
+                let mut ty = String::from("struct{");
+                for (name, field) in self.fields.as_ref()?.iter() {
+                    ty.push_str(name);
+                    ty.push(':');
+                    ty.push_str(&field.session_type(source)?);
+                    ty.push(';');
+                }
+                ty.push('}');
+                ty
+            }
+            Type::Int => "int".into(),
+            Type::Bool => "bool".into(),
+            Type::String => "string".into(),
+            Type::Char => "char".into(),
+            Type::Enum(_) => return None,
+        })
+    }
+}
+
 impl<'a> Checker<'a> {
+    // Saved REPL values are already finalized. Rebuild their current KIR
+    // layouts without evaluating the original expressions or replaying writes.
+    pub(super) fn restore_aggregate(
+        &mut self,
+        at: Span,
+        value: &Value,
+        domain: &Domain<'a>,
+    ) -> Result<Reg> {
+        self.budget.charge_domain(1, at)?;
+        let (inst, fact) = match (value, domain.ty) {
+            (Value::Array(_, items), Type::Array(ty)) => {
+                let element = domain.element.as_ref().ok_or_else(|| {
+                    at.error(DiagnosticCode::InternalError, "missing saved element type")
+                })?;
+                let elements = items
+                    .iter()
+                    .map(|v| self.restore_aggregate(at, v, element))
+                    .collect::<Result<Vec<_>>>()?;
+                let fact = Value::Array(
+                    ty,
+                    elements.iter().map(|&id| self.fact(id).clone()).collect(),
+                );
+                (Inst::Array { ty, elements }, fact)
+            }
+            (Value::Record(_, values), Type::Record(owner)) => {
+                let fields = domain
+                    .fields
+                    .as_ref()
+                    .filter(|f| f.len() == values.len())
+                    .ok_or_else(|| {
+                        at.error(DiagnosticCode::InternalError, "invalid saved record layout")
+                    })?;
+                let regs = fields
+                    .iter()
+                    .zip(values.iter())
+                    .map(|((_, d), v)| self.restore_aggregate(at, v, d))
+                    .collect::<Result<Vec<_>>>()?;
+                let fact = Value::Record(
+                    owner,
+                    regs.iter().map(|&id| self.fact(id).clone()).collect(),
+                );
+                (
+                    Inst::Record {
+                        owner,
+                        fields: regs,
+                        layout: fields.iter().map(|(_, d)| d.ty).collect(),
+                    },
+                    fact,
+                )
+            }
+            _ => return self.constant(at, value.clone()),
+        };
+        let id = self.push(at, inst, Some(fact))?;
+        self.aggregate_domains.insert(id, domain.clone());
+        Ok(id)
+    }
+
     pub(super) fn contextual(
         &mut self,
         expr: &Expr<'a>,
         expected: Option<&Domain<'a>>,
     ) -> Option<Candidate<'a>> {
         match &expr.node {
+            Node::Lit(value @ Value::Array(..))
+                if expected.is_some_and(|d| d.element.is_some()) =>
+            {
+                let domain = expected?;
+                let result = self.restore_aggregate(expr.span, value, domain);
+                let id = record(&mut self.errors, result)?;
+                Some(Candidate {
+                    id,
+                    name: domain.name,
+                    knowledge: Knowledge::Constant,
+                    pending: false,
+                })
+            }
             Node::Array(elements) => self.array_literal(expr.span, elements, expected),
             Node::Record(_) => self.record_literal(expr, expected.filter(|d| d.fields.is_some())),
             _ => self.expr(expr),

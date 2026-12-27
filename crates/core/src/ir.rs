@@ -533,6 +533,7 @@ impl Program {
                     transfer(b)?;
                     None
                 }
+                Inst::Const(Value::Array(..)) => return Err(fail()),
                 Inst::Const(v) => {
                     if let Value::Record(owner, fields) = v {
                         let fields = fields.iter().map(Value::ty).collect::<Vec<_>>();
@@ -810,6 +811,7 @@ impl Program {
                         }
                         *result
                     }
+                    Inst::Const(Value::Array(..)) => return Err(fail()),
                     Inst::Const(value) => {
                         if let Value::Record(owner, fields) = value {
                             let fields = fields.iter().map(Value::ty).collect::<Vec<_>>();
