@@ -113,6 +113,7 @@ class DocumentationSite(unittest.TestCase):
             SITE / "index.html", SITE / "en/index.html", SITE / "ja/index.html",
             SITE / "style.css", SITE / "src/site.ts", SITE / "assets/site.js",
             ROOT / "package.json", ROOT / "tsconfig.site.json",
+            ROOT / "vite.site.config.mts",
         ):
             self.assertTrue(path.is_file(), path)
 
@@ -252,6 +253,20 @@ class DocumentationSite(unittest.TestCase):
         script = (SITE / "src/site.ts").read_text("utf-8")
         self.assertIn("interface SearchEntry", script)
         self.assertIn('aria-live", "polite', script)
+
+    def test_vite_development_server_uses_site_sources(self):
+        package = json.loads((ROOT / "package.json").read_text("utf-8"))
+        self.assertEqual(
+            package["scripts"]["dev:site"],
+            "vite --config vite.site.config.mts",
+        )
+        config = (ROOT / "vite.site.config.mts").read_text("utf-8")
+        self.assertIn('root: "site"', config)
+        self.assertIn('base: "/Kakoi/"', config)
+        self.assertIn('const developmentEntry = "/src/site.ts"', config)
+        self.assertIn("developmentHtml(html)", config)
+        self.assertIn('type: "full-reload"', config)
+        self.assertIn("watch: null", config)
 
     def test_brand_and_focus_colors_meet_contrast_thresholds(self):
         css = (SITE / "style.css").read_text("utf-8")

@@ -12,6 +12,16 @@ npm ci
 npm run build:site
 ```
 
+For development, start the Vite server instead:
+
+```sh
+npm run dev:site
+```
+
+Vite opens `http://127.0.0.1:5173/Kakoi/`. Saving HTML, CSS, JSON, or TypeScript
+automatically reloads the page. Vite transforms `src/site.ts` directly, so a
+manual TypeScript build is not needed while the server is running.
+
 The compiler writes `site/assets/site.js`. GitHub Pages publishes `site/` directly.
 Links use the `/Kakoi/` project prefix. For an exact local preview, expose the
 site through a temporary `/Kakoi/` mount:
