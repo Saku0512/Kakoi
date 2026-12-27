@@ -156,6 +156,10 @@ class DocumentationSite(unittest.TestCase):
             "learn/types",
             "learn/numbers",
             "learn/bool-char-string",
+            "learn/arrays-records-enums",
+            "learn/named-types",
+            "learn/constraints",
+            "learn/boundary-behavior",
         )
         required_ids = {
             "learning-objective", "common-mistake", "exercise", "next", "reference",
@@ -172,7 +176,7 @@ class DocumentationSite(unittest.TestCase):
                     ))
                     self.assertTrue(required_ids.issubset(anchors[lang]),
                                     (lang, route, anchors[lang]))
-                    self.assertIn("```kakoi\n", source, (lang, route))
+                    self.assertRegex(source, r"```(?:kakoi|text)\n", (lang, route))
                     self.assertRegex(
                         source,
                         rf"\]\(/Kakoi/{lang}/reference/language/#[a-z0-9-]+\)",
@@ -182,6 +186,54 @@ class DocumentationSite(unittest.TestCase):
                     for anchor in required_ids:
                         self.assertIn(f'id="{anchor}"', html, (lang, route, anchor))
                 self.assertEqual(anchors["en"], anchors["ja"], route)
+
+    def test_book_models_constrained_domains(self):
+        routes = (
+            "learn/arrays-records-enums",
+            "learn/named-types",
+            "learn/constraints",
+            "learn/boundary-behavior",
+        )
+        concepts = {
+            "en": (
+                "literal inference", "component invariance", "struct field identity",
+                "enum variants", "@weight", "nominal conversion", "base",
+                "open and half-open", "step", "alternatives", "where",
+                "membership", "narrowing",
+            ),
+            "ja": (
+                "リテラル推論", "部品型の不変性", "struct フィールドの同一性",
+                "enum のバリアント", "@weight", "名前付き変換", "base",
+                "開区間と半開区間", "step", "選択肢", "where", "所属判定", "絞り込み",
+            ),
+        }
+        actions = ("strict", "clamp", "wrap", "bounce", "random", "respawn", "die")
+        for route in routes:
+            self.assertIn(route, build.routes())
+            self.assertEqual(build.page_for(route).book_part, "model")
+        for lang in build.LANGUAGES:
+            pages = {
+                route: build.page_source(build.CONTENT, lang, route).read_text("utf-8")
+                for route in routes
+            }
+            combined = "\n".join(pages.values())
+            for concept in concepts[lang]:
+                self.assertIn(concept, combined, (lang, concept))
+            for action in actions:
+                self.assertIn(f"`{action}`", pages["learn/boundary-behavior"],
+                              (lang, action))
+            safety_rule = (
+                "A boundary policy never enlarges the stored domain."
+                if lang == "en"
+                else "境界ポリシーは保存される領域を決して広げません。"
+            )
+            boundary = pages["learn/boundary-behavior"]
+            self.assertIn(safety_rule, boundary)
+            self.assertIn("float", boundary)
+            self.assertIn("NaN", boundary)
+            self.assertIn(
+                f"](/Kakoi/{lang}/reference/language/#boundary-behavior)", boundary,
+            )
 
     def test_styles_define_kakoi_tokens_and_accessibility_fallbacks(self):
         css = (build.ROOT / "site" / "style.css").read_text("utf-8")

@@ -30,6 +30,13 @@ Use the chapter navigation and page outlines to jump to a specific concept. Exac
 - [Numbers](/Kakoi/en/learn/numbers/) covers arbitrary and fixed-width integers, binary64 `float`, and exact `rational` values.
 - [Bool, char, and string](/Kakoi/en/learn/bool-char-string/) covers logic, Unicode scalars, UTF-8 byte counts, and text constraints.
 
+## Part III: Domain modeling {#domain-modeling}
+
+- [Arrays, records, and enums](/Kakoi/en/learn/arrays-records-enums/) introduces aggregate shapes, literal inference, component invariance, variants, and weights.
+- [Named types](/Kakoi/en/learn/named-types/) explains nominal identity, direct refinements, constructors, and deliberate conversion with `base`.
+- [Constraints](/Kakoi/en/learn/constraints/) covers intervals, alternatives, structural conditions, predicates, membership, and narrowing.
+- [Boundary behavior](/Kakoi/en/learn/boundary-behavior/) compares strict rejection, directional correction, replacement, custom branches, and extension actions.
+
 ## Worked preview {#going-further}
 
 [Reservation tutorial](/Kakoi/en/learn/reservation/) builds a valid record and then corrects a rejected interval. It is a compact preview of the aggregate, boundary, and diagnostic ideas developed in later parts.

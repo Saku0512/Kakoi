@@ -30,6 +30,13 @@
 - [数値](/Kakoi/ja/learn/numbers/)で、任意精度・固定幅整数、binary64 の `float`、正確な `rational` 値を学びます。
 - [bool・char・string](/Kakoi/ja/learn/bool-char-string/)で、論理、Unicode スカラ、UTF-8 バイト数、テキスト制約を学びます。
 
+## Part III：ドメインモデリング {#domain-modeling}
+
+- [配列・レコード・列挙](/Kakoi/ja/learn/arrays-records-enums/)で、集約の形、リテラル推論、部品型の不変性、バリアント、重みを学びます。
+- [名前付き型](/Kakoi/ja/learn/named-types/)で、名前上の同一性、直接の絞り込み、コンストラクタ、`base` による意図的な変換を学びます。
+- [制約](/Kakoi/ja/learn/constraints/)で、区間、選択肢、構造条件、述語、所属判定、絞り込みを扱います。
+- [境界動作](/Kakoi/ja/learn/boundary-behavior/)で、strict な拒否、方向付き修正、置換、独自分岐、拡張アクションを比較します。
+
 ## 実践の予告 {#going-further}
 
 [予約チュートリアル](/Kakoi/ja/learn/reservation/)では、正しいレコードを作り、拒否された区間を修正します。後の Part で扱う集約・境界・診断を短く先取りできます。
