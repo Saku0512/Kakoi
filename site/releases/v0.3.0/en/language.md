@@ -4,13 +4,13 @@ These pages describe compiler v0.3.0 implementing part of language edition v0.3.
 
 ## Supported example {#supported-example}
 
-This complete program combines a simple enum, a Unicode character domain, `chars`, a pattern, a record and a pure `where` predicate. The documentation test checks and interprets these exact bytes with the compiler from this release branch; it prints `confirmed ABC 540 600`.
+Type declarations use `is` between the name and definition; `=` remains the value-assignment operator. This complete program combines a simple enum, a Unicode character domain, `chars`, a pattern, a record and a pure `where` predicate. The documentation test checks and interprets these exact bytes with the compiler from this release branch; it prints `confirmed ABC 540 600`.
 
 ```kakoi
-type Status = enum { pending, confirmed };
-type Upper = char['A'..'Z'];
-type Code = string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
-type Window = struct { start: int[0..1440]; end: int[0..1440]; } where { value.start < value.end };
+type Status is enum { pending, confirmed };
+type Upper is char['A'..'Z'];
+type Code is string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
+type Window is struct { start: int[0..1440]; end: int[0..1440]; } where { value.start < value.end };
 
 fn main() {
     let status = Status.confirmed;
@@ -26,7 +26,7 @@ fn main() {
 
 ## Enums {#enums}
 
-`enum` declares distinct, payload-free variants such as `type Status = enum { pending, confirmed };`. Select a variant as `Status.confirmed`. The compiler supports simple variants, printing and equality; payload variants and exhaustive pattern matching are deferred.
+`enum` declares distinct, payload-free variants such as `type Status is enum { pending, confirmed };`. Select a variant as `Status.confirmed`. The compiler supports simple variants, printing and equality; payload variants and exhaustive pattern matching are deferred.
 
 ## Character sets {#character-sets}
 

@@ -4,13 +4,13 @@
 
 ## 対応する例 {#supported-example}
 
-次の完全なプログラムは、単純な enum、Unicode 文字ドメイン、`chars`、パターン、レコード、純粋な `where` 述語を組み合わせます。ドキュメントテストは、このリリースブランチのコンパイラで以下のバイト列を検査して解釈実行します。出力は `confirmed ABC 540 600` です。
+型宣言では名前と定義の間に `is` を使い、`=` は値の代入演算子として残します。次の完全なプログラムは、単純な enum、Unicode 文字ドメイン、`chars`、パターン、レコード、純粋な `where` 述語を組み合わせます。ドキュメントテストは、このリリースブランチのコンパイラで以下のバイト列を検査して解釈実行します。出力は `confirmed ABC 540 600` です。
 
 ```kakoi
-type Status = enum { pending, confirmed };
-type Upper = char['A'..'Z'];
-type Code = string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
-type Window = struct { start: int[0..1440]; end: int[0..1440]; } where { value.start < value.end };
+type Status is enum { pending, confirmed };
+type Upper is char['A'..'Z'];
+type Code is string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
+type Window is struct { start: int[0..1440]; end: int[0..1440]; } where { value.start < value.end };
 
 fn main() {
     let status = Status.confirmed;
@@ -26,7 +26,7 @@ fn main() {
 
 ## 列挙型 {#enums}
 
-`enum` は `type Status = enum { pending, confirmed };` のようにペイロードを持たない異なる variant を宣言します。`Status.confirmed` のように選択します。コンパイラは単純な variant、表示、等価性に対応します。ペイロード付き variant と網羅的パターンマッチは未対応です。
+`enum` は `type Status is enum { pending, confirmed };` のようにペイロードを持たない異なる variant を宣言します。`Status.confirmed` のように選択します。コンパイラは単純な variant、表示、等価性に対応します。ペイロード付き variant と網羅的パターンマッチは未対応です。
 
 ## 文字集合 {#character-sets}
 

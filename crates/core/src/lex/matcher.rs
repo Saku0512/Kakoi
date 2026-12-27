@@ -298,7 +298,7 @@ mod tests {
     use crate::{Kind, Pattern, PatternLimit, scan};
 
     fn pattern(body: &str) -> Pattern {
-        let source = format!("type S=string[pattern:/{body}/];");
+        let source = format!("type S is string[pattern:/{body}/];");
         scan(source.as_bytes())
             .unwrap()
             .into_iter()

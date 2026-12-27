@@ -19,7 +19,7 @@ SHARED = (
          b"fn log(n:int)->int{print(n);return n;}fn show(a:int,b:int){print(a,b);}"
          b"fn main(){show(log(2),log(3));}", "accept", stdout=b"2\n3\n2 3\n", exit_status=0),
     Case("fn-wrap", "Built-in actions",
-         b"type H=int[0..23]=>wrap;fn next(x:H)->H{return x+1;}"
+         b"type H is int[0..23]=>wrap;fn next(x:H)->H{return x+1;}"
          b"fn main(){var h:H=23;print(base(h+1),next(h),h+1 in H,h+1==24);}",
          "accept", stdout=b"24 0 false true\n", exit_status=0),
     Case("fn-recursive-sum", CALLS,

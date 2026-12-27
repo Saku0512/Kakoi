@@ -36,7 +36,7 @@ fn nested_selection_and_outer_writes() {
         "2 3\n",
     );
     run(
-        "type N=int[0..3]=>wrap;fn main(){var x:N=2;if(true){x+=3;}print(x);}",
+        "type N is int[0..3]=>wrap;fn main(){var x:N=2;if(true){x+=3;}print(x);}",
         "1\n",
     );
     run(
@@ -74,7 +74,7 @@ fn precedence_truth_tables_and_temporary_values_across_edges() {
         "海 3 true true 海\n",
     );
     run(
-        "type E=bool;fn main(){let e:E=true;let x=false||e;if(x&&e){print(x);}}",
+        "type E is bool;fn main(){let e:E=true;let x=false||e;if(x&&e){print(x);}}",
         "true\n",
     );
 }
@@ -102,7 +102,7 @@ fn skipped_paths_keep_structural_and_constant_checks() {
         ("print(A(true)||B(false));", "WrongType", 5),
         ("let a:A=false;let x:B=true||a;", "WrongType", 5),
     ] {
-        let src = format!("type A=bool;type B=bool;fn main(){{{body}}}");
+        let src = format!("type A is bool;type B is bool;fn main(){{{body}}}");
         let e = check(src.as_bytes()).unwrap_err();
         assert_eq!((e.code, e.phase), (code, phase), "{src}: {e:?}");
     }
@@ -147,7 +147,7 @@ fn long_flat_chains_remain_iterative() {
 #[test]
 fn selected_arms_use_real_scope_lowering_and_unsupported_bodies_stay_gated() {
     run(
-        "type X=int; fn main(){var x=3;var y=1;
+        "type X is int; fn main(){var x=3;var y=1;
         if(true){let x=x+1;let X:X=7;y+=x;print(x,X);}print(x,y);}",
         "4 7\n3 5\n",
     );

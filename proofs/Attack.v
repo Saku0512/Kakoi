@@ -9,11 +9,11 @@ Open Scope nat_scope.
 Set Implicit Arguments.
 
 Definition attackSource :=
-"type HP = int[0..100] => clamp;
-type Damage = int[5..20];
-type Critical = Damage[18..20];
-type Miss = Damage[5];
-type Normal = Damage \ (Critical | Miss);
+"type HP is int[0..100] => clamp;
+type Damage is int[5..20];
+type Critical is Damage[18..20];
+type Miss is Damage[5];
+type Normal is Damage \ (Critical | Miss);
 
 fn attack(hp: HP) -> HP {
     let damage = ?Damage;

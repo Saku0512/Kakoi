@@ -14,9 +14,9 @@ fn run(source: &str) -> Vec<u8> {
 
 #[test]
 fn named_and_nested_records_construct_and_select_fields() {
-    let source = "type Hour=int[0..23] => wrap;
-        type Clock=struct { hour:Hour; label:string; };
-        type Dashboard=struct { clock:Clock; ready:bool; };
+    let source = "type Hour is int[0..23] => wrap;
+        type Clock is struct { hour:Hour; label:string; };
+        type Dashboard is struct { clock:Clock; ready:bool; };
         fn main(){
             let board:Dashboard={ready:true,clock:{label:\"海\",hour:24}};
             print(board.clock.hour,board.clock.label,board.ready);
@@ -26,7 +26,7 @@ fn named_and_nested_records_construct_and_select_fields() {
 
 #[test]
 fn records_survive_calls_branches_and_early_returns() {
-    let source = "type Pair=struct { first:int; second:int; };
+    let source = "type Pair is struct { first:int; second:int; };
         fn choose(p:Pair, test:bool)->Pair {
             if(test){return p;}
             return {second:p.first,first:p.second};
@@ -43,19 +43,19 @@ fn records_survive_calls_branches_and_early_returns() {
 fn record_field_sets_and_completed_components_are_checked_in_dead_code() {
     for (source, code) in [
         (
-            "type R=struct {x:int;y:int;};fn main(){if(false){let r:R={x:1};}}",
+            "type R is struct {x:int;y:int;};fn main(){if(false){let r:R={x:1};}}",
             "WrongType",
         ),
         (
-            "type R=struct {x:int;};fn main(){let r:R={x:1,z:2};}",
+            "type R is struct {x:int;};fn main(){let r:R={x:1,z:2};}",
             "WrongType",
         ),
         (
-            "type R=struct {x:int;};fn main(){let r:R={x:1,x:2};}",
+            "type R is struct {x:int;};fn main(){let r:R={x:1,x:2};}",
             "DuplicateBinding",
         ),
         (
-            "type A=struct {x:int;};type B=struct {x:int;};fn main(){let a:A={x:1};let b:B=a;}",
+            "type A is struct {x:int;};type B is struct {x:int;};fn main(){let a:A={x:1};let b:B=a;}",
             "WrongType",
         ),
     ] {
@@ -69,7 +69,7 @@ fn record_field_sets_and_completed_components_are_checked_in_dead_code() {
 
 #[test]
 fn uncertain_record_field_rejects_every_unproven_candidate() {
-    let source = "type Small=int[0..1];type R=struct {x:Small;};
+    let source = "type Small is int[0..1];type R is struct {x:Small;};
         fn take(n:int){let r:R={x:n};print(r.x);}
         fn main(){take(0);}";
     let errors = check_all(source.as_bytes()).unwrap_err();
@@ -81,11 +81,11 @@ fn uncertain_record_field_rejects_every_unproven_candidate() {
 
 #[test]
 fn record_membership_narrows_an_unchanged_value_but_preserves_component_types() {
-    let source = "type Small=int[0..1];type Raw=struct{x:int;};type R=struct{x:Small;};
+    let source = "type Small is int[0..1];type Raw is struct{x:int;};type R is struct{x:Small;};
         fn take(n:int){let raw:Raw={x:n};if(raw in R){let narrowed:R={x:raw.x};print(narrowed.x);}}
         fn main(){take(1);take(2);}";
     assert_eq!(run(source), b"1\n");
-    let bad = "type Small=int[0..1];type Raw=struct{x:int;};type R=struct{x:Small;};
+    let bad = "type Small is int[0..1];type Raw is struct{x:int;};type R is struct{x:Small;};
         fn main(){let raw:Raw={x:1};if(raw in R){let narrowed:R=raw;}}";
     let errors = check_all(bad.as_bytes()).unwrap_err();
     assert!(errors.iter().any(|e| e.code == "WrongType"), "{errors:?}");
@@ -93,8 +93,8 @@ fn record_membership_narrows_an_unchanged_value_but_preserves_component_types() 
 
 #[test]
 fn nested_records_pass_through_early_returns_and_correct_fields_again() {
-    let source = "type Hour=int[0..23]=>wrap;type Clock=struct{hour:Hour;label:string;};
-        type Dash=struct{clock:Clock;ready:bool;};
+    let source = "type Hour is int[0..23]=>wrap;type Clock is struct{hour:Hour;label:string;};
+        type Dash is struct{clock:Clock;ready:bool;};
         fn select(p:Dash,b:bool)->Dash{if(b){return p;}
             return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}
         fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};
@@ -153,7 +153,7 @@ fn verifier_rejects_wrong_record_layout_and_field_index() {
 
 #[test]
 fn record_guard_evidence_expires_after_assignment() {
-    let source = "type Small=int[0..1];type Raw=struct{x:int;};type R=struct{x:Small;};
+    let source = "type Small is int[0..1];type Raw is struct{x:int;};type R is struct{x:Small;};
         fn take(n:int){var raw:Raw={x:n};if(raw in R){raw={x:2};let r:R={x:raw.x};}}
         fn main(){take(0);}";
     let errors = check_all(source.as_bytes()).unwrap_err();
@@ -165,8 +165,8 @@ fn record_guard_evidence_expires_after_assignment() {
 
 #[test]
 fn record_membership_matches_fields_by_name_across_layouts() {
-    let source = "type Small=int[0..1];type Raw=struct{label:string;x:int;};
-        type R=struct{x:Small;label:string;};
+    let source = "type Small is int[0..1];type Raw is struct{label:string;x:int;};
+        type R is struct{x:Small;label:string;};
         fn take(n:int){let raw:Raw={x:n,label:\"海\"};
             if(raw in R){let r:R={label:raw.label,x:raw.x};print(r.x,r.label);}}
         fn main(){take(1);take(2);}";
@@ -175,8 +175,8 @@ fn record_membership_matches_fields_by_name_across_layouts() {
 
 #[test]
 fn record_field_facts_survive_calls_and_short_circuit_branches() {
-    let source = "type Small=int[0..1];type Raw=struct{label:string;x:int;};
-        type Bounded=struct{x:Small;label:string;};
+    let source = "type Small is int[0..1];type Raw is struct{label:string;x:int;};
+        type Bounded is struct{x:Small;label:string;};
         fn relay(value:Raw)->Raw{return value;}
         fn inspect(n:int,choose:bool){
             let raw:Raw=relay({label:\"x\",x:n});
@@ -190,8 +190,8 @@ fn record_field_facts_survive_calls_and_short_circuit_branches() {
 
 #[test]
 fn record_membership_does_not_narrow_a_fresh_evaluation() {
-    let source = "type Small=int[0..1];type Raw=struct{x:int;};
-        type Bounded=struct{x:Small;};
+    let source = "type Small is int[0..1];type Raw is struct{x:int;};
+        type Bounded is struct{x:Small;};
         fn make(n:int)->Raw{return {x:n};}
         fn main(){let n=?int[0..2];
             if(make(n) in Bounded){let x:Small=make(n).x;print(x);}}";
@@ -206,7 +206,7 @@ fn record_membership_does_not_narrow_a_fresh_evaluation() {
 fn simultaneous_record_field_failures_follow_declaration_order() {
     for entries in ["x:2,y:3", "y:3,x:2"] {
         let source = format!(
-            "type Small=int[0..1];type R=struct{{x:Small;y:Small;}};
+            "type Small is int[0..1];type R is struct{{x:Small;y:Small;}};
             fn main(){{let r:R={{{entries}}};}}"
         );
         let error = check(source.as_bytes()).unwrap_err();
@@ -219,7 +219,7 @@ fn simultaneous_record_field_failures_follow_declaration_order() {
 fn base_does_not_erase_field_type_invariance() {
     for (left, right) in [("int[0..1]", "int[1..2]"), ("int[0..1|2..3]", "int[0..3]")] {
         let source = format!(
-            "type A=struct{{x:{left};}};type B=struct{{x:{right};}};
+            "type A is struct{{x:{left};}};type B is struct{{x:{right};}};
             fn main(){{let a:A={{x:1}};let b:B=base(a);print(b.x);}}"
         );
         let errors = check_all(source.as_bytes()).unwrap_err();

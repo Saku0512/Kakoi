@@ -255,8 +255,8 @@ Some combinations still exceed the resolver's analysis. Examples include unrestr
 [Bindings.v](../proofs/Bindings.v) consumes that scanner's output. One accepted program is
 
 ```text
-type Code = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];
-type Hour = int[0..23];
+type Code is string[pattern: /^[A-Z]{3}-[0-9]{4}$/];
+type Hour is int[0..23];
 fn main() {
     let code: Code = "ABC-0512";
     var hour: Hour = 9;
@@ -296,7 +296,7 @@ The negative examples first require a successful grammar check. A scanning failu
 [SourceFiles.v](../proofs/SourceFiles.v) runs two checks on the same lexical stream. The generic recognizer consumes all the terminal labels, and a specialized parser consumes the tokens with their identifiers and numbers. `read_sound` recovers a valid decoded scalar sequence and an EBNF derivation. The executable examples include this complete input.
 
 ```text
-type Hour = int[0..23] => wrap @writes(3);
+type Hour is int[0..23] => wrap @writes(3);
 fn main() {
   var h: Hour = 23;
   /* cross the boundary */ h += 1;
@@ -310,7 +310,7 @@ For every successful `build depth source = Some p`, `file_safety` gives that gra
 ### Integer programs and write limits
 
 ```text
-type Hour = int[0..23] => wrap @writes(3);
+type Hour is int[0..23] => wrap @writes(3);
 
 fn main() {
     var h: Hour = 23;
@@ -348,7 +348,7 @@ The checker requires at least two distinct members, nonempty disjoint intervals,
 ## Why the invariant distinguishes pending results
 
 ```text
-type Hour = int[0..23] => wrap;
+type Hour is int[0..23] => wrap;
 var h: Hour = 23;
 h += 1;
 ```
@@ -687,7 +687,7 @@ Require Import Checking CheckingLaws ModelReport.
 Open Scope string_scope.
 
 Eval vm_compute in diagnose03 "fn main(){print(1/0);print(unknown);}".
-Eval vm_compute in render03 (checkDeclarations "type Digit=int[0..9];").
+Eval vm_compute in render03 (checkDeclarations "type Digit is int[0..9];").
 Eval vm_compute in render03 (check03 Executable core None
   "fn main(){if(false){print(odds {true});}}").
 Eval vm_compute in render03 (check03 Executable allFeatures (Some 1%Z)

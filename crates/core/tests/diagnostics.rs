@@ -25,7 +25,7 @@ fn pattern_position_and_escaping() {
         r"/(a|b)*海?/",
         r"/\u{1f41a}{2,}/",
     ] {
-        let src = format!("/*海*/ type T=string[/*note*/pattern : {literal}];fn main(){{}}");
+        let src = format!("/*海*/ type T is string[/*note*/pattern : {literal}];fn main(){{}}");
         let tokens = scan(src.as_bytes()).unwrap();
         assert_eq!(tokens.iter().map(|t| t.raw).collect::<String>(), src);
         assert!(
@@ -35,12 +35,12 @@ fn pattern_position_and_escaping() {
         );
         check(src.as_bytes()).unwrap();
     }
-    check(br#"type T=string[len: 2, pattern: /a\/b/];fn main(){}"#).unwrap();
+    check(br#"type T is string[len: 2, pattern: /a\/b/];fn main(){}"#).unwrap();
 }
 
 #[test]
 fn pattern_tokens_preserve_structure_without_expanding_counts() {
-    let src = r"type T=string[pattern:/^(海|[^a-z\]]){0002,999999999999999999999}$/];";
+    let src = r"type T is string[pattern:/^(海|[^a-z\]]){0002,999999999999999999999}$/];";
     let tokens = scan(src.as_bytes()).unwrap();
     let pattern = tokens
         .iter()
@@ -75,7 +75,7 @@ fn pattern_tokens_preserve_structure_without_expanding_counts() {
 
 #[test]
 fn oversized_pattern_reports_incomplete_check() {
-    let src = format!("type T=string[pattern:/{} /];", "a".repeat(1_048_577));
+    let src = format!("type T is string[pattern:/{} /];", "a".repeat(1_048_577));
     assert_eq!(scan(src.as_bytes()).unwrap_err().code, "ResourceLimit");
 }
 
@@ -100,11 +100,15 @@ fn malformed_patterns_are_input_errors() {
         r"/[a/",
         r"/\u{D800}/",
     ] {
-        let src = format!("type T=string[pattern: {literal}\r\n]; fn main(){{}}");
+        let src = format!("type T is string[pattern: {literal}\r\n]; fn main(){{}}");
         reject(&src, "InvalidToken", literal);
     }
-    reject("type T=string[pattern: /あ\\", "InvalidToken", "/あ\\");
-    reject("type T=string[pattern: /a\\\nb/];", "InvalidToken", "/a\\");
+    reject("type T is string[pattern: /あ\\", "InvalidToken", "/あ\\");
+    reject(
+        "type T is string[pattern: /a\\\nb/];",
+        "InvalidToken",
+        "/a\\",
+    );
 }
 
 #[test]
@@ -127,8 +131,8 @@ fn syntax_depends_on_position() {
     for (src, bad) in [
         ("fn main(){ let x: int[bad] = 1; }", "bad"),
         ("fn main(){let x:int[len: nope]=1;}", "nope"),
-        ("type X = string[len:1, unknown:2]; fn main(){}", "unknown"),
-        ("type X = int & ; fn main(){}", ";"),
+        ("type X is string[len:1, unknown:2]; fn main(){}", "unknown"),
+        ("type X is int & ; fn main(){}", ";"),
         ("fn main(){let x = 1 & 2;}", "&"),
         ("fn main(){let x = 1 | 2;}", "|"),
         (r"fn main(){let x = 1 \ 2;}", r"\"),
@@ -140,24 +144,24 @@ fn syntax_depends_on_position() {
         ("fn main(){let x = 1.0 & 2;}", "&"),
         ("fn main(){let x = 1.;}", ";"),
         ("fn main(){let x = X::bogus;}", "bogus"),
-        ("type T=string[len:1/2];fn main(){}", "]"),
-        ("type T=int[..];fn main(){}", "]"),
-        ("type T=string[pattern: 42];fn main(){}", "42"),
+        ("type T is string[len:1/2];fn main(){}", "]"),
+        ("type T is int[..];fn main(){}", "]"),
+        ("type T is string[pattern: 42];fn main(){}", "42"),
     ] {
         reject(src, "SyntaxError", bad)
     }
     for src in [
-        "type T=int[1..5] & int[3..7];fn main(){}",
-        "type T=int[1] | int[2];fn main(){}",
-        r"type T=int[1..2] \ int[1];fn main(){}",
-        "type T=int[2];fn main(){let x=2 in T;}",
+        "type T is int[1..5] & int[3..7];fn main(){}",
+        "type T is int[1] | int[2];fn main(){}",
+        r"type T is int[1..2] \ int[1];fn main(){}",
+        "type T is int[2];fn main(){let x=2 in T;}",
     ] {
         check(src.as_bytes()).unwrap();
     }
     reject("fn main(){let x=2 in T;}", "UnknownType", "T");
     for (src, at) in [
-        ("type C=char['a'..];fn main(){}", "["),
-        ("type T=string[lex:\"abc\"..];fn main(){}", "lex"),
+        ("type C is char['a'..];fn main(){}", "["),
+        ("type T is string[lex:\"abc\"..];fn main(){}", "lex"),
         ("fn main(){let a:array<int>= [1];}", "array"),
     ] {
         reject(src, "UnsupportedCore", at)
@@ -237,7 +241,7 @@ fn interpreter_propagates_both_output_errors() {
 #[test]
 fn nested_constraints_respect_the_type_budget() {
     let src = format!(
-        "type T={}string{};fn main(){{}}",
+        "type T is {}string{};fn main(){{}}",
         "string[chars:".repeat(100),
         "]".repeat(100)
     );
@@ -265,7 +269,7 @@ fn signatures_require_a_complete_parameter_list_and_result() {
 #[test]
 fn scan_past_unsupported_constructs_before_classifying() {
     for (src, bad) in [
-        ("type T = string[pattern:/abc/]", ""),
+        ("type T is string[pattern:/abc/]", ""),
         ("fn main(){ let t: int & int = ; }", ";"),
         ("fn main(){ let t: array<int> = [1 & 2]; }", "&"),
         ("fn main(){ let t = [1,]; }", "]"),
@@ -281,7 +285,7 @@ fn scan_past_unsupported_constructs_before_classifying() {
         ("fn main(x:int){ if(true) {", ""),
         ("fn main() -> int { let a: string[pattern:/x/] = ; }", ";"),
         ("fn main(x:int){} fn main( {", "{"),
-        ("fn main(){return;} type Broken = int[bad];", "bad"),
+        ("fn main(){return;} type Broken is int[bad];", "bad"),
     ] {
         reject(src, "SyntaxError", bad)
     }
@@ -290,14 +294,14 @@ fn scan_past_unsupported_constructs_before_classifying() {
 #[test]
 fn validate_disabled_syntax_and_contextual_policies() {
     for (src, bad) in [
-        ("type T=int => respawn();", ")"),
-        ("type T=int { overflow => ; };", ";"),
-        ("type T=int { lower => wrap; };", "lower"),
-        ("type T=int where { true; };", ";"),
-        ("type T=int @foo;", "foo"),
-        ("type T=int @writes(bad);", "bad"),
-        ("type T=int @expires(12 h);", "h"),
-        ("family A = B;", ";"),
+        ("type T is int => respawn();", ")"),
+        ("type T is int { overflow => ; };", ";"),
+        ("type T is int { lower => wrap; };", "lower"),
+        ("type T is int where { true; };", ";"),
+        ("type T is int @foo;", "foo"),
+        ("type T is int @writes(bad);", "bad"),
+        ("type T is int @expires(12 h);", "h"),
+        ("family A is B;", ";"),
         ("fn main(){let a=odds{true;};}", ";"),
         ("fn main(){let a=typeof(;}", ";"),
     ] {
@@ -314,11 +318,11 @@ fn validate_disabled_syntax_and_contextual_policies() {
 fn well_formed_features_still_stop_before_lowering() {
     for src in [
         "fn main(){let a=[1,2];print(a[1]);}",
-        "type T=int[1];fn main(){print((?T)[1],2?int[1..3]);}",
+        "type T is int[1];fn main(){print((?T)[1],2?int[1..3]);}",
         "fn main(){for(i in bool){print(i);}}",
-        "type T=int where { value > 0 } {underflow => 1; overflow => wrap;};",
-        "type T=int => respawn(1);",
-        "type T=int[1..3] => random;",
+        "type T is int where { value > 0 } {underflow => 1; overflow => wrap;};",
+        "type T is int => respawn(1);",
+        "type T is int[1..3] => random;",
         "fn main(){let x=i8(1);}",
     ] {
         assert_eq!(
@@ -330,8 +334,8 @@ fn well_formed_features_still_stop_before_lowering() {
     assert!(check(b"fn main(){let p={left:1,right:2};}").is_ok());
     assert!(check(b"fn helper(x:int)->int{return x;}fn main(){}").is_ok());
     for src in [
-        "type T=int @expires(10s) @writes(2);",
-        "family Living = A | B | C;",
+        "type T is int @expires(10s) @writes(2);",
+        "family Living is A | B | C;",
         "fn main(){print(typeof(a));}",
         "fn main(){print(odds{let x=?int[1..3];x==1});}",
     ] {
@@ -349,9 +353,9 @@ fn nested_syntax_failures_are_not_masked_by_outer_constructs() {
         "fn main(){print(EXPR);}",
         "fn main(x:int){if(EXPR) {}}",
         "fn helper(){for(x in int[0..1]) { return EXPR; }}",
-        "type T=int where { EXPR };",
-        "type T=int { underflow => EXPR; };",
-        "family A=B | C where (EXPR);",
+        "type T is int where { EXPR };",
+        "type T is int { underflow => EXPR; };",
+        "family A is B | C where (EXPR);",
     ] {
         for inner in [
             "[1, BAD]",
@@ -370,12 +374,12 @@ fn nested_syntax_failures_are_not_masked_by_outer_constructs() {
 
 #[test]
 fn type_and_expression_syntax_have_distinct_boundaries() {
-    check(b"type P=string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];fn main(){}").unwrap();
+    check(b"type P is string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];fn main(){}").unwrap();
     for src in [
-        "type T=int {underflow => respawn(-1);overflow => wrap;};",
-        "type T=int {underflow => (respawn(x));};",
-        "type T=int {overflow => evolve(x)+1;};",
-        "type T=int[1];type Row=int[1];fn main(){print((?T)[0],(?T).x,?T[1],(?Row)[1/2]);}",
+        "type T is int {underflow => respawn(-1);overflow => wrap;};",
+        "type T is int {underflow => (respawn(x));};",
+        "type T is int {overflow => evolve(x)+1;};",
+        "type T is int[1];type Row is int[1];fn main(){print((?T)[0],(?T).x,?T[1],(?Row)[1/2]);}",
         "fn main(){let x:array<array<int>>=[[1]];}",
     ] {
         assert_eq!(
@@ -385,9 +389,9 @@ fn type_and_expression_syntax_have_distinct_boundaries() {
         );
     }
     for (src, token) in [
-        ("type T=int {overflow=>respawn(x);};", "x"),
-        ("type T=int {overflow=>evolve(2);};", "2"),
-        ("type T=int @expires(10/*gap*/min);", "min"),
+        ("type T is int {overflow=>respawn(x);};", "x"),
+        ("type T is int {overflow=>evolve(2);};", "2"),
+        ("type T is int @expires(10/*gap*/min);", "min"),
         ("fn main(){print(2 /*gap*/ ?T);}", "?"),
         ("fn main(){print(?int[0..3].x);}", "."),
     ] {

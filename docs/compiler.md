@@ -222,7 +222,7 @@ Pattern scanning stops with `ResourceLimit` when the opening slash and interior 
 `kakoi check` and `kakoi_core::validate` can check a single draw from a finite nonempty integer set or a Boolean type, including named types. They use the entire set of possible values. No sample is taken. For example, save the following as `port.koi` and run `kakoi check port.koi`.
 
 ```text
-type Port = int[1..65535];
+type Port is int[1..65535];
 
 fn main() {
     let x = ?int[0..70000];
@@ -315,11 +315,11 @@ Both engines reuse one KIR body. The back edge carries the next integer and the 
 ### Integer sets and membership
 
 ```text
-type A = int[1..10];
-type B = int[5..15];
-type OnlyA = A \ B;
-type Slots = OnlyA | int[7 | 10..12];
-type Hour = int[0..23] => wrap;
+type A is int[1..10];
+type B is int[5..15];
+type OnlyA is A \ B;
+type Slots is OnlyA | int[7 | 10..12];
+type Hour is int[0..23] => wrap;
 
 fn main() {
     print(Slots::size, Slots::min, Slots::max);
@@ -341,9 +341,9 @@ Membership observes its operand once, compares compatible base values across nom
 ### Characters and strings
 
 ```kakoi
-type Kana = char['あ'..'ん' | 'ー'];
-type Source = string[len: 5..20, suffix: ".koi"];
-type Label = Source[prefix: "海", bytes: 7..10];
+type Kana is char['あ'..'ん' | 'ー'];
+type Source is string[len: 5..20, suffix: ".koi"];
+type Label is Source[prefix: "海", bytes: 7..10];
 
 fn main() {
     let first: Kana = 'あ';
@@ -368,9 +368,9 @@ The short forms `=> clamp`, `=> bounce` and `=> wrap` apply in both directions. 
 For these three corrections, a supported type that fails the interval requirement produces `InvalidPolicy` at the policy name, even for an unused declaration. Examples include `int`, `int[1|4]`, `int[1..0]`, `bool` and `string`. Types and range forms outside the compiler subset, such as `float[0.0..1.0]` and `int[0..]`, still produce `UnsupportedCore`.
 
 ```kakoi
-type Level = int[0..10] => clamp;
-type Position = int[0..10] => bounce;
-type Dial = int[0..10] => wrap;
+type Level is int[0..10] => clamp;
+type Position is int[0..10] => bounce;
+type Dial is int[0..10] => wrap;
 
 fn main() {
     print(Level(13), Position(13), Dial(13));
@@ -419,7 +419,7 @@ Run `kakoi repl` without arguments. Supply declarations, statements and expressi
 
 ```sh
 kakoi repl <<'KOI'
-type Hour = int[0..23] => wrap;
+type Hour is int[0..23] => wrap;
 var h = Hour(22);
 for (i in int[1..3]) {
     h += 1;

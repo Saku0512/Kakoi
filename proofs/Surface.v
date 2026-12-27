@@ -7,7 +7,7 @@ Set Implicit Arguments.
 Open Scope nat_scope.
 
 Inductive token :=
-| Ty | FamilyKw | FnKw | Main | VarKw | LetKw | ReturnKw | ForKw | InKw
+| Ty | FamilyKw | IsKw | FnKw | Main | VarKw | LetKw | ReturnKw | ForKw | InKw
 | IfKw | ElseKw | IntKw | BoolKw | WhereKw | OddsKw | TrueKw | FalseKw
 | Id (i : nat) | Digits (n : nat)
 | Lp | Rp | Lb | Rb | Lc | Rc | Semi | Colon | Bar | Dot | Dots | At
@@ -26,7 +26,7 @@ Definition signed : parser Z := fun ts =>
 
 Definition intervalHead : parser (nat * Z * Z) := fun ts =>
   match ts with
-  | Ty :: Id i :: Assign :: IntKw :: Lb :: a =>
+  | Ty :: Id i :: IsKw :: IntKw :: Lb :: a =>
     match signed a with
     | Some (l, Dots :: b) =>
       match signed b with

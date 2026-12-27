@@ -40,7 +40,7 @@ def programs():
         raise SystemExit("Update expectations for the complete specification examples")
     opening, status, battle, ownership = sources
     if (opening != example() or battle != attack()
-            or b"type Status =" not in status or b"fn derive(" not in ownership
+            or b"type Status is" not in status or b"fn derive(" not in ownership
             or b"fn select(" not in ownership):
         raise SystemExit("Complete specification examples changed order or identity")
     return status, ownership

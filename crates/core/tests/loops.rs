@@ -45,10 +45,10 @@ fn domain_eligibility_and_identity() {
         let e = check(src.as_bytes()).unwrap_err();
         assert_eq!((e.code, e.phase), ("InvalidDomain", 6), "{src}");
     }
-    let src = b"type A=int[1];type B=int[1];fn main(){for(i in A){let v:B=i;}}";
+    let src = b"type A is int[1];type B is int[1];fn main(){for(i in A){let v:B=i;}}";
     assert_eq!(check(src).unwrap_err().code, "WrongType");
     run(
-        "type A=int[2|1|5];fn main(){for(i in A){let v:A=i;print(base(v));}}",
+        "type A is int[2|1|5];fn main(){for(i in A){let v:A=i;print(base(v));}}",
         "1\n2\n5\n",
     );
 }
@@ -150,7 +150,7 @@ fn explicit_reference_traces_for_gaps_and_corrections() {
             expected.push_str(&format!("{i} {x}\n"));
         }
         let src = format!(
-            "type X=int[-15..15]=>clamp;fn main(){{var x:X={seed};
+            "type X is int[-15..15]=>clamp;fn main(){{var x:X={seed};
             for(i in int[0..2|-3..-2|5|1]){{if(x<0||i==2){{x+=i;}}else{{x=x-i;}}print(i,x);}}
             let exact:int[{x}]=base(x);}}"
         );
@@ -172,7 +172,7 @@ fn known_binders_keep_structural_checks_even_without_enumeration() {
         let e = check(src.as_bytes()).unwrap_err();
         assert_eq!((e.code, e.phase), ("InvalidOperation", 5), "{src}");
     }
-    let src = b"type A=int;type B=int;fn main(){for(i in A){let v:B=i;}}";
+    let src = b"type A is int;type B is int;fn main(){for(i in A){let v:B=i;}}";
     assert_eq!(check(src).unwrap_err().code, "WrongType");
 }
 
@@ -239,7 +239,7 @@ fn eligibility_follows_named_bases_and_keeps_feature_gaps_separate() {
         ("string[len:2]", "UnsupportedCore"),
     ] {
         let src = format!(
-            r"type All=int;type Sparse=int \ int[3];type Bounded=int[1..3];fn main(){{for(i in {ty}){{print(i);}}}}"
+            r"type All is int;type Sparse is int \ int[3];type Bounded is int[1..3];fn main(){{for(i in {ty}){{print(i);}}}}"
         );
         assert_eq!(check(src.as_bytes()).unwrap_err().code, code, "{src}");
     }

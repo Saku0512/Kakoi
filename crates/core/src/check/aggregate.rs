@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn direct_component_refinements_are_invariant() {
-        let source = "type A=struct{x:int[0..1];};type B=struct{x:int[1..2];};";
+        let source = "type A is struct{x:int[0..1];};type B is struct{x:int[1..2];};";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let file = crate::parse::file(&tokens).unwrap();
         let mut errors = vec![];
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn nominal_owners_remain_distinct_across_equal_shapes_and_aliases() {
         let source =
-            "type A = struct { x: int; }; type B = struct { x: int; }; type C = A; fn main() {}";
+            "type A is struct { x: int; }; type B is struct { x: int; }; type C is A; fn main() {}";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let file = crate::parse::file(&tokens).unwrap();
         let mut errors = vec![];
@@ -552,7 +552,7 @@ mod tests {
             .collect::<HashSet<_>>();
         assert_eq!(identities.len(), 3);
 
-        let enum_source = "type A = enum { ok }; type B = A; fn main() {}";
+        let enum_source = "type A is enum { ok }; type B is A; fn main() {}";
         let enum_tokens = crate::scan(enum_source.as_bytes()).unwrap();
         let enum_file = crate::parse::file(&enum_tokens).unwrap();
         let enum_surface = Surface {
@@ -585,13 +585,13 @@ mod tests {
     #[test]
     fn selectors_use_local_bindings_before_enum_declarations() {
         let shadow =
-            "type Status=enum { ok, failed }; fn main(){let Status={ok:7};print(Status.ok);}";
+            "type Status is enum { ok, failed }; fn main(){let Status={ok:7};print(Status.ok);}";
         let program = crate::check(shadow.as_bytes()).unwrap();
         let mut output = Vec::new();
         program.interpret(&mut output).unwrap();
         assert_eq!(output, b"7\n");
 
-        let wrong = "type Status=enum { ok, failed }; fn main(){print(Status.missing);}";
+        let wrong = "type Status is enum { ok, failed }; fn main(){print(Status.missing);}";
         let errors = crate::check_all(wrong.as_bytes()).err().unwrap();
         assert!(
             errors
@@ -600,7 +600,7 @@ mod tests {
             "{errors:?}"
         );
 
-        let missing_field = "type R=struct { x: int; }; fn main(){let r:R={x:1};print(r.y);}";
+        let missing_field = "type R is struct { x: int; }; fn main(){let r:R={x:1};print(r.y);}";
         let errors = crate::check_all(missing_field.as_bytes()).err().unwrap();
         assert!(
             errors
@@ -609,7 +609,7 @@ mod tests {
             "{errors:?}"
         );
 
-        let wrong_type_receiver = "type R=struct { x: int; }; fn main(){print(R.x);}";
+        let wrong_type_receiver = "type R is struct { x: int; }; fn main(){print(R.x);}";
         let errors = crate::check_all(wrong_type_receiver.as_bytes())
             .err()
             .unwrap();
@@ -621,7 +621,8 @@ mod tests {
             "{errors:?}"
         );
 
-        let shadowed = "type Status=enum { ok }; fn main(){let Status={other:7};print(Status.ok);}";
+        let shadowed =
+            "type Status is enum { ok }; fn main(){let Status={other:7};print(Status.ok);}";
         let errors = crate::check_all(shadowed.as_bytes()).err().unwrap();
         assert!(
             errors
@@ -630,7 +631,8 @@ mod tests {
             "{errors:?}"
         );
 
-        let enum_value = "type Status=enum { ok }; fn main(){let s:Status=Status.ok;print(s.ok);}";
+        let enum_value =
+            "type Status is enum { ok }; fn main(){let s:Status=Status.ok;print(s.ok);}";
         let errors = crate::check_all(enum_value.as_bytes()).err().unwrap();
         assert!(
             errors
@@ -664,17 +666,17 @@ mod tests {
     fn record_shape_errors_take_precedence_over_execution_gaps() {
         for (source, message, fragment) in [
             (
-                "type R=struct {x:int; y:int;}; fn main(){let r:R={x:1};}",
+                "type R is struct {x:int; y:int;}; fn main(){let r:R={x:1};}",
                 "missing record field 'y'",
                 "}",
             ),
             (
-                "type R=struct {x:int;}; fn main(){let r:R={x:1, extra:2};}",
+                "type R is struct {x:int;}; fn main(){let r:R={x:1, extra:2};}",
                 "unknown record field 'extra'",
                 "extra",
             ),
             (
-                "type Inner=struct {x:int;}; type R=struct {inner:Inner;}; \
+                "type Inner is struct {x:int;}; type R is struct {inner:Inner;}; \
               fn main(){let r:R={inner:{other:1}};}",
                 "unknown record field 'other'",
                 "other",
@@ -692,7 +694,7 @@ mod tests {
 
     #[test]
     fn completed_fields_are_invariant_across_bindings_and_calls() {
-        let source = "type Hour=int[0..23] => wrap; type Clock=struct {hour:Hour;}; \
+        let source = "type Hour is int[0..23] => wrap; type Clock is struct {hour:Hour;}; \
             fn consume(c:Clock) {} fn main(){let raw={hour:24};let c:Clock=raw;consume(raw);}";
         let errors = crate::check_all(source.as_bytes()).err().unwrap();
         assert!(

@@ -9,9 +9,9 @@ fn run(source: &str) -> Vec<u8> {
 
 #[test]
 fn simple_enum_values_metadata_membership_and_function_returns_execute() {
-    let source = "type Coin=enum {Heads,Tails};type Alias=Coin;
+    let source = "type Coin is enum {Heads,Tails};type Alias is Coin;
         fn identity(value:Coin)->Coin{return value;}
-        type Box=struct {coin:Coin;};
+        type Box is struct {coin:Coin;};
         fn main(){let coin:Coin=identity(Coin.Heads);let box:Box={coin:coin};
             print(coin,coin==Coin.Heads,coin in Alias,Alias::size,box.coin);}";
     assert_eq!(run(source), b"Heads true true 2 Heads\n");
@@ -19,11 +19,11 @@ fn simple_enum_values_metadata_membership_and_function_returns_execute() {
 
 #[test]
 fn duplicate_and_unknown_enum_variants_are_rejected() {
-    let duplicate = "type Coin=enum {Heads,Heads};fn main(){}";
+    let duplicate = "type Coin is enum {Heads,Heads};fn main(){}";
     let errors = check_all(duplicate.as_bytes()).unwrap_err();
     assert!(errors.iter().any(|error| error.code == "DuplicateBinding"));
 
-    let unknown = "type Coin=enum {Heads,Tails};fn main(){print(Coin.Unknown);}";
+    let unknown = "type Coin is enum {Heads,Tails};fn main(){print(Coin.Unknown);}";
     let errors = check_all(unknown.as_bytes()).unwrap_err();
     assert!(errors.iter().any(|error| error.code == "UnknownName"));
 }
@@ -31,8 +31,8 @@ fn duplicate_and_unknown_enum_variants_are_rejected() {
 #[test]
 fn unsupported_enum_metadata_has_stable_diagnostics_in_main_and_functions() {
     let sources = [
-        "type Coin=enum {Heads,Tails};fn main(){print(Coin::min);}",
-        "type Coin=enum {Heads,Tails};fn inspect(){print(Coin::min);}fn main(){}",
+        "type Coin is enum {Heads,Tails};fn main(){print(Coin::min);}",
+        "type Coin is enum {Heads,Tails};fn inspect(){print(Coin::min);}fn main(){}",
     ];
     let diagnostics = sources.map(|source| {
         let error = check(source.as_bytes()).unwrap_err();

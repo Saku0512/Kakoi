@@ -13,8 +13,8 @@ Kakoi（カコイ）は、静的型付けプログラミング言語です。型
 ソースファイルの拡張子は `.koi` です。次の例では、23時から1時間進めたときの動作を、変数 `hour` の型で定めています。
 
 ```text
-type Hour = int[0..23] => wrap;
-type Name = string[len: 1..16];
+type Hour is int[0..23] => wrap;
+type Name is string[len: 1..16];
 
 fn main() {
     let name: Name = "Saku";

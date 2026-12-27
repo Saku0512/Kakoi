@@ -3,10 +3,10 @@ from scalar_cases import Case
 
 
 PREFIX = (
-    b"type RoomId=int;type UserId=int;"
-    b"type GuestName=string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];"
-    b"type Minute=int[0..1440];"
-    b"type Reservation=struct{room:RoomId;user:UserId;guest:GuestName;"
+    b"type RoomId is int;type UserId is int;"
+    b"type GuestName is string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];"
+    b"type Minute is int[0..1440];"
+    b"type Reservation is struct{room:RoomId;user:UserId;guest:GuestName;"
     b"start:Minute;end:Minute;}where{value.start<value.end};"
 )
 VALID = PREFIX + (
@@ -33,20 +33,20 @@ SHARED = (
         "Reservation qualification",
         REVERSED,
         "reject",
-        ((6, "ConstraintViolation", 251, 262),),
+        ((6, "ConstraintViolation", 266, 277),),
     ),
     Case(
         "reservation-name",
         "Reservation qualification",
         INVALID_NAME,
         "reject",
-        ((6, "ConstraintViolation", 251, 256),),
+        ((6, "ConstraintViolation", 266, 271),),
     ),
     Case(
         "reservation-swapped-ids",
         "Reservation qualification",
         SWAPPED_IDS,
         "reject",
-        ((5, "WrongType", 251, 255),),
+        ((5, "WrongType", 266, 270),),
     ),
 )

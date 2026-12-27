@@ -30,7 +30,7 @@ Proof. vm_compute. reflexivity. Qed.
 Definition source_dead := "fn main(){print(false && (1/0==0));}".
 Example case_dead : decision (checkProgram source_dead) = Some ZeroDivisor.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_deaduse := "type T=int @uses(0);fn main(){let x:T=1;print(false && (x in int));}".
+Definition source_deaduse := "type T is int @uses(0);fn main(){let x:T=1;print(false && (x in int));}".
 Example case_deaduse : decision (checkProgram source_deaduse) = None.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_unk := "fn f(d:int){print(1/d);}fn main(){}".
@@ -51,43 +51,43 @@ Proof. vm_compute. reflexivity. Qed.
 Definition source_draw := "fn main(){let x=?int;}".
 Example case_draw : decision (checkProgram source_draw) = Some InvalidDomain.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_read := "type T=int @uses(1);fn main(){let x:T=5;print(x-x);}".
+Definition source_read := "type T is int @uses(1);fn main(){let x:T=5;print(x-x);}".
 Example case_read : decision (checkProgram source_read) = Some DeniedAccess.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_loop1 := "type T=int @uses(1);fn main(){let t:T=1;for(i in int[1]){let y=t;}}".
+Definition source_loop1 := "type T is int @uses(1);fn main(){let t:T=1;for(i in int[1]){let y=t;}}".
 Example case_loop1 : decision (checkProgram source_loop1) = None.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_loop2 := "type T=int @uses(1);fn main(){let t:T=1;for(i in int[1..2]){let y=t;}}".
+Definition source_loop2 := "type T is int @uses(1);fn main(){let t:T=1;for(i in int[1..2]){let y=t;}}".
 Example case_loop2 : decision (checkProgram source_loop2) = Some InvalidState.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_opaque := "type Even=int where value % 2 == 0;fn f(x:int){let y:Even=x;}fn main(){}".
+Definition source_opaque := "type Even is int where value % 2 == 0;fn f(x:int){let y:Even=x;}fn main(){}".
 Example case_opaque : decision (checkProgram source_opaque) = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_fact := "type Port=int[1..65535];fn main(){var x=80;if(x in Port){x=0;let y:Port=x;}}".
+Definition source_fact := "type Port is int[1..65535];fn main(){var x=80;if(x in Port){x=0;let y:Port=x;}}".
 Example case_fact : decision (checkProgram source_fact) = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_secret1 := "type T=int @uses(0);fn main(){let x:T=1728;print(1/(x-1729));}".
+Definition source_secret1 := "type T is int @uses(0);fn main(){let x:T=1728;print(1/(x-1729));}".
 Example case_secret1 : decision (checkProgram source_secret1) = Some DeniedAccess.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_secret2 := "type T=int @uses(0);fn main(){let x:T=1729;print(1/(x-1729));}".
+Definition source_secret2 := "type T is int @uses(0);fn main(){let x:T=1729;print(1/(x-1729));}".
 Example case_secret2 : decision (checkProgram source_secret2) = Some DeniedAccess.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_disabled := "fn main(){if(false){print(odds {true});}}".
 Example case_disabled : decision (check03 Executable (Features false true true) None source_disabled) = Some UnsupportedExtension.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_noCover := "type OnlyZero=int where value == 0;fn main(){print(OnlyZero::size);}".
+Definition source_noCover := "type OnlyZero is int where value == 0;fn main(){print(OnlyZero::size);}".
 Example case_noCover : decision (checkProgram source_noCover) = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_cover := "type OnlyZero=int[-1..1] where value == 0;fn main(){print(OnlyZero::size);}".
+Definition source_cover := "type OnlyZero is int[-1..1] where value == 0;fn main(){print(OnlyZero::size);}".
 Example case_cover : decision (checkProgram source_cover) = None.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_predicate := "type Inv=int where 1 / value > 0;fn main(){let n:Inv=0;}".
+Definition source_predicate := "type Inv is int where 1 / value > 0;fn main(){let n:Inv=0;}".
 Example case_predicate : decision (checkProgram source_predicate) = Some PredicateError.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_correction := "type Money=int[0..10000]{underflow=>0;overflow=>value/2;};fn main(){print(Money(30000));}".
+Definition source_correction := "type Money is int[0..10000]{underflow=>0;overflow=>value/2;};fn main(){print(Money(30000));}".
 Example case_correction : decision (checkProgram source_correction) = Some InvalidCorrection.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_move := "type T=int @uses(1);fn main(){var x:T=1;x=x;}".
+Definition source_move := "type T is int @uses(1);fn main(){var x:T=1;x=x;}".
 Example case_move : decision (checkProgram source_move) = Some OwnershipConflict.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_model := "fn main(){print(odds {1 / ?int[0..1] == 1});}".
@@ -108,21 +108,21 @@ Example first_unresolved : whereAt (checkProgram source_unknown) = Some (16,21).
 Proof. vm_compute. reflexivity. Qed.
 Example later_unresolved : whereAt (checkProgram source_order) = Some (27,34).
 Proof. vm_compute. reflexivity. Qed.
-Example second_read : whereAt (checkProgram source_read) = Some (48,49).
+Example second_read : whereAt (checkProgram source_read) = Some (51,52).
 Proof. vm_compute. reflexivity. Qed.
-Example protected_read : whereAt (checkProgram source_secret1) = Some (52,53) /\
-  whereAt (checkProgram source_secret2) = Some (52,53).
+Example protected_read : whereAt (checkProgram source_secret1) = Some (55,56) /\
+  whereAt (checkProgram source_secret2) = Some (55,56).
 Proof. vm_compute. auto. Qed.
 Example closing_brace : whereAt (checkProgram source_return) = Some (34,35).
 Proof. vm_compute. reflexivity. Qed.
-Example reserved_read : whereAt (checkProgram source_move) = Some (42,43).
+Example reserved_read : whereAt (checkProgram source_move) = Some (45,46).
 Proof. vm_compute. reflexivity. Qed.
 Example second_move : checkProgram source_loop2 =
   Refused (Issue InvalidState [FunctionSite "main";StatementSite 2; LoopSite; RankSite 1%Z;
-      NameSite "t"] "" None None) (66,67).
+      NameSite "t"] "" None None) (69,70).
 Proof. vm_compute. reflexivity. Qed.
 Example first_bad_rank :
-  match explain "type D=int[0..9];fn main(){for(i in int[0..11]){let d:D=i;}}" with
+  match explain "type D is int[0..9];fn main(){for(i in int[0..11]){let d:D=i;}}" with
   | Some d => In (RankSite 10%Z) (location d) | None => False end.
 Proof. vm_compute. tauto. Qed.
 Example finite_count : trace source_cover = Some (Some Unit,[[Int 1]]).
@@ -142,7 +142,7 @@ Proof. vm_compute. reflexivity. Qed.
 Example core_transition :
   decision (check03 Executable core None "fn main(){print(typeof(1));}") = Some UnsupportedExtension.
 Proof. vm_compute. reflexivity. Qed.
-Example no_main : checkDeclarations "type Small=int[1..10];" = CheckedFragment.
+Example no_main : checkDeclarations "type Small is int[1..10];" = CheckedFragment.
 Proof. vm_compute. reflexivity. Qed.
 Example fragment_entry :
   checkDeclarations "fn main(x:int){print(x);}" = CheckedFragment.
@@ -163,7 +163,7 @@ Proof. vm_compute. reflexivity. Qed.
 Example dormant_mismatch : why "fn f(d:bool){if(false){let x:int[0]=d;}}fn main(){}" = Some WrongType.
 Proof. vm_compute. reflexivity. Qed.
 Example reinitialized : checkFile
-  "type T=int @uses(1);fn main(){var x:T=1;for(i in int[1..2]){let y=x;x=1;}}" = true.
+  "type T is int @uses(1);fn main(){var x:T=1;for(i in int[1..2]){let y=x;x=1;}}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example empty_preserves_facts : checkFile
   "fn main(){var n=0;for(i in int[2..1]){n+=i;}let z:int[0]=n;}" = true.
@@ -212,18 +212,18 @@ Example repeated_function :
   decision (checkProgram "fn f(){}fn f(){}fn main(){}") = Some DuplicateBinding.
 Proof. vm_compute. auto. Qed.
 Example alias_cycle :
-  decision (checkProgram "type A=B;type B=C;type C=A;fn main(){}") = Some DependencyCycle.
+  decision (checkProgram "type A is B;type B is C;type C is A;fn main(){}") = Some DependencyCycle.
 Proof. vm_compute. reflexivity. Qed.
 Example illegal_byte :
   whereAt (checkProgram "fn main(){#}") = Some (10,11).
 Proof. vm_compute. reflexivity. Qed.
 Example disabled_inside_comment :
-  check03 Fragment core None "/* @uses(0) odds {true} */ type T=int;" = CheckedFragment.
+  check03 Fragment core None "/* @uses(0) odds {true} */ type T is int;" = CheckedFragment.
 Proof. vm_compute. reflexivity. Qed.
 
 Example exhausted_initializer :
-  let a := "type T=int @uses(1);fn main(){let x:T=5;print(x);print(1/(x-5));}" in
-  let b := "type T=int @uses(1);fn main(){let x:T=6;print(x);print(1/(x-5));}" in
+  let a := "type T is int @uses(1);fn main(){let x:T=5;print(x);print(1/(x-5));}" in
+  let b := "type T is int @uses(1);fn main(){let x:T=6;print(x);print(1/(x-5));}" in
   decision (checkProgram a) = Some DeniedAccess /\ diagnose03 a = diagnose03 b.
 Proof. vm_compute. auto. Qed.
 Example joined_bounds : checkFile
@@ -233,7 +233,7 @@ Example disjoint_join : why
   "fn f(b:bool){var x=0;if(b){x=1;}else{x=3;}let y:int[2]=x;}fn main(){}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example exhausted_argument : why
-  "type T=int @uses(1);fn f(x:T){print(x,x);}fn main(){let v:T=1;f(v);}" = Some DeniedAccess.
+  "type T is int @uses(1);fn f(x:T){print(x,x);}fn main(){let v:T=1;f(v);}" = Some DeniedAccess.
 Proof. vm_compute. reflexivity. Qed.
 Example after_exit : checkFile
   "fn f(d:int){return;let x:int[0]=d;}fn main(){}" = true.
@@ -242,13 +242,13 @@ Example constant_after_exit : why
   "fn f(d:int){return;let x:int[0]=1;}fn main(){}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example excluded_else : checkFile
-  "type T=int[0..9];fn f(x:int){if(!(x in T)){return;}let t:T=x;}fn main(){}" = true.
+  "type T is int[0..9];fn f(x:int){if(!(x in T)){return;}let t:T=x;}fn main(){}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example moved_access_span : whereAt (checkProgram
-  "type T=int @uses(1);fn main(){let t:T=1;let y=t;print(t);}") = Some (54,55).
+  "type T is int @uses(1);fn main(){let t:T=1;let y=t;print(t);}") = Some (57,58).
 Proof. vm_compute. reflexivity. Qed.
 Example argument_access_span : whereAt (checkProgram
-  "type T=int @uses(1);fn f(x:T){print(x,x);}fn main(){let v:T=1;f(v);}") = Some (38,39).
+  "type T is int @uses(1);fn f(x:T){print(x,x);}fn main(){let v:T=1;f(v);}") = Some (41,42).
 Proof. vm_compute. reflexivity. Qed.
 Example unresolved_annotation : whereAt (checkProgram
   "fn main(){let x:Unknown=1;}") = Some (16,23).
@@ -278,12 +278,12 @@ Definition primaryAt s :=
   | Refused d span => Some (stableCode (cause d),span)
   | _ => None end.
 Example constructor_expression_span :
-  primaryAt "type H=int[0..1];fn main(){print(0,H(1 /*hi*/ + 1));}" =
-    Some ("ConstraintViolation",(37,49)).
+  primaryAt "type H is int[0..1];fn main(){print(0,H(1 /*hi*/ + 1));}" =
+    Some ("ConstraintViolation",(40,52)).
 Proof. vm_compute. reflexivity. Qed.
 Example observed_expression_span :
-  primaryAt "type H=int[0..1];fn main(){let h=H(1);print(base(h),h + 2);}" =
-    Some ("ConstraintViolation",(52,57)).
+  primaryAt "type H is int[0..1];fn main(){let h=H(1);print(base(h),h + 2);}" =
+    Some ("ConstraintViolation",(55,60)).
 Proof. vm_compute. reflexivity. Qed.
 Example repeated_divisor :
   primaryAt "fn main(){var x=0;print(1/x,2/0);}" = Some ("ZeroDivisor",(29,30)).
@@ -295,23 +295,23 @@ Example unbound_initializer :
   primaryAt "fn main(){let value = value;}" = Some ("UnknownName",(22,27)).
 Proof. vm_compute. reflexivity. Qed.
 Example alias_root :
-  primaryAt "type A=B; type B=NoSuchType; fn main(){}" = Some ("UnknownType",(17,27)).
+  primaryAt "type A is B; type B is NoSuchType; fn main(){}" = Some ("UnknownType",(23,33)).
 Proof. vm_compute. reflexivity. Qed.
 Example declaration_phase_order :
-  primaryAt "type A=int=>wrap;type B=NoSuch;fn main(){}" = Some ("UnknownType",(24,30)).
+  primaryAt "type A is int=>wrap;type B is NoSuch;fn main(){}" = Some ("UnknownType",(30,36)).
 Proof. vm_compute. reflexivity. Qed.
 Example invalid_named_range :
-  primaryAt "type Alias=bool; type Flag=Alias[0..1]; fn main(){}" =
-    Some ("InvalidDeclaration",(32,38)).
+  primaryAt "type Alias is bool; type Flag is Alias[0..1]; fn main(){}" =
+    Some ("InvalidDeclaration",(38,44)).
 Proof. vm_compute. reflexivity. Qed.
 Example type_in_value_position :
-  primaryAt "type Port=int;fn main(){print(Port);}" = Some ("InvalidOperation",(30,34)).
+  primaryAt "type Port is int;fn main(){print(Port);}" = Some ("InvalidOperation",(33,37)).
 Proof. vm_compute. reflexivity. Qed.
 Example incompatible_categories :
   primaryAt "fn main(){print(true+1);}" = Some ("InvalidOperation",(20,21)).
 Proof. vm_compute. reflexivity. Qed.
 Example incompatible_nominals :
-  primaryAt "type M=int;type S=int;fn main(){print(M(1)+S(2));}" = Some ("WrongType",(42,43)).
+  primaryAt "type M is int;type S is int;fn main(){print(M(1)+S(2));}" = Some ("WrongType",(48,49)).
 Proof. vm_compute. reflexivity. Qed.
 Example non_boolean_guard_span :
   primaryAt "fn main(){if(1){print(1);}}" = Some ("WrongType",(13,14)).
@@ -330,53 +330,53 @@ Example malformed_utf8_prefixes :
   invalidWidth [224;128;128]%Z = 1 /\ invalidWidth [226;130]%Z = 2.
 Proof. vm_compute. auto. Qed.
 Example repeated_constructor :
-  primaryAt " type H=int[0..1];fn main(){print(H(0), H(1+1));}" =
-    Some ("ConstraintViolation",(42,45)).
+  primaryAt " type H is int[0..1];fn main(){print(H(0), H(1+1));}" =
+    Some ("ConstraintViolation",(45,48)).
 Proof. vm_compute. reflexivity. Qed.
 Example flow_through_alias :
   primaryAt "fn main(){var x=0;let y=x;print(1/y,2/0);}" = Some ("ZeroDivisor",(37,38)).
 Proof. vm_compute. reflexivity. Qed.
 Example annotated_constructor :
-  primaryAt "type H=int[0..1]; fn main(){let x:H=H(2);}" = Some ("ConstraintViolation",(38,39)).
+  primaryAt "type H is int[0..1]; fn main(){let x:H=H(2);}" = Some ("ConstraintViolation",(41,42)).
 Proof. vm_compute. reflexivity. Qed.
 Example repeated_operand :
-  primaryAt "type H=int[0..1];fn main(){print(H(0)+H(2));}" = Some ("ConstraintViolation",(40,41)).
+  primaryAt "type H is int[0..1];fn main(){print(H(0)+H(2));}" = Some ("ConstraintViolation",(43,44)).
 Proof. vm_compute. reflexivity. Qed.
 Example independent_product :
-  primaryAt "type H=int[0..1];fn main(){print((1/0)+2*true);}" =
-    Some ("InvalidOperation",(40,41)).
+  primaryAt "type H is int[0..1];fn main(){print((1/0)+2*true);}" =
+    Some ("InvalidOperation",(43,44)).
 Proof. vm_compute. reflexivity. Qed.
 Example alias_constructor_phase :
-  primaryAt "type H=int[0..1];fn main(){var x=2;let y=x;print(H(y));print(1/0);}" =
-    Some ("ZeroDivisor",(62,63)).
+  primaryAt "type H is int[0..1];fn main(){var x=2;let y=x;print(H(y));print(1/0);}" =
+    Some ("ZeroDivisor",(65,66)).
 Proof. vm_compute. reflexivity. Qed.
 Example flow_candidate_span :
-  primaryAt "type H=int[0..1];fn main(){var x=2;print(H(x));}" =
-    Some ("ConstraintViolation",(43,44)).
+  primaryAt "type H is int[0..1];fn main(){var x=2;print(H(x));}" =
+    Some ("ConstraintViolation",(46,47)).
 Proof. vm_compute. reflexivity. Qed.
 Example flow_assignment_span :
-  primaryAt "type H=int[0..1];fn main(){var x=2;var a:H=0;a=x;}" =
-    Some ("ConstraintViolation",(45,46)).
+  primaryAt "type H is int[0..1];fn main(){var x=2;var a:H=0;a=x;}" =
+    Some ("ConstraintViolation",(48,49)).
 Proof. vm_compute. reflexivity. Qed.
 Example annotation_constructor_and_value :
-  primaryAt "type H=int[0..1];fn main(){let a:H=H(H);}" =
-    Some ("InvalidOperation",(37,38)).
+  primaryAt "type H is int[0..1];fn main(){let a:H=H(H);}" =
+    Some ("InvalidOperation",(40,41)).
 Proof. vm_compute. reflexivity. Qed.
 Example nested_unary_failure :
-  primaryAt "type H=int[0..1];fn main(){print(-(-true));}" =
-    Some ("InvalidOperation",(35,36)).
+  primaryAt "type H is int[0..1];fn main(){print(-(-true));}" =
+    Some ("InvalidOperation",(38,39)).
 Proof. vm_compute. reflexivity. Qed.
 Example transitive_failed_dependency :
-  primaryAt "type H=int[0..1];fn main(){let a=1/0;let b=a;print(b,missing);}" =
-    Some ("UnknownName",(53,60)).
+  primaryAt "type H is int[0..1];fn main(){let a=1/0;let b=a;print(b,missing);}" =
+    Some ("UnknownName",(56,63)).
 Proof. vm_compute. reflexivity. Qed.
 Example suppressed_dependency :
-  primaryAt "type H=int[0..1];fn main(){let a=1/0;let b=a;print(b);}" =
-    Some ("ZeroDivisor",(34,35)).
+  primaryAt "type H is int[0..1];fn main(){let a=1/0;let b=a;print(b);}" =
+    Some ("ZeroDivisor",(37,38)).
 Proof. vm_compute. reflexivity. Qed.
 Example binary_and_unary_minus :
-  primaryAt "type H=int[0..1];fn main(){print(1/0- -true);}" =
-    Some ("InvalidOperation",(38,39)).
+  primaryAt "type H is int[0..1];fn main(){print(1/0- -true);}" =
+    Some ("InvalidOperation",(41,42)).
 Proof. vm_compute. reflexivity. Qed.
 Example grammar_first_unexpected_token :
   primaryAt "fn main(){print(1)}" =
@@ -387,10 +387,10 @@ Example grammar_premature_end :
     Some ("SyntaxError",(19,19)).
 Proof. vm_compute. reflexivity. Qed.
 Example cycle_before_unknown :
-  primaryAt "type X=Y;type Y=X;type Z=Bad;fn main(){}" =
+  primaryAt "type X is Y;type Y is X;type Z is Bad;fn main(){}" =
     Some ("DependencyCycle",(5,6)).
 Proof. vm_compute. reflexivity. Qed.
 Example forward_error_before_duplicate :
-  primaryAt "type X=Y;type Y=Bad;type X=Z;fn main(){}" =
-    Some ("UnknownType",(16,19)).
+  primaryAt "type X is Y;type Y is Bad;type X is Z;fn main(){}" =
+    Some ("UnknownType",(22,25)).
 Proof. vm_compute. reflexivity. Qed.

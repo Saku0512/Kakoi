@@ -32,7 +32,7 @@ Each example below has two complete files. The files in `rejected/` deliberately
 
 [Rejected wrap](../examples/scalars/rejected/wrap.koi) · [Runnable wrap](../examples/scalars/wrap.koi)
 
-An unbounded `int` has no first or last value, so `int => wrap` produces `InvalidPolicy` at bytes `19..23`. Replace it with `int[0..23] => wrap`. The interval has 24 values. The first write crosses the upper bound. The second crosses the lower bound. The program prints the stored value after each write.
+An unbounded `int` has no first or last value, so `int => wrap` produces `InvalidPolicy` at bytes `20..24`. Replace it with `int[0..23] => wrap`. The interval has 24 values. The first write crosses the upper bound. The second crosses the lower bound. The program prints the stored value after each write.
 
 ```text
 0
@@ -71,7 +71,7 @@ Use `--diagnostic-format=json` on the rejected check to see the destination, exp
 
 [Rejected conversion](../examples/scalars/rejected/nominal.koi) · [Runnable conversion](../examples/scalars/nominal.koi)
 
-`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `127..133`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. A source ID of 100 would fail the destination check even with `base`. Here both values fit.
+`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `129..135`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. A source ID of 100 would fail the destination check even with `base`. Here both values fit.
 
 ```text
 42 42
