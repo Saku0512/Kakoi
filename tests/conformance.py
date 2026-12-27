@@ -68,6 +68,30 @@ class Conformance(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
 
+    def test_float_guards_preserve_reachable_values(self):
+        self.src.write_text("""type One is float where value == float(1.0);
+            fn inspect(x:float)->int {
+                let nan=0.0/0.0;
+                var zero=0;
+                if(x<nan){return 1/zero;}
+                if(x<x){return 1/zero;}
+                if(1.0<=x){if(x<1.0){return 1/zero;}}
+                if(1.0==x){if(x!=1.0){return 1/zero;}}
+                if(x==0.0){
+                    if(1.0/x==0.0){return 1/zero;}
+                    if(1.0/x<0.0){return -1;}
+                    return 1;
+                }
+                if(x!=x){if(x==1.0){return 1/zero;}return 3;}
+                return 2;
+            }
+            fn main(){
+                print(One(1.0),inspect(1.0),inspect(-0.0),inspect(0.0),inspect(0.0/0.0));
+            }""", encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"1.0 2 -1 1 3\n")
+
     def test_binary64_diagnostics_across_execution_engines(self):
         for expr, code in [("float(1)", "WrongType"), ("int(1.0)", "WrongType"),
                            ("1.0+1", "InvalidOperation"), ("2.0%1.0", "InvalidOperation"),

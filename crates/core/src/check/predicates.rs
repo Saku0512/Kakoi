@@ -827,6 +827,15 @@ fn evaluate<'d, 'a>(
             }
             Ok(plain(Value::Bool(*and)))
         }
+        ClosedExpr::Call(_, "float", args) if args.len() == 1 => {
+            let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            match arg.value {
+                value @ Value::Float(_) => Ok(plain(value)),
+                _ => Ok(None),
+            }
+        }
         ClosedExpr::Call(_, name, args) => {
             if depth >= 256 {
                 return Ok(None);

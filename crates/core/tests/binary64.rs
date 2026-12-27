@@ -39,6 +39,20 @@ fn nan_is_canonical_and_both_zero_representations_survive() {
 }
 
 #[test]
+fn float_constructor_in_closed_predicate() {
+    for (input, valid) in [("1.0", true), ("1.5", false)] {
+        let source =
+            format!("type P is float where value == float(1.0); fn main(){{print(P({input}));}}");
+        let result = check(source.as_bytes());
+        if valid {
+            assert!(result.is_ok(), "{result:?}");
+        } else {
+            assert_eq!(result.unwrap_err().code, "ConstraintViolation");
+        }
+    }
+}
+
+#[test]
 fn partial_equality_does_not_extend_to_fields() {
     let bad = "type Point is struct {x:float;};fn main(){let p:Point={x:0.0};print(p==p);}";
     assert_eq!(check(bad.as_bytes()).unwrap_err().code, "InvalidOperation");
