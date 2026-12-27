@@ -1,8 +1,8 @@
 //! Parse type syntax before deciding whether this compiler can lower it.
 //! A syntactically valid type can still make a main signature invalid.
 use super::{
-    CharExpr, CharPart, Constraint, Kind, Name, Parameter, Parser, RationalRange, ReturnType,
-    SetOp, TextRule, Type, TypeExpr, TypePart,
+    ArrayOrder, ArrayRule, CharExpr, CharPart, Constraint, Kind, Name, Parameter, Parser,
+    RationalRange, ReturnType, SetOp, TextRule, Type, TypeExpr, TypePart,
 };
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::scalar_rank};
 use std::{
@@ -281,10 +281,12 @@ impl<'a> Parser<'a> {
                 Form::Scalar(ty) => Form::Scalar(TypeExpr(vec![TypePart::Array(
                     Box::new(ty),
                     Span(t.span.0, self.tokens[self.pos - 1].span.1),
+                    None,
                 )])),
                 Form::Void(at) => Form::Scalar(TypeExpr(vec![TypePart::Array(
                     Box::new(TypeExpr::atom(Name("void", at))),
                     Span(t.span.0, self.tokens[self.pos - 1].span.1),
+                    None,
                 )])),
                 Form::Unsupported(gap) => Form::Unsupported(gap),
             }
@@ -337,6 +339,32 @@ impl<'a> Parser<'a> {
                 };
                 if let TypePart::Atom(_, slot) = &mut ty.0[0] {
                     *slot = Some(constraint);
+                } else if let TypePart::Array(_, _, slot) = &mut ty.0[0] {
+                    *slot = Some(match constraint {
+                        Constraint::Text(span, rules) => {
+                            let array = rules
+                                .iter()
+                                .map(|rule| match rule.as_ref() {
+                                    TextRule::Len(lo, hi) => {
+                                        Some(ArrayRule::Len(lo.clone(), hi.clone()))
+                                    }
+                                    TextRule::Unique(value) => Some(ArrayRule::Unique(*value)),
+                                    TextRule::Sorted(order) => Some(ArrayRule::Sorted(*order)),
+                                    _ => None,
+                                })
+                                .collect::<Option<Vec<_>>>();
+                            array.map_or_else(
+                                || {
+                                    Constraint::Invalid(
+                                        span,
+                                        "only len, unique and sorted apply to arrays",
+                                    )
+                                },
+                                |rules| Constraint::Array(span, rules),
+                            )
+                        }
+                        other => other,
+                    });
                 } else if let Constraint::Invalid(at, reason) = constraint {
                     self.defer(at.error(DiagnosticCode::InvalidDeclaration, reason));
                 } else {
@@ -559,7 +587,7 @@ impl<'a> Parser<'a> {
                                 TypePart::Combine(op, span) => CharPart::Combine(op, span),
                                 TypePart::Record(_, span)
                                 | TypePart::Enum(_, span)
-                                | TypePart::Array(_, span) => CharPart::Other(span),
+                                | TypePart::Array(_, span, _) => CharPart::Other(span),
                             })
                             .collect();
                     return Ok(Condition::Rule(TextRule::CharsExpr(CharExpr(parts))));
@@ -588,8 +616,18 @@ impl<'a> Parser<'a> {
                     _ => {}
                 }
             }
-            "unique" if matches!(value.raw, "true" | "false") => self.pos += 1,
-            "sorted" if matches!(value.raw, "asc" | "desc") => self.pos += 1,
+            "unique" if matches!(value.raw, "true" | "false") => {
+                self.pos += 1;
+                return Ok(Condition::Rule(TextRule::Unique(value.raw == "true")));
+            }
+            "sorted" if matches!(value.raw, "asc" | "desc") => {
+                self.pos += 1;
+                return Ok(Condition::Rule(TextRule::Sorted(if value.raw == "asc" {
+                    ArrayOrder::Asc
+                } else {
+                    ArrayOrder::Desc
+                })));
+            }
             _ => return Err(self.syntax(&format!("invalid {} constraint value", key.raw))),
         }
         Ok(Condition::Unsupported)

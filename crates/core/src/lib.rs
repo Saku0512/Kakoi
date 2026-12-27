@@ -268,13 +268,8 @@ mod tests {
     #[test]
     fn nested_aggregate_constraints_are_checked_without_panicking() {
         let constrained_array = "type R is struct { xs: array<int>[len: 1]; }; fn main() {}";
-        let errors = validate_declarations(constrained_array.as_bytes())
-            .err()
-            .expect("unsupported array constraint must be diagnosed");
-        assert!(
-            errors.iter().any(|e| e.code == "UnsupportedCore"),
-            "{errors:?}"
-        );
+        validate_declarations(constrained_array.as_bytes())
+            .expect("supported nested array constraint must validate");
 
         for source in [
             "type R is struct { x: int['a']; }; fn main() {}",

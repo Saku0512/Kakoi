@@ -25,6 +25,10 @@ fn symbol(op: Op) -> &'static str {
     use Op::*;
     match op {
         Index => "index",
+        ArrayLen => "array_len",
+        ArrayUnique => "array_unique",
+        ArraySortedAsc => "array_sorted_asc",
+        ArraySortedDesc => "array_sorted_desc",
         ToRational => "to_rational",
         Neg => "neg",
         Not => "not",

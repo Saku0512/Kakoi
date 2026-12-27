@@ -169,6 +169,10 @@ pub enum Op {
     Clamp,
     Bounce,
     Index,
+    ArrayLen,
+    ArrayUnique,
+    ArraySortedAsc,
+    ArraySortedDesc,
     ScalarRank,
     ByteCount,
     StartsWith,
@@ -205,6 +209,8 @@ impl Op {
         use Type::*;
         match (self, args) {
             (Index, [Array(ty), Int]) => Some(ty.element()),
+            (ArrayLen, [Array(_)]) => Some(Int),
+            (ArrayUnique | ArraySortedAsc | ArraySortedDesc, [Array(_)]) => Some(Bool),
             (ToRational, [Int])
             | (Neg, [Rational])
             | (Add | Sub | Mul | Div, [Rational, Rational]) => Some(Rational),
@@ -243,6 +249,30 @@ impl Op {
                 .and_then(|i| items.get(i))
                 .cloned()
                 .ok_or("IndexOutOfBounds"),
+            (ArrayLen, [Array(_, items)]) => Ok(Int(items.len().into())),
+            (ArrayUnique, [Array(_, items)]) => {
+                for (i, value) in items.iter().enumerate() {
+                    for other in &items[..i] {
+                        if Op::Eq.eval(&[value, other])? == Bool(true) {
+                            return Ok(Bool(false));
+                        }
+                    }
+                }
+                Ok(Bool(true))
+            }
+            (ArraySortedAsc | ArraySortedDesc, [Array(_, items)]) => {
+                let comparison = if self == ArraySortedAsc {
+                    Op::Le
+                } else {
+                    Op::Ge
+                };
+                for pair in items.windows(2) {
+                    if comparison.eval(&[&pair[0], &pair[1]])? != Bool(true) {
+                        return Ok(Bool(false));
+                    }
+                }
+                Ok(Bool(true))
+            }
             (ToRational, [Int(a)]) => Ok(Rational(crate::Rational::from_integer(a.clone()))),
             (Neg, [Rational(a)]) => Ok(Rational(-a)),
             (Add, [Rational(a), Rational(b)]) => Ok(Rational(a + b)),

@@ -258,7 +258,12 @@ impl<'a> Scanner<'a, '_> {
                         }
                     }
                 }
-                TypePart::Array(element, _) => self.ty(element),
+                TypePart::Array(element, _, constraint) => {
+                    self.ty(element);
+                    if let Some(constraint) = constraint {
+                        self.constraint(constraint);
+                    }
+                }
                 TypePart::Enum(..) | TypePart::Combine(..) => {}
             }
         }

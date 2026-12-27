@@ -6,7 +6,57 @@ pub(super) enum ValidationStage<'a> {
     Bounds(Arc<IntegerSet>),
     Rational(Arc<RationalSet>),
     Text(text::TextRules),
+    Array(ArrayRules),
     Predicate(Span, Rc<Expr<'a>>),
+}
+
+#[derive(Clone, Default, Eq, PartialEq)]
+pub(super) struct ArrayRules {
+    pub(super) len: Option<(BigInt, BigInt)>,
+    pub(super) unique: bool,
+    pub(super) sorted: Option<ArrayOrder>,
+}
+
+impl ArrayRules {
+    fn key(&self) -> String {
+        format!(
+            "len:{:?};sorted:{:?};unique:{}",
+            self.len, self.sorted, self.unique
+        )
+    }
+
+    pub(super) fn violation(&self, values: &[Value]) -> Option<String> {
+        if let Some((lo, hi)) = &self.len {
+            let n = BigInt::from(values.len());
+            if n < *lo || n > *hi {
+                return Some(format!("length {n} is outside {lo}..{hi}"));
+            }
+        }
+        if let Some(order) = self.sorted {
+            let op = if order == ArrayOrder::Asc {
+                Op::Le
+            } else {
+                Op::Ge
+            };
+            if values
+                .windows(2)
+                .any(|pair| op.eval(&[&pair[0], &pair[1]]) != Ok(Value::Bool(true)))
+            {
+                return Some(format!("elements are not sorted {order:?}").to_lowercase());
+            }
+        }
+        if self.unique {
+            for (i, value) in values.iter().enumerate() {
+                if values[..i]
+                    .iter()
+                    .any(|other| Op::Eq.eval(&[value, other]) == Ok(Value::Bool(true)))
+                {
+                    return Some("elements are not unique".into());
+                }
+            }
+        }
+        None
+    }
 }
 
 struct StageNode<'a> {
@@ -115,6 +165,7 @@ pub(super) struct Domain<'a> {
     pub(super) stages: ValidationStages<'a>,
     pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
+    pub(super) array: ArrayRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
@@ -185,6 +236,7 @@ impl<'a> Domain<'a> {
             bounds,
             correction: None,
             text: Default::default(),
+            array: Default::default(),
         }
     }
 
@@ -212,6 +264,7 @@ impl<'a> Domain<'a> {
             || self.post_predicate_constraints != other.post_predicate_constraints
             || !self.stages.same_predicates(&other.stages)
             || !self.text.same_structure(&other.text)
+            || self.array != other.array
         {
             return false;
         }
@@ -446,6 +499,8 @@ fn atom<'a>(
                         TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
                         TextRule::Chars(_, key) => format!("chars:{key}"),
                         TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
+                        TextRule::Unique(value) => format!("unique:{value}"),
+                        TextRule::Sorted(order) => format!("sorted:{order:?}"),
                     })
                     .collect::<Vec<_>>();
                 keys.sort();
@@ -474,6 +529,15 @@ fn atom<'a>(
         }
         Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
         Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
+            if rules
+                .iter()
+                .any(|rule| matches!(rule.as_ref(), TextRule::Unique(_) | TextRule::Sorted(_)))
+            {
+                return Err(span.error(
+                    DiagnosticCode::InvalidDeclaration,
+                    "unique and sorted apply only to arrays",
+                ));
+            }
             let mut resolved = Vec::with_capacity(rules.len());
             for rule in rules {
                 if let TextRule::CharsExpr(expr) = rule.as_ref() {
@@ -497,6 +561,7 @@ fn atom<'a>(
             Constraint::Bounds { span, .. }
             | Constraint::Rational(span, _)
             | Constraint::Text(span, _)
+            | Constraint::Array(span, _)
             | Constraint::Extended { span, .. },
         ) => {
             return Err(span.error(
@@ -584,6 +649,7 @@ fn char_domain(
                         Constraint::Extended { at, .. } => return Err(at.gap("extended range")),
                         Constraint::Bounds { span, .. }
                         | Constraint::Text(span, _)
+                        | Constraint::Array(span, _)
                         | Constraint::Rational(span, _)
                         | Constraint::Other(span) => {
                             return Err(span.error(
@@ -681,9 +747,138 @@ fn combine<'a>(
         post_predicate_constraints: false,
         correction: None,
         text: Default::default(),
+        array: Default::default(),
         bounds: Some(set),
         rational: None,
     })
+}
+
+fn excludes_nan(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
+    let nan = Value::Float(crate::Binary64::new(f64::NAN));
+    let functions = predicates::ClosedFunctions::default();
+    for stage in domain.stages.ordered(at, budget)? {
+        if let ValidationStage::Predicate(_, predicate) = stage {
+            if predicates::evaluate_closed(predicate, &nan, domain, &functions, budget)?
+                == Some(false)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn has_equality(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
+    match domain.ty {
+        Type::Float => excludes_nan(domain, at, budget),
+        Type::Record(_) => {
+            let Some(fields) = domain.fields.as_ref() else {
+                return Ok(false);
+            };
+            for (_, field) in fields.iter() {
+                if !has_equality(field, at, budget)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Type::Array(_) => match domain.element.as_ref() {
+            Some(element) => has_equality(element, at, budget),
+            None => Ok(false),
+        },
+        _ => Ok(true),
+    }
+}
+
+fn has_order(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
+    match domain.ty {
+        Type::Int | Type::Rational | Type::Bool | Type::String | Type::Char => Ok(true),
+        Type::Float => excludes_nan(domain, at, budget),
+        Type::Array(_) => match domain.element.as_ref() {
+            Some(element) => has_order(element, at, budget),
+            None => Ok(false),
+        },
+        Type::Record(_) | Type::Enum(_) => Ok(false),
+    }
+}
+
+fn membership_compatible(expected: &Domain<'_>, actual: &Domain<'_>) -> bool {
+    match (expected.ty, actual.ty) {
+        (Type::Record(_), Type::Record(_)) => {
+            let (Some(want), Some(have)) = (expected.fields.as_ref(), actual.fields.as_ref())
+            else {
+                return false;
+            };
+            want.len() == have.len()
+                && want.iter().all(|(name, target)| {
+                    have.iter()
+                        .find(|(other, _)| other == name)
+                        .is_some_and(|(_, source)| membership_compatible(target, source))
+                })
+        }
+        (Type::Array(_), Type::Array(_)) => expected
+            .element
+            .as_ref()
+            .zip(actual.element.as_ref())
+            .is_some_and(|(want, have)| membership_compatible(want, have)),
+        (Type::Enum(_), Type::Enum(_)) => expected.enum_origin == actual.enum_origin,
+        (want, have) => want == have,
+    }
+}
+
+fn array_domain<'a>(
+    element: Domain<'a>,
+    constraint: Option<&Constraint>,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Option<Domain<'a>>> {
+    let mut domain = Domain::array(element);
+    domain.annotation = Some(at);
+    let Some(constraint) = constraint else {
+        return Ok(Some(domain));
+    };
+    let (span, parsed) = match constraint {
+        Constraint::Array(span, rules) => (*span, rules),
+        Constraint::Invalid(span, reason) => {
+            return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
+        }
+        Constraint::Unsupported(span, feature) => return Err(span.gap(feature)),
+        Constraint::Bounds { span, .. }
+        | Constraint::Rational(span, _)
+        | Constraint::Text(span, _)
+        | Constraint::Extended { span, .. }
+        | Constraint::Other(span) => {
+            return Err(span.error(
+                DiagnosticCode::InvalidDeclaration,
+                "constraint does not apply to arrays",
+            ));
+        }
+    };
+    let mut rules = ArrayRules::default();
+    for rule in parsed {
+        match rule {
+            ArrayRule::Len(lo, hi) => rules.len = Some((lo.clone(), hi.clone())),
+            ArrayRule::Unique(value) => rules.unique = *value,
+            ArrayRule::Sorted(order) => rules.sorted = Some(*order),
+        }
+    }
+    let element = domain.element.as_deref().expect("array element");
+    if rules.unique && !has_equality(element, span, budget)? {
+        return Err(span.error(
+            DiagnosticCode::InvalidDeclaration,
+            "unique requires Eq on the array element type",
+        ));
+    }
+    if rules.sorted.is_some() && !has_order(element, span, budget)? {
+        return Err(span.error(
+            DiagnosticCode::InvalidDeclaration,
+            "sorted requires Ord on the array element type",
+        ));
+    }
+    domain.structure = Some(rules.key().into());
+    domain.array = rules.clone();
+    domain.stages.push(ValidationStage::Array(rules));
+    Ok(Some(domain))
 }
 
 pub(super) fn domain<'a>(
@@ -728,6 +923,7 @@ pub(super) fn domain<'a>(
                     bounds: None,
                     correction: None,
                     text: Default::default(),
+                    array: Default::default(),
                 })
             }
             TypePart::Enum(variants, at) => {
@@ -758,16 +954,20 @@ pub(super) fn domain<'a>(
                     stages: Default::default(),
                     post_predicate_constraints: false,
                     text: Default::default(),
+                    array: Default::default(),
                     rational: None,
                     bounds: None,
                     correction: None,
                 })
             }
-            TypePart::Array(element, at) => domain(types, element, errors, budget).map(|element| {
-                let mut array = Domain::array(element);
-                array.annotation = Some(*at);
-                array
-            }),
+            TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
+                .and_then(|element| {
+                    record(
+                        errors,
+                        array_domain(element, constraint.as_ref(), *at, budget),
+                    )
+                    .flatten()
+                }),
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
@@ -1063,6 +1263,35 @@ impl<'a> Checker<'a> {
                 })
             }
             ValidationStage::Text(rules) => rules.membership(self, at, value),
+            ValidationStage::Array(rules) => {
+                let mut combined = None;
+                if let Some((lo, hi)) = &rules.len {
+                    let len = self.apply(at, Op::ArrayLen, vec![value.id])?;
+                    let lo = self.constant(at, Value::Int(lo.clone()))?;
+                    let hi = self.constant(at, Value::Int(hi.clone()))?;
+                    combined = Some(self.apply(at, Op::Between, vec![len, lo, hi])?);
+                }
+                if let Some(order) = rules.sorted {
+                    let op = if order == ArrayOrder::Asc {
+                        Op::ArraySortedAsc
+                    } else {
+                        Op::ArraySortedDesc
+                    };
+                    let test = self.apply(at, op, vec![value.id])?;
+                    combined = Some(match combined {
+                        Some(old) => self.apply(at, Op::Both, vec![old, test])?,
+                        None => test,
+                    });
+                }
+                if rules.unique {
+                    let test = self.apply(at, Op::ArrayUnique, vec![value.id])?;
+                    combined = Some(match combined {
+                        Some(old) => self.apply(at, Op::Both, vec![old, test])?,
+                        None => test,
+                    });
+                }
+                combined.map_or_else(|| self.constant(at, Value::Bool(true)), Ok)
+            }
             ValidationStage::Predicate(predicate_at, predicate) => {
                 self.predicate_test(*predicate_at, value, domain, predicate)
             }
@@ -1224,8 +1453,28 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
-        if matches!(d.ty, Type::Array(_)) {
-            return Err(at.gap("array membership"));
+        if let Type::Array(expected) = d.ty {
+            let source = self.aggregate_domains.get(&v.id).cloned().or_else(|| {
+                v.name
+                    .and_then(|name| self.types.get(name).cloned().flatten())
+            });
+            let compatible = source
+                .as_ref()
+                .is_some_and(|source| membership_compatible(&d, source));
+            if self.fact(v.id).ty() != Type::Array(expected) && !compatible {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires a compatible array element type",
+                ));
+            }
+            let test = self.validation_stages(at, v, &d, None)?;
+            return Ok(Candidate {
+                id: test,
+                width: None,
+                name: None,
+                knowledge: v.knowledge,
+                pending: false,
+            });
         }
         if let Type::Record(_) = d.ty {
             let source = self
