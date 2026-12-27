@@ -27,6 +27,8 @@ CLEANUP = ("github.run_attempt == '1' && github.event.pull_request.merge_commit_
            "github.event.pull_request.head.ref != github.event.repository.default_branch && "
            "github.event.pull_request.head.ref != 'main' && "
            "!startsWith(github.event.pull_request.head.ref, 'release/v')")
+CLOSE_RELEASE = ("github.event.pull_request.merged == true && "
+                 "github.event.pull_request.merge_commit_sha != ''")
 
 
 def require(condition, message):
@@ -88,6 +90,25 @@ def cleanup(job, triggers, defaults):
             and "if" not in first and remove.get("run") == "python3 -I scripts/cleanup_branch.py"
             and remove.get("env") == {"GH_TOKEN": "${{ github.token }}"},
             "cleanup must use only the merged revision")
+
+
+def close_release_issues(job, triggers, defaults):
+    require(defaults == {} and
+            triggers == {"pull_request_target": {"types": ["closed"],
+                                                 "branches": ["release/v*"]}} and
+            job.get("if") == CLOSE_RELEASE and
+            job.get("permissions") == {"contents": "read", "issues": "write",
+                                       "pull-requests": "read"} and
+            len(job.get("steps", [])) == 2,
+            "issue closure must be limited to merged release PRs")
+    first, close = job["steps"]
+    checkout(first)
+    require(first["with"] == {"ref": "${{ github.event.repository.default_branch }}",
+                              "persist-credentials": "false"} and
+            close.get("run") == "python3 -I scripts/close_release_issues.py" and
+            close.get("env") == {"GH_TOKEN": "${{ github.token }}"} and
+            "if" not in first and "if" not in close,
+            "issue closure must run only trusted default-branch code")
 
 
 def candidate(doc):
@@ -192,6 +213,7 @@ def security(doc):
             and workflows.get("id") == "workflows" and deps.get("id") == "dependencies"
             and "/usr/bin/python3 -B scripts/check_workflows.py" in workflows["run"].splitlines()
             and "/usr/bin/python3 -B tests/security.py -v" in workflows["run"].splitlines()
+            and "/usr/bin/python3 -B tests/close_release_issues.py -v" in workflows["run"].splitlines()
             and deps.get("run") == "sh scripts/check_dependencies.sh"
             and done.get("id") == "complete" and done.get("if") ==
             "success() && steps.workflows.outcome == 'success' && steps.dependencies.outcome == 'success'",
@@ -323,8 +345,8 @@ def workflow(name, doc):
         check_action(job)
         permissions = job.get("permissions", defaults)
         label = (name, job_id)
-        if name in {"candidate.yml", "cleanup.yml", "security.yml", "compiler.yml", "portability.yml",
-                    "docs-site.yml", "pages-preview.yml"}:
+        if name in {"candidate.yml", "cleanup.yml", "close-release-issues.yml",
+                    "security.yml", "compiler.yml", "portability.yml", "docs-site.yml", "pages-preview.yml"}:
             require_enforced(job, label)
         if label == ("candidate.yml", "publish"):
             require(permissions == ATTEST and job.get("if") == PUBLISH
@@ -336,6 +358,8 @@ def workflow(name, doc):
                     and not secret_reference(job), "Pages deployment must follow a checked release build")
         elif label == ("cleanup.yml", "cleanup"):
             cleanup(job, doc["on"], defaults)
+        elif label == ("close-release-issues.yml", "close"):
+            close_release_issues(job, doc["on"], defaults)
         else:
             require(permissions in ({}, READ), f"unexpected grant in {name}/{job_id}")
             require("secrets" not in job and not secret_reference(job), f"unexpected secrets in {name}/{job_id}")
@@ -411,6 +435,8 @@ def workflow(name, doc):
         pages_preview(doc)
     if name == "cleanup.yml":
         require(set(doc["jobs"]) == {"cleanup"}, "unexpected cleanup jobs")
+    if name == "close-release-issues.yml":
+        require(set(doc["jobs"]) == {"close"}, "unexpected issue closure jobs")
     if name == "security.yml":
         security(doc)
     if name == "compiler.yml":
@@ -460,7 +486,7 @@ def audit(root=ROOT):
     directory = root / ".github/workflows"
     files = {p.name: p for p in directory.iterdir() if p.suffix.lower() in (".yaml", ".yml")}
     require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml", "portability.yml",
-             "docs-site.yml", "pages-preview.yml"} <= files.keys(),
+             "docs-site.yml", "pages-preview.yml", "close-release-issues.yml"} <= files.keys(),
             "missing workflow")
     for name, path in files.items():
         workflow(name, read(path))
