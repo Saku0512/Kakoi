@@ -36,6 +36,72 @@ def check_text(result, source, label, start, end, code="WrongArity"):
     require(len(headers) == 1 and headers[0].startswith(expected), result)
 
 
+def reservations(driver, run, prefix):
+    examples = prefix / "examples"
+    accepted = examples / "reservation.koi"
+    expected = (
+        b"confirmed 101 7 Saku 540 600\n"
+        b"accepted 101 7 Saku 540 600\n"
+        b"rejected\n"
+        b"rejected\n"
+    )
+    run(driver, "fmt", "--check", accepted)
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", accepted, mode)
+        require(result.stdout == expected and not result.stderr, result)
+
+    rejected = {
+        "reservation-reversed.koi": "ConstraintViolation",
+        "reservation-empty.koi": "ConstraintViolation",
+        "reservation-name.koi": "ConstraintViolation",
+        "reservation-swapped-ids.koi": "WrongType",
+    }
+    flag = "--diagnostic-format=json"
+    for name, code in rejected.items():
+        source = examples / "rejected" / name
+        records = []
+        for declarations in ((), ("--declarations",)):
+            result = run(driver, "check", *declarations, source, flag, status=1)
+            parsed = [json.loads(line) for line in result.stderr.splitlines()]
+            require(parsed and parsed[0]["code"] == code and not result.stdout, result)
+            localized = run(
+                driver, "check", *declarations, source, "--lang", "ja", flag, status=1,
+            )
+            require(localized.stderr == result.stderr and not localized.stdout, localized)
+            records.append(parsed[0])
+        require(records[0]["code"] == records[1]["code"]
+                and records[0]["span"] == records[1]["span"], records)
+        english = run(driver, "check", source, "--lang", "en", status=1)
+        japanese = run(driver, "check", source, "--lang", "ja", status=1)
+        require(code.encode() in english.stderr and code.encode() in japanese.stderr
+                and b"\xe3\x82\xa8\xe3\x83\xa9\xe3\x83\xbc" in japanese.stderr,
+                (english, japanese))
+    for code in set(rejected.values()):
+        explanation = run(driver, "explain", code)
+        require(explanation.stdout.startswith(code.encode() + b"\n")
+                and b"Example: " in explanation.stdout and not explanation.stderr, explanation)
+
+    session = (
+        "type RoomId is int;\n"
+        "type UserId is int;\n"
+        "type GuestName is string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];\n"
+        "type Minute is int[0..1440];\n"
+        "type Status is enum{Pending,Confirmed};\n"
+        "type Reservation is struct{room:RoomId;user:UserId;guest:GuestName;"
+        "start:Minute;end:Minute;status:Status;} where {value.start<value.end};\n"
+        "let wrong:Reservation={room:UserId(7),user:RoomId(101),guest:\"Saku\","
+        "start:540,end:600,status:Status.Pending};\n"
+        "let confirmed:Reservation={room:RoomId(101),user:UserId(7),guest:\"Saku\","
+        "start:540,end:600,status:Status.Confirmed};\n"
+        "confirmed.room\n"
+        "confirmed.status\n"
+    ).encode()
+    recovered = run(driver, "repl", data=session, status=1)
+    require(recovered.stdout == b"101\nConfirmed\n"
+            and recovered.stderr.count(b"WrongType") == 1,
+            recovered)
+
+
 def function_tools(driver, run):
     # Write only to the external work directory. Keep the installed tree intact.
     source = Path.cwd() / "関数 fragment.koi"
@@ -108,7 +174,7 @@ def call_frames(driver, run):
     success = Path.cwd() / "frames-256.koi"
     failure = Path.cwd() / "frames-257.koi"
     success.write_bytes((
-        "type Digit=int[0..9]=>wrap;\n"
+        "type Digit is int[0..9]=>wrap;\n"
         "fn mark(n:int)->int{print(n);return n+?int[1..6];}\n"
         "fn pair(a:Digit,b:Digit)->Digit{print(a,b);return a+b;}\n"
         "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
@@ -170,7 +236,7 @@ def guarded_calls(driver, run):
     # skip the later draw and every remaining rank of the outer interval.
     success = Path.cwd() / "returns.koi"
     success.write_bytes((
-        "type D=int[0..9]=>wrap;type C=int[0..9]=>clamp;type B=int[0..9]=>bounce;\n"
+        "type D is int[0..9]=>wrap;type C is int[0..9]=>clamp;type B is int[0..9]=>bounce;\n"
         "fn main(){pair(mark(10),mark(20));print(first(7),first(12),?int[1..6]);"
         "print(w(12),c(12),b(12),koi_v1_add(41));"
         "print(ends(-1),ends(5),ends(12),other('b'),word(\"a\"));}\n"
@@ -213,7 +279,7 @@ def recursive_choices(driver, run):
     # own all of its bytes when the second and third calls have unwound.
     source = Path.cwd() / "再帰 choices.koi"
     source.write_bytes((
-        "type Digit=int[0..9]=>wrap;\n"
+        "type Digit is int[0..9]=>wrap;\n"
         "fn pick(n:int)->Digit{if(n==0){return ?int[0..9];}"
         "let saved=n;let x=pick(n-1);return x+saved;}\n"
         "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
@@ -234,6 +300,68 @@ def recursive_choices(driver, run):
         short = run(*command, ranks="8", status=1)
         require(short.stdout == b"start\n"
                 and short.stderr == b"Kakoi runtime error: ChoiceExhausted\n", short)
+
+
+def records(driver, run):
+    source = Path.cwd() / "記録 海.koi"
+    source.write_text(
+        "type Hour is int[0..23]=>wrap;type Clock is struct{hour:Hour;label:string;};"
+        "type Dash is struct{clock:Clock;ready:bool;};"
+        "fn select(p:Dash, b:bool)->Dash{if(b){return p;}"
+        "return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}"
+        "fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};"
+        "let q=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
+        encoding="utf-8",
+    )
+    run(driver, "check", source)
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", source, mode)
+        require(result.stdout == "0 海 true\n".encode() and not result.stderr, result)
+
+
+def string_constraints(driver, run):
+    source = Path.cwd() / "文字列 constraints.koi"
+    source.write_text(
+        "type C is (char['a'..'z'] | char['猫'|'🌙']) \\ char['q'];"
+        "type S is string[chars:C,pattern:/(a|猫|🌙)+/];"
+        "fn valid(s:string)->bool{return s in S;}"
+        'fn main(){print(valid("a猫🌙"),valid("b"),valid("q"),valid(""));}',
+        encoding="utf-8",
+    )
+    limited = Path.cwd() / "pattern limit.koi"
+    limited.write_text(
+        "type S is string[pattern:/a{999999999999999999999}/];"
+        "fn valid(s:string)->bool{return s in S;}"
+        'fn main(){print(valid("a"));}', encoding="utf-8",
+    )
+    short = Path.cwd() / "pattern short.koi"
+    short.write_text(
+        "type S is string[pattern:/a{999999999999999999999}/];"
+        "type R is struct{a:int[0];z:S;};"
+        "fn valid(a:int,z:string)->bool{return {a:a,z:z} in R;}"
+        'fn main(){print(valid(1,"a"));}', encoding="utf-8",
+    )
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", source, mode)
+        require(result.stdout == b"true false false false\n" and not result.stderr, result)
+        result = run(driver, "run", short, mode)
+        require(result.stdout == b"false\n" and not result.stderr, result)
+        result = run(driver, "run", limited, mode, status=4)
+        require(not result.stdout and result.stderr == b"Kakoi runtime error: ResourceLimit\n", result)
+
+
+def closed_predicates(driver, run):
+    source = Path.cwd() / "closed-predicates.koi"
+    source.write_text(
+        "type Positive is int[0..10] where value>0;"
+        "type Small is Positive[1..5] where value<5;"
+        "type R is struct{a:int;b:int;} where value.a<value.b;"
+        "fn keep(raw:struct{a:int;b:int;}){if(raw in R){let r:R=raw;print(r.a,r.b);}}"
+        "fn main(){keep({a:3,b:4});keep({a:4,b:3});}", encoding="utf-8",
+    )
+    for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+        result = run(driver, "run", source, mode)
+        require(result.stdout == b"3 4\n" and not result.stderr, result)
 
 
 def exercise(prefix, target):
@@ -264,6 +392,10 @@ def exercise(prefix, target):
     call_frames(driver, run)
     guarded_calls(driver, run)
     recursive_choices(driver, run)
+    records(driver, run)
+    string_constraints(driver, run)
+    closed_predicates(driver, run)
+    reservations(driver, run, prefix)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

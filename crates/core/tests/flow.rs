@@ -1,7 +1,7 @@
 use kakoi_core::{check_all, validate};
 
 fn accepted(body: &str) {
-    let s = format!("type Port=int[1..65535];fn main(){{{body}}}");
+    let s = format!("type Port is int[1..65535];fn main(){{{body}}}");
     validate(s.as_bytes()).unwrap_or_else(|e| panic!("{s}: {e:?}"));
     check_all(s.as_bytes())
         .unwrap_or_else(|e| panic!("{s}: {e:?}"))
@@ -10,7 +10,7 @@ fn accepted(body: &str) {
 }
 
 fn rejects(body: &str, code: &str) {
-    let s = format!("type Port=int[1..65535];fn main(){{{body}}}");
+    let s = format!("type Port is int[1..65535];fn main(){{{body}}}");
     let errors = validate(s.as_bytes()).unwrap_err();
     assert_eq!(errors[0].code, code, "{s}: {errors:?}");
     assert_eq!(check_all(s.as_bytes()).unwrap_err(), errors);
@@ -201,7 +201,7 @@ fn correction_images_cover_turns_and_gaps() {
                     .collect::<Vec<_>>()
                     .join("|");
                 let src = format!(
-                    "type T=int[-1..2]=>{policy};fn main(){{let t:T=?int[{lo}..{hi}];let n:int[{set}]=base(t);}}"
+                    "type T is int[-1..2]=>{policy};fn main(){{let t:T=?int[{lo}..{hi}];let n:int[{set}]=base(t);}}"
                 );
                 validate(src.as_bytes()).unwrap_or_else(|e| panic!("{src}: {e:?}"));
             }
@@ -213,7 +213,7 @@ fn correction_images_cover_turns_and_gaps() {
 fn only_successful_operands_reach_later_obligations() {
     accepted("var d=0;if(?bool){d=1;}print(1/d,Port(d));");
     let errors = validate(
-        b"type A=int[1];type B=int[1];fn main(){var n=0;if(?A==?B){print(1/n);}print(unknown);}",
+        b"type A is int[1];type B is int[1];fn main(){var n=0;if(?A==?B){print(1/n);}print(unknown);}",
     )
     .unwrap_err();
     assert_eq!(

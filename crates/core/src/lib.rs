@@ -7,7 +7,7 @@ mod lex;
 mod parse;
 pub mod repl;
 pub mod sampling;
-pub use lex::{Kind, Token, scan};
+pub use lex::{Kind, Pattern, PatternAtom, PatternLimit, PatternPart, Repetition, Token, scan};
 pub use num_bigint::BigInt;
 
 /// Both execution paths expose the same program-output failure to the shell.
@@ -79,8 +79,8 @@ source_codes! {
     UnsupportedExtension => 3,
     DuplicateBinding => 4, InvalidEntry => 4, UnknownType => 4, UnknownName => 4,
     DependencyCycle => 4, InvalidDeclaration => 4,
-    WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5,
-    ZeroDivisor => 6, InvalidDomain => 6, ConstraintViolation => 6, MissingEvidence => 6,
+    WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5, InvalidEffect => 5,
+    ZeroDivisor => 6, InvalidDomain => 6, ConstraintViolation => 6, MissingEvidence => 6, PredicateError => 6,
     MissingReturn => 7,
     UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,
 }
@@ -222,6 +222,68 @@ pub fn validate_declarations(bytes: &[u8]) -> std::result::Result<(), Vec<Diagno
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aggregate_dependencies_reject_nested_cycles_before_execution() {
+        for source in [
+            "type A is struct { self: A; }; fn main() {}",
+            "type A is struct { field: array<B>; }; type B is A; fn main() {}",
+            "type A is string[chars: B]; type B is A; fn main() {}",
+        ] {
+            let diagnostics = check_all(source.as_bytes()).err().unwrap();
+            assert!(
+                diagnostics.iter().any(|d| d.code == "DependencyCycle"),
+                "{source}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn aggregate_names_resolve_forward_and_reject_unknown_or_colliding_names() {
+        let forward = "type R is struct { value: Later; }; type Later is int; fn main() {}";
+        assert!(validate_declarations(forward.as_bytes()).is_ok());
+        assert!(check_all(forward.as_bytes()).is_ok());
+        let unknown = "type R is struct { value: Missing; }; fn main() {}";
+        assert!(
+            check_all(unknown.as_bytes())
+                .err()
+                .unwrap()
+                .iter()
+                .any(|d| d.code == "UnknownType")
+        );
+        let collision = "type R is enum { a }; fn R() {} fn main() {}";
+        assert!(
+            check_all(collision.as_bytes())
+                .err()
+                .unwrap()
+                .iter()
+                .any(|d| d.code == "DuplicateBinding")
+        );
+    }
+
+    #[test]
+    fn nested_aggregate_constraints_are_checked_without_panicking() {
+        let constrained_array = "type R is struct { xs: array<int>[len: 1]; }; fn main() {}";
+        let errors = validate_declarations(constrained_array.as_bytes())
+            .err()
+            .expect("unsupported array constraint must be diagnosed");
+        assert!(
+            errors.iter().any(|e| e.code == "UnsupportedCore"),
+            "{errors:?}"
+        );
+
+        for source in [
+            "type R is struct { x: int['a']; }; fn main() {}",
+            "type R is struct { x: bool[1..3]; }; fn main() {}",
+            "type R is struct { x: array<bool[1..3]>; }; fn main() {}",
+        ] {
+            let errors = validate_declarations(source.as_bytes()).err().unwrap();
+            assert!(
+                errors.iter().any(|e| e.code == "InvalidDeclaration"),
+                "{source}: {errors:?}"
+            );
+        }
+    }
 
     #[test]
     fn diagnostic_ties_compare_outer_then_inner_rank_before_code() {

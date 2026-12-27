@@ -143,6 +143,7 @@ pub(super) fn validate<'a>(
     let mut scalar = Checker::new(
         types.clone(),
         HashMap::new(),
+        Arc::new(predicates::closed_functions(file)),
         Vec::new(),
         std::mem::take(budget),
     );
@@ -168,6 +169,45 @@ pub(super) fn validate<'a>(
             ))
         })
         .collect();
+    predicates::validate(file, types, errors, &mut scalar.budget);
+    for decl in &file.decls {
+        let Some((span, predicate)) = &decl.predicate else {
+            continue;
+        };
+        let Some(base) = domain(types, &decl.ty, errors, &mut scalar.budget) else {
+            continue;
+        };
+        let value = Name("value", *span);
+        let mut scope = Resolver {
+            types,
+            functions: &modules.functions,
+            errors,
+            frames: vec![HashMap::new()],
+        };
+        scope.bind(value, false);
+        scope.expr(predicate);
+        let mut returns = Returns {
+            types,
+            names: &names,
+            signatures: &signatures,
+            errors: scope.errors,
+            scalar: &mut scalar,
+            closed: HashMap::new(),
+            frames: vec![HashMap::new()],
+            result: None,
+            nonvoid: false,
+        };
+        returns.bind(value, Some(base), None);
+        if let Some(result) = returns.expr(predicate) {
+            if result.ty != Type::Bool {
+                returns.errors.push(
+                    predicate
+                        .span
+                        .error(DiagnosticCode::WrongType, "predicate must return bool"),
+                );
+            }
+        }
+    }
     for (index, fun) in file.functions.iter().enumerate() {
         let Some(body) = &fun.body else { continue };
         gap.get_or_insert_with(|| fun.name.1.gap("user-defined function lowering"));
@@ -317,7 +357,13 @@ impl<'a> Resolver<'a, '_> {
                 format!("unknown value '{name}'"),
             )
         };
-        self.errors.push(span.error(code, message));
+        if !self
+            .errors
+            .iter()
+            .any(|error| error.span == span && error.code == code.name())
+        {
+            self.errors.push(span.error(code, message));
+        }
     }
 
     fn call(&mut self, name: Name<'a>, args: &[Expr<'a>]) {
@@ -350,6 +396,17 @@ impl<'a> Resolver<'a, '_> {
             Node::Call(name, args) => self.call(*name, args),
             Node::Draw(..) | Node::Metadata(..) => {}
             Node::Membership(_, value, _) => self.expr(value),
+            Node::Record(entries) => {
+                for (_, value) in entries {
+                    self.expr(value);
+                }
+            }
+            Node::Select(value, _, _) => {
+                if !matches!(&value.node, Node::Read(name) if self.local(name.0).is_none() && self.types.contains_key(name.0))
+                {
+                    self.expr(value);
+                }
+            }
             Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
@@ -469,6 +526,12 @@ impl<'a> Returns<'a, '_> {
         Domain {
             ty,
             name: None,
+            fields: None,
+            variants: None,
+            enum_origin: None,
+            structure: None,
+            stages: Default::default(),
+            post_predicate_constraints: false,
             bounds: None,
             text: Default::default(),
             correction: None,
@@ -487,7 +550,45 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
-        expected.ty == actual.ty && actual.name.is_none_or(|n| expected.name == Some(n))
+        let same_outer = expected.ty == actual.ty
+            || matches!((expected.ty, actual.ty), (Type::Record(_), Type::Record(_)))
+                && actual.name.is_none();
+        same_outer
+            && actual.name.is_none_or(|n| expected.name == Some(n))
+            && (matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)))
+                .then(|| Self::same_record_components(expected, actual))
+                .unwrap_or(true)
+    }
+
+    fn same_record_components(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
+        let (Some(want), Some(have)) = (expected.fields.as_ref(), actual.fields.as_ref()) else {
+            return false;
+        };
+        want.len() == have.len()
+            && want.iter().all(|(name, target)| {
+                have.iter()
+                    .find(|(key, _)| key == name)
+                    .is_some_and(|(_, source)| target.same_component(source))
+            })
+    }
+
+    fn membership_compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
+        match (expected.ty, actual.ty) {
+            (Type::Enum(_), Type::Enum(_)) => expected.enum_origin == actual.enum_origin,
+            (Type::Record(_), Type::Record(_)) => {
+                let (Some(want), Some(have)) = (expected.fields.as_ref(), actual.fields.as_ref())
+                else {
+                    return false;
+                };
+                want.len() == have.len()
+                    && want.iter().all(|(name, d)| {
+                        have.iter()
+                            .find(|(other, _)| other == name)
+                            .is_some_and(|(_, source)| Self::membership_compatible(d, source))
+                    })
+            }
+            (want, have) => want == have,
+        }
     }
 
     fn require(&mut self, span: Span, expected: &Domain<'a>, actual: &Domain<'a>) {
@@ -508,7 +609,21 @@ impl<'a> Returns<'a, '_> {
         args: &[Expr<'a>],
         site: Option<Span>,
     ) -> Option<Domain<'a>> {
-        let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+        let parameters = self
+            .names
+            .get(name.0)
+            .map(|&index| self.signatures[index].parameters.clone());
+        let values = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let expected = parameters
+                    .as_ref()
+                    .and_then(|p| p.get(i))
+                    .and_then(Option::as_ref);
+                self.expr_context(arg, expected)
+            })
+            .collect::<Vec<_>>();
         if self.local(name.0).is_some() {
             return None;
         }
@@ -635,10 +750,11 @@ impl<'a> Returns<'a, '_> {
             .insert(name.1, (name, domain.clone()));
         let Some(&id) = self.closed.get(&span) else {
             if let Some(actual) = actual {
-                if !record(
+                let guaranteed = record(
                     self.errors,
                     domain.guaranteed_by(actual, name.1, &mut self.scalar.budget),
-                )? {
+                )?;
+                if !guaranteed {
                     self.scalar.proof_sites.insert(name.1);
                 }
             }
@@ -655,6 +771,14 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn expr(&mut self, expr: &Expr<'a>) -> Option<Domain<'a>> {
+        self.expr_context(expr, None)
+    }
+
+    fn expr_context(
+        &mut self,
+        expr: &Expr<'a>,
+        context: Option<&Domain<'a>>,
+    ) -> Option<Domain<'a>> {
         if self.scalar.budget.exhausted.is_some() {
             return None;
         }
@@ -694,6 +818,16 @@ impl<'a> Returns<'a, '_> {
             }
             Node::Metadata(name, member) => {
                 let d = record(self.errors, resolve(self.types, *name))??;
+                if let Type::Enum(_) = d.ty {
+                    if member.0 == "size" {
+                        return Some(Self::plain(Type::Int));
+                    }
+                    self.errors.push(member.1.error(
+                        DiagnosticCode::InvalidDomain,
+                        format!("enum '{}' has no {} metadata", name.0, member.0),
+                    ));
+                    return None;
+                }
                 if d.ty != Type::Int {
                     self.errors.push(member.1.gap("non-integer metadata"));
                     return None;
@@ -734,7 +868,12 @@ impl<'a> Returns<'a, '_> {
                 let expected = self.ty(ty);
                 let mut valid = true;
                 if let (Some(actual), Some(expected)) = (&actual, &expected) {
-                    if actual.ty != expected.ty {
+                    if matches!(actual.ty, Type::Record(_)) {
+                        self.scalar
+                            .record_membership_sources
+                            .insert(*at, actual.clone());
+                    }
+                    if !Self::membership_compatible(expected, actual) {
                         self.errors.push(at.error(
                             DiagnosticCode::WrongType,
                             "membership requires compatible base types",
@@ -753,6 +892,98 @@ impl<'a> Returns<'a, '_> {
                 }
                 self.errors.push(at.gap(feature));
                 None
+            }
+            Node::Record(entries) => {
+                let fields = entries
+                    .iter()
+                    .map(|(name, value)| {
+                        let expected = context
+                            .and_then(|d| d.fields.as_ref())
+                            .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
+                            .map(|(_, domain)| domain);
+                        let actual = self.expr_context(value, expected);
+                        if let (Some(expected), Some(actual)) = (expected, &actual) {
+                            self.require(value.span, expected, actual);
+                            if Self::compatible(expected, actual) {
+                                self.write(
+                                    Name(name.0, value.span),
+                                    expected,
+                                    value.span,
+                                    Some(actual),
+                                );
+                            }
+                        }
+                        actual.map(|d| (name.0, d))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let mut result = Self::plain(Type::Record(expr.span.0));
+                result.fields = Some(Arc::new(fields));
+                if let Some(expected) = context.filter(|d| matches!(d.ty, Type::Record(_))) {
+                    if let Some(want) = expected.fields.as_ref() {
+                        self.scalar.record_orders.insert(
+                            expr.span,
+                            want.iter()
+                                .map(|(name, _)| {
+                                    entries
+                                        .iter()
+                                        .position(|(entry, _)| entry.0 == *name)
+                                        .unwrap_or(usize::MAX)
+                                })
+                                .collect(),
+                        );
+                    }
+                    result.ty = expected.ty;
+                    result.name = expected.name;
+                    result.fields = expected.fields.clone();
+                }
+                if entries
+                    .iter()
+                    .all(|(_, value)| self.closed.contains_key(&value.span))
+                {
+                    if let Some(candidate) = self.scalar.record_literal(expr, context) {
+                        self.remember(expr.span, candidate.id);
+                    }
+                }
+                Some(result)
+            }
+            Node::Select(value, member, at) => {
+                if let Node::Read(type_name) = value.node {
+                    if self.local(type_name.0).is_none() {
+                        if let Some(Some(domain)) = self.types.get(type_name.0) {
+                            if let Some(variants) = &domain.variants {
+                                if variants.iter().any(|variant| *variant == member.0) {
+                                    return Some(domain.clone());
+                                }
+                                self.errors.push(member.1.error(
+                                    DiagnosticCode::UnknownName,
+                                    format!("unknown enum variant '{}.{}'", type_name.0, member.0),
+                                ));
+                                return None;
+                            }
+                        }
+                    }
+                }
+                let parent = self.expr(value)?;
+                let Some(fields) = parent.fields else {
+                    self.errors.push(at.error(
+                        DiagnosticCode::WrongType,
+                        "member selection requires a record",
+                    ));
+                    return None;
+                };
+                let Some((index, (_, field))) = fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (name, _))| *name == member.0)
+                else {
+                    self.errors.push(member.1.error(
+                        DiagnosticCode::UnknownName,
+                        format!("unknown field '{}'", member.0),
+                    ));
+                    return None;
+                };
+                self.scalar.selections.insert(expr.span, index);
+                Some(field.clone())
             }
             Node::Call(name, args) => self.call(*name, args, Some(expr.span)),
             Node::Apply(op, at, args) => {
@@ -866,7 +1097,10 @@ impl<'a> Returns<'a, '_> {
         for stmt in body {
             match stmt {
                 Stmt::Return(at, value) => {
-                    let actual = value.as_ref().and_then(|value| self.expr(value));
+                    let expected = self.result.clone();
+                    let actual = value
+                        .as_ref()
+                        .and_then(|value| self.expr_context(value, expected.as_ref()));
                     match (self.nonvoid, value, self.result.clone(), actual) {
                         (false, Some(value), _, Some(_)) => self.errors.push(value.span.error(
                             DiagnosticCode::WrongType,
@@ -892,9 +1126,13 @@ impl<'a> Returns<'a, '_> {
                     returned = true;
                 }
                 Stmt::Bind(mutable, name, annotation, value) => {
-                    let actual = self.expr(value);
-                    let declared = match annotation {
+                    let annotation_domain = match annotation {
                         Annotation::Scalar(ty) => self.ty(ty),
+                        _ => None,
+                    };
+                    let actual = self.expr_context(value, annotation_domain.as_ref());
+                    let declared = match annotation {
+                        Annotation::Scalar(_) => annotation_domain,
                         Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
                             Some(n) => self.types.get(n).cloned().flatten(),
                             None if *mutable => Some(Self::plain(d.ty)),
@@ -917,8 +1155,8 @@ impl<'a> Returns<'a, '_> {
                     self.bind(*name, declared.filter(|_| written.is_some()), constant);
                 }
                 Stmt::Set(name, op, value) => {
-                    let actual = self.expr(value);
                     let expected = self.local(name.0).flatten().map(|b| b.domain);
+                    let actual = self.expr_context(value, expected.as_ref());
                     if let (Some(expected), Some(actual)) = (expected, actual) {
                         if let Some((op, at)) = op {
                             let result = op.result(&[expected.ty, actual.ty]);

@@ -1,14 +1,157 @@
 //! Resolve scalar annotations and named set declarations before lowering.
 use super::*;
+
+#[derive(Clone)]
+pub(super) enum ValidationStage<'a> {
+    Bounds(Arc<IntegerSet>),
+    Text(text::TextRules),
+    Predicate(Span, Rc<Expr<'a>>),
+}
+
+struct StageNode<'a> {
+    previous: Option<Rc<StageNode<'a>>>,
+    stage: ValidationStage<'a>,
+}
+
+impl Drop for StageNode<'_> {
+    fn drop(&mut self) {
+        let mut previous = self.previous.take();
+        while let Some(node) = previous {
+            match Rc::try_unwrap(node) {
+                Ok(mut node) => previous = node.previous.take(),
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ValidationStages<'a> {
+    tail: Option<Rc<StageNode<'a>>>,
+    len: usize,
+    predicate_count: usize,
+}
+
+impl<'a> ValidationStages<'a> {
+    fn push(&mut self, stage: ValidationStage<'a>) {
+        if matches!(&stage, ValidationStage::Predicate(..)) {
+            self.predicate_count += 1;
+        }
+        self.tail = Some(Rc::new(StageNode {
+            previous: self.tail.take(),
+            stage,
+        }));
+        self.len += 1;
+    }
+
+    pub(super) fn has_predicates(&self) -> bool {
+        self.predicate_count != 0
+    }
+
+    pub(super) fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref()).filter_map(
+            |node| match &node.stage {
+                ValidationStage::Predicate(at, _) => Some(*at),
+                _ => None,
+            },
+        )
+    }
+
+    fn same_predicates(&self, other: &Self) -> bool {
+        if self.predicate_count != other.predicate_count {
+            return false;
+        }
+        if self.predicate_count == 0 {
+            return true;
+        }
+        if self
+            .tail
+            .as_ref()
+            .zip(other.tail.as_ref())
+            .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
+        {
+            return true;
+        }
+        self.predicate_ids().eq(other.predicate_ids())
+    }
+
+    fn shares_chain(&self, other: &Self) -> bool {
+        self.tail
+            .as_ref()
+            .zip(other.tail.as_ref())
+            .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
+    }
+
+    pub(super) fn ordered(
+        &self,
+        at: Span,
+        budget: &mut Budget,
+    ) -> Result<Vec<&ValidationStage<'a>>> {
+        budget.charge_domain(self.len, at)?;
+        let mut stages = Vec::with_capacity(self.len);
+        let mut cursor = self.tail.as_deref();
+        while let Some(node) = cursor {
+            stages.push(&node.stage);
+            cursor = node.previous.as_deref();
+        }
+        stages.reverse();
+        Ok(stages)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
+    pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
+    pub(super) variants: Option<Arc<Vec<&'a str>>>,
+    pub(super) enum_origin: Option<usize>,
+    pub(super) structure: Option<Arc<str>>,
+    pub(super) stages: ValidationStages<'a>,
+    pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
 impl Domain<'_> {
+    fn has_pattern(&self) -> bool {
+        self.text.has_pattern()
+            || self
+                .fields
+                .as_ref()
+                .is_some_and(|fields| fields.iter().any(|(_, field)| field.has_pattern()))
+    }
+    pub(super) fn same_component(&self, other: &Self) -> bool {
+        let same_type = self.ty == other.ty
+            || matches!((self.ty, other.ty), (Type::Record(_), Type::Record(_)))
+                && self.name.is_none()
+                && other.name.is_none();
+        if !same_type
+            || self.name != other.name
+            || self.structure != other.structure
+            || self.variants != other.variants
+            || self.enum_origin != other.enum_origin
+            || self.bounds != other.bounds
+            || self.post_predicate_constraints != other.post_predicate_constraints
+            || !self.stages.same_predicates(&other.stages)
+            || !self.text.same_structure(&other.text)
+        {
+            return false;
+        }
+        match (self.fields.as_ref(), other.fields.as_ref()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(name, field)| {
+                        b.iter()
+                            .find(|(other, _)| other == name)
+                            .is_some_and(|(_, value)| field.same_component(value))
+                    })
+            }
+            _ => false,
+        }
+    }
+
     // A signature or local annotation is a valid source of evidence only if
     // every value it admits also satisfies this strict destination.
     pub(super) fn guaranteed_by(
@@ -17,8 +160,19 @@ impl Domain<'_> {
         at: Span,
         budget: &mut Budget,
     ) -> Result<bool> {
-        if self.ty != actual.ty || actual.name.is_some() && actual.name != self.name {
+        let unnamed_record = matches!((self.ty, actual.ty), (Type::Record(_), Type::Record(_)))
+            && actual.name.is_none();
+        if !unnamed_record && self.ty != actual.ty
+            || actual.name.is_some() && actual.name != self.name
+        {
             return Ok(false);
+        }
+        if self.stages.has_predicates() && !self.stages.shares_chain(&actual.stages) {
+            budget.charge_domain(self.stages.len.saturating_add(actual.stages.len), at)?;
+            let known = actual.stages.predicate_ids().collect::<HashSet<_>>();
+            if self.stages.predicate_ids().any(|at| !known.contains(&at)) {
+                return Ok(false);
+            }
         }
         if self.correction.is_some() {
             return Ok(true);
@@ -37,6 +191,25 @@ impl Domain<'_> {
             }
             Type::String => actual.text.implies(&self.text, at, budget),
             Type::Bool => Ok(true),
+            Type::Record(_) => {
+                let Some((want, have)) = self.fields.as_ref().zip(actual.fields.as_ref()) else {
+                    return Ok(false);
+                };
+                if want.len() != have.len() {
+                    return Ok(false);
+                }
+                for ((name, expected), (other, source)) in want.iter().zip(have.iter()) {
+                    if name != other
+                        || expected.ty != source.ty
+                        || expected.name != source.name
+                        || !expected.guaranteed_by(source, at, budget)?
+                    {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Type::Enum(_) => Ok(self.enum_origin == actual.enum_origin),
         }
     }
 }
@@ -58,6 +231,7 @@ pub(super) fn resolve<'a>(
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
+        _ if other_scalar(name) => return Err(span.gap(name)),
         _ => {
             return types.get(name).cloned().ok_or_else(|| {
                 span.error(
@@ -70,6 +244,12 @@ pub(super) fn resolve<'a>(
     Ok(Some(Domain {
         ty,
         name: None,
+        fields: None,
+        variants: None,
+        enum_origin: None,
+        structure: None,
+        stages: Default::default(),
+        post_predicate_constraints: false,
         bounds: None,
         correction: None,
         text: Default::default(),
@@ -91,6 +271,19 @@ impl Default for Budget {
     }
 }
 impl Budget {
+    pub(super) fn match_pattern(
+        &mut self,
+        pattern: &crate::Pattern,
+        text: &str,
+        at: Span,
+    ) -> Result<bool> {
+        pattern
+            .match_with_budget(text, &mut self.remaining)
+            .map_err(|_| {
+                self.exhausted.get_or_insert(at);
+                at.limit()
+            })
+    }
     pub(super) fn charge_domain(&mut self, n: usize, at: Span) -> Result<()> {
         self.remaining = self.remaining.checked_sub(n).ok_or_else(|| {
             self.exhausted.get_or_insert(at);
@@ -109,11 +302,40 @@ fn atom<'a>(
     let Some(mut d) = resolve(types, name)? else {
         return Ok(None);
     };
+    if constraint.is_some() && d.stages.has_predicates() {
+        d.post_predicate_constraints = true;
+    }
+    if let Some(constraint) = constraint {
+        let key = match constraint {
+            Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
+            Constraint::Text(_, rules) => {
+                let mut keys = rules
+                    .iter()
+                    .map(|rule| match rule.as_ref() {
+                        TextRule::Bytes(a, b) => format!("bytes:{a}:{b}"),
+                        TextRule::Len(a, b) => format!("len:{a}:{b}"),
+                        TextRule::Prefix(s) => format!("prefix:{s:?}"),
+                        TextRule::Suffix(s) => format!("suffix:{s:?}"),
+                        TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
+                        TextRule::Chars(_, key) => format!("chars:{key}"),
+                        TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
+                    })
+                    .collect::<Vec<_>>();
+                keys.sort();
+                format!("text:{keys:?}")
+            }
+            _ => String::new(),
+        };
+        if !key.is_empty() {
+            d.structure = Some(format!("{};{key}", d.structure.as_deref().unwrap_or("")).into());
+        }
+    }
     let (span, ranges) = match constraint {
         None => return Ok(Some(d)),
         Some(Constraint::Invalid(at, reason)) => {
             return Err(at.error(DiagnosticCode::InvalidDeclaration, *reason));
         }
+        Some(Constraint::Unsupported(at, feature)) => return Err(at.gap(feature)),
         Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
             return Err(at.gap("extended range"));
         }
@@ -125,7 +347,22 @@ fn atom<'a>(
         }
         Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
         Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
-            d.text.refine(rules, *span, budget)?;
+            let mut resolved = Vec::with_capacity(rules.len());
+            for rule in rules {
+                if let TextRule::CharsExpr(expr) = rule.as_ref() {
+                    let Some(set) = char_domain(types, expr, budget)? else {
+                        return Ok(None);
+                    };
+                    resolved.push(Rc::new(TextRule::Chars(set, expr.key().into())));
+                } else {
+                    resolved.push(rule.clone());
+                }
+            }
+            d.text.refine(&resolved, *span, budget)?;
+            d.stages
+                .push(ValidationStage::Text(text::TextRules::from_rules(
+                    &resolved,
+                )));
             return Ok(Some(d));
         }
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
@@ -140,15 +377,112 @@ fn atom<'a>(
             ));
         }
     };
-    let set = IntegerSet::from_intervals(ranges.clone());
-    d.bounds = Some(Arc::new(if let Some(parent) = d.bounds {
+    let set = Arc::new(IntegerSet::from_intervals(ranges.clone()));
+    d.stages.push(ValidationStage::Bounds(set.clone()));
+    d.bounds = Some(if let Some(parent) = d.bounds {
         budget.charge_domain(parent.cost() + set.cost(), span)?;
-        parent.intersection(&set)
+        Arc::new(parent.intersection(&set))
     } else {
         set
-    }));
+    });
     d.correction = None;
     Ok(Some(d))
+}
+
+fn char_domain(
+    types: &Types<'_>,
+    expr: &CharExpr,
+    budget: &mut Budget,
+) -> Result<Option<Arc<IntegerSet>>> {
+    let mut stack: Vec<Arc<IntegerSet>> = Vec::new();
+    for part in &expr.0 {
+        match part {
+            CharPart::Atom(name, at, constraint) => {
+                if other_scalar(name) {
+                    return Err(at.gap(name));
+                }
+                if matches!(name.as_str(), "int" | "bool" | "string" | "void") {
+                    return Err(at.error(
+                        DiagnosticCode::WrongType,
+                        "chars requires a character domain",
+                    ));
+                }
+                let parent = if name == "char" {
+                    None
+                } else {
+                    let Some(domain) = types.get(name.as_str()) else {
+                        return Err(at.error(
+                            DiagnosticCode::UnknownType,
+                            format!("unknown type '{name}'"),
+                        ));
+                    };
+                    let Some(domain) = domain else {
+                        return Ok(None);
+                    };
+                    if domain.ty != Type::Char {
+                        return Err(at.error(
+                            DiagnosticCode::WrongType,
+                            "chars requires a character domain",
+                        ));
+                    }
+                    if domain.stages.has_predicates() || domain.post_predicate_constraints {
+                        return Err(at.gap("character domains with predicates"));
+                    }
+                    domain.bounds.as_ref()
+                };
+                let mut set = parent.cloned().unwrap_or_else(|| {
+                    Arc::new(IntegerSet::from_intervals(vec![(
+                        0.into(),
+                        0x10f7ffu32.into(),
+                    )]))
+                });
+                if let Some(constraint) = constraint {
+                    match constraint {
+                        Constraint::Bounds {
+                            base: Type::Char,
+                            ranges,
+                            span,
+                        } => {
+                            let refinement = IntegerSet::from_intervals(ranges.clone());
+                            budget.charge_domain(set.cost() + refinement.cost(), *span)?;
+                            set = Arc::new(set.intersection(&refinement));
+                        }
+                        Constraint::Unsupported(span, name) => return Err(span.gap(name)),
+                        Constraint::Invalid(span, reason) => {
+                            return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
+                        }
+                        Constraint::Extended { at, .. } => return Err(at.gap("extended range")),
+                        Constraint::Bounds { span, .. }
+                        | Constraint::Text(span, _)
+                        | Constraint::Other(span) => {
+                            return Err(span.error(
+                                DiagnosticCode::InvalidDeclaration,
+                                "constraint does not apply to character domain",
+                            ));
+                        }
+                    }
+                }
+                stack.push(set);
+            }
+            CharPart::Combine(op, at) => {
+                let right = stack.pop().expect("parsed set operand");
+                let left = stack.pop().expect("parsed set operand");
+                budget.charge_domain(left.cost() + right.cost(), *at)?;
+                stack.push(Arc::new(match op {
+                    SetOp::Union => left.union(&right),
+                    SetOp::Intersection => left.intersection(&right),
+                    SetOp::Difference => left.difference(&right),
+                }));
+            }
+            CharPart::Other(at) => {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "chars requires a character domain",
+                ));
+            }
+        }
+    }
+    Ok(stack.pop())
 }
 
 fn combine<'a>(
@@ -158,13 +492,20 @@ fn combine<'a>(
     at: Span,
     budget: &mut Budget,
 ) -> Result<Domain<'a>> {
+    if a.stages.has_predicates() || b.stages.has_predicates() {
+        return Err(at.gap("set expressions with predicates"));
+    }
     if a.ty != b.ty {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
     }
-    if a.ty != Type::Int {
+    if !matches!(a.ty, Type::Int | Type::Char) {
         return Err(at.gap("non-integer set operation"));
     }
-    let all = IntegerSet::all();
+    let all = if a.ty == Type::Char {
+        IntegerSet::from_intervals(vec![(0.into(), 0x10f7ffu32.into())])
+    } else {
+        IntegerSet::all()
+    };
     let left = a.bounds.as_deref().unwrap_or(&all);
     let right = b.bounds.as_deref().unwrap_or(&all);
     budget.charge_domain(left.cost() + right.cost(), at)?;
@@ -173,13 +514,62 @@ fn combine<'a>(
         SetOp::Intersection => left.intersection(right),
         SetOp::Difference => left.difference(right),
     };
+    let set = Arc::new(set);
+    let mut stages = ValidationStages::default();
+    stages.push(ValidationStage::Bounds(set.clone()));
     Ok(Domain {
-        ty: Type::Int,
+        ty: a.ty,
         name: None,
+        fields: None,
+        variants: None,
+        enum_origin: None,
+        structure: Some(
+            format!(
+                "combine:{}:{}:{}",
+                op as u8,
+                a.structure.as_deref().unwrap_or(""),
+                b.structure.as_deref().unwrap_or("")
+            )
+            .into(),
+        ),
+        stages,
+        post_predicate_constraints: false,
         correction: None,
         text: Default::default(),
-        bounds: Some(Arc::new(set)),
+        bounds: Some(set),
     })
+}
+
+fn references<'a>(
+    types: &Types<'a>,
+    expr: &TypeExpr<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+) {
+    if expr
+        .0
+        .iter()
+        .all(|part| matches!(part, TypePart::Atom(..) | TypePart::Combine(..)))
+    {
+        domain(types, expr, errors, budget);
+        return;
+    }
+    for part in &expr.0 {
+        match part {
+            TypePart::Atom(name, constraint) => {
+                record(errors, atom(types, *name, constraint.as_ref(), budget));
+            }
+            TypePart::Record(fields, _) => {
+                for field in fields {
+                    if let Some(ty) = &field.ty {
+                        references(types, ty, errors, budget);
+                    }
+                }
+            }
+            TypePart::Array(element, _) => references(types, element, errors, budget),
+            TypePart::Enum(..) | TypePart::Combine(..) => {}
+        }
+    }
 }
 
 pub(super) fn domain<'a>(
@@ -196,6 +586,65 @@ pub(super) fn domain<'a>(
         let value = match part {
             TypePart::Atom(name, c) => {
                 record(errors, atom(types, *name, c.as_ref(), budget)).flatten()
+            }
+            TypePart::Record(fields, at) => {
+                let resolved = fields
+                    .iter()
+                    .map(|field| {
+                        field
+                            .ty
+                            .as_ref()
+                            .and_then(|ty| domain(types, ty, errors, budget))
+                            .map(|d| (field.name.0, d))
+                    })
+                    .collect::<Option<Vec<_>>>();
+                resolved.map(|fields| Domain {
+                    ty: Type::Record(at.0),
+                    name: None,
+                    fields: Some(Arc::new(fields)),
+                    variants: None,
+                    enum_origin: None,
+                    structure: None,
+                    stages: Default::default(),
+                    post_predicate_constraints: false,
+                    bounds: None,
+                    correction: None,
+                    text: Default::default(),
+                })
+            }
+            TypePart::Enum(variants, at) => {
+                let mut seen = HashMap::new();
+                for variant in variants {
+                    if let Some(first) = seen.insert(variant.0, variant.1) {
+                        errors.push(
+                            variant
+                                .1
+                                .error(
+                                    DiagnosticCode::DuplicateBinding,
+                                    format!("duplicate enum variant '{}'", variant.0),
+                                )
+                                .related(first, "first variant"),
+                        );
+                    }
+                }
+                Some(Domain {
+                    ty: Type::Enum(at.0),
+                    name: None,
+                    fields: None,
+                    variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
+                    enum_origin: Some(at.0),
+                    structure: None,
+                    stages: Default::default(),
+                    post_predicate_constraints: false,
+                    text: Default::default(),
+                    bounds: None,
+                    correction: None,
+                })
+            }
+            TypePart::Array(element, at) => {
+                references(types, element, errors, budget);
+                errors.push(Span(at.0, at.0 + 5).gap("array type execution"));
+                None
             }
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
@@ -217,6 +666,16 @@ fn declared<'a>(
 ) -> Option<Domain<'a>> {
     let mut ty = domain(types, &d.ty, errors, budget)?;
     ty.name = Some(d.name.0);
+    if matches!(ty.ty, Type::Record(_)) {
+        ty.ty = Type::Record(d.name.1.0);
+    }
+    if matches!(ty.ty, Type::Enum(_)) {
+        ty.ty = Type::Enum(d.name.1.0);
+    }
+    if let Some(predicate) = &d.predicate {
+        ty.stages
+            .push(ValidationStage::Predicate(predicate.0, predicate.1.clone()));
+    }
     ty.correction = d.correction.map(|(kind, _)| kind);
     if let Some((kind, span)) = d.correction {
         if ty.ty != Type::Int || !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous) {
@@ -251,17 +710,6 @@ pub(super) fn declarations<'a>(
         }
         index.insert(name, decl);
     }
-    if require_entry
-        && file.main.is_none()
-        && file.functions.is_empty()
-        && file.families.is_empty()
-        && !index.contains_key("main")
-    {
-        errors.push(
-            file.end
-                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
-        );
-    }
 
     // Multiple operands turn alias chains into a directed graph. Iterative
     // Kosaraju traversal keeps long forward-reference chains off the stack.
@@ -279,12 +727,24 @@ pub(super) fn declarations<'a>(
         if !ids.contains_key(d.name.0) {
             continue;
         }
-        for part in &d.ty.0 {
-            if let TypePart::Atom(name, _) = part {
-                if let Some(&j) = ids.get(name.0) {
-                    edges[i].push(j);
-                    reverse[j].push(i);
-                }
+        for name in &d.dependencies {
+            if let Some(&j) = ids.get(name.0) {
+                edges[i].push(j);
+                reverse[j].push(i);
+            } else if !matches!(name.0, "int" | "bool" | "string" | "char" | "void")
+                && !other_scalar(name.0)
+                && !index.contains_key(name.0)
+                && !invalid_types.contains(name.0)
+                && !d
+                    .ty
+                    .0
+                    .iter()
+                    .any(|part| matches!(part, TypePart::Atom(direct, _) if direct.1 == name.1))
+            {
+                errors.push(name.1.error(
+                    DiagnosticCode::UnknownType,
+                    format!("unknown type '{}'", name.0),
+                ));
             }
         }
     }
@@ -369,10 +829,157 @@ pub(super) fn declarations<'a>(
         }
         types.entry(d.name.0).or_insert(ty);
     }
+    if require_entry
+        && file.main.is_none()
+        && file.functions.is_empty()
+        && file.families.is_empty()
+        && !index.contains_key("main")
+        && !errors.iter().any(|e| e.code == "UnsupportedCore")
+    {
+        errors.push(
+            file.end
+                .error(DiagnosticCode::InvalidEntry, "missing fn main()"),
+        );
+    }
     types
 }
 
 impl<'a> Checker<'a> {
+    fn predicate_test(
+        &mut self,
+        at: Span,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+        predicate: &Expr<'a>,
+    ) -> Result<Reg> {
+        self.locals.0.push(HashMap::new());
+        self.locals.insert(
+            "value",
+            Local {
+                mutable: Some(false),
+                span: at,
+                domain: Some(domain.clone()),
+                value: Some(Candidate {
+                    name: None,
+                    pending: false,
+                    ..value
+                }),
+            },
+        );
+        let result = self.expr(predicate).map(|candidate| candidate.id);
+        self.locals.0.pop();
+        result.ok_or_else(|| at.gap("predicate lowering"))
+    }
+
+    fn validation_stage_test(
+        &mut self,
+        at: Span,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+        stage: &ValidationStage<'a>,
+    ) -> Result<Reg> {
+        match stage {
+            ValidationStage::Bounds(set) => {
+                self.budget.charge_domain(2 * set.cost(), at)?;
+                let input = if domain.ty == Type::Char {
+                    self.apply(at, Op::ScalarRank, vec![value.id])?
+                } else {
+                    value.id
+                };
+                let mut combined = None;
+                for (lo, hi) in set.runs() {
+                    let lower = self.constant(at, Value::Int(lo.clone()))?;
+                    let upper = self.constant(at, Value::Int(hi))?;
+                    let test = self.apply(at, Op::Between, vec![input, lower, upper])?;
+                    combined = Some(match combined {
+                        None => test,
+                        Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                    });
+                }
+                match combined {
+                    None => self.constant(at, Value::Bool(set.inverted())),
+                    Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test]),
+                    Some(test) => Ok(test),
+                }
+            }
+            ValidationStage::Text(rules) => rules.membership(self, at, value),
+            ValidationStage::Predicate(predicate_at, predicate) => {
+                self.predicate_test(*predicate_at, value, domain, predicate)
+            }
+        }
+    }
+
+    fn validation_stages(
+        &mut self,
+        at: Span,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+        mut combined: Option<Reg>,
+    ) -> Result<Reg> {
+        let stages = domain
+            .stages
+            .ordered(at, &mut self.budget)?
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for stage in stages {
+            let Some(old) = combined else {
+                combined = Some(self.validation_stage_test(at, value, domain, &stage)?);
+                continue;
+            };
+            let prior_truth = matches!(self.fact(old), Value::Bool(true));
+            let branch = self.mark(
+                at,
+                Inst::Branch(
+                    old,
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                ),
+            );
+            let rhs = self.mark(at, Inst::Block);
+            let was_skipped = self.skipped;
+            self.skipped |= !prior_truth && value.knowledge != Knowledge::TypeOnly;
+            let test = self.validation_stage_test(at, value, domain, &stage)?;
+            self.skipped = was_skipped;
+            let fact = if prior_truth {
+                self.fact(test).clone()
+            } else {
+                Value::Bool(false)
+            };
+            let join = self.program.0.len() + 1;
+            self.mark(
+                at,
+                Inst::Jump(Edge {
+                    target: join,
+                    args: vec![test],
+                }),
+            );
+            self.mark(at, Inst::Block);
+            self.program.0[branch].inst = Inst::Branch(
+                old,
+                Edge {
+                    target: rhs,
+                    args: vec![],
+                },
+                Edge {
+                    target: join,
+                    args: vec![old],
+                },
+            );
+            combined = Some(self.push(at, Inst::Param, Some(fact))?);
+        }
+        match combined {
+            Some(id) => Ok(id),
+            None => self.constant(at, Value::Bool(true)),
+        }
+    }
+
     pub(super) fn metadata(
         &mut self,
         name: Name<'a>,
@@ -380,6 +987,25 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<Candidate<'a>> {
         let d = record(&mut self.errors, resolve(&self.types, name))??;
+        if let Type::Enum(_) = d.ty {
+            if member.0 == "size" {
+                let Some(size) = d.variants.as_ref().map(|variants| variants.len()) else {
+                    return self.unsupported(member.1, "enum metadata");
+                };
+                let result = self.constant(span, Value::Int(size.into()));
+                return Some(Candidate {
+                    id: record(&mut self.errors, result)?,
+                    name: None,
+                    knowledge: Knowledge::Constant,
+                    pending: false,
+                });
+            }
+            self.errors.push(member.1.error(
+                DiagnosticCode::InvalidDomain,
+                format!("enum '{}' has no {} metadata", name.0, member.0),
+            ));
+            return None;
+        }
         if d.ty != Type::Int {
             return self.unsupported(member.1, "non-integer metadata");
         }
@@ -420,47 +1046,235 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
-        if self.fact(v.id).ty() != d.ty {
+        if let Type::Record(_) = d.ty {
+            let source = self
+                .record_domains
+                .get(&v.id)
+                .cloned()
+                .or_else(|| v.name.and_then(|n| self.types.get(n).cloned().flatten()));
+            let (Some(source), Some(expected)) = (source, d.fields.as_ref()) else {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible record fields",
+                ));
+            };
+            let Some(actual) = source.fields.as_ref() else {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible record fields",
+                ));
+            };
+            self.record_membership_sources.insert(at, source.clone());
+            if actual.len() != expected.len()
+                || expected.iter().any(|(name, field)| {
+                    actual
+                        .iter()
+                        .find(|(key, _)| key == name)
+                        .is_none_or(|(_, source)| {
+                            source.ty != field.ty
+                                && !matches!(
+                                    (source.ty, field.ty),
+                                    (Type::Record(_), Type::Record(_))
+                                )
+                        })
+                })
+            {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible record fields",
+                ));
+            }
+            let layout = actual.iter().map(|(_, field)| field.ty).collect::<Vec<_>>();
+            let mut combined = None;
+            for (name, target) in expected.iter() {
+                let short =
+                    combined.filter(|_| target.has_pattern() || target.stages.has_predicates());
+                let prior_truth = short
+                    .map(|old| matches!(self.fact(old), Value::Bool(true)))
+                    .unwrap_or(true);
+                let branch = short.map(|old| {
+                    self.mark(
+                        at,
+                        Inst::Branch(
+                            old,
+                            Edge {
+                                target: 0,
+                                args: vec![],
+                            },
+                            Edge {
+                                target: 0,
+                                args: vec![],
+                            },
+                        ),
+                    )
+                });
+                let rhs = branch.map(|_| self.mark(at, Inst::Block));
+                let (index, (_, field)) = actual
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (key, _))| key == name)
+                    .unwrap();
+                let fact = match self.fact(v.id) {
+                    Value::Record(_, fields) => fields
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| Self::placeholder(field)),
+                    _ => Self::placeholder(field),
+                };
+                let id = self.push(
+                    at,
+                    Inst::Field {
+                        record: v.id,
+                        index,
+                        layout: layout.clone(),
+                    },
+                    Some(fact),
+                )?;
+                if matches!(field.ty, Type::Record(_)) {
+                    self.record_domains.insert(id, field.clone());
+                }
+                let was_skipped = self.skipped;
+                self.skipped |= !prior_truth && v.knowledge != Knowledge::TypeOnly;
+                let tested = self.membership(
+                    at,
+                    Candidate {
+                        id,
+                        name: field.name,
+                        pending: false,
+                        knowledge: v.knowledge,
+                    },
+                    target.clone(),
+                );
+                self.skipped = was_skipped;
+                let test = tested?.id;
+                combined = Some(match combined {
+                    None => test,
+                    Some(old) if branch.is_some() => {
+                        let fact = if prior_truth {
+                            self.fact(test).clone()
+                        } else {
+                            Value::Bool(false)
+                        };
+                        let join = self.program.0.len() + 1;
+                        self.mark(
+                            at,
+                            Inst::Jump(Edge {
+                                target: join,
+                                args: vec![test],
+                            }),
+                        );
+                        self.mark(at, Inst::Block);
+                        self.program.0[branch.unwrap()].inst = Inst::Branch(
+                            old,
+                            Edge {
+                                target: rhs.unwrap(),
+                                args: vec![],
+                            },
+                            Edge {
+                                target: join,
+                                args: vec![old],
+                            },
+                        );
+                        self.push(at, Inst::Param, Some(fact))?
+                    }
+                    Some(old) => self.apply(at, Op::Both, vec![old, test])?,
+                });
+            }
+            let id = match combined {
+                Some(id) => id,
+                None => self.constant(at, Value::Bool(true))?,
+            };
+            let id = self.validation_stages(at, v, &d, Some(id))?;
+            return Ok(Candidate {
+                id,
+                name: None,
+                pending: false,
+                knowledge: v.knowledge,
+            });
+        }
+        let same_enum_origin = matches!(d.ty, Type::Enum(_))
+            && v.name
+                .and_then(|name| self.types.get(name).cloned().flatten())
+                .is_some_and(|source| source.enum_origin == d.enum_origin);
+        if self.fact(v.id).ty() != d.ty && !same_enum_origin {
             return Err(at.error(
                 DiagnosticCode::WrongType,
                 "membership requires compatible base types",
             ));
         }
-        // Each interval comparison reads the same register. No constructor,
-        // pending write, or corrective policy runs during this observation.
-        let id = if d.ty == Type::String {
-            d.text.membership(self, at, v.id)?
-        } else if let Some(set) = d.bounds {
-            // Each pair emits two constants, a comparison and at most one union.
-            self.budget.charge_domain(2 * set.cost(), at)?;
-            let input = if d.ty == Type::Char {
-                self.apply(at, Op::ScalarRank, vec![v.id])?
-            } else {
-                v.id
-            };
-            let mut combined = None;
-            for (lo, hi) in set.runs() {
-                let lower = self.constant(at, Value::Int(lo.clone()))?;
-                let upper = self.constant(at, Value::Int(hi))?;
-                let test = self.apply(at, Op::Between, vec![input, lower, upper])?;
-                combined = Some(match combined {
-                    None => test,
-                    Some(old) => self.apply(at, Op::Either, vec![old, test])?,
-                });
-            }
-            match combined {
-                None => self.constant(at, Value::Bool(set.inverted()))?,
-                Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test])?,
-                Some(test) => test,
-            }
-        } else {
-            self.constant(at, Value::Bool(true))?
-        };
+        let id = self.validation_stages(at, v, &d, None)?;
         Ok(Candidate {
             id,
             name: None,
             knowledge: v.knowledge,
             pending: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod predicate_tests {
+    use super::*;
+
+    #[test]
+    fn refinements_retain_inherited_predicate_identity_and_order() {
+        let source = "type Positive is int where value>0;type Alias is Positive;type Small is Alias where value<10;fn main(){}";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let file = crate::parse::file(&tokens).unwrap();
+        let mut errors = vec![];
+        let modules = functions::register(&file, &mut errors);
+        let mut budget = Budget::default();
+        let types = declarations(
+            &file,
+            &mut errors,
+            &mut budget,
+            &modules.invalid_types,
+            true,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let positive = types["Positive"].as_ref().unwrap();
+        let alias = types["Alias"].as_ref().unwrap();
+        let small = types["Small"].as_ref().unwrap();
+        assert_eq!(positive.stages.predicate_count, 1);
+        assert_eq!(alias.stages.predicate_count, 1);
+        assert_eq!(small.stages.predicate_count, 2);
+        let positive_ids = positive.stages.predicate_ids().collect::<Vec<_>>();
+        let small_ids = small.stages.predicate_ids().collect::<Vec<_>>();
+        assert_eq!(positive_ids[0], small_ids[1]);
+        let ordered = small.stages.ordered(Span(0, 0), &mut budget).unwrap();
+        let predicates = ordered
+            .into_iter()
+            .filter_map(|stage| match stage {
+                ValidationStage::Predicate(_, expr) => Some(expr),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &source[predicates[1].span.0..predicates[1].span.1],
+            "value<10"
+        );
+    }
+
+    #[test]
+    fn long_shared_validation_stage_chains_drop_iteratively() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                let set = Arc::new(IntegerSet::from_intervals(vec![(0.into(), 1.into())]));
+                let mut stages = ValidationStages::default();
+                stages.push(ValidationStage::Bounds(set.clone()));
+                let first = Rc::downgrade(stages.tail.as_ref().unwrap());
+                for _ in 0..100_000 {
+                    stages.push(ValidationStage::Bounds(set.clone()));
+                }
+                let shared = stages.clone();
+                drop(stages);
+                assert!(first.upgrade().is_some());
+                drop(shared);
+                assert!(first.upgrade().is_none());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

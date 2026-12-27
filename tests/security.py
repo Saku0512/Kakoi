@@ -228,7 +228,7 @@ class Workflows(unittest.TestCase):
                 new.unlink()
             config = root / ".github/dependabot.yml"
             for old, new in [("cargo", "github-actions"), ("directory: /", "directory: /crates"),
-                             ("weekly", "monthly"), ("release/v0.2.0", "main")]:
+                             ("weekly", "monthly"), ("release/v0.3.0", "main")]:
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)
@@ -310,12 +310,13 @@ class Workflows(unittest.TestCase):
             output = Path(tmp) / "output"
             valid = dict(GITHUB_SHA=sha, GITHUB_OUTPUT=str(output), DESKTOP="success", LINUX="success")
             for job in ("apple_windows", "linux_hosts"):
-                keys = jobs[job]["outputs"]
+                keys = {k: v for k, v in jobs[job]["outputs"].items() if k != "installer_receipt"}
                 self.assertEqual(len(keys), len(jobs[job]["strategy"]["matrix"]["include"]))
                 for key in keys:
                     self.assertEqual(step["env"][key.upper()], "${{ needs." + job + ".outputs." + key + " }}")
                     valid[key.upper()] = sha + ":" + f"{len(valid):064x}"
             self.assertEqual(len(valid), 11)
+            valid["INSTALLER"] = sha + ":" + "e" * 64
             for key, value in [(None, None)] + [
                 (key, bad) for key in step["env"] for bad in ("", "b" * 40, "skipped", "failure")
             ]:
@@ -327,14 +328,17 @@ class Workflows(unittest.TestCase):
                     if key:
                         self.assertEqual(output.read_text(), "")
                     else:
-                        receipts, revision = output.read_text().splitlines()
+                        receipts, installer, revision = output.read_text().splitlines()
                         self.assertEqual(revision, f"checked_sha={sha}")
+                        self.assertEqual(installer, f"installer_receipt={valid['INSTALLER']}")
                         self.assertEqual(json.loads(receipts.removeprefix("receipts=")),
-                                         {k.lower(): valid[k] for k in step["env"] if k not in ("DESKTOP", "LINUX")})
+                                         {k.lower(): valid[k] for k in step["env"]
+                                          if k not in ("DESKTOP", "LINUX", "INSTALLER")})
 
     def test_candidate_cannot_substitute_other_results_for_native_checks(self):
         env = self.candidate["jobs"]["verify"]["steps"][0]["env"]
         for key, replacement in (("NATIVE", env["EVIDENCE"]), ("NATIVE_SHA", "${{ github.sha }}"),
+                                 ("SITE", env["EVIDENCE"]),
                                  ("EVIDENCE", env["SCOPE"]), ("SCOPE", env["EVIDENCE"]),
                                  ("MODE", env["VERIFIED_MODE"]), ("VERIFIED_MODE", env["MODE"])):
             with self.subTest(key=key), patch.dict(env, {key: replacement}), self.assertRaisesRegex(
@@ -345,6 +349,8 @@ class Workflows(unittest.TestCase):
         gate = self.candidate["jobs"]["verify"]["steps"][0]
         valid = dict(GITHUB_SHA="a" * 40, SCOPE="success", MODE="full", EVIDENCE="success",
                      VERIFIED_MODE="full", NATIVE="success", NATIVE_SHA="a" * 40,
+                     INSTALLER_RECEIPT="a" * 40 + ":" + "b" * 64,
+                     SITE="success",
                      GITHUB_EVENT_NAME="pull_request")
         docs = dict(MODE="docs", VERIFIED_MODE="docs", NATIVE="skipped", NATIVE_SHA="")
         for changes, ok in [
@@ -353,6 +359,7 @@ class Workflows(unittest.TestCase):
             (dict(**docs, GITHUB_EVENT_NAME="workflow_dispatch"), False),
             (dict(NATIVE="skipped"), False), (dict(NATIVE="failure"), False),
             (dict(NATIVE_SHA=""), False), (dict(NATIVE_SHA="b" * 40), False),
+            (dict(SITE="failure"), False), (dict(SITE="skipped"), False),
             (dict(SCOPE="skipped"), False), (dict(EVIDENCE="cancelled"), False),
             (dict(VERIFIED_MODE="docs"), False), (dict(MODE="", VERIFIED_MODE=""), False),
         ]:
@@ -362,10 +369,10 @@ class Workflows(unittest.TestCase):
 
     def test_release_needs_every_sbom_and_receipt(self):
         steps = self.candidate["jobs"]["publish"]["steps"]
-        for step in steps[5:-1]:
+        for step in steps[6:-1]:
             with patch.dict(step["with"], {"subject-path": "another-archive"}), self.assertRaises(ValueError):
                 policy.workflow("candidate.yml", self.candidate)
-        for step in (steps[4], steps[-1]):
+        for step in (steps[5], steps[-1]):
             with patch.dict(step["env"], {"KAKOI_NATIVE_RECEIPTS": ""}), self.assertRaises(ValueError):
                 policy.workflow("candidate.yml", self.candidate)
         doc = policy.read(ROOT / ".github/workflows/portability.yml")
@@ -424,7 +431,7 @@ class Workflows(unittest.TestCase):
 
     def test_checks_cannot_be_silently_removed(self):
         for filename, key in [("security.yml", "schedule"), ("security.yml", "workflow_call"),
-                              ("candidate.yml", "pull_request")]:
+                              ("candidate.yml", "pull_request"), ("docs-site.yml", "workflow_call")]:
             doc = policy.read(ROOT / ".github/workflows" / filename)
             if key == "pull_request":
                 doc["on"][key]["branches"] = ["main"]
@@ -432,6 +439,39 @@ class Workflows(unittest.TestCase):
                 del doc["on"][key]
             with self.subTest(key=key), self.assertRaises(ValueError):
                 policy.workflow(filename, doc)
+
+    def test_site_build_is_part_of_the_required_candidate_gate(self):
+        for change in ("missing job", "missing need", "missing check"):
+            doc = deepcopy(self.candidate)
+            if change == "missing job":
+                del doc["jobs"]["site"]
+            elif change == "missing need":
+                doc["jobs"]["verify"]["needs"].remove("site")
+            else:
+                doc["jobs"]["verify"]["steps"][0]["run"] = "exit 0"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                policy.workflow("candidate.yml", doc)
+        doc = policy.read(ROOT / ".github/workflows/docs-site.yml")
+        doc["jobs"]["build"]["steps"][2]["run"] = "exit 0"
+        with self.assertRaisesRegex(ValueError, "documentation build or preview was removed"):
+            policy.workflow("docs-site.yml", doc)
+
+    def test_pages_preview_cannot_publish_a_pr_or_skip_its_build(self):
+        source = policy.read(ROOT / ".github/workflows/pages-preview.yml")
+        for change in ("pr trigger", "other branch", "skip build", "extra write", "unchecked artifact"):
+            doc = deepcopy(source)
+            if change == "pr trigger":
+                doc["on"]["pull_request"] = {"branches": ["release/v0.3.0"]}
+            elif change == "other branch":
+                doc["on"]["push"]["branches"] = ["release/v*"]
+            elif change == "skip build":
+                doc["jobs"]["deploy"]["needs"] = []
+            elif change == "extra write":
+                doc["jobs"]["build"]["permissions"] = {"contents": "write"}
+            else:
+                doc["jobs"]["build"]["steps"][2]["run"] = "exit 0"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                policy.workflow("pages-preview.yml", doc)
 
     def test_confirmation_records_only_the_checked_commit(self):
         security = policy.read(ROOT / ".github/workflows/security.yml")

@@ -4,7 +4,7 @@
 
 # Kakoi
 
-English · [日本語](README.ja.md) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
+English · [日本語](README.ja.md) · [Documentation preview](https://saku0512.github.io/Kakoi/en/) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
 
 Kakoi is a statically typed programming language. A type defines which values it accepts and what happens when a result falls outside its bounds.
 
@@ -13,8 +13,8 @@ Kakoi is a statically typed programming language. A type defines which values it
 Kakoi source files use the `.koi` extension. In this example, the type of `hour` determines what happens at midnight.
 
 ```text
-type Hour = int[0..23] => wrap;
-type Name = string[len: 1..16];
+type Hour is int[0..23] => wrap;
+type Name is string[len: 1..16];
 
 fn main() {
     let name: Name = "Saku";
@@ -28,7 +28,7 @@ fn main() {
 
 ## Run the clock on Linux
 
-To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.2.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
+To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.3.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
 
 ```sh
 sh scripts/install.sh
@@ -46,7 +46,7 @@ Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi
 
 ## From a die to a guarded bonus
 
-Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit and use a membership test to make a write safe. The [compatibility matrix](docs/compatibility.md) covers the v0.2.0 candidate targeting language v0.3.0 with extensions disabled. The [native targets](docs/native-platforms.md) list seven builds; the published v0.1.0 release targets Linux x86-64 with glibc.
+Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit and validate a reservation with nominal IDs, records, patterns and a `where` predicate. The [compatibility matrix](docs/compatibility.md) covers the compiler v0.3.0 candidate targeting language v0.3.0 with extensions disabled. The [native targets](docs/native-platforms.md) list seven builds; compiler v0.2.0 remains the latest published release until this candidate is approved.
 
 ## Try the constraints
 
@@ -66,7 +66,7 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Scalar programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and scalar membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including UTF-8 byte limits and exact prefix and suffix checks. [Finite integer loops](docs/compiler.md#finite-integer-loops) visit each distinct value in ascending order. Run `kakoi run examples/sum.koi` to print `8385`. In the v0.2.0 candidate the sum is a function. Try [recursion and nested returns](examples/functions.koi) with `kakoi run examples/functions.koi -O3`. Aggregates and counted draws remain unsupported.
+Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including character domains, UTF-8 byte limits and bounded patterns. [Finite integer loops](docs/compiler.md#finite-integer-loops) visit each distinct value in ascending order. Run `kakoi run examples/sum.koi` to print `8385`, try [recursion and nested returns](examples/functions.koi) with `kakoi run examples/functions.koi -O3`, and run `kakoi run examples/reservation.koi` for the v0.3.0 record and predicate example. Counted draws remain unsupported.
 
 `kakoi check` can [check guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) for single integer and Boolean draws. It considers all possible values. Both engines support [single draws](docs/compiler.md#single-draws). Run `kakoi run examples/die.koi` to roll a six-sided die. To select the fourth distinct value from a set with a gap, run `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret`. It prints `2`.
 
@@ -97,7 +97,7 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 ## Project status
 
-[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published 0.1.0 Linux installation guide](docs/install-v0.1.0.md), and the [0.2.0 native candidate installation guide](docs/native_distribution.md).
+[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published v0.2.0 native distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/native_distribution.md), and the [v0.3.0 candidate installation guide](docs/native_distribution.md).
 
 The [0.1.0 compiler](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the specification's five-turn example with a separate `attack` function in v0.5.0 and a stable toolchain in v1.0.0.
 

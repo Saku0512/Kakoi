@@ -21,7 +21,7 @@ fn names_are_resolved_in_conditions_and_loop_bodies() {
         ("if(true){}else if(lost){}", "UnknownName", "lost"),
         ("for(i in Absent){}", "UnknownType", "Absent"),
     ] {
-        let src = format!("type T=int;fn main(){{{body}}}");
+        let src = format!("type T is int;fn main(){{{body}}}");
         let err = check(src.as_bytes()).unwrap_err();
         assert_eq!(err.code, code, "{src}: {err:?}");
         assert_eq!(err.span.0, src.rfind(symbol).unwrap(), "{src}");
@@ -36,10 +36,10 @@ fn nested_binders_are_distinct_and_types_have_their_own_namespace() {
         "if(true){let print=1;}print(0);",
         "if(false){print(1);}else if(true){}else{}",
     ] {
-        let src = format!("type T=int[1];fn main(){{{body}}}");
+        let src = format!("type T is int[1];fn main(){{{body}}}");
         check(src.as_bytes()).unwrap();
     }
-    let loop_src = b"type T=int[1];fn main(){let T=1;for(T in T){let x:T=T;if(true){let T=T;}}}";
+    let loop_src = b"type T is int[1];fn main(){let T=1;for(T in T){let x:T=T;if(true){let T=T;}}}";
     check(loop_src).unwrap();
     let src = "fn main(){let x=1;if(true){let x=x; x=2;} x=3;}";
     let errors = check_all(src.as_bytes()).unwrap_err();
@@ -124,7 +124,7 @@ fn resolution_visits_every_sibling_without_evaluating_or_enabling_deferred_synta
         "if(false){let T=1;print(T::size,?T,T in T,[T][T],{key:T}.key);return;}",
         "for(i in int[0..5 step 2]){print(i);}",
     ] {
-        let src = format!("type T=int[0..1];fn main(){{{body}}}");
+        let src = format!("type T is int[0..1];fn main(){{{body}}}");
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
             "UnsupportedCore",

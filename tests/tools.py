@@ -60,13 +60,13 @@ class Tools(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.file])
 
     def test_declaration_check_mode_and_diagnostic_span(self):
-        fragment = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x); }".encode()
+        fragment = "/* 海 */ type T is int; fn f(x: T) -> T { return f(x); }".encode()
         self.file.write_bytes(fragment)
         self.cli("check", "--declarations", self.file)
         for command in (("check",), ("build",), ("run", "--interpret")):
             self.assertIn(b"InvalidEntry", self.cli(*command, self.file, status=1)[1])
 
-        bad = "/* 海 */ type T = int; fn f(x: T) -> T { return f(x, true); }".encode()
+        bad = "/* 海 */ type T is int; fn f(x: T) -> T { return f(x, true); }".encode()
         self.file.write_bytes(bad)
         expected = bad.index(b"f(x, true)")
         flag = "--diagnostic-format=json"
@@ -117,6 +117,34 @@ class Tools(unittest.TestCase):
                     self.assertEqual(self.cli("run", self.file, "--interpret")[0], b"9\n")
         self.cli("fmt", "--declarations", "--declarations", status=2)
 
+    def test_fmt_v03_aggregates_patterns_and_predicates(self):
+        raw = (
+            '/* 海 */type Status is enum{Pending,Confirmed};'
+            'type Name is string[pattern:/[A-Z][a-z]+/];'
+            'type R is struct{guest:Name;status:Status;start:int;end:int;}'
+            'where{/* keep */value.start<value.end};'
+            'fn main(){let raw="A //  B";'
+            'let r:R={status:Status.Confirmed,guest:"Alice",start:1,end:2};'
+            'print(raw,r.guest);}'
+        ).encode()
+        expected = (
+            '/* 海 */ type Status is enum { Pending, Confirmed };\n'
+            'type Name is string[pattern: /[A-Z][a-z]+/];\n'
+            'type R is struct { guest: Name; status: Status; start: int; end: int; } '
+            'where { /* keep */ value.start < value.end };\n\n'
+            'fn main() {\n'
+            '    let raw = "A //  B";\n'
+            '    let r: R = { status: Status.Confirmed, guest: "Alice", start: 1, end: 2 };\n'
+            '    print(raw, r.guest);\n'
+            '}\n'
+        ).encode()
+        formatted = self.cli("fmt", data=raw)[0]
+        self.assertEqual(formatted, expected)
+        self.assertEqual(self.cli("fmt", data=formatted)[0], expected)
+        self.cli("fmt", "--check", data=formatted)
+        self.file.write_bytes(formatted)
+        self.assertEqual(self.cli("run", self.file, "--interpret")[0], b"A //  B Alice\n")
+
     def test_function_fragment_diagnostics(self):
         prefix = "/* 海 */ ".encode()
         for code, src, token in [
@@ -150,7 +178,7 @@ class Tools(unittest.TestCase):
 
     def test_session_functions(self):
         script = b"""var n=9
-type Hour=int[0..23]=>wrap; fn next(x:Hour)->Hour{
+type Hour is int[0..23]=>wrap; fn next(x:Hour)->Hour{
     return x+1;
 }
 let h=next(23)
@@ -276,7 +304,7 @@ id(4)
         self.assertEqual(list(self.root.iterdir()), [self.file])
 
     def test_repl_values_effects_and_scope(self):
-        script = b"""type Die=int[1..6];
+        script = b"""type Die is int[1..6];
 var n:Die=1;
 let d=?Die;
 print(d);
@@ -290,8 +318,37 @@ d
 """
         self.assertEqual(self.cli("repl", data=script, ranks="4,1")[0], b"5\n42\n3\n5\n2\n")
 
+    def test_repl_predicate_declarations_keep_later_constraint_diagnostics(self):
+        data = (b"type Bad is int where value>0;\n"
+                b"let n:int[0..1]=2;\nprint(7);\n")
+        out, err = self.cli("repl", data=data, status=1)
+        self.assertEqual(out, b"7\n")
+        self.assertIn(b"ConstraintViolation", err)
+        self.assertNotIn(b"UnsupportedCore", err)
+
+    def test_repl_recovers_after_rejected_reservation(self):
+        script = (
+            "type RoomId is int;\n"
+            "type UserId is int;\n"
+            "type GuestName is string[len:1..40,pattern:/[A-Za-z][A-Za-z ]*/];\n"
+            "type Minute is int[0..1440];\n"
+            "type Status is enum{Pending,Confirmed};\n"
+            "type Reservation is struct{room:RoomId;user:UserId;guest:GuestName;"
+            "start:Minute;end:Minute;status:Status;} where {value.start<value.end};\n"
+            "let wrong:Reservation={room:UserId(7),user:RoomId(101),guest:\"Saku\","
+            "start:540,end:600,status:Status.Pending};\n"
+            "let confirmed:Reservation={room:RoomId(101),user:UserId(7),guest:\"Saku\","
+            "start:540,end:600,status:Status.Confirmed};\n"
+            "confirmed.room\n"
+            "confirmed.status\n"
+        ).encode()
+        out, err = self.cli("repl", data=script, status=1)
+        self.assertEqual(out, b"101\nConfirmed\n")
+        self.assertEqual(err.count(b"WrongType"), 1)
+        self.assertNotIn(b"unknown value 'confirmed'", err)
+
     def test_repl_rollback(self):
-        script = b"""type T=int[0..3];
+        script = b"""type T is int[0..3];
 var n=T(2);
 n=8;
 n
@@ -325,7 +382,7 @@ x
 
     def test_repl_atomicity_and_stream(self):
         data = (b"let x=1\nprint(999);let y=?bool;let z=missing;\n"
-                b"type Bad=bool; let a:Bad=1;\nlet b:Bad=true;\n"
+                b"type Bad is bool; let a:Bad=1;\nlet b:Bad=true;\n"
                 b"var n=1;\nn=4;print(5);print(1/?int[0..1]);\nn\n?bool\nx\n")
         out, err = self.cli("repl", data=data, ranks="0,1", status=1)
         self.assertEqual(out, b"5\n1\ntrue\n1\n")
@@ -333,7 +390,7 @@ x
         self.assertIn(b"Kakoi runtime error: ZeroDivisor", err)
 
     def test_repl_nominal_policy_and_loop_state(self):
-        data = (b"let x=10;\ntype Hour=int[0..23]=>wrap;\nvar h=Hour(22);\n"
+        data = (b"let x=10;\ntype Hour is int[0..23]=>wrap;\nvar h=Hour(22);\n"
                 b"for(i in int[1..3]){h+=1;}\nh\n"
                 b"var i:int[1..2]=1;\ni+=1;\ni+=1;\ni\n"
                 b"let x=11;\nx\n")
@@ -358,7 +415,7 @@ x
         self.assertIn(b"UnsupportedCore", err)
 
     def test_repl_distinguishes_implicit_main_from_history(self):
-        out, err = self.cli("repl", data=b"type main=int;\n42\n", status=1)
+        out, err = self.cli("repl", data=b"type main is int;\n42\n", status=1)
         self.assertEqual(out, b"42\n")
         self.assertIn(b"<repl>:1:6: DuplicateBinding", err)
         self.assertNotIn(b"earlier entry", err)
@@ -366,7 +423,7 @@ x
 
     def test_repl_reset(self):
         out, err = self.cli("repl", status=1, data=(
-            b"type F=int[0..2];\nlet x=F(1);\n:reset\nx\nlet t:F=1;\nlet x=7;\nx\n:quit\n8\n"))
+            b"type F is int[0..2];\nlet x=F(1);\n:reset\nx\nlet t:F=1;\nlet x=7;\nx\n:quit\n8\n"))
         self.assertEqual(out, b"7\n")
         self.assertIn(b"UnknownName", err)
         self.assertIn(b"UnknownType", err)

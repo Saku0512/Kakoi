@@ -44,6 +44,8 @@ fn symbol(op: Op) -> &'static str {
         ByteCount => "byte_count",
         StartsWith => "starts_with",
         EndsWith => "ends_with",
+        CharsIn => "chars_in",
+        PatternMatches => "pattern_matches",
         Both => "both",
         ScalarCount => "scalar_count",
         Between => "between",
@@ -189,6 +191,18 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 )
                 .unwrap();
             }
+            Inst::Const(Value::Enum(owner, variant)) => {
+                if declared.insert("enum") {
+                    header.push_str("declare i64 @koi_v1_enum(i64, ptr, i64)\n");
+                }
+                global_bytes(&mut header, "lit", id, variant.as_bytes());
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_enum(i64 {owner}, ptr @lit{id}, i64 {})",
+                    variant.len()
+                )
+                .unwrap();
+            }
             Inst::Const(v) => {
                 let text = v.to_string();
                 let kind = match v.ty() {
@@ -196,12 +210,41 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                     Type::Bool => 1,
                     Type::String => 2,
                     Type::Char => unreachable!("handled above"),
+                    Type::Record(_) => return Err("record constants require construction".into()),
+                    Type::Enum(_) => unreachable!("handled above"),
                 };
                 global_bytes(&mut header, "lit", id, text.as_bytes());
                 writeln!(
                     body,
                     "  %r{id} = call i64 @koi_v1_literal(ptr @lit{id}, i64 {}, i8 zeroext {kind})",
                     text.len()
+                )
+                .unwrap();
+            }
+            Inst::Record { owner, fields, .. } => {
+                if declared.insert("record") {
+                    header.push_str("declare i64 @koi_v1_record(i64, i64)\n");
+                    if !ir.has_blocks() {
+                        header.push_str("declare void @koi_v1_stage(i64)\n");
+                    }
+                }
+                for reg in fields {
+                    writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+                }
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_record(i64 {owner}, i64 {})",
+                    fields.len()
+                )
+                .unwrap();
+            }
+            Inst::Field { record, index, .. } => {
+                if declared.insert("field") {
+                    header.push_str("declare i64 @koi_v1_field(i64, i64)\n");
+                }
+                writeln!(
+                    body,
+                    "  %r{id} = call i64 @koi_v1_field(i64 %r{record}, i64 {index})"
                 )
                 .unwrap();
             }

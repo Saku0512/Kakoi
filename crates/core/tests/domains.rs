@@ -12,10 +12,10 @@ fn run(src: &str, want: &str) {
 #[test]
 fn examples_forward_lookup_and_precedence() {
     run(
-        r"type Either=A|B;type Both=A&B;type OnlyA=A\B;
-        type A=int[1..10];type B=int[5..15];
-        type P=A|B\A;type Q=(A|B)\A;type R=A\B&int[3..8];
-        type S=A\(B&int[3..8]); type U=int[9|1..3|2..4|6|5|8..7];
+        r"type Either is A|B;type Both is A&B;type OnlyA is A\B;
+        type A is int[1..10];type B is int[5..15];
+        type P is A|B\A;type Q is (A|B)\A;type R is A\B&int[3..8];
+        type S is A\(B&int[3..8]); type U is int[9|1..3|2..4|6|5|8..7];
         fn main(){let Either=0;print(Either::size,Both::min,OnlyA::max,Either);
         print(P::size,Q::size,R::size,S::size,U::size,7 in U);}",
         "15 5 4 0\n15 5 2 6 7 false\n",
@@ -25,9 +25,9 @@ fn examples_forward_lookup_and_precedence() {
 #[test]
 fn metadata_and_scalar_membership() {
     run(
-        r#"type W=int[0..3]=>wrap;type X=int[1..4];type E=X\X;
-        type G=int[-999999999999999999999999..0|999999999999999999999999];
-        type Text=string[len:2];type N=int\int[1..3];type Z=N&int[-1..4];
+        r#"type W is int[0..3]=>wrap;type X is int[1..4];type E is X\X;
+        type G is int[-999999999999999999999999..0|999999999999999999999999];
+        type Text is string[len:2];type N is int\int[1..3];type Z is N&int[-1..4];
         fn main(){var x=4;let a=X(4);let n:int=G::size;
           print(G::min,G::max,n,E::size,Z::size);
           print(x in W,x,W(x),a in W,W(3)+1 in W,true in bool);
@@ -42,38 +42,42 @@ fn metadata_and_scalar_membership() {
 fn rejects_wrong_identities_holes_and_ineligible_queries() {
     for (src, code, at) in [
         (
-            "type T=int[1..9]\\int[3..6];fn main(){let x:T=5;}",
+            "type T is int[1..9]\\int[3..6];fn main(){let x:T=5;}",
             "ConstraintViolation",
             "x",
         ),
         (
-            "type W=int[0..1]=>wrap;type A=W|int[4];fn main(){let x:A=2;}",
+            "type W is int[0..1]=>wrap;type A is W|int[4];fn main(){let x:A=2;}",
             "ConstraintViolation",
             "x",
         ),
         (
-            "type W=int[0..1]=>wrap;fn main(){let x:W|W=2;}",
+            "type W is int[0..1]=>wrap;fn main(){let x:W|W=2;}",
             "ConstraintViolation",
             "x",
         ),
-        ("type T=int[1|4]=>wrap;fn main(){}", "InvalidPolicy", "wrap"),
         (
-            "type T=int[3..1];fn main(){print(T::min);}",
+            "type T is int[1|4]=>wrap;fn main(){}",
+            "InvalidPolicy",
+            "wrap",
+        ),
+        (
+            "type T is int[3..1];fn main(){print(T::min);}",
             "InvalidDomain",
             "min",
         ),
         (
-            "type T=int[1];fn main(){let x:int=T::max;}",
+            "type T is int[1];fn main(){let x:int=T::max;}",
             "WrongType",
             "x",
         ),
         (
-            "type T=int[1];fn main(){let x:T|T=T::min;}",
+            "type T is int[1];fn main(){let x:T|T=T::min;}",
             "WrongType",
             "x",
         ),
         (
-            "type T=int[1];fn main(){let x:bool=T::size;}",
+            "type T is int[1];fn main(){let x:bool=T::size;}",
             "WrongType",
             "x",
         ),
@@ -81,7 +85,7 @@ fn rejects_wrong_identities_holes_and_ineligible_queries() {
         ("fn main(){print(1 in Missing);}", "UnknownType", "Missing"),
         ("fn main(){print(false&&1 in bool);}", "WrongType", "in"),
         ("fn main(){print(int::other);}", "SyntaxError", "other"),
-        ("type Mix=int[1]|bool;fn main(){}", "WrongType", "|"),
+        ("type Mix is int[1]|bool;fn main(){}", "WrongType", "|"),
     ] {
         let e = check(src.as_bytes()).unwrap_err();
         assert_eq!(
@@ -94,13 +98,14 @@ fn rejects_wrong_identities_holes_and_ineligible_queries() {
 
 #[test]
 fn graph_cycles_and_independent_diagnostics() {
-    let src = "type A=B|C;type B=int[0]|A;type C=A&B;type D=A;fn main(){print(D::size);}";
+    let src =
+        "type A is B|C;type B is int[0]|A;type C is A&B;type D is A;fn main(){print(D::size);}";
     let e = check_all(src.as_bytes()).unwrap_err();
     assert_eq!(e.len(), 1);
     assert_eq!(e[0].code, "DependencyCycle");
     assert_eq!(e[0].span.0, 5);
     assert_eq!(e[0].related.len(), 2);
-    let src = "type T=X|Y;fn main(){print(bad in Missing);}";
+    let src = "type T is X|Y;fn main(){print(bad in Missing);}";
     let e = check_all(src.as_bytes()).unwrap_err();
     assert_eq!(
         e.iter().map(|d| d.code).collect::<Vec<_>>(),
@@ -172,7 +177,7 @@ fn huge_gap_and_overlapping_ranges() {
 #[test]
 fn observation_uses_one_raw_candidate_even_for_disjoint_targets() {
     use kakoi_core::ir::{Inst, Op};
-    let source = r#"type W=int[0..3]=>wrap;fn main(){
+    let source = r#"type W is int[0..3]=>wrap;fn main(){
         var n=3;print(W(n)+1 in int[0|2|4],n);
         if(false && 1/(n-3) in int[0..9]){print(1);}
     }"#;
@@ -193,8 +198,8 @@ fn observation_uses_one_raw_candidate_even_for_disjoint_targets() {
 #[test]
 fn grouped_names_refinements_and_declared_destinations() {
     run(
-        r#"type W=int[0..2]=>wrap;type X=int[-2..4|7];
-        type R=X[-1..1|4..7];type S=(W|int[3])=>wrap;
+        r#"type W is int[0..2]=>wrap;type X is int[-2..4|7];
+        type R is X[-1..1|4..7];type S is (W|int[3])=>wrap;
         fn main(){let n:(W)=3;let k:R=7;let p:S=4;
         var x:int[0|2]=0;if(n==0){x=2;}print(n,k,p,x,R::size);}"#,
         "0 7 0 2 5\n",
@@ -204,7 +209,7 @@ fn grouped_names_refinements_and_declared_destinations() {
         "var bad:int[0|2]=0;if(true){bad=1;}",
         "let bad:int[4..3]=3;",
     ] {
-        let src = format!("type W=int[0..2]=>wrap;fn main(){{{body}}}");
+        let src = format!("type W is int[0..2]=>wrap;fn main(){{{body}}}");
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
             "ConstraintViolation",
@@ -218,11 +223,11 @@ fn deep_declarations_and_budget_exhaustion_are_iterative() {
     use std::fmt::Write;
     let mut chain = String::new();
     for i in 0..4096 {
-        write!(chain, "type T{i}=T{}|int[0];", i + 1).unwrap();
+        write!(chain, "type T{i} is T{}|int[0];", i + 1).unwrap();
     }
-    chain.push_str("type T4096=int[1];fn main(){print(T0::size);}");
+    chain.push_str("type T4096 is int[1];fn main(){print(T0::size);}");
     run(&chain, "2\n");
-    let mut body = String::from("type Big=int[");
+    let mut body = String::from("type Big is int[");
     for i in 0..1024 {
         write!(body, "{}|", i * 2).unwrap();
     }
@@ -243,7 +248,7 @@ fn domain_limits_stop_once_and_preserve_established_resolution_errors() {
         .map(|n| (2 * n).to_string())
         .collect::<Vec<_>>()
         .join("|");
-    let decl = format!("type Big=int[{points}];");
+    let decl = format!("type Big is int[{points}];");
     // Each size query visits 2,048 boundaries and costs 2,049 units.
     let reads = "print(Big::size);".repeat(511);
     for (before, code, token) in [
@@ -297,7 +302,7 @@ fn domain_gaps_do_not_hide_independent_failures() {
             "Unknown",
         ),
         (
-            "type S=bool|bool;fn main(){print(lost);}",
+            "type S is bool|bool;fn main(){print(lost);}",
             "UnknownName",
             "lost",
         ),
@@ -341,11 +346,11 @@ fn void_is_a_primitive_but_never_a_metadata_receiver() {
 #[test]
 fn incompatible_alternatives_are_invalid_even_in_empty_sets() {
     for (s, token) in [
-        ("type T=int[1|true];fn main(){}", "[1|true]"),
-        ("type T=int[1..0]&int[0..2.5];fn main(){}", "[0..2.5]"),
-        ("type T=int[1]|N[1/2];type N=int;fn main(){}", "[1/2]"),
+        ("type T is int[1|true];fn main(){}", "[1|true]"),
+        ("type T is int[1..0]&int[0..2.5];fn main(){}", "[0..2.5]"),
+        ("type T is int[1]|N[1/2];type N is int;fn main(){}", "[1/2]"),
         (
-            r#"type T=int;fn main(){print(0 in T[0|"a"]);}"#,
+            r#"type T is int;fn main(){print(0 in T[0|"a"]);}"#,
             r#"[0|"a"]"#,
         ),
         ("fn main(){if(false){let n:int['a'..'b']=1;}}", "['a'..'b']"),
@@ -359,10 +364,10 @@ fn incompatible_alternatives_are_invalid_even_in_empty_sets() {
         );
     }
     for src in [
-        "type B=bool[true];fn main(){}",
-        r#"type S=string["ok"];fn main(){}"#,
-        "type T=int[1..3 step 2];fn main(){}",
-        "type T=int[..2];fn main(){}",
+        "type B is bool[true];fn main(){}",
+        r#"type S is string["ok"];fn main(){}"#,
+        "type T is int[1..3 step 2];fn main(){}",
+        "type T is int[..2];fn main(){}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
@@ -379,13 +384,13 @@ fn declaration_limits_respect_source_order_across_forward_dependencies() {
         .collect::<Vec<_>>()
         .join("|");
     for (before, code) in [
-        ("type Bad=Missing;", "UnknownType"),
-        ("type Cycle=Cycle;", "DependencyCycle"),
-        ("type First=Huge;type Bad=Missing;", "ResourceLimit"),
-        ("type First=Huge;type Cycle=Cycle;", "ResourceLimit"),
+        ("type Bad is Missing;", "UnknownType"),
+        ("type Cycle is Cycle;", "DependencyCycle"),
+        ("type First is Huge;type Bad is Missing;", "ResourceLimit"),
+        ("type First is Huge;type Cycle is Cycle;", "ResourceLimit"),
         ("", "ResourceLimit"),
     ] {
-        let src = format!("{before}type Huge={big};fn main(){{print(later);}}");
+        let src = format!("{before}type Huge is {big};fn main(){{print(later);}}");
         let e = check_all(src.as_bytes()).unwrap_err();
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].code, code, "{before}: {e:?}");

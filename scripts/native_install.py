@@ -55,7 +55,11 @@ def digest(path):
 
 
 EXAMPLES = ("examples/clock.koi", "examples/battle.koi", "examples/sum.koi",
-            "examples/functions.koi")
+            "examples/functions.koi", "examples/reservation.koi",
+            "examples/rejected/reservation-reversed.koi",
+            "examples/rejected/reservation-empty.koi",
+            "examples/rejected/reservation-name.koi",
+            "examples/rejected/reservation-swapped-ids.koi")
 
 
 def expected_files(target):

@@ -1,16 +1,16 @@
 # Kakoi native compiler
 
-The published **0.1.0** compiler implements a scalar subset of [Kakoi v0.3.0](language-specification.md) on x86-64 Linux with glibc. The **0.2.0 candidate** adds scalar functions and seven native targets. The [roadmap](../ROADMAP.md#v020) tracks its release checks.
+The published **0.2.0** compiler implements functions and a scalar subset of [Kakoi language v0.3.0](language-specification.md) on seven native targets. The **compiler v0.3.0 candidate** adds records, simple enums, character domains, bounded string patterns and pure terminating `where` predicates while continuing to target language edition v0.3.0. The [roadmap](../ROADMAP.md#v030) tracks its release checks.
 
 Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
 
-See the [scalar tutorial](tutorial.md), [published 0.1.0 Linux installation](install-v0.1.0.md), [0.2.0 native candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
+See the [tutorial](tutorial.md), [published v0.2.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/native_distribution.md), [v0.3.0 candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 
 The installer below builds the compiler version in the current checkout. On
-`main`, that is the v0.2.0 candidate for GNU/Linux x86-64 with glibc. To build
-v0.1.0 from source, check out the `v0.1.0` tag first. Start at the repository
+the release branch, that is the v0.3.0 candidate for GNU/Linux x86-64 with glibc. To build
+v0.2.0 from source, check out the `v0.2.0` tag first. Start at the repository
 root. On Debian 13, install the following packages as an administrator.
 
 ```sh
@@ -186,8 +186,9 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 ## Supported source
 
 - Executable mode requires one parameterless, void `fn main()`, optionally written with `-> void`. Additional scalar functions support typed parameters and results, forward calls, recursion and explicit returns. `check --declarations` accepts declaration fragments without `main`.
-- Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, `base` and `print`.
-- `int`, `bool`, `char` and `string`. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, prefixes and suffixes.
+- Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, record literals and field reads, `base` and `print`.
+- `int`, `bool`, `char`, `string`, records and simple enums. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, character domains, bounded patterns, prefixes and suffixes.
+- Pure terminating `where` predicates on scalar and record types. Base and record-field checks precede cross-field predicates. Successful membership can establish evidence for the same saved value.
 - Distinct nominal types, strict writes, direct refinements and [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies) on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - [Single draws](#single-draws) from finite nonempty integer sets and Boolean types.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
@@ -213,14 +214,16 @@ This prints `2 true`. Tests run once in source order until an arm is selected. A
 
 [Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. For deterministic scalar programs the checker determines the exact outgoing values. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments.
 
-Other scalar families, aggregates, counted draws, additional policies and extensions remain outside the executable subset. Scalar user functions and explicit returns are available in the v0.2.0 source on `main` as described above. In a body with control flow, membership or metadata queries, the compiler still resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. The scanner checks the syntax of `pattern: /…/` constraints before reporting that matching is unavailable. A malformed declaration or function body takes precedence over entry-point validation. Recognizing syntax does not enable execution. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+Arrays, payload enums, counted draws, additional policies, lifetime features and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. A malformed declaration or function body takes precedence over entry-point validation. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+
+Pattern scanning stops with `ResourceLimit` when the opening slash and interior exceed 1,048,576 UTF-8 bytes. Repetition counts are retained as decimal values instead of requiring a machine-sized integer. Matching uses a bounded NFA: the compiled representation is limited to 16,384 states and the matcher to 4,194,304 work units per check. An exceeded limit reports `ResourceLimit` rather than a mismatch; execution returns status 4 in either backend. Earlier failing conditions prevent later pattern evaluation.
 
 ### Guarded writes and correlated branches
 
 `kakoi check` and `kakoi_core::validate` can check a single draw from a finite nonempty integer set or a Boolean type, including named types. They use the entire set of possible values. No sample is taken. For example, save the following as `port.koi` and run `kakoi check port.koi`.
 
 ```text
-type Port = int[1..65535];
+type Port is int[1..65535];
 
 fn main() {
     let x = ?int[0..70000];
@@ -313,11 +316,11 @@ Both engines reuse one KIR body. The back edge carries the next integer and the 
 ### Integer sets and membership
 
 ```text
-type A = int[1..10];
-type B = int[5..15];
-type OnlyA = A \ B;
-type Slots = OnlyA | int[7 | 10..12];
-type Hour = int[0..23] => wrap;
+type A is int[1..10];
+type B is int[5..15];
+type OnlyA is A \ B;
+type Slots is OnlyA | int[7 | 10..12];
+type Hour is int[0..23] => wrap;
 
 fn main() {
     print(Slots::size, Slots::min, Slots::max);
@@ -339,9 +342,9 @@ Membership observes its operand once, compares compatible base values across nom
 ### Characters and strings
 
 ```kakoi
-type Kana = char['あ'..'ん' | 'ー'];
-type Source = string[len: 5..20, suffix: ".koi"];
-type Label = Source[prefix: "海", bytes: 7..10];
+type Kana is char['あ'..'ん' | 'ー'];
+type Source is string[len: 5..20, suffix: ".koi"];
+type Label is Source[prefix: "海", bytes: 7..10];
 
 fn main() {
     let first: Kana = 'あ';
@@ -353,9 +356,9 @@ fn main() {
 
 The output is `あ true true`, `true false` and `true` on separate lines. The moon adds four UTF-8 bytes, so the second filename occupies eleven bytes.
 
-A single-quoted literal must decode to one Unicode scalar. For example, `'\u{0}'` and `'🌙'` are characters. The type checker keeps characters distinct from integers and strings. Use `base` to remove a nominal name before converting between named character types. Character writes are strict. A reversed range is empty. The scalar after U+D7FF is U+E000. Character set operators between types and character metadata remain outside this subset.
+A single-quoted literal must decode to one Unicode scalar. For example, `'\u{0}'` and `'🌙'` are characters. The type checker keeps characters distinct from integers and strings. Use `base` to remove a nominal name before converting between named character types. Character writes are strict. A reversed range is empty. The scalar after U+D7FF is U+E000. Character domains support union, intersection and difference; character metadata remains outside this subset.
 
-Both `len` and `bytes` accept a nonnegative count or a closed interval with nonnegative integer endpoints. The compiler checks inherited constraints before local ones. Within each list, each name may appear once. Checks follow ASCII order (`bytes`, `len`, `prefix`, `suffix`). Every condition must hold. Prefixes and suffixes match exact stored sequences, including embedded NULs, without normalization or case folding. The empty prefix and suffix match every string. Membership uses the saved operand and pure comparisons, and writes report the first failing condition.
+Both `len` and `bytes` accept a nonnegative count or a closed interval with nonnegative integer endpoints. `chars` accepts a character-domain expression and checks each Unicode scalar in order. `pattern` matches the entire sequence using the specified regular subset, including newline for `.`. The compiler checks inherited constraints before local ones. Within each list, each name may appear once. Checks follow ASCII order (`bytes`, `chars`, `len`, `pattern`, `prefix`, `suffix`). Every condition must hold. Prefixes and suffixes match exact stored sequences, including embedded NULs, without normalization or case folding. The empty prefix and suffix match every string. Membership uses the saved operand, and writes report the first failing condition.
 
 The compiler distinguishes invalid declarations from features outside this subset. A character range with `step`, a character endpoint in a byte count, or a negative count endpoint produces `InvalidDeclaration` (exit 1), including in an unused declaration. A well-formed open character range or a valid strided integer count produces `UnsupportedCore` (exit 3).
 
@@ -366,9 +369,9 @@ The short forms `=> clamp`, `=> bounce` and `=> wrap` apply in both directions. 
 For these three corrections, a supported type that fails the interval requirement produces `InvalidPolicy` at the policy name, even for an unused declaration. Examples include `int`, `int[1|4]`, `int[1..0]`, `bool` and `string`. Types and range forms outside the compiler subset, such as `float[0.0..1.0]` and `int[0..]`, still produce `UnsupportedCore`.
 
 ```kakoi
-type Level = int[0..10] => clamp;
-type Position = int[0..10] => bounce;
-type Dial = int[0..10] => wrap;
+type Level is int[0..10] => clamp;
+type Position is int[0..10] => bounce;
+type Dial is int[0..10] => wrap;
 
 fn main() {
     print(Level(13), Position(13), Dial(13));
@@ -417,7 +420,7 @@ Run `kakoi repl` without arguments. Supply declarations, statements and expressi
 
 ```sh
 kakoi repl <<'KOI'
-type Hour = int[0..23] => wrap;
+type Hour is int[0..23] => wrap;
 var h = Hour(22);
 for (i in int[1..3]) {
     h += 1;
@@ -573,8 +576,8 @@ The interpreter and each native level from `-O0` through `-O3` must match the sa
 
 The [expanded cases](../tests/expanded_cases.py) add a positive, negative and boundary case for each of 20 feature groups. Inputs include exact ranks or a seed where execution needs draws. Other cases receive an empty test stream so an unexpected draw fails. Nested diagnostic cases also pin the primary loop rank. The installed inventory has its own digest over the sources, configuration, outcomes and untested entries. Review any change to this inventory before updating `INVENTORY_SHA256`. The [Rust and Coq comparison](release.md#shared-checker-evidence) has a separate inventory and digest.
 
-The original `if` probe now executes. The pattern probe remains outside the implemented core, and `odds` still needs a disabled extension. Counted draws, strided loops and open character ranges are additional unsupported probes. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
+The original `if` and pattern probes now execute, and `odds` still needs a disabled extension. Counted draws, strided loops and open character ranges are additional unsupported probes. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
 
-[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 121 passing judgments, five unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
+[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 128 passing judgments, four unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
 
 On disagreement, keep the minimal source and original expectation in the map. The report identifies the failing boundary and prints the input bytes. Check the cited clause before classifying the cause as a compiler, runtime, test or specification defect. A change to a versioned expectation requires a reviewed rule change or a documented test correction.

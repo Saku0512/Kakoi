@@ -1,6 +1,6 @@
 # 時計から始める Kakoi 入門
 
-[English](guide.md) · [コンパイラ v0.2.0 候補版の対応表（英語）](compatibility.md)
+[English](guide.md) · [コンパイラ v0.3.0 候補版の対応表（英語）](compatibility.md)
 
 この版の `kakoi` をインストールして、リポジトリのルートまたは Linux 版アーカイブの展開先で試します。POSIX 互換のシェルで実行します。先頭の `$` はプロンプトなので入力しません。各対話例は、終端の `KOI` までまとめて貼り付けます。エラーで終了するシェルでは、意図的に失敗する2つの検査を個別に実行してください。
 
@@ -46,14 +46,14 @@ id-海.koi false
 
 ```console
 $ kakoi check examples/rejected/identifier.koi
-examples/rejected/identifier.koi:4:9: ConstraintViolation [bytes 96..100]: 'file' requires FileId[bytes: 8..10], got 11
+examples/rejected/identifier.koi:4:9: ConstraintViolation [bytes 97..101]: 'file' requires FileId[bytes: 8..10], got 11
   |     let file: FileId = "id-🐚.koi";
   |         ^^^^
 ```
 
 ```console
 $ kakoi check examples/rejected/identifier.koi --lang ja
-examples/rejected/identifier.koi:4:9: エラー ConstraintViolation [バイト 96..100]: 「file」の制約 FileId[bytes: 8..10] を満たしません。検査した文字列の UTF-8 バイト数は 11 です。
+examples/rejected/identifier.koi:4:9: エラー ConstraintViolation [バイト 97..101]: 「file」の制約 FileId[bytes: 8..10] を満たしません。検査した文字列の UTF-8 バイト数は 11 です。
   |     let file: FileId = "id-🐚.koi";
   |         ^^^^
   = ヒント: 代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。
@@ -92,7 +92,7 @@ ordinary 6
 
 ```console
 $ kakoi repl <<'KOI'
-type Position = int[0..10] => bounce;
+type Position is int[0..10] => bounce;
 var p = Position(9)
 p += 4
 p
@@ -108,7 +108,7 @@ true
 
 ## 6. ループの中から値を返す
 
-この節では v0.2.0 候補版のビルドを使います。ワークスペースのバージョンは 0.2.0 で、正確なビルドはリビジョンで識別します。[sum.koi](../examples/sum.koi) の `main` は、1 から 129 までの整数を一度ずつ足す関数 `sum()` を呼び、戻り値を表示します。
+この節では v0.3.0 候補版のビルドを使います。ワークスペースのバージョンは 0.3.0 で、正確なビルドはリビジョンで識別します。[sum.koi](../examples/sum.koi) の `main` は、1 から 129 までの整数を一度ずつ足す関数 `sum()` を呼び、戻り値を表示します。
 
 ```console
 $ kakoi run examples/sum.koi --interpret

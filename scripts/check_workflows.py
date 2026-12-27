@@ -14,6 +14,14 @@ ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
+PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
+PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' "
+                 "&& github.event.release.prerelease == false")
+PAGES_DISPATCH = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE}) || ({PAGES_DISPATCH})"
+PAGES_BUILD = "needs.publication.outputs.mode != 'none'"
+PAGES_DEPLOY = "needs.publication.outputs.mode != 'none' && needs.build.result == 'success'"
+PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
 CLEANUP = ("github.run_attempt == '1' && github.event.pull_request.merge_commit_sha != '' && "
            "github.event.pull_request.merged == true && "
            "github.event.pull_request.head.repo.full_name == github.repository && "
@@ -111,17 +119,23 @@ def candidate(doc):
     require(jobs.get("native") == {"needs": "scope", "if": "needs.scope.outputs.mode != 'docs'",
                                    "uses": "./.github/workflows/portability.yml",
                                    "with": {"transfer": "${{ needs.scope.outputs.transfer == 'true' }}"}}
-            and gate.get("needs") == ["scope", "evidence", "native"]
+            and jobs.get("site") == {"uses": "./.github/workflows/docs-site.yml"}
+            and gate.get("needs") == ["scope", "evidence", "native", "site"]
             and gate.get("if") == "${{ !cancelled() }}"
             and len(gate["steps"]) == 1 and "if" not in gate["steps"][0]
             and gate["outputs"] == {"verified_sums": "${{ needs.evidence.outputs.verified_sums }}",
-                                    "receipts": "${{ needs.native.outputs.receipts }}"},
+                                    "receipts": "${{ needs.native.outputs.receipts }}",
+                                    "installer_receipt": "${{ needs.native.outputs.installer_receipt }}"},
             "required verification must include native qualification")
     require(gate["steps"][0].get("env") == {
         "SCOPE": "${{ needs.scope.result }}", "MODE": "${{ needs.scope.outputs.mode }}",
         "EVIDENCE": "${{ needs.evidence.result }}", "VERIFIED_MODE": "${{ needs.evidence.outputs.mode }}",
         "NATIVE": "${{ needs.native.result }}", "NATIVE_SHA": "${{ needs.native.outputs.checked_sha }}",
+        "INSTALLER_RECEIPT": "${{ needs.native.outputs.installer_receipt }}",
+        "SITE": "${{ needs.site.result }}",
     }, "incorrect candidate gate inputs")
+    require('test "$SITE" = success' in gate["steps"][0].get("run", "").splitlines(),
+            "candidate gate must require a successful documentation build")
     guard = verify["steps"][0]
     require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
             and verify.get("needs") == "security" and verify.get("if") == "${{ !cancelled() }}"
@@ -147,23 +161,28 @@ def candidate(doc):
     publish = jobs["publish"]
     steps = publish["steps"]
     checkout(steps[0])
-    require(len(steps) == 8 + len(SLOTS) and all("if" not in step for step in steps)
+    require(len(steps) == 10 + len(SLOTS) and all("if" not in step for step in steps)
             and steps[1]["uses"].startswith("actions/download-artifact@")
             and steps[1]["with"] == {"name": "distribution-${{ github.sha }}-${{ github.run_attempt }}",
                                      "path": "${{ runner.temp }}/candidate"}
             and steps[2]["uses"].startswith("actions/download-artifact@")
             and steps[2]["with"] == {"pattern": "native-${{ github.sha }}-${{ github.run_attempt }}-*",
-                                     "path": "${{ runner.temp }}/native"},
+                                     "path": "${{ runner.temp }}/native"}
+            and steps[3]["with"] == {"name": "installer-${{ github.sha }}-${{ github.run_attempt }}",
+                                     "path": "${{ runner.temp }}/installer"},
             "expected both verified transfers")
-    preflight = steps[4]
+    preflight = steps[5]
     for step in (preflight, steps[-1]):
         require(step.get("env") == {"TAG": "${{ inputs.publish_tag }}",
                                     "KAKOI_NATIVE_RECEIPTS": "${{ needs.verify.outputs.receipts }}",
+                                    "KAKOI_INSTALLER_RECEIPT": "${{ needs.verify.outputs.installer_receipt }}",
                                     "KAKOI_VERIFIED_SUMS": "${{ needs.verify.outputs.verified_sums }}",
                                     "GH_TOKEN": "${{ github.token }}"},
                 "publication must receive independent digests")
     require(preflight.get("id") == "preflight" and preflight["run"].splitlines() == [
                 "python3 -B scripts/release_policy.py",
+                "curl -fsSL --proto '=https' --tlsv1.2 --retry 3 https://saku0512.github.io/Kakoi/install.sh -o \"$RUNNER_TEMP/public-install.sh\"",
+                'cmp site/install.sh "$RUNNER_TEMP/public-install.sh"',
                 'python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"']
             and steps[-1].get("run") == 'python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"',
             "publication must validate before attestation and verify before release")
@@ -172,8 +191,9 @@ def candidate(doc):
     for key in SLOTS.values():
         expected.append({"subject-path": "${{ steps.preflight.outputs." + key + " }}",
                          "sbom-path": "${{ steps.preflight.outputs." + key + "_sbom }}"})
-    require(all(step.get("uses") == ATTEST_ACTION for step in steps[5:-1])
-            and [step.get("with") for step in steps[5:-1]] == expected,
+    expected.append({"subject-path": "${{ steps.preflight.outputs.msi }}"})
+    require(all(step.get("uses") == ATTEST_ACTION for step in steps[6:-1])
+            and [step.get("with") for step in steps[6:-1]] == expected,
             "publication provenance path changed")
 
 
@@ -201,6 +221,85 @@ def security(doc):
             "security checks must complete before recording a revision")
 
 
+def documentation_site(doc):
+    require(doc["on"] == {"workflow_call": {}} and set(doc["jobs"]) == {"build"},
+            "documentation build must be called by the candidate gate")
+    job = doc["jobs"]["build"]
+    require("if" not in job and job.get("timeout-minutes") == "30" and len(job["steps"]) == 4,
+            "documentation build must run and retain its preview")
+    first, install, build, preview = job["steps"]
+    checkout(first)
+    require("if" not in install and "if" not in build
+            and install.get("run", "").splitlines() == [
+                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+            and build.get("run", "").splitlines() == [
+                "cargo build --locked -p kakoi-cli",
+                'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
+                'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
+                "python3 -B tests/public_install.py -v"]
+            and preview.get("if") == "github.event_name == 'pull_request'"
+            and preview.get("uses", "").startswith("actions/upload-artifact@")
+            and preview.get("with", {}).get("path") == "${{ runner.temp }}/kakoi-site/"
+            and preview["with"].get("if-no-files-found") == "error",
+            "documentation build or preview was removed")
+
+
+def pages_preview(doc):
+    require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]},
+                          "release": {"types": ["published"]}, "workflow_dispatch": {}}
+            and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
+            and set(doc["jobs"]) == {"publication", "build", "deploy"},
+            "Pages must publish only the reviewed branch or stable release event")
+    publication, build, deploy = (doc["jobs"][name] for name in ("publication", "build", "deploy"))
+    require(publication.get("if") == PAGES_TRIGGER
+            and publication.get("outputs") == {"mode": "${{ steps.mode.outputs.mode }}"}
+            and "permissions" not in publication and len(publication.get("steps", [])) == 1,
+            "Pages publication state must gate preview deployment")
+    mode = publication["steps"][0]
+    require(mode.get("id") == "mode"
+            and mode.get("env") == {"GH_TOKEN": "${{ github.token }}"}
+            and 'https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.3.0' in
+            mode.get("run", "")
+            and 'echo "mode=release" >> "$GITHUB_OUTPUT"' in mode["run"]
+            and 'echo "mode=preview" >> "$GITHUB_OUTPUT"' in mode["run"]
+            and 'echo "mode=none" >> "$GITHUB_OUTPUT"' in mode["run"],
+            "Pages publication gate must distinguish preview, release and published state")
+    require(build.get("needs") == "publication" and build.get("if") == PAGES_BUILD
+            and "permissions" not in build
+            and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
+            "Pages build must run before deployment without write access")
+    first, install, render, upload = build["steps"]
+    checkout(first)
+    require(first.get("with") == {
+                "ref": "${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.3.0' || github.sha }}",
+                "persist-credentials": "false"}
+            and "if" not in install and "if" not in render and "if" not in upload
+            and install.get("run", "").splitlines() == [
+                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+            and render.get("env") == {
+                "PUBLISHED_VERSION": "${{ needs.publication.outputs.mode == 'release' && 'v0.3.0' || '' }}"}
+            and render.get("run", "").splitlines() == [
+                "cargo build --locked -p kakoi-cli",
+                'if [ -n "$PUBLISHED_VERSION" ]; then',
+                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site" --published-version "$PUBLISHED_VERSION" --compiler "$PWD/target/debug/kakoi"',
+                "else",
+                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
+                "fi",
+                'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
+                "python3 -B tests/public_install.py -v"]
+            and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
+            and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
+            "Pages artifact must contain the checked site")
+    require(deploy.get("needs") == ["publication", "build"] and deploy.get("if") == PAGES_DEPLOY
+            and deploy.get("environment") == {
+                "name": "github-pages", "url": "${{ steps.deployment.outputs.page_url }}"}
+            and deploy.get("permissions") == PAGES_PERMISSIONS
+            and deploy.get("steps") == [{
+                "id": "deployment",
+                "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"}],
+            "Pages write access must be isolated to the checked release deployment")
+
+
 def secret_reference(value):
     """Inspect expression-bearing inputs, including step env and action inputs."""
     if isinstance(value, dict):
@@ -217,20 +316,24 @@ def native_outputs(doc, slots):
     for job in ("apple_windows", "linux_hosts"):
         keys = [SLOTS[target] for target in slots if slots[target] == job]
         expected = {key: "${{ steps.archive.outputs." + key + " }}" for key in keys}
+        if job == "apple_windows":
+            expected["installer_receipt"] = "${{ steps.installer.outputs.receipt }}"
         require(jobs[job].get("outputs") == expected, "incorrect archive output")
         for key in keys:
             env[key.upper()] = "${{ needs." + job + ".outputs." + key + " }}"
     complete = jobs["complete"]
+    env["INSTALLER"] = "${{ needs.apple_windows.outputs.installer_receipt }}"
     gate = complete["steps"][0]
     require(gate.get("id") == "all" and "if" not in gate and gate.get("env") == env,
             "incorrect native gate inputs")
-    for key in ("checked_sha", "receipts"):
+    for key in ("checked_sha", "receipts", "installer_receipt"):
         require(complete["outputs"].get(key) == "${{ steps.all.outputs." + key + " }}"
                 and doc["on"]["workflow_call"]["outputs"].get(key, {}).get("value") ==
                 "${{ jobs.complete.outputs." + key + " }}", "incorrect native gate output")
     validate = complete["steps"][-1]
     require(validate.get("if") == "inputs.transfer"
-            and validate.get("env") == {"KAKOI_NATIVE_RECEIPTS": "${{ steps.all.outputs.receipts }}"}
+            and validate.get("env") == {"KAKOI_NATIVE_RECEIPTS": "${{ steps.all.outputs.receipts }}",
+                                        "KAKOI_INSTALLER_RECEIPT": "${{ steps.all.outputs.installer_receipt }}"}
             and validate.get("run") == "python3 -B scripts/native_release.py",
             "missing native transfer validation")
 
@@ -244,12 +347,16 @@ def workflow(name, doc):
         permissions = job.get("permissions", defaults)
         label = (name, job_id)
         if name in {"candidate.yml", "cleanup.yml", "close-release-issues.yml",
-                    "security.yml", "compiler.yml", "portability.yml"}:
+                    "security.yml", "compiler.yml", "portability.yml", "docs-site.yml", "pages-preview.yml"}:
             require_enforced(job, label)
         if label == ("candidate.yml", "publish"):
             require(permissions == ATTEST and job.get("if") == PUBLISH
                     and job.get("needs") == "verify" and job.get("environment") == "compiler-release",
                     "publication requires approved main dispatch, successful verification and a tag")
+        elif label == ("pages-preview.yml", "deploy"):
+            require(permissions == PAGES_PERMISSIONS and job.get("if") == PAGES_DEPLOY
+                    and job.get("needs") == ["publication", "build"] and "secrets" not in job
+                    and not secret_reference(job), "Pages deployment must follow a checked release build")
         elif label == ("cleanup.yml", "cleanup"):
             cleanup(job, doc["on"], defaults)
         elif label == ("close-release-issues.yml", "close"):
@@ -272,7 +379,9 @@ def workflow(name, doc):
                 target = row["target"]
                 require(target not in slots and target in SLOTS, "unexpected native slot")
                 slots[target] = key
-            transfer = jobs[key]["steps"][-1]
+            transfer = next((s for s in jobs[key]["steps"]
+                             if s.get("with", {}).get("name") ==
+                             "native-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}"), {})
             require(transfer.get("uses", "").startswith("actions/upload-artifact@")
                     and transfer.get("if") == "inputs.transfer && steps.archive.outcome == 'success'"
                     and transfer["with"]["if-no-files-found"] == "error"
@@ -292,10 +401,39 @@ def workflow(name, doc):
                     and "tests/native_distribution.py target/release" in archive["run"]
                     and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
                     "native source and archive checks are required")
+            if key == "apple_windows":
+                installer = steps.get("installer")
+                require(installer is not None and "tests/msi_install.py" in installer.get("run", "")
+                        and installer.get("if") == "runner.os == 'Windows' && steps.archive.outcome == 'success'"
+                        and any(s.get("with", {}).get("name") ==
+                                "installer-${{ github.sha }}-${{ github.run_attempt }}"
+                                for s in jobs[key]["steps"]), "Windows MSI must be qualified and transferred")
+                actual = next((s for s in jobs[key]["steps"] if s.get("name") ==
+                               "Exercise the public one-liner against the qualified native archive"), None)
+                require(actual is not None and actual.get("if") ==
+                        "runner.os == 'macOS' && steps.archive.outcome == 'success'"
+                        and actual.get("run") ==
+                        'python3 -B tests/public_native_install.py "$RUNNER_TEMP/delivery/packages"',
+                        "macOS public installer must exercise the tested native package")
+                public = next((s for s in jobs[key]["steps"]
+                               if s.get("name") == "Test POSIX public installer on macOS"), None)
+                require(public is not None and public.get("if") == "runner.os == 'macOS'"
+                        and public.get("run") == "python3 -B tests/public_install.py -v",
+                        "macOS public installer test is required")
+            else:
+                require("python3 -B tests/public_install.py -v" in archive["run"].splitlines(),
+                        "Linux native container must test the public installer")
+                require("python3 -B tests/public_native_install.py \"$KAKOI_STAGE\"" in
+                        archive["run"].splitlines(),
+                        "Linux native container must exercise the tested native package via the public installer")
         require(set(slots) == set(SLOTS), "incomplete native matrix")
         native_outputs(doc, slots)
     if name == "candidate.yml":
         candidate(doc)
+    if name == "docs-site.yml":
+        documentation_site(doc)
+    if name == "pages-preview.yml":
+        pages_preview(doc)
     if name == "cleanup.yml":
         require(set(doc["jobs"]) == {"cleanup"}, "unexpected cleanup jobs")
     if name == "close-release-issues.yml":
@@ -332,7 +470,7 @@ def dependabot(root):
             and {u["package-ecosystem"] for u in updates} == {"cargo", "github-actions"},
             "both dependency ecosystems must be covered")
     for update in updates:
-        require(update["directory"] == "/" and update["target-branch"] == "release/v0.2.0"
+        require(update["directory"] == "/" and update["target-branch"] == "release/v0.3.0"
                 and update["schedule"]["interval"] == "weekly"
                 and update.get("open-pull-requests-limit") != "0", "invalid update scope")
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
@@ -348,8 +486,8 @@ def audit(root=ROOT):
     dependencies(tomllib.loads((root / "deny.toml").read_text(encoding="utf-8")))
     directory = root / ".github/workflows"
     files = {p.name: p for p in directory.iterdir() if p.suffix.lower() in (".yaml", ".yml")}
-    require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml",
-             "close-release-issues.yml", "portability.yml"} <= files.keys(),
+    require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml", "portability.yml",
+             "docs-site.yml", "pages-preview.yml", "close-release-issues.yml"} <= files.keys(),
             "missing workflow")
     for name, path in files.items():
         workflow(name, read(path))

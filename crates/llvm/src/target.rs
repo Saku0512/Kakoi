@@ -109,7 +109,7 @@ impl Target {
             ("windows", "x86_64", "msvc") => 6,
             _ => {
                 return Err(format!(
-                    "unsupported native host {arch}-{os}-{abi}; Kakoi v0.2.0 supports the seven release targets listed in ROADMAP.md"
+                    "unsupported native host {arch}-{os}-{abi}; Kakoi v0.3.0 supports the seven release targets listed in ROADMAP.md"
                 ));
             }
         };

@@ -12,6 +12,7 @@ import tempfile
 from diagnostic_cases import DIAGNOSTIC_CASES
 from expanded_cases import expanded
 from function_cases import EXECUTION, SHARED
+from reservation_cases import SHARED as RESERVATION_SHARED
 from scalar import diagnostics
 from scalar_cases import CASES, Case
 
@@ -33,11 +34,12 @@ EXPANDED_NAMES = (
     "loop-diagnostics-negative", "integer-draw-negative",
     "boolean-draw-positive", "characters-positive", "utf8-bytes-negative",
     *(row.name for row in SHARED),
+    *(row.name for row in RESERVATION_SHARED),
 )
 
 
 def expanded_inventory():
-    rows = [*expanded(), *SHARED]
+    rows = [*expanded(), *SHARED, *RESERVATION_SHARED]
     cases = {row.name: row for row in rows}
     if len(cases) != len(rows) or any(name not in cases for name in EXPANDED_NAMES):
         raise ValueError("missing or duplicate expanded shared fixture")

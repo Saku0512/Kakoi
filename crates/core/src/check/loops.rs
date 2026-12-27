@@ -261,12 +261,7 @@ impl<'a> Checker<'a> {
             let id = d
                 .as_ref()
                 .map(|domain| {
-                    let placeholder = match domain.ty {
-                        Type::Int => Value::Int(BigInt::ZERO),
-                        Type::Bool => Value::Bool(false),
-                        Type::Char => Value::Char('\0'),
-                        Type::String => Value::String("".into()),
-                    };
+                    let placeholder = Self::placeholder(domain);
                     self.constant(name.1, placeholder)
                 })
                 .transpose()?;

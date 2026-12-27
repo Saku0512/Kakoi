@@ -177,6 +177,8 @@ def publish(out, tag, env, gh=github):
     provenance.verified(files[-1], repo, sha, provenance.PROVENANCE, gh)
     for archive, document in pairs.values():
         provenance.verify(archive, document, repo, sha, gh)
+    msi = next(p for p in files if p.suffix == ".msi")
+    provenance.verified(msi, repo, sha, provenance.PROVENANCE, gh)
     require(sealed == files[-1].read_bytes() == inventory(files[:-1]).encode("ascii"),
             "release changed during attestation checks")
     check_refs(f"repos/{repo}", tag, sha, gh)

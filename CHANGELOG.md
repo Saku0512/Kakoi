@@ -2,16 +2,26 @@
 
 Compiler versions follow [Semantic Versioning](https://semver.org/). The [language specification](docs/language-specification.md) has its own version and release history.
 
-## Unreleased
+## Compiler v0.3.0
 
-### Compiler v0.2.0
+- Type declarations now use `is`. Migrate `type Count = int[0..10];` to `type Count is int[0..10];`.
+
+- Add nominal records with checked fields, field access, simple enums and aggregate flow facts across calls, branches and assignments.
+- Add Unicode character-domain constraints and bounded whole-string patterns. Exhausted pattern work reports `ResourceLimit` instead of a mismatch.
+- Add pure terminating `where` predicates for scalar and record types, including ordered base/field/predicate validation and guarded evidence for the original input.
+- Ship and execute the reservation example and its failures through the interpreter, native `-O0` through `-O3`, installed archives and the shared Rust/Coq comparison.
+- Publish bilingual, searchable and versioned documentation for the language subset, diagnostics and installation. Keep compiler v0.3.0 distinct from the independently versioned language edition v0.3.0.
+- Add a verified POSIX `install.sh` flow for Linux and macOS and a per-user Windows x86-64 MSI. Qualify repeat installation, rollback, upgrade and removal while preserving an existing installation on failure.
+- Retain seven target-specific native archives with checksums, SPDX SBOMs, dependency and notice inventories, provenance and protected publication gates. Windows packages remain unsigned and may trigger platform warnings.
+
+## Compiler v0.2.0
 
 - Verify all seven native distributions against their installed tests and publish them together with checksums, target-specific SBOMs and provenance through the [protected release workflow](docs/release.md#publication).
 - Check signatures, calls and returns in every function body. Use [`kakoi check --declarations FILE`](docs/compiler.md#v020-function-front-end) for a declaration fragment without `main`. Executable commands still require `main`. Run scalar functions with recursion and early returns in the interpreter and native executables.
 - Format fragments with `kakoi fmt --declarations` and define functions in the REPL. A valid function fragment used as an executable now reports `InvalidEntry` at EOF (exit 1).
 - Ship [function examples](examples/functions.koi) with each target and compare selected function and fragment judgments with Coq.
 
-### Compiler v0.1.0
+## Compiler v0.1.0
 
 The first native compiler targets a subset of language **v0.3.0** with no extensions enabled. The publication date is recorded on the [GitHub release](https://github.com/Saku0512/Kakoi/releases) when published.
 

@@ -82,7 +82,7 @@ Proof.
 Qed.
 
 Definition midnightSource :=
-"type Hour = int[0..23] => wrap @writes(3);
+"type Hour is int[0..23] => wrap @writes(3);
 fn main() {
   var h: Hour = 23;
   /* cross the boundary */ h += 1;
@@ -96,29 +96,29 @@ Definition testFile source :=
 Example clock_file : testFile midnightSource = Some (Some (Int 0),2).
 Proof. vm_compute. reflexivity. Qed.
 Example contextual_variable :
-  testFile "type T=int[0..5]=>wrap; fn main(){var overflow:T=5; overflow+=2;}" =
+  testFile "type T is int[0..5]=>wrap; fn main(){var overflow:T=5; overflow+=2;}" =
   Some (Some (Int 1),0).
 Proof. vm_compute. reflexivity. Qed.
 Example missing_semi :
-  testFile "type T=int[0..5]=>wrap; fn main(){var x:T=5; x+=2}" = None.
+  testFile "type T is int[0..5]=>wrap; fn main(){var x:T=5; x+=2}" = None.
 Proof. vm_compute. reflexivity. Qed.
 Example wrong_name :
-  testFile "type T=int[0..5]=>wrap; fn main(){var x:T=5; X+=2;}" = None.
+  testFile "type T is int[0..5]=>wrap; fn main(){var x:T=5; X+=2;}" = None.
 Proof. vm_compute. reflexivity. Qed.
 Example split_operator :
-  testFile "type T=int[0..5] =/* split */>wrap; fn main(){var x:T=5;}" = None.
+  testFile "type T is int[0..5] =/* split */>wrap; fn main(){var x:T=5;}" = None.
 Proof. vm_compute. reflexivity. Qed.
 Example unclosed_comment :
-  testFile "type T=int[0..5]; fn main(){var x:T=5;} /*" = None.
+  testFile "type T is int[0..5]; fn main(){var x:T=5;} /*" = None.
 Proof. vm_compute. reflexivity. Qed.
 Example keyword_is_reserved :
-  testFile "type T=int[0..5]; fn main(){var family:T=5;}" = None.
+  testFile "type T is int[0..5]; fn main(){var family:T=5;}" = None.
 Proof. vm_compute. reflexivity. Qed.
 Definition petSource :=
-"type Egg=int[0..9]{overflow=>evolve(Chicken);};
-type Chicken=int[10..99]{underflow=>evolve(Egg); overflow=>evolve(Phoenix);};
-type Phoenix=int[100..999]{underflow=>evolve(Chicken); overflow=>clamp;};
-family Pet=Egg|Chicken|Phoenix;".
+"type Egg is int[0..9]{overflow=>evolve(Chicken);};
+type Chicken is int[10..99]{underflow=>evolve(Egg); overflow=>evolve(Phoenix);};
+type Phoenix is int[100..999]{underflow=>evolve(Chicken); overflow=>clamp;};
+family Pet is Egg|Chicken|Phoenix;".
 Example pet_file :
   match readFamily 100 petSource,lex petSource with
   | Some rs,Some ps =>

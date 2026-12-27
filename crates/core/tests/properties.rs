@@ -133,7 +133,7 @@ fn generated_bytes_expressions_and_mutations() {
     for i in 0..count {
         let expr = rng.expression(4);
         let src =
-            format!("type T=int[-8..8]=>wrap;fn main(){{var x=2;print({expr});}}").into_bytes();
+            format!("type T is int[-8..8]=>wrap;fn main(){{var x=2;print({expr});}}").into_bytes();
         let mut mutated = src.clone();
         let pos = rng.index(src.len());
         match rng.index(4) {
@@ -149,7 +149,7 @@ fn generated_bytes_expressions_and_mutations() {
         let b = i128::from(valid.next() as i32);
         let n = (a - b) * (a + b);
         let known = format!(
-            "type T=int[-8..8]=>wrap;fn main(){{let x={a};let y={b};let n=(x-y)*(x+y);print(n,T(n),x<y);}}"
+            "type T is int[-8..8]=>wrap;fn main(){{let x={a};let y={b};let n=(x-y)*(x+y);print(n,T(n),x<y);}}"
         );
         let expected = format!("{n} {} {}\n", (n + 8).rem_euclid(17) - 8, a < b);
         for (bytes, output) in [
@@ -320,7 +320,7 @@ fn corrections_with_huge_signed_endpoints() {
     let n = BigInt::from(1) << 4096usize;
     let inside = &n - 1;
     let src = format!(
-        "type B=int[-{n}..{n}]=>bounce;type C=int[-{n}..{n}]=>clamp;
+        "type B is int[-{n}..{n}]=>bounce;type C is int[-{n}..{n}]=>clamp;
          fn main(){{let n={n};print(B(n+1),B(-n-1),B(9*n+1),B(-9*n-1),C(n+1),C(-n-1));}}"
     );
     let want = format!("{inside} -{inside} {inside} -{inside} {n} -{n}\n");
@@ -355,7 +355,7 @@ fn generated_guarded_writes() {
             _ => format!("x==0 || (x!={k} && x>={a} && x<={b})"),
         };
         let src = format!(
-            "type B=int[{lo}..{hi}]=>bounce;type C=int[{lo}..{hi}]=>clamp;
+            "type B is int[{lo}..{hi}]=>bounce;type C is int[{lo}..{hi}]=>clamp;
             fn main(){{let x=?int[-4..4];var y:B={start};var z:C={start};
             if({guard}){{
                 let v:int[{a}..{b}]=x;

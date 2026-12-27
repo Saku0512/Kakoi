@@ -67,7 +67,7 @@ fn phases_precede_spans_and_siblings_survive() {
 #[test]
 fn declaration_errors_do_not_cascade() {
     errors(
-        "type X=A; type A=B; type B=A; type C=Missing; type D=D; type E=bool=>wrap; fn main(){let x:X=1;let c=C(0);print(x,c,z);}",
+        "type X is A; type A is B; type B is A; type C is Missing; type D is D; type E is bool=>wrap; fn main(){let x:X=1;let c=C(0);print(x,c,z);}",
         &[
             (4, "DependencyCycle", "A"),
             (4, "UnknownType", "Missing"),
@@ -77,7 +77,7 @@ fn declaration_errors_do_not_cascade() {
         ],
     );
     errors(
-        "type Bad=Missing; type Bad=int;",
+        "type Bad is Missing; type Bad is int;",
         &[
             (4, "UnknownType", "Missing"),
             (4, "DuplicateBinding", "Bad"),
@@ -99,7 +99,7 @@ fn declaration_errors_do_not_cascade() {
 #[test]
 fn declaration_clauses_and_entry_are_independent() {
     errors(
-        "type T=bool[1];type S=string[len:-1..1];type V=void;fn main(x:int){}",
+        "type T is bool[1];type S is string[len:-1..1];type V is void;fn main(x:int){}",
         &[
             (4, "InvalidDeclaration", "[1]"),
             (4, "InvalidDeclaration", "[len:-1..1]"),
@@ -108,7 +108,7 @@ fn declaration_clauses_and_entry_are_independent() {
         ],
     );
     errors(
-        "type T=Missing;fn main(x:int){}fn main(){}",
+        "type T is Missing;fn main(x:int){}fn main(){}",
         &[
             (4, "UnknownType", "Missing"),
             (4, "InvalidEntry", "main"),
@@ -146,7 +146,7 @@ fn resource_exhaustion_never_returns_a_partial_program() {
 #[test]
 fn resolved_names_are_not_unknown_values() {
     errors(
-        "fn main(){print(Port,missing,main,print);}type Port=int;",
+        "fn main(){print(Port,missing,main,print);}type Port is int;",
         &[
             (4, "UnknownName", "missing"),
             (5, "InvalidOperation", "Port"),
@@ -155,31 +155,31 @@ fn resolved_names_are_not_unknown_values() {
         ],
     );
     errors(
-        "fn main(){print(Port);}type Port=Missing;",
+        "fn main(){print(Port);}type Port is Missing;",
         &[(4, "UnknownType", "Missing")],
     );
     errors(
-        "type T=int;fn main(){T=3; print(missing);}",
+        "type T is int;fn main(){T=3; print(missing);}",
         &[(4, "UnknownName", "missing"), (5, "InvalidOperation", "T")],
     );
-    check(b"type T=int;fn main(){let T=T(1);let main=true;print(T,main);}").unwrap();
+    check(b"type T is int;fn main(){let T=T(1);let main=true;print(T,main);}").unwrap();
 }
 
 #[test]
 fn conflicting_declarations_check_independent_parts_without_exporting_facts() {
     errors(
-        "type T=int;type T=Absent;fn main(){let x:T=true;print(x);}",
+        "type T is int;type T is Absent;fn main(){let x:T=true;print(x);}",
         &[(4, "DuplicateBinding", "T"), (4, "UnknownType", "Absent")],
     );
     errors(
-        "type print=Missing;type X=print;fn main(){}",
+        "type print is Missing;type X is print;fn main(){}",
         &[
             (4, "DuplicateBinding", "print"),
             (4, "UnknownType", "Missing"),
         ],
     );
     errors(
-        "type T=bool=>wrap;type T=string[len:-1..1];fn main(){print(T(3));}",
+        "type T is bool=>wrap;type T is string[len:-1..1];fn main(){print(T(3));}",
         &[
             (4, "DuplicateBinding", "T"),
             (4, "InvalidDeclaration", "[len:-1..1]"),

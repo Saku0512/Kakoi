@@ -6,8 +6,8 @@ Open Scope string_scope.
 Definition draft : grammar := fun name =>
   match name with
   | "program" => (Many (Link "declaration"))
-  | "declaration" => (Either (Then (Terminal "type") (Then (Terminal "ID") (Then (Terminal "=") (Then (Link "typeSpec") (Terminal ";"))))) (Either (Link "familyDecl") (Link "function")))
-  | "familyDecl" => (Then (Terminal "family") (Then (Terminal "ID") (Then (Terminal "=") (Then (Terminal "ID") (Then (Terminal "|") (Then (Terminal "ID") (Then (Many (Then (Terminal "|") (Terminal "ID"))) (Then (Either Empty (Then (Terminal "where") (Link "predicate"))) (Then (Many (Link "attribute")) (Terminal ";"))))))))))
+  | "declaration" => (Either (Then (Terminal "type") (Then (Terminal "ID") (Then (Terminal "is") (Then (Link "typeSpec") (Terminal ";"))))) (Either (Link "familyDecl") (Link "function")))
+  | "familyDecl" => (Then (Terminal "family") (Then (Terminal "ID") (Then (Terminal "is") (Then (Terminal "ID") (Then (Terminal "|") (Then (Terminal "ID") (Then (Many (Then (Terminal "|") (Terminal "ID"))) (Then (Either Empty (Then (Terminal "where") (Link "predicate"))) (Then (Many (Link "attribute")) (Terminal ";"))))))))))
   | "function" => (Then (Terminal "fn") (Then (Terminal "ID") (Then (Terminal "(") (Then (Either Empty (Link "parameters")) (Then (Terminal ")") (Then (Either Empty (Then (Terminal "->") (Link "typeExpr"))) (Link "block")))))))
   | "parameters" => (Then (Link "field") (Many (Then (Terminal ",") (Link "field"))))
   | "field" => (Then (Terminal "ID") (Then (Terminal ":") (Link "typeExpr")))

@@ -185,8 +185,8 @@ Definition deniedTarget permission ts :=
    to point to the later definition even when earlier uses precede it. *)
 Fixpoint repeatedName n names ts : option (string*tokens) :=
   match n,ts with
-  | S k,Name kw::Name x::Mark sep::r =>
-      if existsb (String.eqb x) names then Some (x,Name x::Mark sep::r)
+  | S k,Name kw::Name x::sep::r =>
+      if existsb (String.eqb x) names then Some (x,Name x::sep::r)
       else let? (_,tail) := splitDecl (String.eqb kw "fn") 0 r in
            repeatedName k (x::names) tail
   | _,_ => None end.
@@ -236,7 +236,7 @@ Fixpoint partialTypes fuel defs fns ds :=
    No recovered environment ever participates in successful checking. *)
 Fixpoint registered n (acc:list (string*sourceDecl)) ts :=
   match n,ts with
-  | S k,Name kw::Name x::Mark _::r =>
+  | S k,Name kw::Name x::_::r =>
       match splitDecl (String.eqb kw "fn") 0 r with
       | Some (body,tail) =>
           let id := if String.eqb x "main" then 0 else S (List.length acc) in

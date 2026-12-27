@@ -12,13 +12,16 @@ use std::{
 fn layout(tokens: &[Token<'_>]) -> String {
     let mut out = String::new();
     let mut indent = 0;
+    let mut braces = Vec::new();
     let mut prev = "";
+    let mut syntax_prev = "";
+    let mut prev_inline_close = false;
     let mut can_call = false;
     let mut operand = false;
     let mut unary = false;
     let mut newline = false;
     let mut after_comment = false;
-    for t in tokens {
+    for (index, t) in tokens.iter().enumerate() {
         let s = t.raw;
         if t.kind == Kind::End {
             break;
@@ -28,15 +31,29 @@ fn layout(tokens: &[Token<'_>]) -> String {
             newline |= s.contains('\n');
             continue;
         }
-        if s == "}" {
+        let next = || {
+            tokens[index + 1..]
+                .iter()
+                .filter(|token| token.kind != Kind::Trivia && token.kind != Kind::End)
+                .map(|token| token.raw)
+        };
+        let mut following = next();
+        let first = following.next();
+        let second = following.next();
+        let inline_open = s == "{"
+            && (matches!(syntax_prev, "struct" | "enum" | "where")
+                || first.is_some_and(|raw| second == Some(":") && raw != "fn")
+                || first == Some("}") && matches!(syntax_prev, "=" | "return" | "(" | "," | ":"));
+        let inline_close = s == "}" && braces.last() == Some(&true);
+        if s == "}" && !inline_close {
             indent -= 1;
         }
         let line = if comment || after_comment {
             newline || prev.starts_with("//")
         } else {
-            matches!(prev, "{" | ";") && s != "}"
-                || prev == "}" && s != "else"
-                || s == "}" && prev != "{"
+            (matches!(prev, "{" | ";") && s != "}" && !braces.last().copied().unwrap_or(false))
+                || prev == "}" && !prev_inline_close && s != "else"
+                || s == "}" && !inline_close && prev != "{"
         };
         if !out.is_empty() {
             if line {
@@ -49,8 +66,8 @@ fn layout(tokens: &[Token<'_>]) -> String {
                 }
             } else if comment || after_comment {
                 out.push_str(if s.starts_with("//") { "  " } else { " " });
-            } else if !(matches!(s, ")" | "]" | "[" | "," | ";" | ":" | "::" | "..")
-                || matches!(prev, "(" | "[" | "::" | ".." | "?" | "!")
+            } else if !(matches!(s, ")" | "]" | "[" | "," | ";" | ":" | "." | "::" | "..")
+                || matches!(prev, "(" | "[" | "." | "::" | ".." | "?" | "!")
                 || unary
                 || s == "(" && can_call
                 || prev == "{" && s == "}")
@@ -60,7 +77,13 @@ fn layout(tokens: &[Token<'_>]) -> String {
         }
         out.push_str(s);
         if s == "{" {
+            braces.push(inline_open);
+        }
+        if s == "{" && !inline_open {
             indent += 1;
+        }
+        if s == "}" {
+            braces.pop();
         }
         if !comment {
             unary = s == "-" && !operand;
@@ -74,6 +97,10 @@ fn layout(tokens: &[Token<'_>]) -> String {
         after_comment = comment;
         newline = false;
         prev = s;
+        prev_inline_close = inline_close;
+        if !comment {
+            syntax_prev = s;
+        }
     }
     out.push('\n');
     out

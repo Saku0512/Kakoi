@@ -184,25 +184,25 @@ Proof.
 Qed.
 Definition syntaxOK source :=
   match recognizeFile 120 source with Some _ => true | _ => false end.
-Example close_policy : syntaxOK "type A=array<int>=> strict;" = true.
+Example close_policy : syntaxOK "type A is array<int>=> strict;" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example close_assign :
   syntaxOK "fn main(){let a:array<array<int>>=[[1]];print(a[0][0]>=1);}" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example code_pattern : syntaxOK "type Code=string[pattern: /^[A-Z]{3}-[0-9]{4}$/];" = true.
+Example code_pattern : syntaxOK "type Code is string[pattern: /^[A-Z]{3}-[0-9]{4}$/];" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example reject_pattern_comment : syntaxOK "type C=string[pattern: /* comment */ /a/];" = false.
+Example reject_pattern_comment : syntaxOK "type C is string[pattern: /* comment */ /a/];" = false.
 Proof. vm_compute. reflexivity. Qed.
 Example pattern_field :
   syntaxOK "fn main(){print({a:1,pattern: /* note */ 2});}" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example limits : syntaxOK "type Digit=int[0..9] @expires(3min) @uses(1);" = true.
+Example limits : syntaxOK "type Digit is int[0..9] @expires(3min) @uses(1);" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example separated_unit : syntaxOK "type T=int @expires(3 min);" = false.
+Example separated_unit : syntaxOK "type T is int @expires(3 min);" = false.
 Proof. vm_compute. reflexivity. Qed.
 Example separated_draw : syntaxOK "fn main(){let a=3/* gap */?T;}" = false.
 Proof. vm_compute. reflexivity. Qed.
-Example floating_ranges : syntaxOK "type T=float[0.1..2.0];" = true.
+Example floating_ranges : syntaxOK "type T is float[0.1..2.0];" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example quoted_text :
   syntaxOK "fn main(){print('ハ',""e\u{301}"",'\n');}" = true.
@@ -210,11 +210,11 @@ Proof. vm_compute. reflexivity. Qed.
 Example bad_char : syntaxOK "fn main(){print('ab');}" = false.
 Proof. vm_compute. reflexivity. Qed.
 Example attack_syntax : syntaxOK
-"type HP = int[0..100] => clamp;
- type Damage = int[5..20];
- type Critical = Damage[18..20];
- type Miss = Damage[5];
- type Normal = Damage \ (Critical | Miss);
+"type HP is int[0..100] => clamp;
+ type Damage is int[5..20];
+ type Critical is Damage[18..20];
+ type Miss is Damage[5];
+ type Normal is Damage \ (Critical | Miss);
  fn attack(hp: HP) -> HP {
    let damage = ?Damage;
    if (damage in Critical) {return hp - base(damage) * 2;}

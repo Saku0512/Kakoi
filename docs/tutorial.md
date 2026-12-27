@@ -32,7 +32,7 @@ Each example below has two complete files. The files in `rejected/` deliberately
 
 [Rejected wrap](../examples/scalars/rejected/wrap.koi) · [Runnable wrap](../examples/scalars/wrap.koi)
 
-An unbounded `int` has no first or last value, so `int => wrap` produces `InvalidPolicy` at bytes `19..23`. Replace it with `int[0..23] => wrap`. The interval has 24 values. The first write crosses the upper bound. The second crosses the lower bound. The program prints the stored value after each write.
+An unbounded `int` has no first or last value, so `int => wrap` produces `InvalidPolicy` at bytes `20..24`. Replace it with `int[0..23] => wrap`. The interval has 24 values. The first write crosses the upper bound. The second crosses the lower bound. The program prints the stored value after each write.
 
 ```text
 0
@@ -71,7 +71,7 @@ Use `--diagnostic-format=json` on the rejected check to see the destination, exp
 
 [Rejected conversion](../examples/scalars/rejected/nominal.koi) · [Runnable conversion](../examples/scalars/nominal.koi)
 
-`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `127..133`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. A source ID of 100 would fail the destination check even with `base`. Here both values fit.
+`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `129..135`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. A source ID of 100 would fail the destination check even with `base`. Here both values fit.
 
 ```text
 42 42
@@ -101,4 +101,4 @@ The compiler has [work limits](compiler.md#results-and-limits) on very large com
 
 ## Scope
 
-These five pairs isolate scalar writes and expressions in language v0.3.0. The v0.2.0 source also supports nested conditionals, short-circuit logic, [finite integer loops](compiler.md#finite-integer-loops), [single integer and Boolean draws](compiler.md#single-draws), and [scalar functions with explicit returns](../examples/sum.koi). Aggregates, pattern constraints, counted draws and extensions remain unsupported. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source) and [conformance tests](../tests/conformance.py).
+These five pairs isolate scalar writes and expressions in language v0.3.0. The v0.3.0 compiler also supports nested conditionals, short-circuit logic, [finite integer loops](compiler.md#finite-integer-loops), [single integer and Boolean draws](compiler.md#single-draws), [functions with explicit returns](../examples/sum.koi), records, simple enums, character domains, bounded string patterns and pure terminating `where` predicates. Counted draws and extensions remain unsupported. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source), [reservation example](../examples/reservation.koi) and [conformance tests](../tests/conformance.py).

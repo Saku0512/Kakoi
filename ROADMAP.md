@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler [v0.2.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.2.0) is published for seven Linux, macOS and Windows targets with reusable functions, recursion and early returns. The [release tracker #91](https://github.com/Saku0512/Kakoi/issues/91) records that milestone. Native archives currently require a matching download, Python 3.11+ for installation and external LLVM/linker tools for native builds. See the [native distribution guide](docs/native_distribution.md), [release verification](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/release.md) and [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.2.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.2.0) is published for seven Linux, macOS and Windows targets with reusable functions, recursion and early returns. Compiler v0.3.0 is in final qualification under [tracker #147](https://github.com/Saku0512/Kakoi/issues/147), adding reservation records and predicates, public installers and the first release-qualified documentation site. See the [native distribution guide](docs/native_distribution.md), [release verification](docs/release.md) and [compiler changelog](CHANGELOG.md).
 
 ## What v1.0.0 must deliver
 
@@ -40,7 +40,7 @@ The compiler milestones from v0.3.0 onward describe planned capabilities. Each r
 
 ## Documentation on GitHub Pages
 
-Launch the official Kakoi documentation with [v0.3.0](#v030) at the planned project URL `https://saku0512.github.io/Kakoi/`. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
+Publish a clearly marked development preview early at `https://saku0512.github.io/Kakoi/` from the reviewed `release/v0.3.0` branch. Qualify the completed documentation and remove the preview label when the matching [v0.3.0](#v030) release is published. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
 
 Give readers two starting points. **Learn** takes a new user from installation to a running program. **Reference** lets a developer look up a rule, command or diagnostic without reading the tutorial first.
 
@@ -55,7 +55,7 @@ Use a searchable chapter sidebar, an on-page outline with stable heading links, 
 
 ### Publication and maintenance
 
-- Build and check previews on pull requests. Verify the site against the release candidate before tagging. Deploy the verified site through the Pages workflow when the matching release is published. Check the site under `/Kakoi/`, including direct visits to nested URLs, assets, search results and language links.
+- Build and check previews on pull requests without deployment. Deploy the checked development site only from `release/v0.3.0`, and verify live paths, assets and language links. Before tagging, verify the full site against the release candidate, including search and installer instructions, then publish the release-qualified site. Check direct visits to nested URLs under `/Kakoi/`.
 - Display the compiler version and language edition separately. Keep a URL for each documented release from v0.3.0 onward. Point the default entry at the latest published release and keep older links working. Offer a version selector once two releases are available.
 - Require each user-visible change to update the relevant guide, reference, diagnostics and migration notes in both languages. Run executable examples with the matching compiler and compare output or expected diagnostic codes. Check links and search in each language before publishing.
 - Extend the tutorial as the compiler grows. Add multi-file projects and tests in [v0.6.0](#v060), data import in [v0.10.0](#v0100), packages and SQLite in [v0.11.0](#v0110), and the reservation service across [v0.13.0](#v0130)–[v0.15.0](#v0150). Integrate generated API documentation in [v0.16.0](#v0160) and the deployment guide in [v0.17.0](#v0170).
@@ -222,10 +222,10 @@ Model one request using nominal room and user IDs, a constrained name and a reco
 - Build the Windows MSI from the same qualified `x86_64-pc-windows-msvc` package. Include the compiler, runtime, examples, license and notices; expose an install directory and PATH choice, show the installed version in Windows Apps, and support clean uninstall and a newer-version upgrade without Python. Record the MSI's checksum, SBOM/provenance and signing status alongside the archive. Do not imply that unsigned packages are signed or suppress platform warnings.
 - Run the exact documented `curl | sh` command on clean Linux GNU/musl and Intel/Apple Silicon macOS machines, and the MSI on Windows x86-64. Check automatic target selection, stable-release resolution, a path with spaces and Unicode, `kakoi --version`, `doctor`, the clock, a native build, repeat install, interrupted download, tampered checksum, upgrade and uninstall. Require all installer assets and their checks before publishing the release. The English/Japanese Pages setup guides must show the exact commands and external prerequisites for each platform.
 
-- [ ] Accept a valid half-open interval within one day. Reject reversed and zero-length intervals, an invalid room name and a user ID passed as a room ID. Report the offending field or record rule.
-- [ ] Demonstrate a failing constant at compile time and a dynamic choice checked by a guard. Verify that membership observes the original input even when the destination has a correction policy.
-- [ ] From a clean account on each of the seven targets, use only the documented `curl | sh` command or MSI to install and run the clock and `kakoi doctor`; verify that the shell script resolves the latest stable tag and selects the correct OS/architecture/ABI package. Verify native compilation after installing the stated external toolchain. Repeat with failed, changed and interrupted downloads, then upgrade and uninstall without damaging the prior version.
-- [ ] Qualify the [GitHub Pages site](#documentation-on-github-pages) for release. Starting at either language's landing page, install Kakoi, run the clock, find `where` via search and correct a rejected reservation using the linked diagnostic page.
+- [x] Accept a valid half-open interval within one day. Reject reversed and zero-length intervals, an invalid room name and a user ID passed as a room ID. Report the offending field or record rule.
+- [x] Demonstrate a failing constant at compile time and a dynamic choice checked by a guard. Verify that membership observes the original input even when the destination has a correction policy.
+- [x] From a clean account on each of the seven targets, use only the documented `curl | sh` command or MSI to install and run the clock and `kakoi doctor`; verify that the shell script resolves the latest stable tag and selects the correct OS/architecture/ABI package. Verify native compilation after installing the stated external toolchain. Repeat with failed, changed and interrupted downloads, then upgrade and uninstall without damaging the prior version.
+- [x] Qualify the [GitHub Pages site](#documentation-on-github-pages) for release. Starting at either language's landing page, install Kakoi, run the clock, find `where` via search and correct a rejected reservation using the linked diagnostic page.
 
 ## v0.4.0
 

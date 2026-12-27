@@ -1,9 +1,11 @@
+mod aggregate;
 mod blocks;
 mod control;
 mod domains;
 mod flow;
 mod functions;
 mod loops;
+mod predicates;
 mod text;
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
 use crate::{integer_set::IntegerSet, sampling::Population};
@@ -98,6 +100,9 @@ struct Checker<'a> {
     empty_loops: HashSet<Span>,
     invalid_exprs: HashSet<Span>,
     destinations: HashMap<Span, (Name<'a>, Domain<'a>)>,
+    // Writes already rejected by closed validation must not receive a second
+    // flow diagnostic for the same destination.
+    failed_writes: HashSet<Span>,
     loop_work: usize,
     loop_site: Option<Span>,
     loop_domains: HashMap<usize, Option<Domain<'a>>>,
@@ -106,17 +111,233 @@ struct Checker<'a> {
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
+    predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
     locals: Scopes<'a>,
     program: Program,
     // A draw has a type placeholder here. The flow pass owns its payload
     // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
+    record_domains: HashMap<Reg, Domain<'a>>,
+    selections: HashMap<Span, usize>,
+    record_orders: HashMap<Span, Vec<usize>>,
+    record_membership_sources: HashMap<Span, Domain<'a>>,
     bits: u64,
 }
 impl<'a> Checker<'a> {
+    fn placeholder(domain: &Domain<'a>) -> Value {
+        match domain.ty {
+            Type::Int => Value::Int(BigInt::ZERO),
+            Type::Bool => Value::Bool(false),
+            Type::Char => Value::Char('\0'),
+            Type::String => Value::String("".into()),
+            Type::Record(owner) => Value::Record(
+                owner,
+                domain
+                    .fields
+                    .as_ref()
+                    .map(|fields| {
+                        fields
+                            .iter()
+                            .map(|(_, field)| Self::placeholder(field))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+                    .into(),
+            ),
+            Type::Enum(owner) => Value::Enum(owner, "".into()),
+        }
+    }
+
+    fn record_literal(
+        &mut self,
+        e: &Expr<'a>,
+        expected: Option<&Domain<'a>>,
+    ) -> Option<Candidate<'a>> {
+        let Node::Record(entries) = &e.node else {
+            return self.expr(e);
+        };
+        let values = entries
+            .iter()
+            .map(|(name, value)| {
+                let field = expected
+                    .and_then(|d| d.fields.as_ref())
+                    .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
+                    .map(|(_, field)| field);
+                if matches!(value.node, Node::Record(..)) && field.is_some() {
+                    self.record_literal(value, field)
+                } else {
+                    self.expr(value)
+                }
+            })
+            .collect::<Vec<_>>();
+        let domain = if let Some(expected) = expected {
+            if !matches!(expected.ty, Type::Record(_)) {
+                return None;
+            }
+            expected.clone()
+        } else {
+            let fields = entries
+                .iter()
+                .zip(&values)
+                .map(|((name, _), value)| Some((name.0, self.infer((*value)?)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Domain {
+                ty: Type::Record(e.span.0),
+                name: None,
+                fields: Some(Arc::new(fields)),
+                variants: None,
+                enum_origin: None,
+                structure: None,
+                stages: Default::default(),
+                post_predicate_constraints: false,
+                bounds: None,
+                correction: None,
+                text: Default::default(),
+            }
+        };
+        let fields = domain.fields.as_ref()?;
+        self.record_orders.insert(
+            e.span,
+            fields
+                .iter()
+                .map(|(name, _)| {
+                    entries
+                        .iter()
+                        .position(|(entry, _)| entry.0 == *name)
+                        .unwrap_or(usize::MAX)
+                })
+                .collect(),
+        );
+        let mut regs = Vec::with_capacity(fields.len());
+        let mut knowledge = Knowledge::Constant;
+        for (name, field) in fields.iter() {
+            let Some((index, (_, value))) = entries
+                .iter()
+                .enumerate()
+                .find(|(_, (entry, _))| entry.0 == *name)
+            else {
+                return None;
+            };
+            let candidate = values[index]?;
+            let result = self.write(Name(*name, value.span), field, candidate);
+            let checked = record(&mut self.errors, result)?;
+            knowledge = knowledge.max(checked.knowledge);
+            regs.push(checked.id);
+        }
+        if entries.len() != fields.len() {
+            return None;
+        }
+        let owner = match domain.ty {
+            Type::Record(owner) => owner,
+            _ => unreachable!(),
+        };
+        let layout = fields.iter().map(|(_, field)| field.ty).collect();
+        let fact = Value::Record(
+            owner,
+            regs.iter()
+                .map(|&id| self.fact(id).clone())
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        let result = self.push(
+            e.span,
+            Inst::Record {
+                owner,
+                fields: regs,
+                layout,
+            },
+            Some(fact),
+        );
+        let id = record(&mut self.errors, result)?;
+        self.record_domains.insert(id, domain.clone());
+        Some(Candidate {
+            id,
+            name: domain.name,
+            pending: false,
+            knowledge,
+        })
+    }
+
+    fn retag_record(
+        &mut self,
+        at: Span,
+        destination: &Domain<'a>,
+        value: Candidate<'a>,
+    ) -> Result<Candidate<'a>> {
+        let Some(source) = self.record_domains.get(&value.id).cloned() else {
+            return Ok(value);
+        };
+        let (Some(want), Some(have)) = (destination.fields.as_ref(), source.fields.as_ref()) else {
+            return Ok(value);
+        };
+        if value.name.is_some() || want.len() != have.len() {
+            return Ok(value);
+        }
+        let mut order = Vec::with_capacity(want.len());
+        for (name, field) in want.iter() {
+            let Some((index, (_, actual))) = have
+                .iter()
+                .enumerate()
+                .find(|(_, (other, _))| other == name)
+            else {
+                return Ok(value);
+            };
+            if !field.same_component(actual) {
+                return Ok(value);
+            }
+            order.push(index);
+        }
+        let Type::Record(owner) = destination.ty else {
+            return Ok(value);
+        };
+        let source_layout = have.iter().map(|(_, d)| d.ty).collect::<Vec<_>>();
+        let mut fields = Vec::with_capacity(order.len());
+        for index in order {
+            let fact = match self.fact(value.id) {
+                Value::Record(_, values) => values[index].clone(),
+                _ => Self::placeholder(&have[index].1),
+            };
+            fields.push(self.push(
+                at,
+                Inst::Field {
+                    record: value.id,
+                    index,
+                    layout: source_layout.clone(),
+                },
+                Some(fact),
+            )?);
+        }
+        let fact = Value::Record(
+            owner,
+            fields
+                .iter()
+                .map(|&id| self.fact(id).clone())
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        let layout = want.iter().map(|(_, d)| d.ty).collect();
+        let id = self.push(
+            at,
+            Inst::Record {
+                owner,
+                fields,
+                layout,
+            },
+            Some(fact),
+        )?;
+        self.record_domains.insert(id, destination.clone());
+        Ok(Candidate {
+            id,
+            name: destination.name,
+            pending: false,
+            knowledge: value.knowledge,
+        })
+    }
+
     fn new(
         types: Types<'a>,
         functions: HashMap<&'a str, Option<Span>>,
+        predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
         errors: Vec<Diagnostic>,
         budget: Budget,
     ) -> Self {
@@ -140,6 +361,7 @@ impl<'a> Checker<'a> {
             empty_loops: HashSet::new(),
             invalid_exprs: HashSet::new(),
             destinations: HashMap::new(),
+            failed_writes: HashSet::new(),
             loop_work: 1_048_576,
             loop_site: None,
             loop_domains: HashMap::new(),
@@ -148,9 +370,14 @@ impl<'a> Checker<'a> {
             errors,
             types,
             functions,
+            predicate_functions,
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
+            record_domains: HashMap::new(),
+            selections: HashMap::new(),
+            record_orders: HashMap::new(),
+            record_membership_sources: HashMap::new(),
             bits: 0,
         }
     }
@@ -205,7 +432,11 @@ impl<'a> Checker<'a> {
         let value = op.eval(&values).map_err(|code| {
             span.error(
                 DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
-                "division or remainder by zero",
+                if code == "ResourceLimit" {
+                    "compiler work budget exceeded"
+                } else {
+                    "division or remainder by zero"
+                },
             )
         })?;
         self.push(span, Inst::Apply(op, args), Some(value))
@@ -270,6 +501,15 @@ impl<'a> Checker<'a> {
         d: &Domain<'a>,
         v: Candidate<'a>,
     ) -> Result<Candidate<'a>> {
+        let v = if matches!(
+            (d.ty, self.fact(v.id).ty()),
+            (Type::Record(_), Type::Record(_))
+        ) && d.ty != self.fact(v.id).ty()
+        {
+            self.retag_record(span, d, v)?
+        } else {
+            v
+        };
         let mut id = v.id;
         let value = self.facts[id].as_ref().unwrap();
         if d.ty != value.ty() || v.name.is_some() && v.name != d.name {
@@ -279,6 +519,8 @@ impl<'a> Checker<'a> {
                     Type::Bool => "bool",
                     Type::String => "string",
                     Type::Char => "char",
+                    Type::Record(_) => "record",
+                    Type::Enum(_) => "enum",
                 };
                 name.map_or_else(|| base.into(), |n| format!("{n} ({base})"))
             };
@@ -300,6 +542,27 @@ impl<'a> Checker<'a> {
             }
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
+        }
+        if d.stages.has_predicates() {
+            if d.correction.is_none() && v.knowledge == Knowledge::Constant {
+                if let Err(error) =
+                    self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())
+                {
+                    self.failed_writes.insert(span);
+                    return Err(error);
+                }
+            } else if self.symbolic && d.correction.is_none() {
+                self.flow_sites.insert(span.0);
+                self.proof_sites.insert(span);
+            } else {
+                self.defer_predicate(span)?;
+            }
+            return Ok(Candidate {
+                id,
+                name: d.name,
+                pending: false,
+                knowledge: v.knowledge,
+            });
         }
         // Type-only inputs still need an executable correction instruction.
         if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
@@ -361,6 +624,101 @@ impl<'a> Checker<'a> {
         })
     }
 
+    fn defer_predicate(&self, span: Span) -> Result<()> {
+        // The declaration-level gap already prevents lowering. When that gap
+        // was removed for the closed subset, an unresolved value must still
+        // stop compilation rather than be treated as a successful check.
+        if self.errors.iter().any(|error| {
+            error.code == "UnsupportedCore"
+                && error.message == "predicate is outside the supported compiler subset"
+        }) {
+            Ok(())
+        } else {
+            Err(span.gap("predicate evaluation"))
+        }
+    }
+
+    fn check_predicate_stages(
+        &mut self,
+        Name(dest, span): Name<'a>,
+        d: &Domain<'a>,
+        candidate: Value,
+    ) -> Result<()> {
+        use domains::ValidationStage;
+        for stage in d.stages.ordered(span, &mut self.budget)? {
+            match stage {
+                ValidationStage::Bounds(set) => {
+                    let measure = match &candidate {
+                        Value::Int(n) => n.clone(),
+                        Value::Char(c) => scalar_rank(*c),
+                        _ => return self.defer_predicate(span),
+                    };
+                    self.budget.charge_domain(set.cost(), span)?;
+                    if !set.contains(&measure) {
+                        let expected = format!("{}[{set}]", d.name.unwrap_or("value"));
+                        let actual = match &candidate {
+                            Value::Char(c) => format!("{c:?}"),
+                            _ => measure.to_string(),
+                        };
+                        return Err(span
+                            .error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{dest}' requires {expected}, got {actual}"),
+                            )
+                            .with_evidence(dest, expected, actual));
+                    }
+                }
+                ValidationStage::Text(rules) => {
+                    let Value::String(text) = &candidate else {
+                        return self.defer_predicate(span);
+                    };
+                    rules.check(text, d.name, dest, span, &mut self.budget)?;
+                }
+                ValidationStage::Predicate(predicate_at, predicate) => {
+                    match predicates::evaluate_closed(
+                        predicate,
+                        &candidate,
+                        d,
+                        &self.predicate_functions,
+                        &mut self.budget,
+                    ) {
+                        Ok(Some(true)) => {}
+                        Ok(Some(false)) => {
+                            let expected =
+                                format!("{} satisfying its predicate", d.name.unwrap_or("value"));
+                            let actual = match &candidate {
+                                Value::String(text) if text.len() > 128 => {
+                                    format!("a string of {} UTF-8 bytes", text.len())
+                                }
+                                Value::String(text) => format!("{text:?}"),
+                                Value::Record(..) => "a record".into(),
+                                _ => candidate.to_string(),
+                            };
+                            return Err(span
+                                .error(
+                                    DiagnosticCode::ConstraintViolation,
+                                    format!("'{dest}' requires {expected}, got {actual}"),
+                                )
+                                .with_evidence(dest, expected, actual)
+                                .related(*predicate_at, "predicate returned false"));
+                        }
+                        Ok(None) => return self.defer_predicate(span),
+                        Err(error) if error.code == "ResourceLimit" => return Err(error),
+                        Err(error) => {
+                            return Err(span
+                                .error(
+                                    DiagnosticCode::PredicateError,
+                                    "predicate evaluation failed",
+                                )
+                                .related(error.span, &error.message));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     // A module name can resolve successfully without denoting a local
     // variable. Never turn an invalid type declaration into an unknown use.
     fn missing_local(&mut self, Name(name, span): Name<'a>) {
@@ -410,7 +768,22 @@ impl<'a> Checker<'a> {
         args: &[Expr<'a>],
         used: bool,
     ) -> Option<Candidate<'a>> {
-        let values = self.operands(args);
+        let signature = self.call_sigs.get(name).cloned();
+        let values = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arg)| {
+                let expected = signature
+                    .as_ref()
+                    .and_then(|sig| sig.parameters.get(i))
+                    .map(|(_, d)| d);
+                if matches!(arg.node, Node::Record(..)) && expected.is_some() {
+                    self.record_literal(arg, expected)
+                } else {
+                    self.expr(arg)
+                }
+            })
+            .collect::<Vec<_>>();
         if let Some(local) = self.locals.get(name) {
             if local.mutable.is_some() {
                 self.errors.push(span.error(
@@ -455,14 +828,12 @@ impl<'a> Checker<'a> {
                     args: inputs,
                 };
                 if let Some(result) = sig.result {
-                    let fact = match result.ty {
-                        Type::Int => Value::Int(BigInt::ZERO),
-                        Type::Bool => Value::Bool(false),
-                        Type::Char => Value::Char('\0'),
-                        Type::String => Value::String("".into()),
-                    };
+                    let fact = Self::placeholder(&result);
                     let pushed = self.push(span, inst, Some(fact));
                     let id = record(&mut self.errors, pushed)?;
+                    if matches!(result.ty, Type::Record(_)) {
+                        self.record_domains.insert(id, result.clone());
+                    }
                     return Some(Candidate {
                         id,
                         name: result.name,
@@ -585,6 +956,83 @@ impl<'a> Checker<'a> {
                     self.operands(operands);
                 }
                 return self.unsupported(*span, feature);
+            }
+            Node::Record(entries) => {
+                let _ = entries;
+                return self.record_literal(e, None);
+            }
+            Node::Select(value, member, at) => {
+                if let Node::Read(type_name) = value.node {
+                    if self.locals.get(type_name.0).is_none() {
+                        if let Some(Some(domain)) = self.types.get(type_name.0) {
+                            if let Some(variants) = &domain.variants {
+                                if variants.iter().any(|variant| *variant == member.0) {
+                                    let owner = match domain.ty {
+                                        Type::Enum(owner) => owner,
+                                        _ => unreachable!(),
+                                    };
+                                    let type_name = domain.name;
+                                    let constant =
+                                        self.constant(e.span, Value::Enum(owner, member.0.into()));
+                                    let id = record(&mut self.errors, constant)?;
+                                    return Some(Candidate {
+                                        id,
+                                        name: type_name,
+                                        pending: false,
+                                        knowledge: Knowledge::Constant,
+                                    });
+                                }
+                                self.errors.push(member.1.error(
+                                    DiagnosticCode::UnknownName,
+                                    format!("unknown enum variant '{}.{}'", type_name.0, member.0),
+                                ));
+                                return None;
+                            }
+                        }
+                    }
+                }
+                let receiver = self.expr(value)?;
+                let domain = self.record_domains.get(&receiver.id).cloned().or_else(|| {
+                    receiver
+                        .name
+                        .and_then(|name| self.types.get(name).cloned().flatten())
+                });
+                let Some(domain) = domain else {
+                    return self.unsupported(*at, "member selection");
+                };
+                let Some(fields) = domain.fields.as_ref() else {
+                    return self.unsupported(*at, "member selection");
+                };
+                let Some(index) = fields.iter().position(|(name, _)| *name == member.0) else {
+                    return None;
+                };
+                self.selections.insert(e.span, index);
+                let selected = fields[index].1.clone();
+                let layout = fields.iter().map(|(_, field)| field.ty).collect();
+                let fact = if let Value::Record(_, values) = self.fact(receiver.id) {
+                    values[index].clone()
+                } else {
+                    Self::placeholder(&selected)
+                };
+                let result = self.push(
+                    e.span,
+                    Inst::Field {
+                        record: receiver.id,
+                        index,
+                        layout,
+                    },
+                    Some(fact),
+                );
+                let id = record(&mut self.errors, result)?;
+                if matches!(selected.ty, Type::Record(_)) {
+                    self.record_domains.insert(id, selected.clone());
+                }
+                return Some(Candidate {
+                    id,
+                    name: selected.name,
+                    pending: false,
+                    knowledge: receiver.knowledge,
+                });
             }
             Node::Draw(at, ty) => {
                 let d = self.draw_domain(ty)?;
@@ -740,7 +1188,7 @@ impl<'a> Checker<'a> {
         // depends only on module types, never on the current rank. Reuse
         // normalized inline sets rather than sorting them on each visit.
         let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
-            unreachable!()
+            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
         };
         if let Some(d) = self.loop_domains.get(start) {
             return d.clone();
@@ -773,7 +1221,14 @@ impl<'a> Checker<'a> {
                 if self.module {
                     let value = result
                         .as_ref()
-                        .and_then(|expr| self.expr(expr))
+                        .and_then(|expr| {
+                            let domain = self.return_domain.clone();
+                            if matches!(expr.node, Node::Record(..)) {
+                                self.record_literal(expr, domain.as_ref())
+                            } else {
+                                self.expr(expr)
+                            }
+                        })
                         .and_then(|v| {
                             if let Some(domain) = self.return_domain.clone() {
                                 let done = self.write(
@@ -805,12 +1260,20 @@ impl<'a> Checker<'a> {
             }
             Stmt::Bind(mutable, dest @ Name(name, span), annotation, expr) => {
                 let before = self.errors.len();
-                let candidate = self.expr(expr);
+                let annotated = match annotation {
+                    Annotation::Scalar(ty) => self.domain(ty),
+                    _ => None,
+                };
+                let candidate = if matches!(expr.node, Node::Record(..)) {
+                    self.record_literal(expr, annotated.as_ref())
+                } else {
+                    self.expr(expr)
+                };
                 let valid_kind = !matches!(annotation, Annotation::Scalar(_))
                     && self.recover_gaps
                     && self.errors.len() == before;
                 let domain = match annotation {
-                    Annotation::Scalar(ty) => self.domain(ty),
+                    Annotation::Scalar(_) => annotated,
                     Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
                     Annotation::Unsupported => None,
                 };
@@ -835,7 +1298,15 @@ impl<'a> Checker<'a> {
                 if self.loop_site.is_some() && !self.skipped {
                     self.reached_writes.insert(dest.1, self.ranks);
                 }
-                let rhs = self.expr(expr);
+                let expected = self
+                    .locals
+                    .get(dest.0)
+                    .and_then(|local| local.domain.clone());
+                let rhs = if matches!(expr.node, Node::Record(..)) {
+                    self.record_literal(expr, expected.as_ref())
+                } else {
+                    self.expr(expr)
+                };
                 let Some(local) = self.locals.get_mut(dest.0) else {
                     self.missing_local(*dest);
                     return;
@@ -900,9 +1371,18 @@ impl<'a> Checker<'a> {
     fn infer(&self, v: Candidate<'a>) -> Option<Domain<'a>> {
         match v.name {
             Some(n) => self.types[n].clone(),
+            None if self.record_domains.contains_key(&v.id) => {
+                self.record_domains.get(&v.id).cloned()
+            }
             None => Some(Domain {
                 ty: self.fact(v.id).ty(),
                 name: None,
+                fields: None,
+                variants: None,
+                enum_origin: None,
+                structure: None,
+                stages: Default::default(),
+                post_predicate_constraints: false,
                 bounds: None,
                 text: Default::default(),
                 correction: None,
@@ -976,9 +1456,16 @@ fn lower_module<'a>(
         return Err(ordered_diagnostics(errors));
     }
     let mut program = Program::default();
+    let predicate_functions = Arc::new(predicates::closed_functions(file));
     for fun in &file.functions {
         let signature = &signatures[fun.name.0];
-        let mut c = Checker::new(types.clone(), functions.clone(), vec![], budget);
+        let mut c = Checker::new(
+            types.clone(),
+            functions.clone(),
+            Arc::clone(&predicate_functions),
+            vec![],
+            budget,
+        );
         c.module = true;
         c.symbolic = true;
         c.skipped = true;
@@ -986,14 +1473,12 @@ fn lower_module<'a>(
         c.call_sigs = signatures.clone();
         c.locals.0.push(HashMap::new());
         for &(name, ref d) in &signature.parameters {
-            let fact = match d.ty {
-                Type::Int => Value::Int(BigInt::ZERO),
-                Type::Bool => Value::Bool(false),
-                Type::Char => Value::Char('\0'),
-                Type::String => Value::String("".into()),
-            };
+            let fact = Checker::placeholder(d);
             let pushed = c.push(name.1, Inst::Param, Some(fact));
             if let Some(id) = record(&mut c.errors, pushed) {
+                if matches!(d.ty, Type::Record(_)) {
+                    c.record_domains.insert(id, d.clone());
+                }
                 c.locals.insert(
                     name.0,
                     Local {
@@ -1072,11 +1557,15 @@ fn lower_module<'a>(
                     remap(yes);
                     remap(no);
                 }
-                Inst::Apply(_, args) | Inst::Print(args) | Inst::Call { args, .. } => {
+                Inst::Apply(_, args)
+                | Inst::Print(args)
+                | Inst::Call { args, .. }
+                | Inst::Record { fields: args, .. } => {
                     for reg in args {
                         *reg += offset;
                     }
                 }
+                Inst::Field { record, .. } => *record += offset,
                 Inst::Return(Some(reg)) => *reg += offset,
                 _ => {}
             }
@@ -1091,6 +1580,10 @@ fn lower_module<'a>(
 
 pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    if let Some((span, _)) = file.decls.iter().find_map(|decl| decl.predicate.as_ref()) {
+        errors.push(span.gap("predicate"));
+    }
+    aggregate::validate(&file, &mut errors);
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
     let types = declarations(
@@ -1101,11 +1594,37 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
         false,
     );
     functions::validate(&file, &types, &modules, &mut errors, &mut budget, true);
+    let late_complete = predicate_late_checks_complete(&file, &types);
+    if late_complete {
+        errors.retain(|error| {
+            !(error.code == "UnsupportedCore"
+                && error.message == "predicate is outside the supported compiler subset")
+        });
+    }
     if let Some(gap) = file.family_gap {
         errors.push(gap);
     }
     if let Some(at) = budget.exhausted {
         errors.push(at.limit());
+    }
+    // Declaration-only checks can accept a structurally valid aggregate
+    // schema. Values still require the later aggregate lowering work.
+    if file
+        .functions
+        .iter()
+        .all(|f| f.parameters.is_empty() && matches!(f.result, ReturnType::Void))
+        && file.entries.iter().all(|entry| entry.body.is_empty())
+    {
+        errors.retain(|error| {
+            !matches!(
+                error.message.as_str(),
+                "record type execution is outside the supported compiler subset"
+                    | "enum type execution is outside the supported compiler subset"
+            )
+        });
+    }
+    if !late_complete {
+        errors.retain(|error| error.phase == 0 || error.phase < 6);
     }
     let errors = ordered_diagnostics(errors);
     if errors.is_empty() {
@@ -1120,6 +1639,10 @@ pub(crate) fn lower_with_exports(
     exports: Option<&mut Vec<Option<String>>>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = std::mem::take(&mut file.errors);
+    if let Some((span, _)) = file.decls.iter().find_map(|decl| decl.predicate.as_ref()) {
+        errors.push(span.gap("predicate"));
+    }
+    aggregate::validate(&file, &mut errors);
     let family_gap = file.family_gap.take();
     let mut budget = Budget::default();
     let modules = functions::register(&file, &mut errors);
@@ -1130,6 +1653,13 @@ pub(crate) fn lower_with_exports(
         &modules.invalid_types,
         true,
     );
+    let late_complete = predicate_late_checks_complete(&file, &types);
+    if late_complete {
+        errors.retain(|error| {
+            !(error.code == "UnsupportedCore"
+                && error.message == "predicate is outside the supported compiler subset")
+        });
+    }
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
@@ -1149,6 +1679,9 @@ pub(crate) fn lower_with_exports(
     }
     if session {
         if !errors.is_empty() {
+            if !late_complete {
+                errors.retain(|error| error.phase == 0 || error.phase < 6);
+            }
             return Err(ordered_diagnostics(errors));
         }
         // Add the private entry only after resolution. A stored function
@@ -1178,14 +1711,26 @@ pub(crate) fn lower_with_exports(
     {
         return lower_module(&file, types, modules.functions, budget, exports);
     }
-    let mut c = Checker::new(types, modules.functions, errors, budget);
+    let predicate_flow = types.values().any(|domain| {
+        domain
+            .as_ref()
+            .is_some_and(|domain| domain.stages.has_predicates())
+    });
+    let predicate_functions = Arc::new(predicates::closed_functions(&file));
+    let mut c = Checker::new(
+        types,
+        modules.functions,
+        predicate_functions,
+        errors,
+        budget,
+    );
     'entries: for entry in file.entries {
         // Only valid programs contain exactly one parameterless entry.
         // In recovery, names never leak across duplicate entry bodies.
         c.recovering_entry = entry.recovery;
         // The structural pass visits even unreachable source. For a symbolic
         // entry the alternative pass owns all reachable payload obligations.
-        c.symbolic = entry.draw.is_some() && !entry.recovery;
+        c.symbolic = (entry.draw.is_some() || predicate_flow) && !entry.recovery;
         c.skipped = c.symbolic;
         c.recover_gaps = entry.recover_gaps;
         if c.recover_gaps {
@@ -1242,7 +1787,26 @@ pub(crate) fn lower_with_exports(
         }
         return blocks::finish(c.program).map_err(|e| vec![e]);
     }
+    if !late_complete {
+        c.errors.retain(|error| error.phase == 0 || error.phase < 6);
+    }
     Err(ordered_diagnostics(c.errors))
+}
+
+fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
+    fn complete(domain: &Domain<'_>) -> bool {
+        (!domain.stages.has_predicates() || domain.correction.is_none())
+            && domain
+                .fields
+                .as_ref()
+                .is_none_or(|fields| fields.iter().all(|(_, field)| complete(field)))
+    }
+    if file.decls.iter().all(|decl| decl.predicate.is_none()) {
+        return true;
+    }
+    types
+        .values()
+        .all(|domain| domain.as_ref().is_some_and(complete))
 }
 
 // Both modes retain distinct evidence for later ranks at the same site.

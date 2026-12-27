@@ -40,11 +40,11 @@ Proof.
     inversion H;subst. eapply More;eapply IH;eauto.
 Qed.
 Definition featureSource :=
-"type Die = int[1..6];
-type Color = enum { red @weight(2), blue, };
-type Code = string[len: 2, pattern: /^[A-Z]{2}$/];
-type Even = int[0..10 step 2] where { value % 2 == 0 };
-type Tag = struct { value: int; } @expires(1min);
+"type Die is int[1..6];
+type Color is enum { red @weight(2), blue, };
+type Code is string[len: 2, pattern: /^[A-Z]{2}$/];
+type Even is int[0..10 step 2] where { value % 2 == 0 };
+type Tag is struct { value: int; } @expires(1min);
 fn main() {
     let data = [1, 2];
     let code: Code = ""AZ"";

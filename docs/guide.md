@@ -1,6 +1,6 @@
 # From midnight to a guarded bonus
 
-[日本語](guide.ja.md) · [Compiler v0.2.0 candidate compatibility](compatibility.md)
+[日本語](guide.ja.md) · [Compiler v0.3.0 candidate compatibility](compatibility.md)
 
 Use the installed `kakoi` from this build. Start in the repository root or the directory you extracted from the Linux archive. In a POSIX shell, enter each command without the leading `$` prompt. For each session, paste the whole input through the closing `KOI`. Run the two failing checks separately if your shell stops on errors.
 
@@ -46,14 +46,14 @@ The [rejected version](../examples/rejected/identifier.koi) assigns the longer s
 
 ```console
 $ kakoi check examples/rejected/identifier.koi
-examples/rejected/identifier.koi:4:9: ConstraintViolation [bytes 96..100]: 'file' requires FileId[bytes: 8..10], got 11
+examples/rejected/identifier.koi:4:9: ConstraintViolation [bytes 97..101]: 'file' requires FileId[bytes: 8..10], got 11
   |     let file: FileId = "id-🐚.koi";
   |         ^^^^
 ```
 
 ```console
 $ kakoi check examples/rejected/identifier.koi --lang ja
-examples/rejected/identifier.koi:4:9: エラー ConstraintViolation [バイト 96..100]: 「file」の制約 FileId[bytes: 8..10] を満たしません。検査した文字列の UTF-8 バイト数は 11 です。
+examples/rejected/identifier.koi:4:9: エラー ConstraintViolation [バイト 97..101]: 「file」の制約 FileId[bytes: 8..10] を満たしません。検査した文字列の UTF-8 バイト数は 11 です。
   |     let file: FileId = "id-🐚.koi";
   |         ^^^^
   = ヒント: 代入先の範囲や文字列の条件を確認し、許される値がない場合は制約を見直してください。
@@ -92,7 +92,7 @@ Keep the type and the variable between entries. Declarations and assignments are
 
 ```console
 $ kakoi repl <<'KOI'
-type Position = int[0..10] => bounce;
+type Position is int[0..10] => bounce;
 var p = Position(9)
 p += 4
 p
@@ -108,7 +108,7 @@ The [battle](../examples/battle.koi) combines loops and draws in one `fn main()`
 
 ## 6. Follow a return through a loop
 
-Use a v0.2.0 candidate build for this section. Its workspace version is 0.2.0; use the revision to identify the exact build. In [sum.koi](../examples/sum.koi), `main` prints the result of a call to `sum()`. It adds every integer from 1 through 129 exactly once.
+Use a v0.3.0 candidate build for this section. Its workspace version is 0.3.0; use the revision to identify the exact build. In [sum.koi](../examples/sum.koi), `main` prints the result of a call to `sum()`. It adds every integer from 1 through 129 exactly once.
 
 ```console
 $ kakoi run examples/sum.koi --interpret

@@ -6,7 +6,7 @@ use crate::{
     sampling::{Choices, Population},
 };
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     io::{self, Write},
     sync::Arc,
@@ -18,6 +18,8 @@ pub enum Type {
     Bool,
     Char,
     String,
+    Record(usize),
+    Enum(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
@@ -25,6 +27,8 @@ pub enum Value {
     Bool(bool),
     Char(char),
     String(Arc<str>),
+    Record(usize, Arc<[Value]>),
+    Enum(usize, Arc<str>),
 }
 impl Value {
     pub fn ty(&self) -> Type {
@@ -33,6 +37,8 @@ impl Value {
             Self::Bool(_) => Type::Bool,
             Self::Char(_) => Type::Char,
             Self::String(_) => Type::String,
+            Self::Record(id, _) => Type::Record(*id),
+            Self::Enum(id, _) => Type::Enum(*id),
         }
     }
 }
@@ -43,6 +49,17 @@ impl fmt::Display for Value {
             Self::Bool(b) => b.fmt(f),
             Self::Char(c) => c.fmt(f),
             Self::String(s) => s.fmt(f),
+            Self::Record(_, fields) => {
+                f.write_str("{")?;
+                for (index, field) in fields.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    field.fmt(f)?;
+                }
+                f.write_str("}")
+            }
+            Self::Enum(_, variant) => f.write_str(variant),
         }
     }
 }
@@ -69,6 +86,8 @@ pub enum Op {
     ByteCount,
     StartsWith,
     EndsWith,
+    CharsIn,
+    PatternMatches,
     Both,
     ScalarCount,
     Between,
@@ -102,11 +121,12 @@ impl Op {
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
             | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
             (ScalarCount | ByteCount, [String]) | (ScalarRank, [Char]) => Some(Int),
-            (StartsWith | EndsWith, [String, String]) => Some(Bool),
+            (StartsWith | EndsWith | CharsIn | PatternMatches, [String, String]) => Some(Bool),
             (Not, [Bool]) | (Between, [Int, Int, Int]) | (Both | Either, [Bool, Bool]) => {
                 Some(Bool)
             }
-            (Eq | Ne | Lt | Le | Gt | Ge, [a, b]) if a == b => Some(Bool),
+            (Eq | Ne, [a, b]) if a == b => Some(Bool),
+            (Lt | Le | Gt | Ge, [a, b]) if a == b && !matches!(a, Type::Record(_)) => Some(Bool),
             _ => None,
         }
     }
@@ -120,6 +140,40 @@ impl Op {
             (ByteCount, [String(s)]) => Ok(Int(s.len().into())),
             (StartsWith, [String(s), String(p)]) => Ok(Bool(s.starts_with(p.as_ref()))),
             (EndsWith, [String(s), String(p)]) => Ok(Bool(s.ends_with(p.as_ref()))),
+            (PatternMatches, [String(s), String(pattern)]) => {
+                if pattern.len() >= 1_048_576 {
+                    return Err("ResourceLimit");
+                }
+                let pattern = crate::lex::pattern::parse(pattern).ok_or("InvalidOperation")?;
+                pattern.is_match(s).map(Bool).map_err(|_| "ResourceLimit")
+            }
+            (CharsIn, [String(s), String(encoded)]) => {
+                let mut pieces = encoded.split(';');
+                let inverse = match pieces.next() {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => return Err("InvalidOperation"),
+                };
+                let mut ranges = Vec::new();
+                for part in pieces {
+                    let (lo, hi) = part.split_once(',').ok_or("InvalidOperation")?;
+                    let lo: u32 = lo.parse().map_err(|_| "InvalidOperation")?;
+                    let hi: u32 = hi.parse().map_err(|_| "InvalidOperation")?;
+                    if lo > hi
+                        || hi > 0x10f7ff
+                        || ranges.last().is_some_and(|(_, prev)| *prev >= lo)
+                    {
+                        return Err("InvalidOperation");
+                    }
+                    ranges.push((lo, hi));
+                }
+                Ok(Bool(s.chars().all(|ch| {
+                    let n = u32::from(ch);
+                    let rank = if n >= 0xe000 { n - 0x800 } else { n };
+                    let i = ranges.partition_point(|(lo, _)| *lo <= rank);
+                    inverse ^ (i > 0 && rank <= ranges[i - 1].1)
+                })))
+            }
             (Both, [Bool(a), Bool(b)]) => Ok(Bool(*a && *b)),
             (ScalarCount, [String(s)]) => Ok(Int(s.chars().count().into())),
             (Between, [Int(x), Int(lo), Int(hi)]) => Ok(Bool(lo <= x && x <= hi)),
@@ -203,6 +257,18 @@ pub enum Inst {
     Branch(Reg, Edge, Edge),
     Exit,
     Const(Value),
+    /// A copied aggregate owns its field values. Layout is checked by the
+    /// verifier at each creation, selection, call and control-flow edge.
+    Record {
+        owner: usize,
+        fields: Vec<Reg>,
+        layout: Vec<Type>,
+    },
+    Field {
+        record: Reg,
+        index: usize,
+        layout: Vec<Type>,
+    },
     /// One fresh choice when control reaches this instruction.
     Draw(Population),
     Apply(Op, Vec<Reg>),
@@ -221,6 +287,11 @@ pub const MAX_CALL_FRAMES: usize = 256;
 /// Distinguish execution failures from writes to the output stream.
 #[derive(Debug)]
 pub struct RuntimeError(&'static str);
+impl RuntimeError {
+    pub fn exit_status(&self) -> u8 {
+        if self.0 == "ResourceLimit" { 4 } else { 1 }
+    }
+}
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
@@ -334,6 +405,7 @@ impl Program {
             self.verify_blocks()?;
         }
         let mut block_start = 0;
+        let mut layouts: HashMap<usize, Vec<Type>> = HashMap::new();
         for (id, step) in self.0.iter().enumerate() {
             if matches!(step.inst, Inst::Block) {
                 block_start = id;
@@ -387,7 +459,52 @@ impl Program {
                     transfer(b)?;
                     None
                 }
-                Inst::Const(v) => Some(v.ty()),
+                Inst::Const(v) => {
+                    if let Value::Record(owner, fields) = v {
+                        let fields = fields.iter().map(Value::ty).collect::<Vec<_>>();
+                        if layouts
+                            .insert(*owner, fields.clone())
+                            .is_some_and(|old| old != fields)
+                        {
+                            return Err(fail());
+                        }
+                    }
+                    Some(v.ty())
+                }
+                Inst::Record {
+                    owner,
+                    fields,
+                    layout,
+                } => {
+                    if fields.len() != layout.len()
+                        || fields.iter().zip(layout).any(|(r, t)| input(r) != Ok(*t))
+                    {
+                        return Err(fail());
+                    }
+                    if layouts
+                        .insert(*owner, layout.clone())
+                        .is_some_and(|old| old != *layout)
+                    {
+                        return Err(fail());
+                    }
+                    Some(Type::Record(*owner))
+                }
+                Inst::Field {
+                    record,
+                    index,
+                    layout,
+                } => {
+                    let Type::Record(owner) = input(record)? else {
+                        return Err(fail());
+                    };
+                    if layouts
+                        .insert(owner, layout.clone())
+                        .is_some_and(|old| old != *layout)
+                    {
+                        return Err(fail());
+                    }
+                    Some(*layout.get(*index).ok_or_else(fail)?)
+                }
                 Inst::Draw(population) if population.valid() => Some(population.ty()),
                 Inst::Apply(op, args) => {
                     // No scalar operation takes more than three operands.
@@ -428,6 +545,7 @@ impl Program {
             .filter_map(|(i, step)| matches!(step.inst, Inst::Function { .. }).then_some(i))
             .collect::<Vec<_>>();
         let mut names = HashSet::new();
+        let mut layouts: HashMap<usize, Vec<Type>> = HashMap::new();
         let mut main = 0;
         for &start in &starts {
             let step = &self.0[start];
@@ -612,7 +730,52 @@ impl Program {
                         }
                         *result
                     }
-                    Inst::Const(value) => Some(value.ty()),
+                    Inst::Const(value) => {
+                        if let Value::Record(owner, fields) = value {
+                            let fields = fields.iter().map(Value::ty).collect::<Vec<_>>();
+                            if layouts
+                                .insert(*owner, fields.clone())
+                                .is_some_and(|old| old != fields)
+                            {
+                                return Err(fail());
+                            }
+                        }
+                        Some(value.ty())
+                    }
+                    Inst::Record {
+                        owner,
+                        fields,
+                        layout,
+                    } => {
+                        if fields.len() != layout.len()
+                            || fields.iter().zip(layout).any(|(r, t)| input(r) != Ok(*t))
+                        {
+                            return Err(fail());
+                        }
+                        if layouts
+                            .insert(*owner, layout.clone())
+                            .is_some_and(|old| old != *layout)
+                        {
+                            return Err(fail());
+                        }
+                        Some(Type::Record(*owner))
+                    }
+                    Inst::Field {
+                        record,
+                        index,
+                        layout,
+                    } => {
+                        let Type::Record(owner) = input(record)? else {
+                            return Err(fail());
+                        };
+                        if layouts
+                            .insert(owner, layout.clone())
+                            .is_some_and(|old| old != *layout)
+                        {
+                            return Err(fail());
+                        }
+                        Some(*layout.get(*index).ok_or_else(fail)?)
+                    }
                     Inst::Draw(population) if population.valid() => Some(population.ty()),
                     Inst::Apply(op, args) => {
                         let mut types = [Type::Int; 3];
@@ -717,6 +880,16 @@ impl Program {
                     continue;
                 }
                 Inst::Const(v) => Some(v.clone()),
+                Inst::Record { owner, fields, .. } => Some(Value::Record(
+                    *owner,
+                    fields.iter().map(get).cloned().collect::<Vec<_>>().into(),
+                )),
+                Inst::Field { record, index, .. } => {
+                    let Value::Record(_, fields) = get(record) else {
+                        unreachable!()
+                    };
+                    Some(fields[*index].clone())
+                }
                 Inst::Apply(..) | Inst::Draw(_) => {
                     let value = match &step.inst {
                         Inst::Apply(op, args) => op.eval(&args.iter().map(get).collect::<Vec<_>>()),
@@ -859,6 +1032,16 @@ impl Program {
                     continue;
                 }
                 Inst::Const(value) => Some(value.clone()),
+                Inst::Record { owner, fields, .. } => Some(Value::Record(
+                    *owner,
+                    fields.iter().map(get).cloned().collect::<Vec<_>>().into(),
+                )),
+                Inst::Field { record, index, .. } => {
+                    let Value::Record(_, fields) = get(record) else {
+                        unreachable!()
+                    };
+                    Some(fields[*index].clone())
+                }
                 Inst::Apply(op, args) => match op.eval(&args.iter().map(get).collect::<Vec<_>>()) {
                     Ok(value) => Some(value),
                     Err(code) => {
@@ -962,6 +1145,18 @@ impl fmt::Display for Program {
                 }
                 Inst::Const(v) => {
                     write!(f, "const {v:?}")?;
+                    &[][..]
+                }
+                Inst::Record {
+                    owner,
+                    fields,
+                    layout,
+                } => {
+                    write!(f, "record {owner} {layout:?}")?;
+                    fields
+                }
+                Inst::Field { record, index, .. } => {
+                    write!(f, "field %{record} {index}")?;
                     &[][..]
                 }
                 Inst::Apply(op, args) => {

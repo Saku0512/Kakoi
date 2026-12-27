@@ -93,7 +93,7 @@ Fixpoint header fuel (ds : aliases) (xs : list lexeme) :=
   | 0 => None
   | S n =>
     match xs with
-    | Name "type"::Name x::Mark "="::more =>
+    | Name "type"::Name x::Name "is"::more =>
       if fresh ds x then match readTarget more with
       | Some (ty,rest) => header n ((x,ty)::ds) rest
       | _ => None end else None
@@ -462,8 +462,8 @@ Proof.
 Qed.
 
 Definition mixed :=
-"type Code = string[pattern: /^[A-Z]{3}-[0-9]{4}$/];
- type Hour = int[0..23];
+"type Code is string[pattern: /^[A-Z]{3}-[0-9]{4}$/];
+ type Hour is int[0..23];
  fn main() {
    let code: Code = ""ABC-0512"";
    var hour: Hour = 9;
@@ -481,7 +481,7 @@ Example mixed_output : runFile mixed =
     Float (SpecFloat.S754_finite false (Z.to_pos (2^52)) (-53));Truth true]]).
 Proof. vm_compute. reflexivity. Qed.
 Example bad_pattern_value : loadSource 120
-  "type Code=string[pattern:/[A-Z]+/];fn main(){let c:Code=""Ab"";}" = None.
+  "type Code is string[pattern:/[A-Z]+/];fn main(){let c:Code=""Ab"";}" = None.
 Proof. vm_compute. reflexivity. Qed.
 Example immutable : loadSource 120 "fn main(){let a:int=0;a=1;}" = None.
 Proof. vm_compute. reflexivity. Qed.
@@ -489,7 +489,7 @@ Example before_initialization : loadSource 120 "fn main(){print(a);var a:int=0;}
 Proof. vm_compute. reflexivity. Qed.
 Example duplicate_name : loadSource 120 "fn main(){var x:int=0;let x:int=3;}" = None.
 Proof. vm_compute. reflexivity. Qed.
-Example outside : loadSource 120 "type T=int[0..2];fn main(){var x:T=0;x=3;}" = None.
+Example outside : loadSource 120 "type T is int[0..2];fn main(){var x:T=0;x=3;}" = None.
 Proof. vm_compute. reflexivity. Qed.
 Example wrong_base : loadSource 120 "fn main(){var n:int=1;n=1.0;}" = None.
 Proof. vm_compute. reflexivity. Qed.

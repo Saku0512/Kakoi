@@ -18,6 +18,10 @@ enum Fact {
     Char(Arc<IntegerSet>),
     // String rules witnessed on this path only.
     Text(TextSites),
+    Record(Vec<Option<Fact>>),
+    // Predicate stages proven for this exact unchanged payload by a declared
+    // domain or a successful explicit membership test.
+    Validated(Box<Fact>, Arc<Vec<(usize, usize)>>),
 }
 // Each site records whether the predicate held for this value.
 type TextSites = Arc<Vec<(usize, bool)>>;
@@ -30,6 +34,13 @@ impl Fact {
     fn exact(v: Value) -> Self {
         match v {
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
+            Value::Record(_, fields) => Self::Record(
+                fields
+                    .iter()
+                    .cloned()
+                    .map(|v| Some(Self::exact(v)))
+                    .collect(),
+            ),
             other => Self::Exact(other),
         }
     }
@@ -40,6 +51,49 @@ impl Fact {
             (false, false) => None,
             _ => Some(Self::Exact(Value::Bool(yes))),
         }
+    }
+
+    fn raw(&self) -> &Self {
+        match self {
+            Self::Validated(value, _) => value.raw(),
+            value => value,
+        }
+    }
+
+    fn raw_mut(&mut self) -> &mut Self {
+        match self {
+            Self::Validated(value, _) => value.raw_mut(),
+            value => value,
+        }
+    }
+
+    fn witnesses(&self) -> &[(usize, usize)] {
+        match self {
+            Self::Validated(_, witnesses) => witnesses,
+            _ => &[],
+        }
+    }
+
+    fn with_witnesses(self, required: &[Span]) -> Self {
+        if required.is_empty() {
+            return self;
+        }
+        let mut witnesses = self.witnesses().to_vec();
+        witnesses.extend(required.iter().map(|span| (span.0, span.1)));
+        witnesses.sort_unstable();
+        witnesses.dedup();
+        let raw = match self {
+            Self::Validated(value, _) => *value,
+            value => value,
+        };
+        Self::Validated(Box::new(raw), Arc::new(witnesses))
+    }
+
+    fn proves(&self, required: &[Span]) -> bool {
+        let witnesses = self.witnesses();
+        required
+            .iter()
+            .all(|stage| witnesses.contains(&(stage.0, stage.1)))
     }
 }
 
@@ -203,6 +257,12 @@ impl Pending<'_, '_> {
             }
             Node::Apply(_, op, args) => self.site(*op).min(self.args(args)),
             Node::Membership(_, lhs, _) => self.expr(lhs),
+            Node::Select(value, _, _) => self.expr(value),
+            Node::Record(entries) => entries
+                .iter()
+                .map(|(_, value)| self.expr(value))
+                .min()
+                .unwrap_or(usize::MAX),
             Node::Call(_, args) | Node::Unsupported(_, _, args) => self.args(args),
             _ => usize::MAX,
         };
@@ -270,7 +330,7 @@ impl<'a> Flow<'_, 'a> {
         if domain.bounds.as_deref().is_some_and(|s| !nonempty(s)) {
             return Fact::Empty;
         }
-        match domain.ty {
+        let fact = match domain.ty {
             Type::Bool => Fact::Either,
             Type::String => {
                 self.remember_text(at, domain);
@@ -285,7 +345,22 @@ impl<'a> Flow<'_, 'a> {
                     .clone()
                     .unwrap_or_else(|| Arc::new(IntegerSet::all())),
             ),
-        }
+            Type::Record(_) => Fact::Record(
+                domain
+                    .fields
+                    .as_ref()
+                    .map(|fields| {
+                        fields
+                            .iter()
+                            .map(|(_, field)| Some(self.declared(at, field)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
+            Type::Enum(_) => Fact::Either,
+        };
+        let predicates = domain.stages.predicate_ids().collect::<Vec<_>>();
+        fact.with_witnesses(&predicates)
     }
 
     // The first pass checks nominal identity. Keep only the payload rules.
@@ -688,6 +763,54 @@ impl<'a> Flow<'_, 'a> {
                 }
                 vec![None; paths.len()]
             }
+            Node::Record(entries) => {
+                for (_, value) in entries {
+                    let outer = self.enter_site(value.span);
+                    let mut values = self.expr(value, paths)?;
+                    if self.c.destinations.contains_key(&value.span) {
+                        self.write(value.span, &mut values, paths)?;
+                    }
+                    self.enclosing = outer;
+                    for (path, fact) in paths.iter_mut().zip(values) {
+                        path.saved.push(fact);
+                    }
+                }
+                let order = self.c.record_orders.get(&e.span);
+                paths
+                    .iter_mut()
+                    .map(|path| {
+                        let mut parts = (0..entries.len())
+                            .map(|_| path.saved.pop().unwrap())
+                            .collect::<Vec<_>>();
+                        parts.reverse();
+                        if path.stopped || parts.iter().any(Option::is_none) {
+                            None
+                        } else if let Some(order) = order {
+                            Some(Fact::Record(
+                                order
+                                    .iter()
+                                    .map(|&i| parts.get(i).cloned().flatten())
+                                    .collect(),
+                            ))
+                        } else {
+                            Some(Fact::Record(parts))
+                        }
+                    })
+                    .collect()
+            }
+            Node::Select(value, _, _) => {
+                let values = self.expr(value, paths)?;
+                let index = self.c.selections.get(&e.span).copied();
+                values
+                    .into_iter()
+                    .map(|value| match (value.as_ref().map(Fact::raw), index) {
+                        (Some(Fact::Record(parts)), Some(index)) => {
+                            parts.get(index).cloned().flatten()
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
             Node::Apply(op, at, args)
                 if matches!(
                     op,
@@ -720,7 +843,9 @@ impl<'a> Flow<'_, 'a> {
         let mut out = vec![];
         let mut zero = vec![];
         for (l, r) in left.into_iter().zip(right) {
-            let (Some(Fact::Int(a)), Some(Fact::Int(b))) = (l, r) else {
+            let (Some(Fact::Int(a)), Some(Fact::Int(b))) =
+                (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw))
+            else {
                 out.push(None);
                 continue;
             };
@@ -767,10 +892,17 @@ impl<'a> Flow<'_, 'a> {
     // Union the evidence at this occurrence across *all* incoming paths.
     // A strict write with partial overlap cannot publish even its good half.
     fn write(&mut self, at: Span, values: &mut Values, paths: &mut [Path]) -> Result<()> {
+        if self.c.failed_writes.contains(&at) {
+            return Ok(());
+        }
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
+        if d.stages.has_predicates() && d.correction.is_some() {
+            return Ok(());
+        }
         let needs_proof = self.c.proof_sites.contains(&at);
+        let required_predicates = d.stages.predicate_ids().collect::<Vec<_>>();
         let mut unknown = needs_proof
             && values
                 .iter()
@@ -780,7 +912,9 @@ impl<'a> Flow<'_, 'a> {
         let mut failure = None;
         for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
             let Some(fact) = slot else { continue };
-            let (inside, outside) = match fact {
+            let predicates_proven = !needs_proof || fact.proves(&required_predicates);
+            let (inside, outside) = match fact.raw_mut() {
+                Fact::Int(_) if d.ty == Type::Int && d.bounds.is_none() => (true, false),
                 Fact::Int(input) if d.ty == Type::Int => {
                     let Some(target) = &d.bounds else {
                         continue;
@@ -823,6 +957,7 @@ impl<'a> Flow<'_, 'a> {
                     }
                     (inside, outside)
                 }
+                Fact::Char(_) if d.ty == Type::Char && d.bounds.is_none() => (true, false),
                 Fact::Char(input) if d.ty == Type::Char => {
                     let Some(target) = &d.bounds else {
                         continue;
@@ -846,13 +981,14 @@ impl<'a> Flow<'_, 'a> {
                 }
                 Fact::Text(sites) if needs_proof && !path.stopped && !path.failed => {
                     let rules = self.text_rules(sites, at)?;
-                    if rules.implies(&d.text, at, &mut self.c.budget)? {
+                    if rules.implies(&d.text, at, &mut self.c.budget)? && predicates_proven {
                         good = true;
                     } else {
                         unknown = true;
                     }
                     continue;
                 }
+                Fact::Record(_) if matches!(d.ty, Type::Record(_)) => (true, false),
                 Fact::Exact(v) if v.ty() == d.ty => {
                     let invalid = match v {
                         Value::Char(c)
@@ -896,7 +1032,10 @@ impl<'a> Flow<'_, 'a> {
                 path.failed |= !inside;
                 *slot = None;
             }
-            good |= inside;
+            if inside && !predicates_proven {
+                unknown = true;
+            }
+            good |= inside && predicates_proven;
             debug_assert!(inside || outside);
         }
         if let Some(mut error) = failure {
