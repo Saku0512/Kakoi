@@ -957,8 +957,8 @@ pub(super) fn domain<'a>(
                     correction: None,
                 })
             }
-            TypePart::Array(element, at, constraint) => {
-                domain(types, element, errors, budget).and_then(|element| {
+            TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
+                .and_then(|element| {
                     if let Some(constraint) = constraint {
                         record(errors, array_domain(element, constraint, *at, budget)).flatten()
                     } else {
@@ -966,8 +966,7 @@ pub(super) fn domain<'a>(
                         array.annotation = Some(*at);
                         Some(array)
                     }
-                })
-            }
+                }),
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
