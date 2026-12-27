@@ -162,7 +162,6 @@ fn syntax_depends_on_position() {
     for (src, at) in [
         ("type C is char['a'..];fn main(){}", "["),
         ("type T is string[lex:\"abc\"..];fn main(){}", "lex"),
-        ("fn main(){let a:array<int>= [1];}", "array"),
     ] {
         reject(src, "UnsupportedCore", at)
     }
@@ -374,13 +373,17 @@ fn nested_syntax_failures_are_not_masked_by_outer_constructs() {
 
 #[test]
 fn type_and_expression_syntax_have_distinct_boundaries() {
+    reject(
+        "type T is int[1];fn main(){print((?T)[0]);}",
+        "InvalidOperation",
+        "[",
+    );
+    check(b"fn main(){let x:array<array<int>>=[[1]];}").unwrap();
     check(b"type P is string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];fn main(){}").unwrap();
     for src in [
         "type T is int {underflow => respawn(-1);overflow => wrap;};",
         "type T is int {underflow => (respawn(x));};",
         "type T is int {overflow => evolve(x)+1;};",
-        "type T is int[1];type Row is int[1];fn main(){print((?T)[0],(?T).x,?T[1],(?Row)[1/2]);}",
-        "fn main(){let x:array<array<int>>=[[1]];}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,

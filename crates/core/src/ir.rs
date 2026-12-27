@@ -18,15 +18,72 @@ pub enum Type {
     Bool,
     Char,
     String,
+    Array(ArrayType),
     Record(usize),
     Enum(usize),
 }
+// Keep register types copyable while retaining the element type of empty
+// and nested arrays across function signatures and block transfers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Leaf {
+    Int,
+    Bool,
+    Char,
+    String,
+    Record(usize),
+    Enum(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ArrayType {
+    pub leaf: Leaf,
+    pub depth: usize,
+}
+
+impl ArrayType {
+    pub fn of(element: Type) -> Self {
+        let leaf = match element {
+            Type::Array(a) => {
+                return Self {
+                    depth: a.depth + 1,
+                    ..a
+                };
+            }
+            Type::Int => Leaf::Int,
+            Type::Bool => Leaf::Bool,
+            Type::Char => Leaf::Char,
+            Type::String => Leaf::String,
+            Type::Record(id) => Leaf::Record(id),
+            Type::Enum(id) => Leaf::Enum(id),
+        };
+        Self { depth: 1, leaf }
+    }
+
+    pub fn element(self) -> Type {
+        if self.depth > 1 {
+            return Type::Array(Self {
+                depth: self.depth - 1,
+                ..self
+            });
+        }
+        match self.leaf {
+            Leaf::Int => Type::Int,
+            Leaf::Bool => Type::Bool,
+            Leaf::Char => Type::Char,
+            Leaf::String => Type::String,
+            Leaf::Record(id) => Type::Record(id),
+            Leaf::Enum(id) => Type::Enum(id),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Value {
     Int(BigInt),
     Bool(bool),
     Char(char),
     String(Arc<str>),
+    Array(ArrayType, Arc<[Value]>),
     Record(usize, Arc<[Value]>),
     Enum(usize, Arc<str>),
 }
@@ -37,6 +94,7 @@ impl Value {
             Self::Bool(_) => Type::Bool,
             Self::Char(_) => Type::Char,
             Self::String(_) => Type::String,
+            Self::Array(ty, _) => Type::Array(*ty),
             Self::Record(id, _) => Type::Record(*id),
             Self::Enum(id, _) => Type::Enum(*id),
         }
@@ -49,15 +107,20 @@ impl fmt::Display for Value {
             Self::Bool(b) => b.fmt(f),
             Self::Char(c) => c.fmt(f),
             Self::String(s) => s.fmt(f),
-            Self::Record(_, fields) => {
-                f.write_str("{")?;
+            Self::Record(_, fields) | Self::Array(_, fields) => {
+                let (open, close) = if matches!(self, Self::Array(..)) {
+                    ("[", "]")
+                } else {
+                    ("{", "}")
+                };
+                f.write_str(open)?;
                 for (index, field) in fields.iter().enumerate() {
                     if index > 0 {
                         f.write_str(", ")?;
                     }
                     field.fmt(f)?;
                 }
-                f.write_str("}")
+                f.write_str(close)
             }
             Self::Enum(_, variant) => f.write_str(variant),
         }
@@ -82,6 +145,7 @@ pub enum Op {
     Wrap,
     Clamp,
     Bounce,
+    Index,
     ScalarRank,
     ByteCount,
     StartsWith,
@@ -117,6 +181,7 @@ impl Op {
         use Op::*;
         use Type::*;
         match (self, args) {
+            (Index, [Array(ty), Int]) => Some(ty.element()),
             (Neg, [Int])
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
             | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
@@ -134,6 +199,11 @@ impl Op {
         use Op::*;
         use Value::*;
         match (self, args) {
+            (Index, [Array(_, items), Int(i)]) => usize::try_from(i)
+                .ok()
+                .and_then(|i| items.get(i))
+                .cloned()
+                .ok_or("IndexOutOfBounds"),
             (Neg, [Int(a)]) => Ok(Int(-a)),
             (Not, [Bool(a)]) => Ok(Bool(!a)),
             (ScalarRank, [Char(c)]) => Ok(Int(scalar_rank(*c))),
@@ -259,6 +329,10 @@ pub enum Inst {
     Const(Value),
     /// A copied aggregate owns its field values. Layout is checked by the
     /// verifier at each creation, selection, call and control-flow edge.
+    Array {
+        ty: ArrayType,
+        elements: Vec<Reg>,
+    },
     Record {
         owner: usize,
         fields: Vec<Reg>,
@@ -470,6 +544,12 @@ impl Program {
                         }
                     }
                     Some(v.ty())
+                }
+                Inst::Array { ty, elements } => {
+                    if ty.depth == 0 || elements.iter().any(|r| input(r) != Ok(ty.element())) {
+                        return Err(fail());
+                    }
+                    Some(Type::Array(*ty))
                 }
                 Inst::Record {
                     owner,
@@ -742,6 +822,12 @@ impl Program {
                         }
                         Some(value.ty())
                     }
+                    Inst::Array { ty, elements } => {
+                        if ty.depth == 0 || elements.iter().any(|r| input(r) != Ok(ty.element())) {
+                            return Err(fail());
+                        }
+                        Some(Type::Array(*ty))
+                    }
                     Inst::Record {
                         owner,
                         fields,
@@ -880,6 +966,10 @@ impl Program {
                     continue;
                 }
                 Inst::Const(v) => Some(v.clone()),
+                Inst::Array { ty, elements } => Some(Value::Array(
+                    *ty,
+                    elements.iter().map(get).cloned().collect::<Vec<_>>().into(),
+                )),
                 Inst::Record { owner, fields, .. } => Some(Value::Record(
                     *owner,
                     fields.iter().map(get).cloned().collect::<Vec<_>>().into(),
@@ -1032,6 +1122,10 @@ impl Program {
                     continue;
                 }
                 Inst::Const(value) => Some(value.clone()),
+                Inst::Array { ty, elements } => Some(Value::Array(
+                    *ty,
+                    elements.iter().map(get).cloned().collect::<Vec<_>>().into(),
+                )),
                 Inst::Record { owner, fields, .. } => Some(Value::Record(
                     *owner,
                     fields.iter().map(get).cloned().collect::<Vec<_>>().into(),
@@ -1154,6 +1248,10 @@ impl fmt::Display for Program {
                 } => {
                     write!(f, "record {owner} {layout:?}")?;
                     fields
+                }
+                Inst::Array { ty, elements } => {
+                    write!(f, "array {:?}", ty.element())?;
+                    elements
                 }
                 Inst::Field { record, index, .. } => {
                     write!(f, "field %{record} {index}")?;

@@ -171,6 +171,7 @@ pub enum Node<'a> {
     Draw(Span, TypeExpr<'a>),
     Lit(Value),
     Unsupported(Span, &'static str, Vec<Expr<'a>>),
+    Array(Vec<Expr<'a>>),
     Record(Vec<(Name<'a>, Expr<'a>)>),
     Select(Box<Expr<'a>>, Name<'a>, Span),
     Metadata(Name<'a>, Name<'a>),
@@ -572,7 +573,7 @@ impl<'a> Parser<'a> {
     }
     // Keep entry names and byte spans so later passes can distinguish
     // record fields from positional array elements.
-    fn aggregate(&mut self, depth: usize, start: Span) -> Result<Node<'a>> {
+    fn aggregate(&mut self, depth: usize) -> Result<Node<'a>> {
         let mut values = vec![];
         let record = self.take("{");
         let close = if record {
@@ -585,7 +586,7 @@ impl<'a> Parser<'a> {
             return Ok(if record {
                 Node::Record(vec![])
             } else {
-                Node::Unsupported(start, "aggregate literal", vec![])
+                Node::Array(vec![])
             });
         }
         let mut entries = vec![];
@@ -623,7 +624,7 @@ impl<'a> Parser<'a> {
         Ok(if record {
             Node::Record(entries)
         } else {
-            Node::Unsupported(start, "aggregate literal", values)
+            Node::Array(values)
         })
     }
 
@@ -657,7 +658,8 @@ impl<'a> Parser<'a> {
                     .max()
                     .unwrap_or(0)
             }
-            Node::Call(_, args)
+            Node::Array(args)
+            | Node::Call(_, args)
             | Node::Apply(_, _, args)
             | Node::Unsupported(_, _, args)
             | Node::Logic { terms: args, .. } => {
@@ -713,7 +715,7 @@ impl<'a> Parser<'a> {
                     None => Node::Unsupported(t.span, "draw", vec![]),
                 }
             }
-            _ if matches!(t.raw, "[" | "{") => self.aggregate(depth, t.span)?,
+            _ if matches!(t.raw, "[" | "{") => self.aggregate(depth)?,
             _ if t.raw == "odds" => {
                 self.odds(depth)?;
                 Node::Unsupported(t.span, "odds", vec![])
@@ -775,10 +777,8 @@ impl<'a> Parser<'a> {
                     self.expect("[")?;
                     let index = self.expr(0, depth + 1)?;
                     self.expect("]")?;
-                    left = self.expression(
-                        t.span,
-                        Node::Unsupported(at, "index selector", vec![left, index]),
-                    )?;
+                    left =
+                        self.expression(t.span, Node::Apply(Op::Index, at, vec![left, index]))?;
                 }
             }
         }
@@ -1039,12 +1039,12 @@ mod function_tests {
     }
 
     #[test]
-    fn array_literal_gap_points_at_opening_bracket() {
-        for source in ["fn main() { print([]); }", "fn main() { print([1]); }"] {
-            let errors = crate::check_all(source.as_bytes()).err().unwrap();
-            let gap = errors.iter().find(|e| e.code == "UnsupportedCore").unwrap();
-            let at = source.find('[').unwrap();
-            assert_eq!(gap.span, Span(at, at + 1), "{source}: {errors:?}");
-        }
+    fn positional_literals_retain_their_elements() {
+        let source = "fn main(){let xs=[1,2];}";
+        let tokens = crate::scan(source.as_bytes()).unwrap();
+        let file = file(&tokens).unwrap();
+        assert!(
+            matches!(&file.entries[0].body[0], Stmt::Bind(_, _, _, Expr {node: Node::Array(elements), ..}) if elements.len() == 2)
+        );
     }
 }

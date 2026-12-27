@@ -31,6 +31,7 @@ fn finish_with(mut ir: Program, function: bool) -> Result<Program> {
                 Inst::Apply(_, args)
                 | Inst::Print(args)
                 | Inst::Call { args, .. }
+                | Inst::Array { elements: args, .. }
                 | Inst::Record { fields: args, .. } => {
                     for reg in args {
                         *reg += 1;
@@ -105,6 +106,7 @@ fn finish_with(mut ir: Program, function: bool) -> Result<Program> {
                 Inst::Apply(_, args)
                 | Inst::Print(args)
                 | Inst::Call { args, .. }
+                | Inst::Array { elements: args, .. }
                 | Inst::Record { fields: args, .. } => needed.extend(args),
                 Inst::Field { record, .. } => {
                     needed.insert(*record);
@@ -168,6 +170,7 @@ fn finish_with(mut ir: Program, function: bool) -> Result<Program> {
             Inst::Apply(_, args)
             | Inst::Print(args)
             | Inst::Call { args, .. }
+            | Inst::Array { elements: args, .. }
             | Inst::Record { fields: args, .. } => {
                 for i in args {
                     *i = regs[*i];

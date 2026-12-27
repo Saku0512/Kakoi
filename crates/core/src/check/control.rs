@@ -37,6 +37,7 @@ impl<'a> Checker<'a> {
 
     fn parameter(&mut self, span: Span, mut value: Candidate<'a>) -> Option<Candidate<'a>> {
         let fact = self.fact(value.id).clone();
+        let domain = self.aggregate_domains.get(&value.id).cloned();
         value.id = match self.push(span, Inst::Param, Some(fact)) {
             Ok(id) => id,
             Err(error) => {
@@ -44,6 +45,9 @@ impl<'a> Checker<'a> {
                 return None;
             }
         };
+        if let Some(domain) = domain {
+            self.aggregate_domains.insert(value.id, domain);
+        }
         Some(value)
     }
 

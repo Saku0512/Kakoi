@@ -103,6 +103,7 @@ impl<'a> ValidationStages<'a> {
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
     pub(super) name: Option<&'a str>,
+    pub(super) element: Option<Arc<Domain<'a>>>,
     pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
     pub(super) enum_origin: Option<usize>,
@@ -113,9 +114,26 @@ pub(super) struct Domain<'a> {
     pub(super) bounds: Option<Arc<IntegerSet>>,
     pub(super) correction: Option<Correction>,
 }
-impl Domain<'_> {
+impl<'a> Domain<'a> {
+    pub(super) fn array(element: Self) -> Self {
+        Self {
+            ty: Type::Array(ArrayType::of(element.ty)),
+            element: Some(Arc::new(element)),
+            name: None,
+            fields: None,
+            variants: None,
+            enum_origin: None,
+            structure: None,
+            stages: Default::default(),
+            post_predicate_constraints: false,
+            bounds: None,
+            text: Default::default(),
+            correction: None,
+        }
+    }
     fn has_pattern(&self) -> bool {
         self.text.has_pattern()
+            || self.element.as_ref().is_some_and(|e| e.has_pattern())
             || self
                 .fields
                 .as_ref()
@@ -137,6 +155,9 @@ impl Domain<'_> {
             || !self.text.same_structure(&other.text)
         {
             return false;
+        }
+        if let Some((a, b)) = self.element.as_ref().zip(other.element.as_ref()) {
+            return a.same_component(b);
         }
         match (self.fields.as_ref(), other.fields.as_ref()) {
             (None, None) => true,
@@ -189,6 +210,11 @@ impl Domain<'_> {
                 let outside = source.difference(target);
                 Ok(!outside.inverted() && outside.minimum().is_none())
             }
+            Type::Array(_) => Ok(self
+                .element
+                .as_ref()
+                .zip(actual.element.as_ref())
+                .is_some_and(|(a, b)| a.same_component(b))),
             Type::String => actual.text.implies(&self.text, at, budget),
             Type::Bool => Ok(true),
             Type::Record(_) => {
@@ -244,6 +270,7 @@ pub(super) fn resolve<'a>(
     Ok(Some(Domain {
         ty,
         name: None,
+        element: None,
         fields: None,
         variants: None,
         enum_origin: None,
@@ -520,6 +547,7 @@ fn combine<'a>(
     Ok(Domain {
         ty: a.ty,
         name: None,
+        element: None,
         fields: None,
         variants: None,
         enum_origin: None,
@@ -538,38 +566,6 @@ fn combine<'a>(
         text: Default::default(),
         bounds: Some(set),
     })
-}
-
-fn references<'a>(
-    types: &Types<'a>,
-    expr: &TypeExpr<'a>,
-    errors: &mut Vec<Diagnostic>,
-    budget: &mut Budget,
-) {
-    if expr
-        .0
-        .iter()
-        .all(|part| matches!(part, TypePart::Atom(..) | TypePart::Combine(..)))
-    {
-        domain(types, expr, errors, budget);
-        return;
-    }
-    for part in &expr.0 {
-        match part {
-            TypePart::Atom(name, constraint) => {
-                record(errors, atom(types, *name, constraint.as_ref(), budget));
-            }
-            TypePart::Record(fields, _) => {
-                for field in fields {
-                    if let Some(ty) = &field.ty {
-                        references(types, ty, errors, budget);
-                    }
-                }
-            }
-            TypePart::Array(element, _) => references(types, element, errors, budget),
-            TypePart::Enum(..) | TypePart::Combine(..) => {}
-        }
-    }
 }
 
 pub(super) fn domain<'a>(
@@ -601,6 +597,7 @@ pub(super) fn domain<'a>(
                 resolved.map(|fields| Domain {
                     ty: Type::Record(at.0),
                     name: None,
+                    element: None,
                     fields: Some(Arc::new(fields)),
                     variants: None,
                     enum_origin: None,
@@ -630,6 +627,7 @@ pub(super) fn domain<'a>(
                 Some(Domain {
                     ty: Type::Enum(at.0),
                     name: None,
+                    element: None,
                     fields: None,
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
                     enum_origin: Some(at.0),
@@ -641,10 +639,8 @@ pub(super) fn domain<'a>(
                     correction: None,
                 })
             }
-            TypePart::Array(element, at) => {
-                references(types, element, errors, budget);
-                errors.push(Span(at.0, at.0 + 5).gap("array type execution"));
-                None
+            TypePart::Array(element, _) => {
+                domain(types, element, errors, budget).map(Domain::array)
             }
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
@@ -1046,9 +1042,12 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
+        if matches!(d.ty, Type::Array(_)) {
+            return Err(at.gap("array membership"));
+        }
         if let Type::Record(_) = d.ty {
             let source = self
-                .record_domains
+                .aggregate_domains
                 .get(&v.id)
                 .cloned()
                 .or_else(|| v.name.and_then(|n| self.types.get(n).cloned().flatten()));
@@ -1130,8 +1129,8 @@ impl<'a> Checker<'a> {
                     },
                     Some(fact),
                 )?;
-                if matches!(field.ty, Type::Record(_)) {
-                    self.record_domains.insert(id, field.clone());
+                if matches!(field.ty, Type::Record(_) | Type::Array(_)) {
+                    self.aggregate_domains.insert(id, field.clone());
                 }
                 let was_skipped = self.skipped;
                 self.skipped |= !prior_truth && v.knowledge != Knowledge::TypeOnly;
