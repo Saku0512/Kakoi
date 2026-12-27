@@ -18,10 +18,10 @@ import tomllib
 import zipfile
 
 import native_install as installer
+from package import WORKSPACE
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE = {"kakoi-cli", "kakoi-core", "kakoi-runtime", "kakoi-llvm", "kakoi-platform"}
 SYSTEM = {
     "x86_64-unknown-linux-gnu": ("LLVM 19 opt/llc", "GCC, binutils, glibc headers",
                                       "glibc and libgcc; x86-64 Linux"),

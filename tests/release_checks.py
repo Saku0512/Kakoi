@@ -331,6 +331,9 @@ class Packaging(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "review Cargo notices"):
             package.verify_cargo_notices(text.replace("| `autocfg`", "| `other`"))
 
+    def test_packagers_use_the_same_workspace_inventory(self):
+        self.assertEqual(package.WORKSPACE, dist.WORKSPACE)
+
     def test_reviewed_notices_survive_packaging(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
