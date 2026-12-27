@@ -18,7 +18,7 @@ pub(super) struct ArrayRules {
 }
 
 impl ArrayRules {
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         format!(
             "len:{:?};sorted:{:?};unique:{}",
             self.len, self.sorted, self.unique
@@ -102,6 +102,17 @@ impl<'a> ValidationStages<'a> {
     pub(super) fn has_array_rules(&self) -> bool {
         std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
             .any(|node| matches!(node.stage, ValidationStage::Array(_)))
+    }
+
+    pub(super) fn array_rule_keys(&self) -> Vec<String> {
+        let mut keys = std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .filter_map(|node| match &node.stage {
+                ValidationStage::Array(rules) => Some(rules.key()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys
     }
 
     pub(super) fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
@@ -324,11 +335,16 @@ impl<'a> Domain<'a> {
                 let outside = source.difference(target);
                 Ok(!outside.inverted() && outside.minimum().is_none())
             }
-            Type::Array(_) => Ok(self
-                .element
-                .as_ref()
-                .zip(actual.element.as_ref())
-                .is_some_and(|(a, b)| a.same_component(b))),
+            Type::Array(_) => {
+                if self.stages.has_array_rules() && self.structure != actual.structure {
+                    return Ok(false);
+                }
+                Ok(self
+                    .element
+                    .as_ref()
+                    .zip(actual.element.as_ref())
+                    .is_some_and(|(a, b)| a.same_component(b)))
+            }
             Type::String => actual.text.implies(&self.text, at, budget),
             Type::Bool | Type::Float => Ok(true),
             Type::Rational => {

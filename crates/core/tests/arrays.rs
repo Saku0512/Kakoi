@@ -256,6 +256,46 @@ fn named_array_refinements_preserve_inherited_constraints() {
 }
 
 #[test]
+fn function_boundaries_require_outer_array_constraint_evidence() {
+    let source = "fn take(xs:array<int>[len:2]){print(xs);}
+        fn pass(xs:array<int>){take(xs);}
+        fn main(){pass([1]);}";
+    assert!(
+        check_all(source.as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|error| error.code == "MissingEvidence")
+    );
+
+    assert_eq!(
+        run("fn take(xs:array<int>[len:2]){print(xs);}
+            fn pass(xs:array<int>){if(xs in array<int>[len:2]){take(xs);}}
+            fn main(){pass([1]);pass([1,2]);}"),
+        b"[1, 2]\n"
+    );
+
+    let source = "fn duplicate(x:int){
+            let xs:array<int>[unique:true]=[x,x];print(xs);
+        }fn main(){duplicate(1);}";
+    assert!(
+        check_all(source.as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|error| error.code == "MissingEvidence")
+    );
+
+    assert!(
+        check_all(
+            "fn take(xs:array<int>[len:2]){print(xs);}
+         fn pass(xs:array<int>[len:2]){take(xs);}
+         fn main(){pass([1,2]);}"
+                .as_bytes()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn array_constraints_require_element_capabilities_at_declaration() {
     for source in [
         "type Bad is array<float>[unique:true];fn main(){}",

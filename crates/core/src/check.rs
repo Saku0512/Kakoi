@@ -627,6 +627,9 @@ impl<'a> Checker<'a> {
                     || d.stages.has_array_rules())
             {
                 self.flow_sites.insert(span.0);
+                if d.stages.has_array_rules() {
+                    self.proof_sites.insert(span);
+                }
             }
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
