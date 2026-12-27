@@ -18,10 +18,18 @@ If you already program in another language, begin with the fundamental types and
 
 Use the chapter navigation and page outlines to jump to a specific concept. Exact grammar, diagnostics, CLI behavior, and compiler limits live in the [Reference](/Kakoi/en/reference/).
 
-## Getting started {#getting-started}
+## Part I: Foundations {#getting-started}
 
-[Getting started](/Kakoi/en/learn/getting-started/) takes you from installation to a complete `.koi` clock. Its `Hour` type makes the midnight behavior part of the program's declared model.
+- [Design philosophy](/Kakoi/en/learn/philosophy/) explains valid-value sets, constraints, boundary policies, and conservative proof boundaries.
+- [Getting started](/Kakoi/en/learn/getting-started/) takes you from installation to a complete `.koi` clock and compares checking, interpreted execution, and native execution.
+- [Bindings and values](/Kakoi/en/learn/bindings-and-values/) covers `let`, `var`, annotations, inference, declared and flow types, nominal identity, constructors, and `base`.
 
-## Going further {#going-further}
+## Part II: Fundamental types {#fundamental-types}
 
-[Reservation tutorial](/Kakoi/en/learn/reservation/) builds a valid record and then corrects a rejected interval. It is a compact preview of the type, boundary, and diagnostic ideas developed throughout this book.
+- [Type map](/Kakoi/en/learn/types/) lists every primitive, aggregate category, and the result-only role of `void`.
+- [Numbers](/Kakoi/en/learn/numbers/) covers arbitrary and fixed-width integers, binary64 `float`, and exact `rational` values.
+- [Bool, char, and string](/Kakoi/en/learn/bool-char-string/) covers logic, Unicode scalars, UTF-8 byte counts, and text constraints.
+
+## Worked preview {#going-further}
+
+[Reservation tutorial](/Kakoi/en/learn/reservation/) builds a valid record and then corrects a rejected interval. It is a compact preview of the aggregate, boundary, and diagnostic ideas developed in later parts.

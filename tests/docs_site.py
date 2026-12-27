@@ -118,6 +118,71 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIsNotNone(navigation, (prefix, lang))
                     self.assertNotIn(f'/{lang}/learn/clock/', navigation.group(0))
 
+    def test_book_foundations_cover_every_primitive_type(self):
+        routes = (
+            "learn/philosophy",
+            "learn/getting-started",
+            "learn/bindings-and-values",
+            "learn/types",
+            "learn/numbers",
+            "learn/bool-char-string",
+        )
+        vocabulary = (
+            "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+            "float", "rational", "bool", "char", "string", "array<T>", "struct",
+            "enum", "void",
+        )
+        for route in routes:
+            self.assertIn(route, build.routes())
+        for lang in build.LANGUAGES:
+            sources = [
+                build.page_source(build.CONTENT, lang, route).read_text("utf-8")
+                for route in routes
+            ]
+            combined = "\n".join(sources)
+            for name in vocabulary:
+                self.assertIn(name, combined, (lang, name))
+            absence = (
+                "only the absence of a function result" if lang == "en"
+                else "関数の結果がないことだけ"
+            )
+            self.assertIn(absence, combined)
+
+    def test_book_chapter_contracts(self):
+        routes = (
+            "learn/philosophy",
+            "learn/getting-started",
+            "learn/bindings-and-values",
+            "learn/types",
+            "learn/numbers",
+            "learn/bool-char-string",
+        )
+        required_ids = {
+            "learning-objective", "common-mistake", "exercise", "next", "reference",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            build.build(output, "/Kakoi/")
+            for route in routes:
+                anchors = {}
+                for lang in build.LANGUAGES:
+                    source = build.page_source(build.CONTENT, lang, route).read_text("utf-8")
+                    anchors[lang] = set(re.findall(
+                        r"^#{2,3} .*?\{#([a-z0-9-]+)\}\s*$", source, re.M,
+                    ))
+                    self.assertTrue(required_ids.issubset(anchors[lang]),
+                                    (lang, route, anchors[lang]))
+                    self.assertIn("```kakoi\n", source, (lang, route))
+                    self.assertRegex(
+                        source,
+                        rf"\]\(/Kakoi/{lang}/reference/language/#[a-z0-9-]+\)",
+                    )
+                    html = (output / lang / route / "index.html").read_text("utf-8")
+                    self.assertEqual(html.count("<h1"), 1, (lang, route))
+                    for anchor in required_ids:
+                        self.assertIn(f'id="{anchor}"', html, (lang, route, anchor))
+                self.assertEqual(anchors["en"], anchors["ja"], route)
+
     def test_styles_define_kakoi_tokens_and_accessibility_fallbacks(self):
         css = (build.ROOT / "site" / "style.css").read_text("utf-8")
         for token in ("--ink", "--shell", "--ocean", "--sand", "--foam"):

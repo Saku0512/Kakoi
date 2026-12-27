@@ -18,10 +18,18 @@
 
 章ナビゲーションとページ内目次から、必要な概念へ直接移動できます。厳密な文法、診断、CLI の動作、コンパイラの制限は[リファレンス](/Kakoi/ja/reference/)にまとめています。
 
-## はじめに {#getting-started}
+## Part I：基礎 {#getting-started}
 
-[はじめに](/Kakoi/ja/learn/getting-started/)では、インストールから完全な `.koi` 時計プログラムまで進みます。`Hour` 型によって、午前0時の動作をプログラムの宣言したモデルに含めます。
+- [設計思想](/Kakoi/ja/learn/philosophy/)で、正しい値の集合、制約、境界ポリシー、保守的な証明境界を学びます。
+- [はじめに](/Kakoi/ja/learn/getting-started/)で、インストールから完全な `.koi` 時計まで進み、検査・インタープリタ実行・ネイティブ実行を比較します。
+- [束縛と値](/Kakoi/ja/learn/bindings-and-values/)で、`let`、`var`、注釈、推論、宣言型とフロー型、名前上の同一性、コンストラクタ、`base` を扱います。
 
-## さらに学ぶ {#going-further}
+## Part II：基本の型 {#fundamental-types}
 
-[予約チュートリアル](/Kakoi/ja/learn/reservation/)では、正しいレコードを作り、拒否された区間を修正します。本書全体で扱う型・境界・診断の考え方を短く先取りできます。
+- [型の全体像](/Kakoi/ja/learn/types/)で、すべてのプリミティブ型、集約カテゴリ、結果専用の `void` を一覧します。
+- [数値](/Kakoi/ja/learn/numbers/)で、任意精度・固定幅整数、binary64 の `float`、正確な `rational` 値を学びます。
+- [bool・char・string](/Kakoi/ja/learn/bool-char-string/)で、論理、Unicode スカラ、UTF-8 バイト数、テキスト制約を学びます。
+
+## 実践の予告 {#going-further}
+
+[予約チュートリアル](/Kakoi/ja/learn/reservation/)では、正しいレコードを作り、拒否された区間を修正します。後の Part で扱う集約・境界・診断を短く先取りできます。
