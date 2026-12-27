@@ -134,11 +134,16 @@ impl<'a> Surface<'a, '_> {
                     }
                     let Some(decl) = self.decls.get(name.0) else {
                         break if matches!(name.0, "int" | "bool" | "char" | "string")
+                            || FixedInt::parse(name.0).is_some()
                             || other_scalar(name.0)
                         {
                             Shape::Scalar(
                                 owner,
                                 match name.0 {
+                                    _ if FixedInt::parse(name.0).is_some() => {
+                                        refinements.push(name.0.to_string());
+                                        Some(Type::Int)
+                                    }
                                     "int" => Some(Type::Int),
                                     "bool" => Some(Type::Bool),
                                     "char" => Some(Type::Char),

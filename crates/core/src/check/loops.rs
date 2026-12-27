@@ -106,6 +106,7 @@ fn binder<'a>(name: Name<'a>, domain: Option<Domain<'a>>, id: Option<Reg>) -> Lo
         mutable: Some(false),
         value: id.map(|id| Candidate {
             id,
+            width: domain.as_ref().and_then(|d| d.width),
             name: domain.as_ref().and_then(|d| d.name),
             knowledge: Knowledge::Flow,
             pending: false,
