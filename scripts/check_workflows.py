@@ -287,7 +287,7 @@ def pages_preview(doc):
                 "fi",
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
-            and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
+            and upload.get("uses") == "actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf"
             and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
             "Pages artifact must contain the checked site")
     require(deploy.get("needs") == ["publication", "build"] and deploy.get("if") == PAGES_DEPLOY
@@ -296,7 +296,7 @@ def pages_preview(doc):
             and deploy.get("permissions") == PAGES_PERMISSIONS
             and deploy.get("steps") == [{
                 "id": "deployment",
-                "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"}],
+                "uses": "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346"}],
             "Pages write access must be isolated to the checked release deployment")
 
 
