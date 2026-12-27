@@ -175,13 +175,13 @@ impl<'a> Checker<'a> {
             }
             expected.clone()
         } else {
-            let fields = entries
+            let mut fields = entries
                 .iter()
                 .zip(&values)
                 .map(|((name, _), value)| Some((name.0, self.infer((*value)?)?)))
                 .collect::<Option<Vec<_>>>()?;
             Domain {
-                ty: Type::Record(e.span.0),
+                ty: self.budget.record_layout(e.span, &mut fields),
                 name: None,
                 annotation: None,
                 element: None,
@@ -209,9 +209,18 @@ impl<'a> Checker<'a> {
                 })
                 .collect(),
         );
-        let mut regs = Vec::with_capacity(fields.len());
+        let mut regs = vec![0; fields.len()];
         let mut knowledge = Knowledge::Constant;
-        for (name, field) in fields.iter() {
+        let write_order = self
+            .budget
+            .record_write_order
+            .get(&domain.annotation.unwrap_or(e.span))
+            .cloned();
+        for position in 0..fields.len() {
+            let slot = write_order
+                .as_ref()
+                .map_or(position, |order| order[position]);
+            let (name, field) = &fields[slot];
             let Some((index, (_, value))) = entries
                 .iter()
                 .enumerate()
@@ -223,7 +232,7 @@ impl<'a> Checker<'a> {
             let result = self.write(Name(*name, value.span), field, candidate);
             let checked = record(&mut self.errors, result)?;
             knowledge = knowledge.max(checked.knowledge);
-            regs.push(checked.id);
+            regs[slot] = checked.id;
         }
         if entries.len() != fields.len() {
             return None;
@@ -444,6 +453,18 @@ impl<'a> Checker<'a> {
         self.push(span, Inst::Apply(op, args), Some(value))
     }
     fn operation(&mut self, op: Op, span: Span, args: &[Candidate<'a>]) -> Result<Candidate<'a>> {
+        if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge)
+            && matches!(self.fact(args[0].id), Value::Array(..))
+        {
+            if let Some((a, b)) = self.infer(args[0]).zip(self.infer(args[1])) {
+                if !a.comparison_compatible(&b, !matches!(op, Op::Eq | Op::Ne)) {
+                    return Err(span.error(
+                        DiagnosticCode::InvalidOperation,
+                        "incompatible array comparison",
+                    ));
+                }
+            }
+        }
         let mut name = None;
         for arg in args {
             if let Some(n) = arg.name {

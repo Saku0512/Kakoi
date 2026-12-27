@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
     Bool,
@@ -24,7 +24,7 @@ pub enum Type {
 }
 // Keep register types copyable while retaining the element type of empty
 // and nested arrays across function signatures and block transfers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Leaf {
     Int,
     Bool,
@@ -34,7 +34,7 @@ pub enum Leaf {
     Enum(usize),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArrayType {
     pub leaf: Leaf,
     pub depth: usize,
@@ -191,7 +191,19 @@ impl Op {
                 Some(Bool)
             }
             (Eq | Ne, [a, b]) if a == b => Some(Bool),
-            (Lt | Le | Gt | Ge, [a, b]) if a == b && !matches!(a, Type::Record(_)) => Some(Bool),
+            (Lt | Le | Gt | Ge, [a, b])
+                if a == b
+                    && !matches!(
+                        a,
+                        Type::Record(_)
+                            | Type::Array(ArrayType {
+                                leaf: Leaf::Record(_) | Leaf::Enum(_),
+                                ..
+                            })
+                    ) =>
+            {
+                Some(Bool)
+            }
             _ => None,
         }
     }

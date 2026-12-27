@@ -291,17 +291,44 @@ pub(super) fn resolve<'a>(
 // Aliases share immutable sets, including when scopes fork.
 pub(super) struct Budget {
     remaining: usize,
+    record_layouts: HashMap<Vec<(String, Type)>, usize>,
+    pub(super) record_write_order: HashMap<Span, Vec<usize>>,
     pub(super) exhausted: Option<Span>,
 }
 impl Default for Budget {
     fn default() -> Self {
         Self {
             remaining: 1_048_576,
+            record_layouts: HashMap::new(),
+            record_write_order: HashMap::new(),
             exhausted: None,
         }
     }
 }
 impl Budget {
+    // Anonymous record positions must agree even across independent array
+    // literals and function signatures. Nominal types are checked separately.
+    pub(super) fn record_layout(&mut self, at: Span, fields: &mut [(&str, Domain<'_>)]) -> Type {
+        if !fields.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            let names: Vec<_> = fields.iter().map(|(name, _)| *name).collect();
+            fields.sort_by(|a, b| a.0.cmp(b.0));
+            self.record_write_order.entry(at).or_insert_with(|| {
+                names
+                    .into_iter()
+                    .map(|name| {
+                        fields
+                            .binary_search_by_key(&name, |(n, _)| *n)
+                            .expect("record field")
+                    })
+                    .collect()
+            });
+        }
+        let layout = fields
+            .iter()
+            .map(|(name, field)| (name.to_string(), field.ty))
+            .collect();
+        Type::Record(*self.record_layouts.entry(layout).or_insert(at.0))
+    }
     pub(super) fn match_pattern(
         &mut self,
         pattern: &crate::Pattern,
@@ -599,8 +626,8 @@ pub(super) fn domain<'a>(
                             .map(|d| (field.name.0, d))
                     })
                     .collect::<Option<Vec<_>>>();
-                resolved.map(|fields| Domain {
-                    ty: Type::Record(at.0),
+                resolved.map(|mut fields| Domain {
+                    ty: budget.record_layout(*at, &mut fields),
                     name: None,
                     annotation: Some(*at),
                     element: None,

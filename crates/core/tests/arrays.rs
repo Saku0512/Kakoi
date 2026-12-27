@@ -37,6 +37,73 @@ fn dynamic_index_keeps_the_union_of_possible_elements() {
 }
 
 #[test]
+fn indexing_uses_negative_domains_and_preserves_nested_alternatives() {
+    let src = "fn bad(xs:array<int>,i:int[-2..-1])->int{return xs[i];}fn main(){}";
+    let errors = check_all(src.as_bytes()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "ConstraintViolation" && e.phase == 7)
+    );
+    let src = "fn f(i:int[-1..1]) {let xs=[[1],[2,3]];
+        let n:int[1..2]=xs[i][0];let m:int[3]=xs[i][1];print(n,m);}
+        fn main(){f(1);}";
+    assert_eq!(run(src), b"2 3\n");
+    let src = "fn f(i:int){let xs=[{x:1},{x:2}];let n:int[1..2]=xs[i].x;print(n);}
+        fn main(){f(1);}";
+    assert_eq!(run(src), b"2\n");
+}
+
+#[test]
+fn anonymous_record_arrays_share_layouts_across_calls() {
+    let src = "fn make()->array<struct{b:int;a:bool;}>{return [{a:true,b:7}];}
+        fn take(xs:array<struct{a:bool;b:int;}>){print(xs[0].b,xs[0].a);}
+        fn main(){take(make());let nested=[[{b:1,a:false}],[{a:true,b:2}]];
+        take(nested[0]);take(nested[1]);}";
+    assert_eq!(run(src), b"7 true\n1 false\n2 true\n");
+    let src = "type S is int[0..1];type R is struct{z:S;a:S;};
+        fn main(){let xs:array<R>=[{a:2,z:3}];}";
+    let error = kakoi_core::check(src.as_bytes()).unwrap_err();
+    assert_eq!(&src[error.span.0..error.span.1], "3");
+}
+
+#[test]
+fn check_each_element_in_an_uncalled_function() {
+    let src = "fn f(){let x=[1/0,2/0];}fn main(){}";
+    let errors = check_all(src.as_bytes()).unwrap_err();
+    let positions: Vec<_> = errors
+        .iter()
+        .filter(|e| e.code == "ZeroDivisor")
+        .map(|e| e.span.0)
+        .collect();
+    assert_eq!(
+        positions,
+        src.match_indices('/').map(|(i, _)| i).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn array_comparisons_check_element_names_and_capabilities_before_values() {
+    for src in [
+        "type A is int;type B is int;fn main(){let a:array<A>=[];let b:array<B>=[];print(a==b);}",
+        "type A is int;type B is int;fn test(a:array<A>,b:array<B>){print(a!=b);}fn main(){}",
+        "type R is struct{x:int;};fn main(){let a:array<R>=[];print(a<a);}",
+        "type E is enum{X,Y};fn main(){let a:array<E>=[];print(a<a);}",
+    ] {
+        assert!(
+            check_all(src.as_bytes())
+                .unwrap_err()
+                .iter()
+                .any(|e| e.code == "InvalidOperation")
+        );
+    }
+    assert_eq!(
+        run("type A is int;fn main(){let a:array<A>=[1];print(a==[1],a<[2]);}"),
+        b"true true\n"
+    );
+}
+
+#[test]
 fn kir_verifies_element_and_index_operand_types() {
     let mut ir = check_all(b"fn main(){let xs=[1];print(xs[0]);}").unwrap();
     let array =

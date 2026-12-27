@@ -292,6 +292,14 @@ esac""")
                     self.assertEqual(p.stdout, expected)
                     self.assertEqual(p.stderr, b"Kakoi runtime error: IndexOutOfBounds\n" if status else b"")
 
+    def test_anonymous_record_arrays_cross_return_and_parameter_boundaries(self):
+        self.src.write_bytes(b"fn make()->array<struct{z:int;a:bool;}>{return [{a:true,z:9}];}"
+                             b"fn take(xs:array<struct{a:bool;z:int;}>,i:int){print(xs[i].z,xs[i].a);}"
+                             b"fn main(){take(make(),0);}")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"9 true\n")
+
     def test_order_and_failure_at_every_level(self):
         self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){var h=H(23);
             print("a\u{0}b",base(h+1),h+1);h+=1;print(h,-7/3,-7%3,18446744073709551616+1);

@@ -913,8 +913,12 @@ impl<'a> Returns<'a, '_> {
                 let expected = context.and_then(|d| d.element.as_deref());
                 let mut inferred = None;
                 let mut regs = Vec::with_capacity(elements.len());
+                let mut valid = true;
                 for entry in elements {
-                    let actual = self.expr_context(entry, expected)?;
+                    let Some(actual) = self.expr_context(entry, expected) else {
+                        valid = false;
+                        continue;
+                    };
                     if expected.is_none() {
                         let component = match actual.name {
                             Some(n) => self.types.get(n)?.clone()?,
@@ -931,23 +935,30 @@ impl<'a> Returns<'a, '_> {
                                 DiagnosticCode::WrongType,
                                 "array elements have different types",
                             ));
-                            return None;
+                            valid = false;
+                            continue;
                         }
                         inferred.get_or_insert(component);
                     }
                     let target = expected.or(inferred.as_ref())?;
                     self.require(entry.span, target, &actual);
                     if !Self::compatible(target, &actual) {
-                        return None;
+                        valid = false;
+                        continue;
                     }
-                    if let Some(id) = self.write(
+                    match self.write(
                         Name("array element", entry.span),
                         target,
                         entry.span,
                         Some(&actual),
-                    )? {
-                        regs.push(id);
+                    ) {
+                        Some(Some(id)) => regs.push(id),
+                        Some(None) => {}
+                        None => valid = false,
                     }
+                }
+                if !valid {
+                    return None;
                 }
                 let Some(element) = expected.cloned().or(inferred) else {
                     self.errors.push(expr.span.error(
@@ -980,7 +991,7 @@ impl<'a> Returns<'a, '_> {
                 Some(domain)
             }
             Node::Record(entries) => {
-                let fields = entries
+                let mut fields = entries
                     .iter()
                     .map(|(name, value)| {
                         let expected = context
@@ -1002,25 +1013,26 @@ impl<'a> Returns<'a, '_> {
                         actual.map(|d| (name.0, d))
                     })
                     .collect::<Option<Vec<_>>>()?;
-                let mut result = Self::plain(Type::Record(expr.span.0));
+                let mut result =
+                    Self::plain(self.scalar.budget.record_layout(expr.span, &mut fields));
                 result.fields = Some(Arc::new(fields));
                 if let Some(expected) = context.filter(|d| matches!(d.ty, Type::Record(_))) {
-                    if let Some(want) = expected.fields.as_ref() {
-                        self.scalar.record_orders.insert(
-                            expr.span,
-                            want.iter()
-                                .map(|(name, _)| {
-                                    entries
-                                        .iter()
-                                        .position(|(entry, _)| entry.0 == *name)
-                                        .unwrap_or(usize::MAX)
-                                })
-                                .collect(),
-                        );
-                    }
                     result.ty = expected.ty;
                     result.name = expected.name;
                     result.fields = expected.fields.clone();
+                }
+                if let Some(want) = result.fields.as_ref() {
+                    self.scalar.record_orders.insert(
+                        expr.span,
+                        want.iter()
+                            .map(|(name, _)| {
+                                entries
+                                    .iter()
+                                    .position(|(entry, _)| entry.0 == *name)
+                                    .unwrap_or(usize::MAX)
+                            })
+                            .collect(),
+                    );
                 }
                 if entries
                     .iter()
@@ -1134,6 +1146,16 @@ impl<'a> Returns<'a, '_> {
                     return None;
                 }
                 let values = values.into_iter().flatten().collect::<Vec<_>>();
+                if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge)
+                    && values[0].element.is_some()
+                    && !values[0].comparison_compatible(&values[1], !matches!(op, Op::Eq | Op::Ne))
+                {
+                    self.errors.push(at.error(
+                        DiagnosticCode::InvalidOperation,
+                        "incompatible array comparison",
+                    ));
+                    return None;
+                }
                 let types = values.iter().map(|v| v.ty).collect::<Vec<_>>();
                 let Some(result) = op.result(&types) else {
                     self.errors.push(at.error(

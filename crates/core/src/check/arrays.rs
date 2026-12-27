@@ -1,6 +1,23 @@
 use super::*;
 
 impl Domain<'_> {
+    pub(super) fn comparison_compatible(&self, other: &Self, ordered: bool) -> bool {
+        if self.name.zip(other.name).is_some_and(|(a, b)| a != b) {
+            return false;
+        }
+        if let Some((a, b)) = self.element.as_ref().zip(other.element.as_ref()) {
+            return a.comparison_compatible(b, ordered);
+        }
+        if let Some((a, b)) = self.fields.as_ref().zip(other.fields.as_ref()) {
+            return !ordered
+                && a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|((x, a), (y, b))| x == y && a.comparison_compatible(b, false));
+        }
+        self.ty == other.ty && !(ordered && matches!(self.ty, Type::Enum(_)))
+    }
+
     pub(super) fn session_type(&self, source: &str) -> Option<String> {
         if let Some(name) = self.name {
             return Some(name.to_owned());

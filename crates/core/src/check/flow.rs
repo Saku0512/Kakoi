@@ -856,11 +856,12 @@ impl<'a> Flow<'_, 'a> {
         at: Span,
         arrays: Values,
         indices: Values,
-        paths: &mut [Path],
+        paths: &mut Paths<'a>,
     ) -> Result<Values> {
         let element = self.c.index_elements.get(&site).cloned();
         let declared = element.map(|d| self.declared(at, &d));
         let mut out = Vec::with_capacity(paths.len());
+        let mut alternatives = Vec::new();
         let mut invalid = Vec::new();
         let mut possible = false;
         for ((array, index), path) in arrays.iter().zip(&indices).zip(paths.iter()) {
@@ -868,8 +869,16 @@ impl<'a> Flow<'_, 'a> {
                 out.push(None);
                 continue;
             }
+            let index = index.as_ref().map(Fact::raw);
+            if array.is_some()
+                && matches!(index, Some(Fact::Int(set)) if set.maximum().is_some_and(|n| n < BigInt::ZERO))
+            {
+                invalid.push(out.len());
+                out.push(None);
+                continue;
+            }
             let (Some(Fact::Array(parts)), Some(Fact::Int(set))) =
-                (array.as_ref().map(Fact::raw), index.as_ref().map(Fact::raw))
+                (array.as_ref().map(Fact::raw), index)
             else {
                 out.push(declared.clone());
                 possible = true;
@@ -888,6 +897,7 @@ impl<'a> Flow<'_, 'a> {
             };
             possible = true;
             let mut merged = first.cloned();
+            let mut distinct = std::collections::BTreeSet::new();
             for other in candidates {
                 match (merged.as_ref(), other) {
                     (Some(Fact::Int(a)), Some(Fact::Int(b))) => {
@@ -895,10 +905,16 @@ impl<'a> Flow<'_, 'a> {
                         merged = Some(Fact::Int(Arc::new(a.union(b))));
                     }
                     (a, b) if a == b => {}
-                    _ => {
-                        merged = declared.clone();
-                        break;
+                    (_, b) if distinct.insert(b) => {
+                        // Keep structural and scalar alternatives intact so
+                        // subsequent selectors can use their component facts.
+                        if paths.len() + alternatives.len() >= MAX_PATHS {
+                            return Err(at.limit());
+                        }
+                        self.cost(at, path.cost())?;
+                        alternatives.push((path.clone(), b.cloned()));
                     }
+                    _ => {}
                 }
             }
             out.push(merged);
@@ -918,6 +934,10 @@ impl<'a> Flow<'_, 'a> {
             } else {
                 paths[i].failed = true;
             }
+        }
+        for (path, value) in alternatives {
+            paths.push(path);
+            out.push(value);
         }
         self.retire_failed(paths);
         Ok(out)
