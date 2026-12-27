@@ -130,6 +130,15 @@ impl<'a> Flow<'_, 'a> {
                 }
                 Ok((yes, no, Fact::Record(narrowed)))
             }
+            (Fact::Rational(source), Type::Rational) => {
+                let Some(target) = &domain.rational else {
+                    return Ok((true, false, fact.clone()));
+                };
+                self.cost(at, source.points.len() + target.points.len())?;
+                let yes = source.combine(target, SetOp::Intersection);
+                let no = source.combine(target, SetOp::Difference);
+                Ok((!yes.empty(), !no.empty(), Fact::Rational(Arc::new(yes))))
+            }
             (Fact::Int(source), Type::Int) => {
                 let Some(target) = domain.bounds.as_ref() else {
                     return Ok((true, false, fact.clone()));
@@ -367,6 +376,26 @@ impl<'a> Flow<'_, 'a> {
                             return Ok(Test::default());
                         };
                         let test = match fact.raw() {
+                            Fact::Rational(set) if domain.ty == Type::Rational => {
+                                if let Some(target) = &domain.rational {
+                                    self.cost(*at, set.points.len() + target.points.len())?;
+                                    let yes = set.combine(target, SetOp::Intersection);
+                                    let no = set.combine(target, SetOp::Difference);
+                                    Test {
+                                        yes: !yes.empty(),
+                                        no: !no.empty(),
+                                        update: binding(lhs).map(|k| {
+                                            (
+                                                k,
+                                                Some(Fact::Rational(Arc::new(yes))),
+                                                Some(Fact::Rational(Arc::new(no))),
+                                            )
+                                        }),
+                                    }
+                                } else {
+                                    Test::known(true)
+                                }
+                            }
                             Fact::Int(set) if domain.ty == Type::Int => {
                                 if let Some(target) = &domain.bounds {
                                     self.cost(*at, set.cost() + target.cost())?;
@@ -513,6 +542,16 @@ impl<'a> Flow<'_, 'a> {
                                     yes,
                                     no,
                                     update: None,
+                                }
+                            }
+                            (Some(Fact::Rational(a)), Some(Fact::Rational(b))) => {
+                                if let (Some(x), Some(y)) = (a.singleton(), b.singleton()) {
+                                    Test::known(compare(
+                                        &Value::Rational(x.clone()),
+                                        &Value::Rational(y.clone()),
+                                    ))
+                                } else {
+                                    Test::both()
                                 }
                             }
                             (Some(Fact::Exact(a)), Some(Fact::Exact(b))) if a.ty() == b.ty() => {

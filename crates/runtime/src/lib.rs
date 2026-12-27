@@ -164,6 +164,7 @@ pub unsafe extern "C" fn koi_v1_literal(ptr: *const u8, len: usize, kind: u8) ->
                 0 => Value::Int(s.parse().expect("bad integer")),
                 1 => Value::Bool(s.parse().expect("bad boolean")),
                 2 => Value::String(s.into()),
+                3 => Value::Rational(s.parse().expect("bad rational")),
                 _ => unreachable!("bad literal type"),
             }
         })
@@ -222,6 +223,7 @@ macro_rules! export {
         }
     };
 }
+export!(koi_v1_to_rational, ToRational, x);
 export!(koi_v1_neg, Neg, x);
 export!(koi_v1_not, Not, x);
 export!(koi_v1_add, Add, x, y);

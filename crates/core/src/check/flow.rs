@@ -11,6 +11,7 @@ mod numbers;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Fact {
     Int(Arc<IntegerSet>),
+    Rational(Arc<RationalSet>),
     Exact(Value),
     Either,
     // Empty domains have no extrema and must never become unbounded.
@@ -33,6 +34,7 @@ fn nonempty(set: &IntegerSet) -> bool {
 impl Fact {
     fn exact(v: Value) -> Self {
         match v {
+            Value::Rational(n) => Self::Rational(Arc::new(RationalSet::point(n))),
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
             Value::Record(_, fields) => Self::Record(
                 fields
@@ -356,6 +358,12 @@ impl<'a> Flow<'_, 'a> {
                             .collect()
                     })
                     .unwrap_or_default(),
+            ),
+            Type::Rational => Fact::Rational(
+                domain
+                    .rational
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(RationalSet::all())),
             ),
             Type::Enum(_) => Fact::Either,
         };
@@ -717,6 +725,11 @@ impl<'a> Flow<'_, 'a> {
                 if let Some(cached) = self.metadata.get(&e.span) {
                     return Ok(same(cached.clone()));
                 }
+                if let Ok(Some(d)) = resolve(&self.c.types, *name) {
+                    if let Some(set) = d.rational {
+                        return Ok(same(set.metadata(member.0).map(Fact::exact)));
+                    }
+                }
                 let value = resolve(&self.c.types, *name)
                     .ok()
                     .flatten()
@@ -737,7 +750,27 @@ impl<'a> Flow<'_, 'a> {
                 for arg in args {
                     let outer = self.enter_site(arg.span);
                     let mut v = self.expr(arg, paths)?;
-                    if (name.0 == "base" && args.len() == 1 && !self.invalid.contains(&name.1))
+                    if name.0 == "rational" && args.len() == 1 {
+                        for fact in v.iter_mut().flatten() {
+                            if let Fact::Int(input) = fact.raw() {
+                                let set = match (input.minimum(), input.maximum()) {
+                                    (Some(lo), Some(hi)) => {
+                                        RationalSet::from_ranges(&[RationalRange {
+                                            lo: Some(lo.clone().into()),
+                                            hi: Some(hi.into()),
+                                            include_lo: true,
+                                            include_hi: true,
+                                        }])
+                                    }
+                                    _ => RationalSet::all(),
+                                };
+                                *fact = Fact::Rational(Arc::new(set));
+                            }
+                        }
+                        out = Some(v);
+                    } else if (name.0 == "base"
+                        && args.len() == 1
+                        && !self.invalid.contains(&name.1))
                         || self.c.destinations.contains_key(&arg.span)
                     {
                         self.write(arg.span, &mut v, paths)?;
@@ -843,6 +876,25 @@ impl<'a> Flow<'_, 'a> {
         let mut out = vec![];
         let mut zero = vec![];
         for (l, r) in left.into_iter().zip(right) {
+            if let (Some(Fact::Rational(a)), Some(Fact::Rational(b))) =
+                (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw))
+            {
+                if op == Op::Div && b.singleton().is_some_and(|v| v.numer() == &BigInt::ZERO) {
+                    zero.push(out.len());
+                    out.push(None);
+                } else if let (Some(x), Some(y)) = (a.singleton(), b.singleton()) {
+                    let (x, y) = (Value::Rational(x.clone()), Value::Rational(y.clone()));
+                    let args = [&x, &y];
+                    let result = op
+                        .eval(if op == Op::Neg { &args[..1] } else { &args })
+                        .expect("checked rational operator");
+                    self.c.charge_fact(at, Some(&result))?;
+                    out.push(Some(Fact::exact(result)));
+                } else {
+                    out.push(Some(Fact::Rational(Arc::new(RationalSet::all()))));
+                }
+                continue;
+            }
             let (Some(Fact::Int(a)), Some(Fact::Int(b))) =
                 (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw))
             else {
@@ -954,6 +1006,30 @@ impl<'a> Flow<'_, 'a> {
                             )
                             .with_evidence(name.0, expected, actual),
                         );
+                    }
+                    (inside, outside)
+                }
+                Fact::Rational(input) if d.ty == Type::Rational => {
+                    let Some(target) = &d.rational else {
+                        good |= predicates_proven;
+                        unknown |= !predicates_proven;
+                        continue;
+                    };
+                    self.cost(at, input.points.len() + target.points.len())?;
+                    let inside = !input.combine(target, SetOp::Intersection).empty();
+                    let outside = !input.combine(target, SetOp::Difference).empty();
+                    if outside && failure.is_none() {
+                        failure = Some(if let Some(n) = input.singleton() {
+                            d.rational_violation(name, n)
+                        } else {
+                            at.error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{}' may fall outside its rational bounds", name.0),
+                            )
+                        });
+                    }
+                    if !inside && !outside {
+                        continue;
                     }
                     (inside, outside)
                 }

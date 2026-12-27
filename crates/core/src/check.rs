@@ -8,7 +8,7 @@ mod loops;
 mod predicates;
 mod text;
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::*, parse::*};
-use crate::{integer_set::IntegerSet, sampling::Population};
+use crate::{integer_set::IntegerSet, rational_set::RationalSet, sampling::Population};
 use domains::{Budget, Domain, Types, declarations, domain, resolve};
 use std::{
     collections::{HashMap, HashSet},
@@ -127,6 +127,7 @@ impl<'a> Checker<'a> {
     fn placeholder(domain: &Domain<'a>) -> Value {
         match domain.ty {
             Type::Int => Value::Int(BigInt::ZERO),
+            Type::Rational => Value::Rational(BigInt::ZERO.into()),
             Type::Bool => Value::Bool(false),
             Type::Char => Value::Char('\0'),
             Type::String => Value::String("".into()),
@@ -190,6 +191,7 @@ impl<'a> Checker<'a> {
                 structure: None,
                 stages: Default::default(),
                 post_predicate_constraints: false,
+                rational: None,
                 bounds: None,
                 correction: None,
                 text: Default::default(),
@@ -388,6 +390,9 @@ impl<'a> Checker<'a> {
     fn charge_fact(&mut self, span: Span, fact: Option<&Value>) -> Result<()> {
         if let Some(Value::Int(n)) = fact {
             self.charge_integer(span, n)?;
+        } else if let Some(Value::Rational(r)) = fact {
+            self.charge_integer(span, r.numer())?;
+            self.charge_integer(span, r.denom())?;
         }
         Ok(())
     }
@@ -460,8 +465,7 @@ impl<'a> Checker<'a> {
         if self.symbolic
             && knowledge != Knowledge::Constant
             && matches!(op, Op::Div | Op::Rem)
-            && !(args[1].knowledge == Knowledge::Constant
-                && matches!(self.fact(args[1].id), Value::Int(n) if n != &BigInt::ZERO))
+            && !(args[1].knowledge == Knowledge::Constant && !self.fact(args[1].id).is_zero())
         {
             self.flow_sites.insert(span.0);
         }
@@ -474,6 +478,7 @@ impl<'a> Checker<'a> {
             let placeholder = match op.result(&types) {
                 Some(Type::Bool) => Value::Bool(false),
                 Some(Type::Int) => Value::Int(BigInt::ZERO),
+                Some(Type::Rational) => Value::Rational(BigInt::ZERO.into()),
                 _ => {
                     return Err(span.error(
                         DiagnosticCode::InvalidOperation,
@@ -516,6 +521,7 @@ impl<'a> Checker<'a> {
             let describe = |name: Option<&str>, ty: Type| {
                 let base = match ty {
                     Type::Int => "int",
+                    Type::Rational => "rational",
                     Type::Bool => "bool",
                     Type::String => "string",
                     Type::Char => "char",
@@ -536,7 +542,7 @@ impl<'a> Checker<'a> {
         if self.symbolic {
             if v.knowledge != Knowledge::Constant
                 && d.correction.is_none()
-                && (d.bounds.is_some() || !d.text.unrestricted())
+                && (d.bounds.is_some() || d.rational.is_some() || !d.text.unrestricted())
             {
                 self.flow_sites.insert(span.0);
             }
@@ -578,6 +584,10 @@ impl<'a> Checker<'a> {
                 d.text
                     .check(s, d.name, dest, span, &mut self.budget)
                     .map_err(|e| e.in_flow(flow))?;
+            }
+        } else if let (Value::Rational(n), Some(set)) = (value, d.rational.as_ref()) {
+            if !(self.skipped && flow || set.contains(n)) {
+                return Err(d.rational_violation(Name(dest, span), n).in_flow(flow));
             }
         } else if let Some(set) = d.bounds.as_deref() {
             let (measure, base) = match value {
@@ -666,6 +676,14 @@ impl<'a> Checker<'a> {
                                 format!("'{dest}' requires {expected}, got {actual}"),
                             )
                             .with_evidence(dest, expected, actual));
+                    }
+                }
+                ValidationStage::Rational(set) => {
+                    let Value::Rational(n) = &candidate else {
+                        return self.defer_predicate(span);
+                    };
+                    if !set.contains(n) {
+                        return Err(d.rational_violation(Name(dest, span), n));
                     }
                 }
                 ValidationStage::Text(rules) => {
@@ -852,7 +870,7 @@ impl<'a> Checker<'a> {
             ));
             return None;
         }
-        if other_scalar(name) {
+        if other_scalar(name) && name != "rational" {
             return self.unsupported(span, name);
         }
         if name == "main"
@@ -898,6 +916,10 @@ impl<'a> Checker<'a> {
             return None;
         };
         let v = *values.first()?;
+        if name == "rational" && v.name.is_none() && self.fact(v.id).ty() == Type::Int {
+            let converted = self.operation(Op::ToRational, span, &[v]);
+            return record(&mut self.errors, converted);
+        }
         if let Some(d) = target {
             let result = self.write(Name(name, arg.span), &d, v);
             record(&mut self.errors, result)
@@ -1383,6 +1405,7 @@ impl<'a> Checker<'a> {
                 structure: None,
                 stages: Default::default(),
                 post_predicate_constraints: false,
+                rational: None,
                 bounds: None,
                 text: Default::default(),
                 correction: None,

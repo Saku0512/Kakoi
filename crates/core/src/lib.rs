@@ -5,10 +5,12 @@ pub mod integer_set;
 pub mod ir;
 mod lex;
 mod parse;
+mod rational_set;
 pub mod repl;
 pub mod sampling;
 pub use lex::{Kind, Pattern, PatternAtom, PatternLimit, PatternPart, Repetition, Token, scan};
 pub use num_bigint::BigInt;
+pub type Rational = num_rational::Ratio<BigInt>;
 
 /// Both execution paths expose the same program-output failure to the shell.
 pub fn output_failure(error: std::io::Error) -> (u8, String) {

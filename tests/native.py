@@ -63,6 +63,32 @@ class Native(unittest.TestCase):
         path.chmod(0o755)
         return path
 
+    def test_rational_output_and_failed_print(self):
+        self.src.write_text("""
+            type Half is rational[1/2];
+            fn quotient(x:int, y:int)->rational{return rational(x)/rational(y);}
+            fn main(){
+                let third=quotient(2,-6);
+                let big=rational(18446744073709551617);
+                print(quotient(2,4) in Half,third,big*big/big,third+third+third,1/2);
+            }""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 b"true -1/3 18446744073709551617 -1 0\n")
+        self.src.write_text("""
+            fn main(){
+                let d=?int[0..1];
+                print("before");
+                print("partial", rational(1)/rational(d));
+            }""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                result = subprocess.run(["kakoi", "run", self.src, mode], capture_output=True,
+                                        cwd=self.root, env={**self.env, "KAKOI_TEST_RANKS": "0"})
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, b"before\n", b"Kakoi runtime error: ZeroDivisor\n"))
+
     def test_doctor_installed_and_overrides(self):
         prefix = self.root / "local prefix"
         driver = prefix / "bin/kakoi"
@@ -97,7 +123,7 @@ class Native(unittest.TestCase):
         archive = self.root / "incomplete.a"
         for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
                      "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
-                     "starts_with", "ends_with", "both", "draw", "seed",
+                     "starts_with", "ends_with", "both", "draw", "seed", "to_rational",
                      "call_enter", "call_leave", "trap"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):

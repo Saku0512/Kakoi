@@ -52,7 +52,7 @@ fn may_have_candidate(domain: &Domain<'_>) -> bool {
             .bounds
             .as_deref()
             .is_none_or(|set| set.inverted() || set.minimum().is_some()),
-        Type::Bool | Type::String => true,
+        Type::Rational | Type::Bool | Type::String => true,
         Type::Record(_) => domain
             .fields
             .as_ref()
@@ -708,6 +708,7 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
     while let Some(value) = pending.pop() {
         let cost = match value {
             Value::Int(n) => 1 + (n.bits() / 64) as usize,
+            Value::Rational(r) => 1 + ((r.numer().bits() + r.denom().bits()) / 64) as usize,
             Value::String(s) | Value::Enum(_, s) => 1 + s.len() / 8,
             Value::Record(_, fields) => {
                 pending.extend(fields.iter());

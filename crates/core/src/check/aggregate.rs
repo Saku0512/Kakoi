@@ -70,6 +70,7 @@ struct Surface<'a, 'b> {
 impl<'a> Surface<'a, '_> {
     fn constraint_key(constraint: &Constraint) -> String {
         match constraint {
+            Constraint::Rational(_, ranges) => format!("Rational:{ranges:?}"),
             Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
             Constraint::Text(_, rules) => {
                 let mut keys = rules
@@ -140,6 +141,7 @@ impl<'a> Surface<'a, '_> {
                                 owner,
                                 match name.0 {
                                     "int" => Some(Type::Int),
+                                    "rational" => Some(Type::Rational),
                                     "bool" => Some(Type::Bool),
                                     "char" => Some(Type::Char),
                                     "string" => Some(Type::String),

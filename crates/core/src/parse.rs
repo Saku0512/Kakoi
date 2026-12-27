@@ -59,7 +59,16 @@ impl CharExpr {
             .join(";")
     }
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RationalRange {
+    pub lo: Option<crate::Rational>,
+    pub hi: Option<crate::Rational>,
+    pub include_lo: bool,
+    pub include_hi: bool,
+}
+
 pub enum Constraint {
+    Rational(Span, Vec<RationalRange>),
     Unsupported(Span, &'static str),
     Text(Span, Vec<std::rc::Rc<TextRule>>),
     Bounds {
@@ -74,6 +83,7 @@ pub enum Constraint {
         base: Type,
         at: Span,
         unbounded: bool,
+        rational: Option<Vec<RationalRange>>,
     },
 }
 #[derive(Clone, Copy)]
@@ -546,7 +556,9 @@ impl<'a> Parser<'a> {
             return Ok(Name(t.raw, t.span));
         }
         if other_scalar(t.raw) {
-            self.defer(t.span.gap(t.raw));
+            if t.raw != "rational" {
+                self.defer(t.span.gap(t.raw));
+            }
             self.pos += 1;
             return Ok(Name(t.raw, t.span));
         }
@@ -750,7 +762,7 @@ impl<'a> Parser<'a> {
                     self.recover_gaps = true;
                     let member = self.peek();
                     self.pos += 1;
-                    if other_scalar(name.0) {
+                    if other_scalar(name.0) && name.0 != "rational" {
                         Node::Unsupported(op.span, "type metadata", vec![])
                     } else {
                         Node::Metadata(name, Name(member.raw, member.span))
