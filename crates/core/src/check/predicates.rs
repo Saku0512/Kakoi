@@ -66,7 +66,7 @@ fn may_have_candidate(domain: &Domain<'_>) -> bool {
             .bounds
             .as_deref()
             .is_none_or(|set| set.inverted() || set.minimum().is_some()),
-        Type::Bool | Type::String => true,
+        Type::Bool | Type::Float | Type::String => true,
         Type::Record(_) => domain
             .fields
             .as_ref()
@@ -750,7 +750,7 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
                 pending.extend(fields.iter());
                 1 + fields.len()
             }
-            Value::Bool(_) | Value::Char(_) => 1,
+            Value::Bool(_) | Value::Float(_) | Value::Char(_) => 1,
         };
         budget.charge_domain(cost, at)?;
     }
@@ -863,6 +863,15 @@ fn evaluate<'d, 'a>(
                 }
             }
             Ok(plain(Value::Bool(*and)))
+        }
+        ClosedExpr::Call(_, "float", args) if args.len() == 1 => {
+            let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            match arg.value {
+                value @ Value::Float(_) => Ok(plain(value)),
+                _ => Ok(None),
+            }
         }
         ClosedExpr::IntMembership(_, arg, ty) => {
             let Some(view) = evaluate(arg, candidate, functions, locals, depth, budget)? else {

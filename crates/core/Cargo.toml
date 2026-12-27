@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 num-bigint.workspace = true
+zmij = "1"
 
 [target.'cfg(windows)'.dependencies]
 kakoi-platform = { path = "../platform" }

@@ -377,7 +377,7 @@ impl<'a> Resolver<'a, '_> {
             ));
         } else if !matches!(
             name.0,
-            "" | "print" | "base" | "int" | "bool" | "char" | "string"
+            "" | "print" | "base" | "int" | "float" | "bool" | "char" | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
             && FixedInt::parse(name.0).is_none()
@@ -977,6 +977,14 @@ impl<'a> Returns<'a, '_> {
                     return None;
                 }
                 let values = values.into_iter().flatten().collect::<Vec<_>>();
+                if matches!(op, Op::Eq | Op::Ne) {
+                    for domain in &values {
+                        record(
+                            self.errors,
+                            self.scalar.require_record_equality(*at, domain),
+                        )?;
+                    }
+                }
                 let types = values.iter().map(|v| v.ty).collect::<Vec<_>>();
                 let Some(result) = op.result(&types) else {
                     self.errors.push(at.error(

@@ -223,6 +223,7 @@ fn reserved(name: &str) -> bool {
             | "base"
             | "typeof"
             | "int"
+            | "float"
             | "bool"
             | "char"
             | "string"
@@ -231,7 +232,7 @@ fn reserved(name: &str) -> bool {
         || other_scalar(name)
 }
 pub(super) fn other_scalar(name: &str) -> bool {
-    matches!(name, "float" | "rational")
+    name == "rational"
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -573,7 +574,7 @@ impl<'a> Parser<'a> {
             return Ok(Name(t.raw, t.span));
         }
         if FixedInt::parse(t.raw).is_some()
-            || matches!(t.raw, "int" | "bool" | "char" | "string" | "base")
+            || matches!(t.raw, "int" | "float" | "bool" | "char" | "string" | "base")
         {
             self.pos += 1;
             Ok(Name(t.raw, t.span))
@@ -707,9 +708,9 @@ impl<'a> Parser<'a> {
         }
         let mut draw = false;
         let node = match &t.kind {
-            Kind::Float => {
+            Kind::Float(value) => {
                 self.pos += 1;
-                Node::Unsupported(t.span, "float", vec![])
+                Node::Lit(Value::Float(*value))
             }
             Kind::Char(c) => {
                 self.pos += 1;

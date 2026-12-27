@@ -278,7 +278,7 @@ impl<'a> Parser<'a> {
         } else if self.take("void") {
             Form::Void(t.span)
         } else {
-            let base = if matches!(t.raw, "int" | "bool" | "char" | "string") {
+            let base = if matches!(t.raw, "int" | "float" | "bool" | "char" | "string") {
                 self.pos += 1;
                 Name(t.raw, t.span)
             } else {
@@ -603,7 +603,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(Some((Type::Char, scalar_rank(c))));
         }
-        if t.kind == Kind::Float
+        if matches!(t.kind, Kind::Float(_))
             || !negative && (matches!(t.kind, Kind::Text(_)) || matches!(t.raw, "true" | "false"))
         {
             self.pos += 1;

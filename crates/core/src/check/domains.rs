@@ -236,7 +236,7 @@ impl Domain<'_> {
                 Ok(!outside.inverted() && outside.minimum().is_none())
             }
             Type::String => actual.text.implies(&self.text, at, budget),
-            Type::Bool => Ok(true),
+            Type::Bool | Type::Float => Ok(true),
             Type::Record(_) => {
                 let Some((want, have)) = self.fields.as_ref().zip(actual.fields.as_ref()) else {
                     return Ok(false);
@@ -276,6 +276,7 @@ pub(super) fn resolve<'a>(
             ));
         }
         "int" => Type::Int,
+        "float" => Type::Float,
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
@@ -438,7 +439,7 @@ fn char_domain(
                     return Err(at.gap(name));
                 }
                 if FixedInt::parse(name).is_some()
-                    || matches!(name.as_str(), "int" | "bool" | "string" | "void")
+                    || matches!(name.as_str(), "int" | "float" | "bool" | "string" | "void")
                 {
                     return Err(at.error(
                         DiagnosticCode::WrongType,
@@ -772,8 +773,10 @@ pub(super) fn declarations<'a>(
             if let Some(&j) = ids.get(name.0) {
                 edges[i].push(j);
                 reverse[j].push(i);
-            } else if !matches!(name.0, "int" | "bool" | "string" | "char" | "void")
-                && FixedInt::parse(name.0).is_none()
+            } else if !matches!(
+                name.0,
+                "int" | "float" | "bool" | "string" | "char" | "void"
+            ) && FixedInt::parse(name.0).is_none()
                 && !other_scalar(name.0)
                 && !index.contains_key(name.0)
                 && !invalid_types.contains(name.0)
