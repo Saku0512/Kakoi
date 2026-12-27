@@ -132,9 +132,9 @@ PROBES = [
     Case("counted-draw", "Drawing values", b"fn main(){print(2?bool);}",
          "unsupported", ((None, "UnsupportedCore", 16, 17),)),
     Case("strided-loop", "Supported operations", b"fn main(){for(i in int[1..9 step 2]){}}",
-         "unsupported", ((None, "UnsupportedCore", 22, 23),)),
+         "unsupported", ((None, "UnsupportedCore", 10, 13),)),
     Case("char-open", "Characters and strings", b"type C is char['a'..];fn main(){}",
-         "unsupported", ((None, "UnsupportedCore", 14, 15),)),
+         "accept", stdout=b"", exit_status=0),
     Case("depth-budget", "Conformance and limits", b"fn main(){let a=" + b"!" * 64 + b"true;}",
          "limit", ((None, "ResourceLimit", 80, 84),)),
 ]

@@ -1,8 +1,8 @@
 //! Parse type syntax before deciding whether this compiler can lower it.
 //! A syntactically valid type can still make a main signature invalid.
 use super::{
-    ArrayOrder, ArrayRule, CharExpr, CharPart, Constraint, Kind, Name, Parameter, Parser,
-    RationalRange, ReturnType, SetOp, TextRule, Type, TypeExpr, TypePart,
+    ArrayOrder, ArrayRule, CharExpr, CharPart, Constraint, FloatRange, IntegerRange, Kind, Name,
+    Parameter, Parser, RationalRange, ReturnType, SetOp, TextRule, Type, TypeExpr, TypePart,
 };
 use crate::{BigInt, Diagnostic, DiagnosticCode, Result, Span, ir::scalar_rank};
 use std::{
@@ -21,11 +21,13 @@ enum Form<'a> {
 enum Range {
     Point(Option<(Type, crate::Rational)>),
     Closed(Option<(Type, crate::Rational, crate::Rational)>),
+    Float(FloatRange),
     Extended {
         base: Option<Type>,
         negative: bool,
         unbounded: bool,
         rational: Option<RationalRange>,
+        integer: Option<IntegerRange>,
     },
     InvalidStep(Span),
 }
@@ -35,6 +37,7 @@ impl Range {
             Self::Point(Some((Type::Int | Type::Rational, p))) => (p, p),
             Self::Closed(Some((Type::Int | Type::Rational, lo, hi))) => (lo, hi),
             Self::Extended { rational, .. } => return rational.clone(),
+            Self::Float(_) => return None,
             _ => return None,
         };
         Some(RationalRange {
@@ -49,7 +52,31 @@ impl Range {
             Self::Point(n) => n.map(|(base, n)| (base, n.clone(), n)),
             Self::Closed(bounds) => bounds,
             Self::Extended { .. } | Self::InvalidStep(_) => None,
+            Self::Float(_) => None,
         }
+    }
+
+    fn float(&self) -> Option<FloatRange> {
+        match self {
+            Self::Float(range) => Some(*range),
+            _ => None,
+        }
+    }
+
+    fn integer(&self) -> Option<IntegerRange> {
+        let (lo, hi) = match self {
+            Self::Point(Some((Type::Int | Type::Char, point))) => (point, point),
+            Self::Closed(Some((Type::Int | Type::Char, lo, hi))) => (lo, hi),
+            Self::Extended { integer, .. } => return integer.clone(),
+            _ => return None,
+        };
+        Some(IntegerRange {
+            lo: Some(lo.to_integer()),
+            hi: Some(hi.to_integer()),
+            include_lo: true,
+            include_hi: true,
+            step: None,
+        })
     }
 }
 
@@ -66,6 +93,8 @@ enum Condition {
 enum ParsedConstraint {
     Extended(Type, Span, bool, Option<Vec<RationalRange>>),
     Rational(Vec<RationalRange>),
+    Float(Vec<FloatRange>),
+    Integer(Type, Vec<IntegerRange>),
     Invalid(Option<Span>, &'static str),
     Other,
     Text(Vec<Rc<TextRule>>),
@@ -341,6 +370,10 @@ impl<'a> Parser<'a> {
                         Constraint::Invalid(at.unwrap_or(span), reason)
                     }
                     ParsedConstraint::Rational(ranges) => Constraint::Rational(span, ranges),
+                    ParsedConstraint::Integer(base, ranges) => {
+                        Constraint::Integer(span, base, ranges)
+                    }
+                    ParsedConstraint::Float(ranges) => Constraint::Float(span, ranges),
                     ParsedConstraint::Extended(base, at, unbounded, rational) => {
                         Constraint::Extended {
                             rational,
@@ -424,6 +457,8 @@ impl<'a> Parser<'a> {
         }
         let mut ranges = vec![];
         let mut rational = Some(vec![]);
+        let mut integer = Some(vec![]);
+        let mut floats = Some(vec![]);
         let mut extended = open.raw == "(";
         let mut unbounded = false;
         let mut base = None;
@@ -442,6 +477,24 @@ impl<'a> Parser<'a> {
                     rational = None;
                 }
             }
+            if let Some(spans) = integer.as_mut() {
+                if let Some(mut span) = range.integer() {
+                    span.include_lo = open.raw == "[";
+                    span.include_hi = self.peek().raw != ")";
+                    spans.push(span);
+                } else {
+                    integer = None;
+                }
+            }
+            if let Some(spans) = floats.as_mut() {
+                if let Some(mut span) = range.float() {
+                    span.include_lo = open.raw == "[";
+                    span.include_hi = self.peek().raw != ")";
+                    spans.push(span);
+                } else {
+                    floats = None;
+                }
+            }
             let single_span = first && !matches!(range, Range::Point(_));
             let ty = match range {
                 Range::InvalidStep(at) => {
@@ -456,6 +509,10 @@ impl<'a> Parser<'a> {
                     unbounded |= infinite;
                     extended = true;
                     base
+                }
+                Range::Float(_) => {
+                    extended |= open.raw == "(";
+                    Some(Type::Float)
                 }
                 other => other.bounds().map(|(ty, lo, hi)| {
                     ranges.push((lo, hi));
@@ -498,7 +555,17 @@ impl<'a> Parser<'a> {
                     Some(spans) => ParsedConstraint::Rational(spans),
                     None => ParsedConstraint::Invalid(None, STEP_ERROR),
                 }
+            } else if base == Type::Float {
+                match floats {
+                    Some(ranges) => ParsedConstraint::Float(ranges),
+                    None => ParsedConstraint::Other,
+                }
             } else if extended {
+                if matches!(base, Type::Int | Type::Char) {
+                    if let Some(ranges) = integer {
+                        return Ok(ParsedConstraint::Integer(base, ranges));
+                    }
+                }
                 ParsedConstraint::Extended(base, open.span, unbounded, rational)
             } else {
                 ParsedConstraint::Bounds(
@@ -630,6 +697,7 @@ impl<'a> Parser<'a> {
 
     fn range(&mut self, require_span: bool, lower_included: bool) -> Result<Range> {
         let has_lower = self.peek().raw != "..";
+        let lo_float = has_lower.then(|| self.float_constant()).flatten();
         let lo = if !has_lower {
             None
         } else {
@@ -638,15 +706,41 @@ impl<'a> Parser<'a> {
                 if require_span {
                     return Err(self.syntax("expected '..'"));
                 }
+                if let Some(value) = lo_float {
+                    return Ok(Range::Float(FloatRange {
+                        lo: Some(value),
+                        hi: Some(value),
+                        include_lo: true,
+                        include_hi: true,
+                    }));
+                }
                 return Ok(Range::Point(n));
             }
             n
         };
         self.expect("..")?;
         let omitted = has_lower && matches!(self.peek().raw, "]" | ")" | "," | "|" | "step");
+        let hi_float = (!omitted).then(|| self.float_constant()).flatten();
         let hi = if omitted { None } else { self.constant()? };
         let step = self.peek().span;
         let strided = self.take("step");
+        let mut stride_value = None;
+        if lo_float.is_some() || hi_float.is_some() {
+            if strided {
+                let _ = self.take("-");
+                self.number()?;
+                return Ok(Range::InvalidStep(step));
+            }
+            if has_lower != lo_float.is_some() || (!omitted && hi_float.is_none()) {
+                return Ok(Range::Closed(None));
+            }
+            return Ok(Range::Float(FloatRange {
+                lo: lo_float,
+                hi: hi_float,
+                include_lo: lower_included,
+                include_hi: true,
+            }));
+        }
         if strided || !has_lower || omitted {
             let base = match (&lo, &hi) {
                 (Some((a, _)), Some((b, _))) => common_base(*a, *b),
@@ -655,16 +749,26 @@ impl<'a> Parser<'a> {
                 _ => None,
             };
             if strided {
+                let negative_stride = self.take("-");
                 let stride = self.number()?;
+                let stride = if negative_stride { -stride } else { stride };
                 if !has_lower
                     || !lower_included
                     || base != Some(Type::Int)
-                    || stride == BigInt::ZERO
+                    || stride <= BigInt::ZERO
                 {
                     return Ok(Range::InvalidStep(step));
                 }
+                stride_value = Some(stride);
             }
             let negative = lo.iter().chain(&hi).any(|(_, n)| n.numer() < &BigInt::ZERO);
+            let integer = matches!(base, Some(Type::Int | Type::Char)).then(|| IntegerRange {
+                lo: lo.as_ref().map(|(_, value)| value.to_integer()),
+                hi: hi.as_ref().map(|(_, value)| value.to_integer()),
+                include_lo: lower_included,
+                include_hi: true,
+                step: stride_value,
+            });
             let rational =
                 (!strided && matches!(base, Some(Type::Int | Type::Rational))).then(|| {
                     RationalRange {
@@ -679,11 +783,23 @@ impl<'a> Parser<'a> {
                 negative,
                 unbounded: !has_lower || omitted,
                 rational,
+                integer,
             });
         }
         Ok(Range::Closed(lo.zip(hi).and_then(|((a, lo), (b, hi))| {
             common_base(a, b).map(|ty| (ty, lo, hi))
         })))
+    }
+
+    fn float_constant(&self) -> Option<crate::Binary64> {
+        match &self.peek().kind {
+            Kind::Float(value) => Some(*value),
+            _ if self.peek().raw == "-" => match self.tokens.get(self.pos + 1).map(|t| &t.kind) {
+                Some(Kind::Float(value)) => Some(crate::Binary64::new(-value.get())),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     pub(super) fn constant(&mut self) -> Result<Option<(Type, crate::Rational)>> {

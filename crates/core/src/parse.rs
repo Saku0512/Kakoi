@@ -79,9 +79,26 @@ pub struct RationalRange {
     pub include_lo: bool,
     pub include_hi: bool,
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntegerRange {
+    pub lo: Option<BigInt>,
+    pub hi: Option<BigInt>,
+    pub include_lo: bool,
+    pub include_hi: bool,
+    pub step: Option<BigInt>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FloatRange {
+    pub lo: Option<crate::Binary64>,
+    pub hi: Option<crate::Binary64>,
+    pub include_lo: bool,
+    pub include_hi: bool,
+}
 
 pub enum Constraint {
     Rational(Span, Vec<RationalRange>),
+    Integer(Span, Type, Vec<IntegerRange>),
+    Float(Span, Vec<FloatRange>),
     Unsupported(Span, &'static str),
     Text(Span, Vec<std::rc::Rc<TextRule>>),
     Array(Span, Vec<ArrayRule>),

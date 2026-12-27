@@ -67,14 +67,14 @@ impl Fact {
 
     fn raw(&self) -> &Self {
         match self {
-            Self::Validated(value, _, _) => value.raw(),
+            Self::Validated(value, ..) => value.raw(),
             value => value,
         }
     }
 
     fn raw_mut(&mut self) -> &mut Self {
         match self {
-            Self::Validated(value, _, _) => value.raw_mut(),
+            Self::Validated(value, ..) => value.raw_mut(),
             value => value,
         }
     }
@@ -86,55 +86,45 @@ impl Fact {
         }
     }
 
-    fn with_witnesses(self, required: &[Span]) -> Self {
-        if required.is_empty() {
+    fn constraint_witnesses(&self) -> &[String] {
+        match self {
+            Self::Validated(_, _, witnesses) => witnesses,
+            _ => &[],
+        }
+    }
+
+    fn with_witnesses(self, required: &[Span], constraints: &[String]) -> Self {
+        if required.is_empty() && constraints.is_empty() {
             return self;
         }
         let mut witnesses = self.witnesses().to_vec();
         witnesses.extend(required.iter().map(|span| (span.0, span.1)));
         witnesses.sort_unstable();
         witnesses.dedup();
+        let mut proven_constraints = self.constraint_witnesses().to_vec();
+        proven_constraints.extend_from_slice(constraints);
+        proven_constraints.sort();
+        proven_constraints.dedup();
         let raw = match self {
-            Self::Validated(value, _, arrays) => {
-                return Self::Validated(value, Arc::new(witnesses), arrays);
-            }
+            Self::Validated(value, ..) => *value,
             value => value,
         };
-        Self::Validated(Box::new(raw), Arc::new(witnesses), Arc::new(vec![]))
+        Self::Validated(
+            Box::new(raw),
+            Arc::new(witnesses),
+            Arc::new(proven_constraints),
+        )
     }
 
-    fn with_array_witnesses(self, required: &[String]) -> Self {
-        if required.is_empty() {
-            return self;
-        }
-        let mut witnesses = match &self {
-            Self::Validated(_, _, witnesses) => witnesses.as_ref().clone(),
-            _ => vec![],
-        };
-        witnesses.extend_from_slice(required);
-        witnesses.sort();
-        witnesses.dedup();
-        match self {
-            Self::Validated(value, predicates, _) => {
-                Self::Validated(value, predicates, Arc::new(witnesses))
-            }
-            value => Self::Validated(Box::new(value), Arc::new(vec![]), Arc::new(witnesses)),
-        }
-    }
-
-    fn proves(&self, required: &[Span], required_arrays: &[String]) -> bool {
+    fn proves(&self, required: &[Span], required_constraints: &[String]) -> bool {
         let witnesses = self.witnesses();
         let predicates = required
             .iter()
             .all(|stage| witnesses.contains(&(stage.0, stage.1)));
-        let arrays: &[String] = match self {
-            Self::Validated(_, _, witnesses) => witnesses.as_slice(),
-            _ => &[],
-        };
         predicates
-            && required_arrays
+            && required_constraints
                 .iter()
-                .all(|rule| arrays.binary_search(rule).is_ok())
+                .all(|rule| self.constraint_witnesses().binary_search(rule).is_ok())
     }
 }
 
@@ -410,9 +400,8 @@ impl<'a> Flow<'_, 'a> {
             Type::Enum(_) | Type::Array(_) => Fact::Either,
         };
         let predicates = domain.stages.predicate_ids().collect::<Vec<_>>();
-        let arrays = domain.stages.array_rule_keys();
-        fact.with_witnesses(&predicates)
-            .with_array_witnesses(&arrays)
+        let constraints = domain.flow_constraints();
+        fact.with_witnesses(&predicates, &constraints)
     }
 
     // The first pass checks nominal identity. Keep only the payload rules.
@@ -616,7 +605,7 @@ impl<'a> Flow<'_, 'a> {
                     let Some(set) = ty
                         .as_ref()
                         .and_then(|t| self.c.domain(t))
-                        .filter(|d| d.ty == Type::Int)
+                        .filter(|d| d.ty == Type::Int && d.integer.is_none())
                         .and_then(|d| d.bounds)
                         .filter(|s| !s.inverted())
                     else {
@@ -1157,7 +1146,7 @@ impl<'a> Flow<'_, 'a> {
         }
         let needs_proof = self.c.proof_sites.contains(&at);
         let required_predicates = d.stages.predicate_ids().collect::<Vec<_>>();
-        let required_arrays = d.stages.array_rule_keys();
+        let required_constraints = d.flow_constraints();
         let mut unknown = needs_proof
             && values
                 .iter()
@@ -1168,7 +1157,7 @@ impl<'a> Flow<'_, 'a> {
         for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
             let Some(fact) = slot else { continue };
             let predicates_proven =
-                !needs_proof || fact.proves(&required_predicates, &required_arrays);
+                !needs_proof || fact.proves(&required_predicates, &required_constraints);
             let (inside, outside) = match fact.raw_mut() {
                 Fact::Int(_) if d.ty == Type::Int && d.bounds.is_none() => (true, false),
                 Fact::Float(_) if d.ty == Type::Float => (true, false),

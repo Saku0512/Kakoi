@@ -844,11 +844,14 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             ("type T is char[1..];fn main(){}", 1, "InvalidDeclaration", "[1..]"),
             ("type S is string[bytes:..-1];fn main(){}", 1, "InvalidDeclaration", "[bytes:..-1]"),
             ("type S is string[len:1..4 step 0];fn main(){}", 1, "InvalidDeclaration", "step"),
-            ("type T is char['あ'..];fn main(){}", 3, "UnsupportedCore", "["),
             ("type S is string[bytes:1..4 step 2];fn main(){}", 3, "UnsupportedCore", "bytes"),
         ]:
             with self.subTest(source=source):
                 self.assert_rejected(source, status, code, token)
+        self.compare(
+            "fn main(){print('あ' in char['あ'..], 'あ' in char('あ'..]);}",
+            b"true false\n",
+        )
 
     def test_finite_loop_diagnostics(self):
         self.assert_rejected("fn main(){for(i in int){}}", 1, "InvalidDomain", "for")
@@ -858,7 +861,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
                              1, "InvalidOperation", "+")
         self.assert_rejected("fn main(){var x:int=?int[0..1];for(i in int[1..3]){let y:int[1..2]=i;}}",
                              1, "ConstraintViolation", "y")
-        self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "[")
+        self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "for")
         self.assert_rejected("fn main(){for(i in int[0..65536]){let x=i;}}",
                              4, "ResourceLimit", "for")
         data = 'fn main(){print("貝");var x:int[0..3]=0;for(i in int[1..4]){x+=1;}}'.encode()

@@ -70,12 +70,12 @@ impl<'a> Test<'a> {
         key: Option<&'a str>,
         original: &Fact,
         required: &[Span],
-        required_arrays: &[String],
+        required_constraints: &[String],
         known: Option<bool>,
     ) -> Self {
-        if required.is_empty() && required_arrays.is_empty()
+        if required.is_empty() && required_constraints.is_empty()
             || !self.yes
-            || original.proves(required, required_arrays)
+            || original.proves(required, required_constraints)
         {
             return self;
         }
@@ -87,8 +87,7 @@ impl<'a> Test<'a> {
             .take()
             .and_then(|(_, yes, _)| yes)
             .unwrap_or_else(|| original.clone())
-            .with_witnesses(required)
-            .with_array_witnesses(required_arrays);
+            .with_witnesses(required, required_constraints);
         self.yes = true;
         self.no = known != Some(true);
         self.update = key.map(|name| (name, Some(narrowed), Some(original.clone())));
@@ -444,7 +443,7 @@ impl<'a> Flow<'_, 'a> {
                     return Ok((vec![], vec![], paths));
                 };
                 let required = domain.stages.predicate_ids().collect::<Vec<_>>();
-                let required_arrays = domain.stages.array_rule_keys();
+                let required_constraints = domain.flow_constraints();
                 let known = self.c.known_guards.get(&e.span).copied();
                 values
                     .into_iter()
@@ -542,10 +541,20 @@ impl<'a> Flow<'_, 'a> {
                                     result => Test::known(result.is_ok()),
                                 }
                             }
-                            Fact::Exact(Value::Float(_)) | Fact::Float(_)
-                                if domain.ty == Type::Float =>
-                            {
-                                Test::known(true)
+                            Fact::Exact(Value::Float(value)) if domain.ty == Type::Float => {
+                                Test::known(
+                                    domain
+                                        .float
+                                        .as_ref()
+                                        .is_none_or(|predicate| predicate.contains(*value)),
+                                )
+                            }
+                            Fact::Float(_) if domain.ty == Type::Float => {
+                                if domain.float.is_some() {
+                                    Test::both()
+                                } else {
+                                    Test::known(true)
+                                }
                             }
                             Fact::Exact(Value::Bool(_)) | Fact::Either
                                 if domain.ty == Type::Bool =>
@@ -574,7 +583,7 @@ impl<'a> Flow<'_, 'a> {
                             binding(lhs),
                             &fact,
                             &required,
-                            &required_arrays,
+                            &required_constraints,
                             known,
                         ))
                     })

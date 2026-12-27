@@ -159,10 +159,7 @@ fn syntax_depends_on_position() {
         check(src.as_bytes()).unwrap();
     }
     reject("fn main(){let x=2 in T;}", "UnknownType", "T");
-    for (src, at) in [
-        ("type C is char['a'..];fn main(){}", "["),
-        ("type T is string[lex:\"abc\"..];fn main(){}", "lex"),
-    ] {
+    for (src, at) in [("type T is string[lex:\"abc\"..];fn main(){}", "lex")] {
         reject(src, "UnsupportedCore", at)
     }
 }

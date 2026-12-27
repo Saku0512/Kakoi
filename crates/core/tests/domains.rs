@@ -317,7 +317,6 @@ fn domain_gaps_do_not_hide_independent_failures() {
     }
     for src in [
         "fn main(){print(true in bool|bool);}",
-        "fn main(){print(1 in int[1..3 step 2]);}",
         "fn main(){print(bool::size);}",
     ] {
         assert_eq!(
@@ -366,8 +365,6 @@ fn incompatible_alternatives_are_invalid_even_in_empty_sets() {
     for src in [
         "type B is bool[true];fn main(){}",
         r#"type S is string["ok"];fn main(){}"#,
-        "type T is int[1..3 step 2];fn main(){}",
-        "type T is int[..2];fn main(){}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
@@ -375,6 +372,69 @@ fn incompatible_alternatives_are_invalid_even_in_empty_sets() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn open_unbounded_and_strided_integer_membership_is_exact() {
+    run(
+        "type Step is int[-3..3 step 2];
+        type Mixed is int[0..10 step 3]&int(2..8];
+        fn main(){
+          print(0 in int(0..2],1 in int(0..2],2 in int(0..2]);
+          print(0 in int[0..2),1 in int[0..2),2 in int[0..2));
+          print(-4 in int[..-3],-3 in int[..-3],4 in int[4..],3 in int[4..]);
+          print(-3 in Step,-2 in Step,-1 in Step,1 in Step,3 in Step,4 in Step);
+          print(3 in Mixed,6 in Mixed,8 in Mixed,9 in Mixed);
+        }",
+        "false true true\ntrue true false\ntrue true true false\ntrue false true true true false\ntrue true false false\n",
+    );
+}
+
+#[test]
+fn open_and_strided_writes_reject_gaps_and_excluded_endpoints() {
+    for source in [
+        "fn main(){let x:int(0..2]=0;}",
+        "fn main(){let x:int[0..2)=2;}",
+        "fn main(){let x:int[0..6 step 2]=3;}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "ConstraintViolation"
+        );
+    }
+    for source in [
+        "type T is int[0..4 step 0];fn main(){}",
+        "type T is int[0..4 step -2];fn main(){}",
+        "type T is int(0..4 step 2];fn main(){}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "InvalidDeclaration"
+        );
+    }
+}
+
+#[test]
+fn open_float_constraints_require_dynamic_evidence() {
+    let source = "fn take(x:float(0.0..1.0]){print(x);}fn pass(x:float){take(x);}\
+                  fn main(){pass(0.0);}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "MissingEvidence"
+    );
+
+    run(
+        "fn take(x:float(0.0..1.0]){print(x);}\
+         fn pass(x:float){if(x in float(0.0..1.0]){take(x);}}\
+         fn main(){pass(0.0);pass(0.5);}",
+        "0.5\n",
+    );
+    run(
+        "fn take(x:float(0.0..1.0]){print(x);}\
+         fn pass(x:float(0.0..1.0]){take(x);}\
+         fn main(){pass(0.5);}",
+        "0.5\n",
+    );
 }
 
 #[test]

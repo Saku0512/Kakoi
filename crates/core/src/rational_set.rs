@@ -78,6 +78,20 @@ impl RationalSet {
                     .collect::<Vec<_>>();
                 Some((*span, Self::from_ranges(&spans)))
             }
+            Constraint::Integer(span, Type::Int, ranges)
+                if ranges.iter().all(|range| range.step.is_none()) =>
+            {
+                let spans = ranges
+                    .iter()
+                    .map(|range| RationalRange {
+                        lo: range.lo.clone().map(Into::into),
+                        hi: range.hi.clone().map(Into::into),
+                        include_lo: range.include_lo,
+                        include_hi: range.include_hi,
+                    })
+                    .collect::<Vec<_>>();
+                Some((*span, Self::from_ranges(&spans)))
+            }
             _ => None,
         }
     }
