@@ -210,11 +210,8 @@ impl Domain<'_> {
                 let Some(target) = &self.rational else {
                     return Ok(true);
                 };
-                let source = actual
-                    .rational
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_else(RationalSet::all);
+                let all = RationalSet::all();
+                let source = actual.rational.as_deref().unwrap_or(&all);
                 budget.charge_domain(source.points.len() + target.points.len(), at)?;
                 Ok(source.combine(target, SetOp::Difference).empty())
             }
@@ -335,33 +332,7 @@ fn atom<'a>(
         d.post_predicate_constraints = true;
     }
     if d.ty == Type::Rational {
-        let span_set = match constraint {
-            Some(
-                Constraint::Rational(at, ranges)
-                | Constraint::Extended {
-                    span: at,
-                    rational: Some(ranges),
-                    ..
-                },
-            ) => Some((*at, RationalSet::from_ranges(ranges))),
-            Some(Constraint::Bounds {
-                span,
-                base: Type::Int,
-                ranges,
-            }) => {
-                let ranges = ranges
-                    .iter()
-                    .map(|(lo, hi)| RationalRange {
-                        lo: Some(lo.clone().into()),
-                        hi: Some(hi.clone().into()),
-                        include_lo: true,
-                        include_hi: true,
-                    })
-                    .collect::<Vec<_>>();
-                Some((*span, RationalSet::from_ranges(&ranges)))
-            }
-            _ => None,
-        };
+        let span_set = constraint.and_then(RationalSet::from_constraint);
         if let Some((at, set)) = span_set {
             let set = Arc::new(set);
             d.stages.push(ValidationStage::Rational(set.clone()));

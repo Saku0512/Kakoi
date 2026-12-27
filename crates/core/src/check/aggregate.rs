@@ -131,7 +131,7 @@ impl<'a> Surface<'a, '_> {
                 }
                 TypePart::Atom(name, constraint) => {
                     if let Some(constraint) = constraint {
-                        refinements.push(Self::constraint_key(constraint));
+                        refinements.push(constraint);
                     }
                     let Some(decl) = self.decls.get(name.0) else {
                         break if matches!(name.0, "int" | "bool" | "char" | "string")
@@ -147,7 +147,18 @@ impl<'a> Surface<'a, '_> {
                                     "string" => Some(Type::String),
                                     _ => None,
                                 },
-                                refinements,
+                                refinements
+                                    .into_iter()
+                                    .map(|c| {
+                                        if name.0 == "rational" {
+                                            if let Some((_, set)) = RationalSet::from_constraint(c)
+                                            {
+                                                return format!("rational:{set:?}");
+                                            }
+                                        }
+                                        Self::constraint_key(c)
+                                    })
+                                    .collect(),
                             )
                         } else {
                             Shape::Other

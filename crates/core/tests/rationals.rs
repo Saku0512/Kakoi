@@ -6,6 +6,7 @@ fn exact_values_and_contextual_endpoints() {
         type Unit is rational[0..1];
         type Half is Unit[0..2/4];
         type Choices is rational[-2/4 | 0 | 1/2 | 2/4];
+        type Positive is rational where value > rational(0);
         fn third(n:int)->rational { return rational(n)/rational(3); }
         fn inside(x:rational)->bool { return x in Half; }
         fn main() {
@@ -13,13 +14,13 @@ fn exact_values_and_contextual_endpoints() {
             let b = third(-1);
             let n = rational(340282366920938463463374607431768211457);
             print(a, b, a+b, b-a, a*b, a/b, -b, n*n/n, 1/2);
-            print(Choices::size, Half::max, inside(a), b in Unit, a in Choices, a in rational(1/2..2/3], a in rational[..1/2));
+            print(Positive(a), Choices::size, Half::max, inside(a), b in Unit, a in Choices, a in rational(1/2..2/3], a in rational[..1/2));
             print(rational(0)/rational(-9), a+a, a+a==rational(1), b< -a, b >= -a);
         }";
     let program = check(source).unwrap();
     let mut output = vec![];
     program.interpret(&mut output).unwrap();
-    assert_eq!(output, b"1/2 -1/3 1/6 -5/6 -1/6 -3/2 1/3 340282366920938463463374607431768211457 0\n3 1/2 true false true false false\n0 1 true false true\n");
+    assert_eq!(output, b"1/2 -1/3 1/6 -5/6 -1/6 -3/2 1/3 340282366920938463463374607431768211457 0\n1/2 3 1/2 true false true false false\n0 1 true false true\n");
 }
 
 #[test]

@@ -2,7 +2,8 @@
 //! once at the point itself, then again immediately to its right.
 use crate::{
     Rational,
-    parse::{RationalRange, SetOp},
+    ir::Type,
+    parse::{Constraint, RationalRange, SetOp},
 };
 use std::collections::BTreeMap;
 
@@ -23,6 +24,34 @@ impl RationalSet {
         Self {
             initial: true,
             points: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn from_constraint(constraint: &Constraint) -> Option<(crate::Span, Self)> {
+        match constraint {
+            Constraint::Rational(span, ranges)
+            | Constraint::Extended {
+                span,
+                rational: Some(ranges),
+                ..
+            } => Some((*span, Self::from_ranges(ranges))),
+            Constraint::Bounds {
+                span,
+                base: Type::Int,
+                ranges,
+            } => {
+                let spans = ranges
+                    .iter()
+                    .map(|(lo, hi)| RationalRange {
+                        lo: Some(lo.clone().into()),
+                        hi: Some(hi.clone().into()),
+                        include_lo: true,
+                        include_hi: true,
+                    })
+                    .collect::<Vec<_>>();
+                Some((*span, Self::from_ranges(&spans)))
+            }
+            _ => None,
         }
     }
 
