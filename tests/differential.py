@@ -218,10 +218,14 @@ class Differential(unittest.TestCase):
         # A zero divisor occurs after the completed prints; no result from
         # the failing expression can be printed or stored.
         src = "fn main(){" + body + "print(i64(-9223372036854775808)/?i8[-1..0]);}"
-        self.exercise(src, lambda: [
-            ("0", (0, expected + b"9223372036854775808\n", b"")),
-            ("1", failure(expected, "ZeroDivisor")),
-        ], count=2, kir_draws=(b"int[-1..0]",))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "widths.koi"
+            path.write_text(src, encoding="utf-8")
+            for level in LEVELS:
+                with self.subTest(level=level):
+                    run = ["kakoi", "run", path.name, level]
+                    checked(path, level, run, (0, expected + b"9223372036854775808\n", b""), ranks="0")
+                    checked(path, level, run, failure(expected, "ZeroDivisor"), ranks="1")
 
     def test_nested_joins_and_policy_writes(self):
         self.exercise(POLICIES, policy_cases, count=216,
