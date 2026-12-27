@@ -135,19 +135,14 @@ fn resolution_visits_every_sibling_without_evaluating_or_enabling_deferred_synta
 }
 
 #[test]
-fn unsupported_primitive_names_are_known_but_their_arguments_still_need_lookup() {
-    for (body, code) in [
-        ("if(true){print(i32(1),u8::size);}", "UnsupportedCore"),
-        ("if(true){print(i32(lost));}", "UnknownName"),
-        ("if(true){i32(lost);}", "UnknownName"),
-    ] {
+fn primitive_names_are_known_but_their_arguments_still_need_lookup() {
+    assert!(check(b"fn main(){if(true){print(i32(1),u8::size);}}").is_ok());
+    for body in ["if(true){print(i32(lost));}", "if(true){i32(lost);}"] {
         let src = format!("fn main(){{{body}}}");
         let errors = check_all(src.as_bytes()).unwrap_err();
         assert_eq!(errors.len(), 1, "{src}: {errors:?}");
-        assert_eq!(errors[0].code, code, "{src}: {errors:?}");
-        if code == "UnknownName" {
-            assert_eq!(errors[0].span.0, src.find("lost").unwrap());
-        }
+        assert_eq!(errors[0].code, "UnknownName", "{src}: {errors:?}");
+        assert_eq!(errors[0].span.0, src.find("lost").unwrap());
     }
 }
 

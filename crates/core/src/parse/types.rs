@@ -272,7 +272,7 @@ impl<'a> Parser<'a> {
                 )])),
                 Form::Unsupported(gap) => Form::Unsupported(gap),
             }
-        } else if other_scalar(t.raw) {
+        } else if other_scalar(t.raw) || super::FixedInt::parse(t.raw).is_some() {
             self.pos += 1;
             Form::Scalar(TypeExpr::atom(Name(t.raw, t.span)))
         } else if self.take("void") {

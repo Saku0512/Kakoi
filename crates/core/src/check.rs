@@ -31,6 +31,7 @@ enum Knowledge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Candidate<'a> {
     id: Reg,
+    width: Option<FixedInt>,
     name: Option<&'a str>,
     pending: bool,
     knowledge: Knowledge,
@@ -184,6 +185,7 @@ impl<'a> Checker<'a> {
                 .collect::<Option<Vec<_>>>()?;
             Domain {
                 ty: Type::Record(e.span.0),
+                width: None,
                 name: None,
                 fields: Some(Arc::new(fields)),
                 variants: None,
@@ -253,6 +255,7 @@ impl<'a> Checker<'a> {
         self.record_domains.insert(id, domain.clone());
         Some(Candidate {
             id,
+            width: domain.width,
             name: domain.name,
             pending: false,
             knowledge,
@@ -329,6 +332,7 @@ impl<'a> Checker<'a> {
         self.record_domains.insert(id, destination.clone());
         Ok(Candidate {
             id,
+            width: destination.width,
             name: destination.name,
             pending: false,
             knowledge: value.knowledge,
@@ -524,6 +528,7 @@ impl<'a> Checker<'a> {
         Ok(Candidate {
             id,
             name,
+            width: None,
             pending: name.is_some(),
             knowledge,
         })
@@ -593,6 +598,7 @@ impl<'a> Checker<'a> {
             }
             return Ok(Candidate {
                 id,
+                width: d.width,
                 name: d.name,
                 pending: false,
                 knowledge: v.knowledge,
@@ -601,6 +607,7 @@ impl<'a> Checker<'a> {
         // Type-only inputs still need an executable correction instruction.
         if v.knowledge == Knowledge::TypeOnly && d.correction.is_none() {
             return Ok(Candidate {
+                width: d.width,
                 name: d.name,
                 pending: false,
                 ..v
@@ -652,6 +659,7 @@ impl<'a> Checker<'a> {
         }
         Ok(Candidate {
             id,
+            width: d.width,
             name: d.name,
             pending: false,
             knowledge: v.knowledge,
@@ -870,6 +878,7 @@ impl<'a> Checker<'a> {
                     }
                     return Some(Candidate {
                         id,
+                        width: result.width,
                         name: result.name,
                         pending: false,
                         knowledge: Knowledge::Flow,
@@ -938,6 +947,7 @@ impl<'a> Checker<'a> {
         } else {
             Some(Candidate {
                 id: v.id,
+                width: v.width,
                 name: None,
                 pending: false,
                 knowledge: v.knowledge,
@@ -1011,6 +1021,7 @@ impl<'a> Checker<'a> {
                                     let id = record(&mut self.errors, constant)?;
                                     return Some(Candidate {
                                         id,
+                                        width: None,
                                         name: type_name,
                                         pending: false,
                                         knowledge: Knowledge::Constant,
@@ -1063,6 +1074,7 @@ impl<'a> Checker<'a> {
                 }
                 return Some(Candidate {
                     id,
+                    width: selected.width,
                     name: selected.name,
                     pending: false,
                     knowledge: receiver.knowledge,
@@ -1088,6 +1100,7 @@ impl<'a> Checker<'a> {
                 self.push(*at, Inst::Draw(population), Some(placeholder))
                     .map(|id| Candidate {
                         id,
+                        width: d.width,
                         name: d.name,
                         knowledge: Knowledge::TypeOnly,
                         pending: false,
@@ -1095,6 +1108,7 @@ impl<'a> Checker<'a> {
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
+                width: None,
                 name: None,
                 pending: false,
                 knowledge: Knowledge::Constant,
@@ -1183,7 +1197,12 @@ impl<'a> Checker<'a> {
                         .error(DiagnosticCode::InternalError, "missing session value"),
                 ]);
             };
-            exports.push(value.name.map(str::to_owned));
+            exports.push(value.name.map(str::to_owned).or_else(|| {
+                value.width.map(|width| match width {
+                    FixedInt::Signed(bits) => format!("i{bits}"),
+                    FixedInt::Unsigned(bits) => format!("u{bits}"),
+                })
+            }));
             regs.push(value.id);
         }
         self.mark(crate::repl::EXPORT, Inst::Print(regs));
@@ -1408,19 +1427,7 @@ impl<'a> Checker<'a> {
             None if self.record_domains.contains_key(&v.id) => {
                 self.record_domains.get(&v.id).cloned()
             }
-            None => Some(Domain {
-                ty: self.fact(v.id).ty(),
-                name: None,
-                fields: None,
-                variants: None,
-                enum_origin: None,
-                structure: None,
-                stages: Default::default(),
-                post_predicate_constraints: false,
-                bounds: None,
-                text: Default::default(),
-                correction: None,
-            }),
+            None => Some(Domain::plain(self.fact(v.id).ty(), v.width)),
         }
     }
 }
@@ -1521,6 +1528,7 @@ fn lower_module<'a>(
                         domain: Some(d.clone()),
                         value: Some(Candidate {
                             id,
+                            width: d.width,
                             name: d.name,
                             pending: false,
                             knowledge: Knowledge::Flow,
