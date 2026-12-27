@@ -642,7 +642,7 @@ impl<'a> ClosedExpr<'a> {
                 }),
             Node::Membership(_, arg, ty)
                 if ty.0.iter().all(|part| match part {
-                    TypePart::Atom(name, _) => name.0 == "int" || FixedInt::parse(name.0).is_some(),
+                    TypePart::Atom(name, _) => FixedInt::parse(name.0).is_some(),
                     TypePart::Combine(..) => true,
                     _ => false,
                 }) =>
