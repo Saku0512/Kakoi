@@ -201,6 +201,12 @@ fn directional_actions_dispatch_underflow_and_overflow_independently() {
          fn main(){print(normalize(20));}",
         "10\n",
     );
+    run(
+        "type T is int[0..10]{overflow=>value/(value-5);};
+         fn normalize(raw:int[5..20])->T{return T(raw);}
+         fn main(){print(normalize(5));}",
+        "5\n",
+    );
     for source in [
         "type T is int[0..10]{overflow=>value/0;};
          fn normalize(raw:int[11..20])->T{return T(raw);}fn main(){}",

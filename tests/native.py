@@ -789,10 +789,12 @@ esac""")
                 underflow=>0;
                 overflow=>value/2;
             };
-            fn main(){print(Money(-1),Money(15000));}""")
+            type Masked is int[0..10]{overflow=>value/(value-5);};
+            fn normalize(raw:int[5..20])->Masked{return Masked(raw);}
+            fn main(){print(Money(-1),Money(15000),normalize(5));}""")
         for mode in ["--interpret", *LEVELS]:
             with self.subTest(mode=mode):
-                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"0 7500\n")
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"0 7500 5\n")
 
     def test_generated_arithmetic(self):
         seed = int(os.getenv("KAKOI_SEED", "317"))

@@ -1106,6 +1106,16 @@ impl<'a> Checker<'a> {
                 Ok(id) => id,
                 Err(error) => return Some(Err(error)),
             };
+            let under_fallback =
+                match self.constant(name.1, Value::Int(bounds.minimum().unwrap().clone() - 1u8)) {
+                    Ok(id) => id,
+                    Err(error) => return Some(Err(error)),
+                };
+            let over_fallback =
+                match self.constant(name.1, Value::Int(bounds.maximum().unwrap() + 1u8)) {
+                    Ok(id) => id,
+                    Err(error) => return Some(Err(error)),
+                };
             let lower = match self.apply(name.1, Op::Lt, vec![candidate.id, lo]) {
                 Ok(id) => id,
                 Err(error) => return Some(Err(error)),
@@ -1114,30 +1124,35 @@ impl<'a> Checker<'a> {
                 Ok(id) => id,
                 Err(error) => return Some(Err(error)),
             };
-            let mut replacement = |action: Option<&(BoundaryAction<'a>, Span)>| match action {
-                None | Some((BoundaryAction::Strict, _)) => Ok(candidate),
-                Some((BoundaryAction::Builtin(kind), at)) => self
-                    .apply(*at, kind.op(), vec![candidate.id, lo, hi])
-                    .map(|id| Candidate { id, ..candidate }),
-                Some((BoundaryAction::Respawn(expr), at)) => {
-                    self.reset_expression(*at, expr, candidate, domain)
-                }
-                Some((BoundaryAction::Custom(expr), at)) => self
-                    .boundary_expression(*at, expr, candidate, domain)
-                    .map_err(|error| {
-                        name.1
-                            .error(
-                                DiagnosticCode::InvalidCorrection,
-                                "correction evaluation failed",
-                            )
-                            .related(error.span, &error.message)
-                    }),
-            };
-            let under = match replacement(policy.underflow.as_ref()) {
+            let mut replacement =
+                |action: Option<&(BoundaryAction<'a>, Span)>, condition, fallback| match action {
+                    None | Some((BoundaryAction::Strict, _)) => Ok(candidate),
+                    Some((BoundaryAction::Builtin(kind), at)) => self
+                        .apply(*at, kind.op(), vec![candidate.id, lo, hi])
+                        .map(|id| Candidate { id, ..candidate }),
+                    Some((BoundaryAction::Respawn(expr), at)) => {
+                        self.reset_expression(*at, expr, candidate, domain)
+                    }
+                    Some((BoundaryAction::Custom(expr), at)) => {
+                        let masked = self
+                            .apply(*at, Op::Choose, vec![condition, candidate.id, fallback])
+                            .map(|id| Candidate { id, ..candidate })?;
+                        self.boundary_expression(*at, expr, masked, domain)
+                            .map_err(|error| {
+                                name.1
+                                    .error(
+                                        DiagnosticCode::InvalidCorrection,
+                                        "correction evaluation failed",
+                                    )
+                                    .related(error.span, &error.message)
+                            })
+                    }
+                };
+            let under = match replacement(policy.underflow.as_ref(), lower, under_fallback) {
                 Ok(value) => value,
                 Err(error) => return Some(Err(error)),
             };
-            let over = match replacement(policy.overflow.as_ref()) {
+            let over = match replacement(policy.overflow.as_ref(), upper, over_fallback) {
                 Ok(value) => value,
                 Err(error) => return Some(Err(error)),
             };

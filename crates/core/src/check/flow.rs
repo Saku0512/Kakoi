@@ -422,59 +422,78 @@ impl<'a> Flow<'_, 'a> {
         Ok(rules)
     }
 
+    fn custom_action_image(
+        &mut self,
+        at: Span,
+        expr: &Expr<'a>,
+        input: &IntegerSet,
+        path: &Path<'a>,
+    ) -> Result<(IntegerSet, bool)> {
+        let mut paths = vec![path.clone()];
+        paths[0].frames.push(BTreeMap::new());
+        paths[0].bind("value", Some(Fact::Int(Arc::new(input.clone()))));
+        let pending = self.pending;
+        let enclosing = self.enclosing;
+        let before = self.c.errors.len();
+        let result = self.expr(expr, &mut paths);
+        self.pending = pending;
+        self.enclosing = enclosing;
+        let values = result?;
+        let mut failed = false;
+        for error in self.c.errors.split_off(before) {
+            if error.code == "ResourceLimit" {
+                self.c.errors.push(error);
+            } else if !failed {
+                self.report(
+                    at.error(
+                        DiagnosticCode::InvalidCorrection,
+                        "correction evaluation failed",
+                    )
+                    .related(error.span, &error.message)
+                    .in_flow(true),
+                );
+                failed = true;
+            }
+        }
+        let mut image = IntegerSet::from_intervals(vec![]);
+        for value in values.into_iter().flatten() {
+            let Fact::Int(set) = value.raw() else {
+                return Ok((input.clone(), failed));
+            };
+            image = image.union(set);
+        }
+        Ok((image, failed))
+    }
+
     fn directional_action_image(
         &mut self,
         at: Span,
         input: IntegerSet,
         action: Option<&(BoundaryAction<'a>, Span)>,
+        fallback: BigInt,
         target: &IntegerSet,
         path: &Path<'a>,
     ) -> Result<IntegerSet> {
-        if input.minimum().is_none() {
-            return Ok(input);
-        }
         Ok(match action.map(|(action, _)| action) {
-            Some(BoundaryAction::Builtin(kind)) => numbers::image(*kind, &input, target),
-            Some(BoundaryAction::Respawn(expr)) => match &expr.node {
+            Some(BoundaryAction::Builtin(kind)) if input.minimum().is_some() => {
+                numbers::image(*kind, &input, target)
+            }
+            Some(BoundaryAction::Respawn(expr)) if input.minimum().is_some() => match &expr.node {
                 Node::Lit(Value::Int(value)) => {
                     IntegerSet::from_intervals(vec![(value.clone(), value.clone())])
                 }
                 _ => input,
             },
             Some(BoundaryAction::Custom(expr)) => {
-                let mut paths = vec![path.clone()];
-                paths[0].frames.push(BTreeMap::new());
-                paths[0].bind("value", Some(Fact::Int(Arc::new(input.clone()))));
-                let pending = self.pending;
-                let enclosing = self.enclosing;
-                let before = self.c.errors.len();
-                let result = self.expr(expr, &mut paths);
-                self.pending = pending;
-                self.enclosing = enclosing;
-                let values = result?;
-                let mut correction_failed = false;
-                for error in self.c.errors.split_off(before) {
-                    if error.code == "ResourceLimit" {
-                        self.c.errors.push(error);
-                    } else if !correction_failed {
-                        self.report(
-                            at.error(
-                                DiagnosticCode::InvalidCorrection,
-                                "correction evaluation failed",
-                            )
-                            .related(error.span, &error.message)
-                            .in_flow(true),
-                        );
-                        correction_failed = true;
-                    }
+                let fallback = IntegerSet::from_intervals(vec![(fallback.clone(), fallback)]);
+                if !input.contains(fallback.minimum().unwrap()) {
+                    self.custom_action_image(at, expr, &fallback, path)?;
                 }
-                let mut image = IntegerSet::from_intervals(vec![]);
-                for value in values.into_iter().flatten() {
-                    let Fact::Int(set) = value.raw() else {
-                        return Ok(input);
-                    };
-                    image = image.union(set);
+                if input.minimum().is_none() {
+                    return Ok(input);
                 }
+                let (image, correction_failed) =
+                    self.custom_action_image(at, expr, &input, path)?;
                 if image.minimum().is_none() && !correction_failed {
                     self.report(
                         at.error(
@@ -498,7 +517,7 @@ impl<'a> Flow<'_, 'a> {
                     image
                 }
             }
-            None | Some(BoundaryAction::Strict) => input,
+            _ => input,
         })
     }
 
@@ -539,6 +558,7 @@ impl<'a> Flow<'_, 'a> {
                     at,
                     IntegerSet::from_intervals(under),
                     policy.underflow.as_ref(),
+                    &lo - 1u8,
                     target,
                     path,
                 )?)
@@ -546,6 +566,7 @@ impl<'a> Flow<'_, 'a> {
                     at,
                     IntegerSet::from_intervals(over),
                     policy.overflow.as_ref(),
+                    hi + 1u8,
                     target,
                     path,
                 )?),
