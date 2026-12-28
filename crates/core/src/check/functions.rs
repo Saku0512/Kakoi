@@ -463,6 +463,26 @@ impl<'a> Resolver<'a, '_> {
                         self.missing(*name);
                     }
                 }
+                Stmt::Update(name, selectors, _, value) => {
+                    for selector in selectors {
+                        if let Selector::Index(index, _) = selector {
+                            self.expr(index);
+                        }
+                    }
+                    self.expr(value);
+                    if let Some((first, false)) = self.local(name.0) {
+                        self.errors.push(
+                            name.1
+                                .error(
+                                    DiagnosticCode::NotMutable,
+                                    format!("'{}' is immutable", name.0),
+                                )
+                                .related(first, "immutable binding"),
+                        );
+                    } else if self.local(name.0).is_none() {
+                        self.missing(*name);
+                    }
+                }
                 Stmt::Call(name, args) => self.call(*name, args),
             }
         }
@@ -535,6 +555,53 @@ impl<'a> Returns<'a, '_> {
             .iter()
             .rev()
             .find_map(|frame| frame.get(name).cloned())
+    }
+
+    fn update_domain(&mut self, name: Name<'a>, selectors: &[Selector<'a>]) -> Option<Domain<'a>> {
+        let mut domain = self.local(name.0).flatten()?.domain;
+        for selector in selectors {
+            domain = match selector {
+                Selector::Field(member, at) => {
+                    let Some(fields) = domain.fields.as_ref() else {
+                        self.errors.push(at.error(
+                            DiagnosticCode::InvalidOperation,
+                            "member update requires a record value",
+                        ));
+                        return None;
+                    };
+                    let Some((_, field)) = fields.iter().find(|(field, _)| *field == member.0)
+                    else {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::UnknownName,
+                            format!("unknown field '{}'", member.0),
+                        ));
+                        return None;
+                    };
+                    field.clone()
+                }
+                Selector::Index(index, at) => {
+                    let actual = self.expr(index);
+                    if actual
+                        .as_ref()
+                        .is_some_and(|d| d.ty != Type::Int || d.name.is_some())
+                    {
+                        self.errors.push(index.span.error(
+                            DiagnosticCode::WrongType,
+                            "an array index must be an unnamed integer",
+                        ));
+                    }
+                    let Some(element) = domain.element.as_ref() else {
+                        self.errors.push(at.error(
+                            DiagnosticCode::InvalidOperation,
+                            "indexed update requires an array value",
+                        ));
+                        return None;
+                    };
+                    element.as_ref().clone()
+                }
+            };
+        }
+        Some(domain)
     }
 
     fn compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
@@ -1376,6 +1443,38 @@ impl<'a> Returns<'a, '_> {
                             self.require(name.1, &expected, &actual);
                             if Self::compatible(&expected, &actual) {
                                 self.write(*name, &expected, value.span, Some(&actual));
+                            }
+                        }
+                    }
+                }
+                Stmt::Update(name, selectors, op, value) => {
+                    let expected = self.update_domain(*name, selectors);
+                    let actual = self.expr_context(value, expected.as_ref());
+                    if let (Some(expected), Some(actual)) = (expected, actual) {
+                        let candidate = if let Some((operator, at)) = op {
+                            if operator.result(&[expected.ty, actual.ty]) != Some(expected.ty) {
+                                self.errors.push(at.error(
+                                    DiagnosticCode::InvalidOperation,
+                                    "invalid compound assignment",
+                                ));
+                                None
+                            } else {
+                                let mut result = Self::plain(expected.ty);
+                                result.name = expected.name.or(actual.name);
+                                Some(result)
+                            }
+                        } else {
+                            Some(actual)
+                        };
+                        if let Some(candidate) = candidate {
+                            self.require(value.span, &expected, &candidate);
+                            if Self::compatible(&expected, &candidate) {
+                                self.write(
+                                    Name(name.0, value.span),
+                                    &expected,
+                                    value.span,
+                                    Some(&candidate),
+                                );
                             }
                         }
                     }

@@ -201,7 +201,12 @@ pub enum Stmt<'a> {
     Return(Span, Option<Expr<'a>>),
     Bind(bool, Name<'a>, Annotation<'a>, Expr<'a>),
     Set(Name<'a>, Option<(Op, Span)>, Expr<'a>),
+    Update(Name<'a>, Vec<Selector<'a>>, Option<(Op, Span)>, Expr<'a>),
     Call(Name<'a>, Vec<Expr<'a>>),
+}
+pub enum Selector<'a> {
+    Field(Name<'a>, Span),
+    Index(Expr<'a>, Span),
 }
 pub struct Expr<'a> {
     height: usize,
@@ -589,6 +594,18 @@ impl<'a> Parser<'a> {
         if reserved(name.0) {
             return Err(self.syntax("expected '('"));
         }
+        let mut selectors = vec![];
+        while matches!(self.peek().raw, "." | "[") {
+            let at = self.peek().span;
+            if self.take(".") {
+                selectors.push(Selector::Field(self.name()?, at));
+            } else {
+                self.expect("[")?;
+                let index = self.expr(0, 0)?;
+                self.expect("]")?;
+                selectors.push(Selector::Index(index, at));
+            }
+        }
         let span = self.peek().span;
         let op = if self.take("+=") {
             Some((Op::Add, span))
@@ -598,7 +615,12 @@ impl<'a> Parser<'a> {
             self.expect("=")?;
             None
         };
-        Ok(Stmt::Set(name, op, self.expr(0, 0)?))
+        let value = self.expr(0, 0)?;
+        if selectors.is_empty() {
+            Ok(Stmt::Set(name, op, value))
+        } else {
+            Ok(Stmt::Update(name, selectors, op, value))
+        }
     }
     fn callee(&mut self) -> Result<Name<'a>> {
         let t = self.peek();

@@ -315,6 +315,15 @@ impl Pending<'_, '_> {
                 Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
                     self.site(name.1).min(self.expr(rhs))
                 }
+                Stmt::Update(name, selectors, _, rhs) => selectors
+                    .iter()
+                    .filter_map(|selector| match selector {
+                        Selector::Index(index, _) => Some(self.expr(index)),
+                        Selector::Field(..) => None,
+                    })
+                    .chain([self.site(name.1), self.expr(rhs)])
+                    .min()
+                    .unwrap_or(usize::MAX),
                 Stmt::Call(_, args) => self.args(args),
                 Stmt::Return(_, result) => {
                     return result.as_ref().map_or(usize::MAX, |e| self.expr(e));
@@ -522,6 +531,30 @@ impl<'a> Flow<'_, 'a> {
                             path.bind(name.0, value);
                         } else {
                             path.assign(name.0, value);
+                        }
+                    }
+                    self.enclosing = outer;
+                    if paths.len() > incoming {
+                        self.join(name.1, &mut paths)?;
+                    }
+                }
+                Stmt::Update(name, selectors, _, rhs) => {
+                    let outer = self.enter_site(name.1);
+                    let rejected = self.c.failed_writes.contains(&name.1);
+                    for selector in selectors {
+                        if let Selector::Index(index, _) = selector {
+                            let mut ignored = self.expr(index, &mut paths)?;
+                            ignored.fill(None);
+                        }
+                    }
+                    let mut values = self.expr(rhs, &mut paths)?;
+                    values.fill(None);
+                    if self.c.destinations.contains_key(&name.1) {
+                        self.write(name.1, &mut values, &mut paths)?;
+                    }
+                    if !rejected {
+                        for path in &mut paths {
+                            path.assign(name.0, None);
                         }
                     }
                     self.enclosing = outer;
