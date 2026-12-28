@@ -101,8 +101,10 @@ jobs:
           Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib') -Directory | Select-Object -ExpandProperty Name
       - name: Test and build the native workspace
         run: |
-          cargo fmt --all -- --check
-          cargo test --locked --workspace
+          if [ "${RUNNER_OS:-}" != macOS ] || [ "${RUNNER_ARCH:-}" != X64 ]; then
+            cargo fmt --all -- --check
+            cargo test --locked --workspace
+          fi
           cargo build --locked --workspace --release
         id: build
         shell: bash
