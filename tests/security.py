@@ -277,6 +277,25 @@ class Workflows(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"fmt\ntest\n")
 
+    def test_intel_desktop_skips_redundant_workspace_tests_but_builds_release(self):
+        jobs = policy.read(ROOT / ".github/workflows/portability.yml")["jobs"]
+        build = next(s for s in jobs["apple_windows"]["steps"] if s.get("id") == "build")
+        command = 'cargo() { echo "$1"; }\n' + build["run"]
+        cases = [
+            ("macOS", "X64", b"build\n"),
+            ("macOS", "ARM64", b"fmt\ntest\nbuild\n"),
+            ("Windows", "X64", b"fmt\ntest\nbuild\n"),
+        ]
+        for os_name, arch, expected in cases:
+            result = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", command],
+                env={**os.environ, "RUNNER_OS": os_name, "RUNNER_ARCH": arch},
+                capture_output=True,
+            )
+            with self.subTest(os=os_name, arch=arch):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
+
     def test_install_example_stops_before_running_a_stale_version(self):
         guide = (ROOT / "docs/native-platforms.md").read_text("utf-8").split("## 日本語")[1]
         snippet = guide.split("```sh\n")[1].split("```")[0]
