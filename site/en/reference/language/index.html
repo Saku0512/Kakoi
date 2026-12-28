@@ -2020,7 +2020,7 @@ print(typeof(s));                  // error, exhausted</code></pre>
 <td><code>HP(80)</code></td>
 </tr>
 <tr class="odd">
-<td>Inferred mutable type</td>
+<td>Broad declared mutable type</td>
 <td>In <code>change</code>, assign 100 to <code>x</code></td>
 <td>Accepted, declared <code>int</code> and flow <code>int[100]</code></td>
 </tr>
@@ -3541,7 +3541,7 @@ print(typeof(s));                  // error, exhausted</code></pre>
 </tr>
 <tr class="odd">
 <td>Narrowing width</td>
-<td>Declare <code>type Byte is u8 =&gt; wrap;</code> and bind <code>b = Byte(255)</code></td>
+<td>Declare <code>type Byte is u8 =&gt; wrap;</code> and bind <code>b: Byte = Byte(255)</code></td>
 <td><code>base(b + 1)</code> is <code>int</code> 256 and <code>Byte(b + 1)</code> stores zero</td>
 </tr>
 <tr class="even">

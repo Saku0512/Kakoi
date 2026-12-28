@@ -1879,7 +1879,7 @@ The cases below illustrate the required results for this edition. Inline express
 | Transition extension | Start at `Phoenix(115)` in `Pet` and subtract 110 | `Egg(5)` |
 | Nominal arithmetic | Assign `b + 0` with `b: Battery` to `HP` | Compile-time error |
 | Explicit conversion | `HP(base(b + 0))` with `b: Battery` equal to 80 | `HP(80)` |
-| Inferred mutable type | In `change`, assign 100 to `x` | Accepted, declared `int` and flow `int[100]` |
+| Broad declared mutable type | In `change`, assign 100 to `x` | Accepted, declared `int` and flow `int[100]` |
 | Annotated mutable type | In `change`, assign 100 to `y` | Compile-time error |
 | Family update | Start at `Egg(0)` in `Pet` and add 1000 | `Phoenix(999)`, one write |
 | Deadline propagation | Average two live readings expiring at 3s and 4s, then read at 3s | Expired |
@@ -2227,7 +2227,7 @@ Check each example independently with the indicated declarations in scope. Rejec
 | Pattern rejection | Declare patterns `/[Z-A]/`, `/a{3,2}/` or `/(a)\1/` | Reject all three |
 | Whole match | Test `"ABC-1234"` and `"xABC-1234"` against `ProductCode` | True then false |
 | Nested typing | Use `[[], [1]]` without context or supply `array<array<int>>` as its destination | Reject the context-free expression, accept the typed write |
-| Narrowing width | Declare `type Byte is u8 => wrap;` and bind `b = Byte(255)` | `base(b + 1)` is `int` 256 and `Byte(b + 1)` stores zero |
+| Narrowing width | Declare `type Byte is u8 => wrap;` and bind `b: Byte = Byte(255)` | `base(b + 1)` is `int` 256 and `Byte(b + 1)` stores zero |
 | Clipped domain | Inspect the size of `type Tail is u8[250..300];` | 6 |
 | Step | Declare `int(0..5 step 2]`, `char['a'..'z' step 2]` or `string[len: -1..4]` | Reject each declaration |
 | Skipped error | Evaluate `false && (1 / 0 == 0)` | Reject the constant division by zero |
