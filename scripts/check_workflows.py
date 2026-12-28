@@ -398,9 +398,19 @@ def workflow(name, doc):
             smoke = steps.get("smoke", archive)
             condition = ("success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'"
                          if key == "apple_windows" else None)
+            workspace_checks = (
+                build["run"].splitlines() == [
+                    'if [ "${RUNNER_OS:-}" != macOS ] || [ "${RUNNER_ARCH:-}" != X64 ]; then',
+                    "  cargo fmt --all -- --check",
+                    "  cargo test --locked --workspace",
+                    "fi",
+                    "cargo build --locked --workspace --release",
+                ] if key == "apple_windows" else
+                "cargo test --locked --workspace" in build["run"].splitlines()
+            )
             require("if" not in jobs[key] and "if" not in build and "if" not in smoke
                     and archive.get("if") == condition
-                    and "cargo test --locked --workspace" in build["run"].splitlines()
+                    and workspace_checks
                     and "tests/platform_smoke.py target/release" in smoke["run"]
                     and "tests/native_distribution.py target/release" in archive["run"]
                     and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
