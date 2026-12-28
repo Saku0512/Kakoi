@@ -92,11 +92,11 @@ Fixpoint pureBody depth ds (parse:scopes -> reader expr) expand out : pureWalker
       Some (fun input => option_map (@Some datum) (run input))
     | Name "let"::Name x::xs =>
       let? (dst,r) := match xs with
-        | Mark ":"::more => let? (d,rest) := readType ds more in Some (Some d,rest)
-        | _ => Some (None,xs) end in
+        | Mark ":"::more => readType ds more
+        | _ => None end in
       let? start := mark "=" r in let? (a,rest) := parse env start in
       let? tail := mark ";" rest in
-      let? v := match dst with Some t => finalizeAt t a | None => inferItem a end in
+      let? v := finalizeAt dst a in
       if absent frame x then
         let? run := evaluatePure expand v in
         let? cont := walk (((x,Local next (label v) false (known v))::frame)::outer) (S next) tail in

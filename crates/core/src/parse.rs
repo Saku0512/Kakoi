@@ -205,7 +205,6 @@ pub struct Arm<'a> {
     pub body: Vec<Stmt<'a>>,
 }
 pub enum Annotation<'a> {
-    Inferred,
     Scalar(TypeExpr<'a>),
     Unsupported,
 }
@@ -268,6 +267,7 @@ fn reserved(name: &str) -> bool {
             | "is"
             | "fn"
             | "let"
+            | "mut"
             | "var"
             | "if"
             | "else"
@@ -589,15 +589,34 @@ impl<'a> Parser<'a> {
     }
 
     fn stmt(&mut self) -> Result<Stmt<'a>> {
-        let mutable = self.take("var");
-        if mutable || self.take("let") {
+        let start = self.peek().span;
+        if self.take("var") {
+            return Err(start.error(
+                DiagnosticCode::ObsoleteSyntax,
+                "'var' was removed; use 'let mut'",
+            ));
+        }
+        if self.take("let") {
+            let mutable = self.take("mut");
             let name = self.name()?;
-            let ty = if self.take(":") {
-                self.ty()?
-                    .map_or(Annotation::Unsupported, Annotation::Scalar)
-            } else {
-                Annotation::Inferred
-            };
+            if !self.take(":") {
+                let message = if self.peek().raw == "="
+                    && self.tokens.get(self.pos + 1).is_some_and(|token| {
+                        token.kind == Kind::Word
+                            && self
+                                .tokens
+                                .get(self.pos + 2)
+                                .is_some_and(|next| next.raw == "(")
+                    }) {
+                    "constructor-style declarations were removed; write 'let name: Type = expression'"
+                } else {
+                    "bindings require an explicit declared type; write 'let name: Type = expression'"
+                };
+                return Err(self.peek().span.error(DiagnosticCode::MissingType, message));
+            }
+            let ty = self
+                .ty()?
+                .map_or(Annotation::Unsupported, Annotation::Scalar);
             self.expect("=")?;
             return Ok(Stmt::Bind(mutable, name, ty, self.expr(0, 0)?));
         }
@@ -731,9 +750,13 @@ impl<'a> Parser<'a> {
         self.expect("{")?;
         while self.take("let") {
             self.name()?;
-            if self.take(":") {
-                self.ty()?;
+            if !self.take(":") {
+                return Err(self.peek().span.error(
+                    DiagnosticCode::MissingType,
+                    "bindings require an explicit declared type; write 'let name: Type = expression'",
+                ));
             }
+            self.ty()?;
             self.expect("=")?;
             self.expr(0, depth + 1)?;
             self.expect(";")?;
@@ -1048,7 +1071,7 @@ mod function_tests {
 
     #[test]
     fn aggregates_keep_fields_variants_entries_selectors_and_byte_spans() {
-        let source = "type Clock is struct { hour: int; name: string; }; // comment\ntype Status is enum { ok, failed, }; fn main() { let x = { hour: 7, name: \"é\" }; print(x.hour); print(Status.ok); }";
+        let source = "type Clock is struct { hour: int; name: string; }; // comment\ntype Status is enum { ok, failed, }; fn main() { let x: Clock = { hour: 7, name: \"é\" }; print(x.hour); print(Status.ok); }";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         assert!(
             tokens
@@ -1110,7 +1133,7 @@ mod function_tests {
         for source in [
             "type R is struct { x: int; x: int; }; fn main() {}",
             "type E is enum { x, x }; fn main() {}",
-            "fn main() { let r = { x: 1, x: 2 }; }",
+            "fn main() { let r: struct { x: int; } = { x: 1, x: 2 }; }",
         ] {
             let tokens = crate::scan(source.as_bytes()).unwrap();
             assert_eq!(file(&tokens).err().unwrap().code, "DuplicateBinding");
@@ -1122,8 +1145,8 @@ mod function_tests {
         for source in [
             "type R is struct { x: int; fn main() {}",
             "type E is enum { ok, failed; fn main() {}",
-            "fn main() { let x = { a: 1; } ; }",
-            "fn main() { let x = { a: 1 }; print(x.); }",
+            "fn main() { let x: struct { a: int; } = { a: 1; } ; }",
+            "fn main() { let x: struct { a: int; } = { a: 1 }; print(x.); }",
         ] {
             let tokens = crate::scan(source.as_bytes()).unwrap();
             assert_eq!(file(&tokens).err().unwrap().code, "SyntaxError", "{source}");
@@ -1132,7 +1155,7 @@ mod function_tests {
 
     #[test]
     fn positional_literals_retain_their_elements() {
-        let source = "fn main(){let xs=[1,2];}";
+        let source = "fn main(){let xs:array<int>=[1,2];}";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let file = file(&tokens).unwrap();
         assert!(

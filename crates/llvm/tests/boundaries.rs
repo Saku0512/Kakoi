@@ -72,7 +72,7 @@ fn print(regs: &[usize]) -> Step {
 #[test]
 fn equal_populations_share_data_but_each_draw_is_a_call() {
     let ir = kakoi_core::check(
-        b"fn main(){let x=?int[3|2..4];let y=?int[2..4];let z=?int[7];print(x,x,?bool);}",
+        b"fn main(){let x:int=?int[3|2..4];let y:int=?int[2..4];let z:int=?int[7];print(x,x,?bool);}",
     )
     .unwrap();
     let llvm = lower(&ir).unwrap();
@@ -343,9 +343,9 @@ fn linked_arithmetic_failures_preserve_prior_output_at_every_level() {
 fn linked_nested_updates_match_the_interpreter_at_every_level() {
     let src = b"type Cell is struct{value:int;};
         fn update(cells:array<Cell>,i:int[0..1])->array<Cell>{
-            var result=cells;result[i].value+=5;return result;
+            let mut result:array<Cell>=cells;result[i].value+=5;return result;
         }
-        fn main(){let cells=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
+        fn main(){let cells:array<Cell>=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
     let ir = kakoi_core::check_all(src).unwrap();
     let mut expected = Vec::new();
     ir.interpret(&mut expected).unwrap();
@@ -627,7 +627,7 @@ fn traced_conditions() -> Program {
         if(1==0 && 2==2){print(90);}
         else if(3==3 || 4==4){print(91);}
         else if(5==5){print(92);}
-        let x=6==6 && 7==7;
+        let x:bool=6==6 && 7==7;
         print(x,8==0 || 9==9);
     }"#;
     let ir = kakoi_core::check(src).unwrap();

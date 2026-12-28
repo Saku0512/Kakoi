@@ -133,17 +133,17 @@ fn syntax_depends_on_position() {
         ("fn main(){let x:int[len: nope]=1;}", "nope"),
         ("type X is string[len:1, unknown:2]; fn main(){}", "unknown"),
         ("type X is int & ; fn main(){}", ";"),
-        ("fn main(){let x = 1 & 2;}", "&"),
-        ("fn main(){let x = 1 | 2;}", "|"),
-        (r"fn main(){let x = 1 \ 2;}", r"\"),
-        ("fn main(){let if = 1;}", "if"),
-        ("fn main(){let x=1 if(true){}}", "if"),
-        ("fn main(){let x=1 && ;}", ";"),
-        ("fn main(){let x = 1 @ 2;}", "@"),
-        ("fn main(){let x = true && false & true;}", "&"),
-        ("fn main(){let x = 1.0 & 2;}", "&"),
-        ("fn main(){let x = 1.;}", ";"),
-        ("fn main(){let x = X::bogus;}", "bogus"),
+        ("fn main(){let x:int = 1 & 2;}", "&"),
+        ("fn main(){let x:int = 1 | 2;}", "|"),
+        (r"fn main(){let x:int = 1 \ 2;}", r"\"),
+        ("fn main(){let if:int = 1;}", "if"),
+        ("fn main(){let x:int=1 if(true){}}", "if"),
+        ("fn main(){let x:int=1 && ;}", ";"),
+        ("fn main(){let x:int = 1 @ 2;}", "@"),
+        ("fn main(){let x:bool = true && false & true;}", "&"),
+        ("fn main(){let x:float = 1.0 & 2;}", "&"),
+        ("fn main(){let x:float = 1.;}", ";"),
+        ("fn main(){let x:X = X::bogus;}", "bogus"),
         ("type T is string[len:1/2];fn main(){}", "]"),
         ("type T is int[..];fn main(){}", "]"),
         ("type T is string[pattern: 42];fn main(){}", "42"),
@@ -154,11 +154,11 @@ fn syntax_depends_on_position() {
         "type T is int[1..5] & int[3..7];fn main(){}",
         "type T is int[1] | int[2];fn main(){}",
         r"type T is int[1..2] \ int[1];fn main(){}",
-        "type T is int[2];fn main(){let x=2 in T;}",
+        "type T is int[2];fn main(){let x:bool=2 in T;}",
     ] {
         check(src.as_bytes()).unwrap();
     }
-    reject("fn main(){let x=2 in T;}", "UnknownType", "T");
+    reject("fn main(){let x:bool=2 in T;}", "UnknownType", "T");
     for (src, at) in [("type T is string[lex:\"abc\"..];fn main(){}", "lex")] {
         reject(src, "UnsupportedCore", at)
     }
@@ -169,7 +169,7 @@ fn main_signature_syntax_before_entry_rules() {
     for (src, token) in [
         ("fn main( { }", "{"),
         ("fn main(x:int) {", ""),
-        ("fn main() -> int {let x=;}", ";"),
+        ("fn main() -> int {let x:int=;}", ";"),
         ("fn main() {} fn main( { }", "{"),
         ("fn main(", ""),
         ("fn main(x", ""),
@@ -276,14 +276,14 @@ fn scan_past_unsupported_constructs_before_classifying() {
         ("type T is string[pattern:/abc/]", ""),
         ("fn main(){ let t: int & int = ; }", ";"),
         ("fn main(){ let t: array<int> = [1 & 2]; }", "&"),
-        ("fn main(){ let t = [1,]; }", "]"),
-        ("fn main(){ let t = { x:1 & 2 }; }", "&"),
-        ("fn main(){ let t = i8; }", ";"),
+        ("fn main(){ let t: array<int> = [1,]; }", "]"),
+        ("fn main(){ let t: struct{x:int;} = { x:1 & 2 }; }", "&"),
+        ("fn main(){ let t: int = i8; }", ";"),
         ("fn main(){ print(?int[bad]); }", "bad"),
         ("fn main(){ print(?); }", ")"),
         ("fn main(){ print(2?T.x); }", "."),
         ("fn main(){ print(?T[1][0]); }", "["),
-        ("fn main(){ let t = 1; if (t & 1) {} }", "&"),
+        ("fn main(){ let t: int = 1; if (t & 1) {} }", "&"),
         ("fn main(){ for (x in int[bad]) {} }", "bad"),
         ("fn helper() {", ""),
         ("fn main(x:int){ if(true) {", ""),
@@ -307,13 +307,13 @@ fn validate_disabled_syntax_and_contextual_policies() {
         ("type T is int @writes(bad);", "bad"),
         ("type T is int @expires(12 h);", "h"),
         ("family A is B;", ";"),
-        ("fn main(){let a=odds{true;};}", ";"),
-        ("fn main(){let a=typeof(;}", ";"),
+        ("fn main(){let a:int=odds{true;};}", ";"),
+        ("fn main(){let a:int=typeof(;}", ";"),
     ] {
         reject_at(src, "SyntaxError", bad, src.find(bad).unwrap())
     }
     reject(
-        "fn main(){if(false){let x=odds{true};}}",
+        "fn main(){if(false){let x:int=odds{true};}}",
         "UnsupportedExtension",
         "odds",
     );
@@ -340,13 +340,13 @@ fn well_formed_features_still_stop_before_lowering() {
             .code,
         "InvalidPolicy"
     );
-    assert!(check(b"fn main(){let p={left:1,right:2};}").is_ok());
+    assert!(check(b"fn main(){let p:struct{left:int;right:int;}={left:1,right:2};}").is_ok());
     assert!(check(b"fn helper(x:int)->int{return x;}fn main(){}").is_ok());
     for src in [
         "type T is int @expires(10s) @writes(2);",
         "family Living is A | B | C;",
         "fn main(){print(typeof(a));}",
-        "fn main(){print(odds{let x=?int[1..3];x==1});}",
+        "fn main(){print(odds{let x:int=?int[1..3];x==1});}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,

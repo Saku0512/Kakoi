@@ -34,9 +34,9 @@ fn llvm_owns_nested_record_fields_across_calls_and_returns() {
 fn llvm_lowers_atomic_nested_updates() {
     let src = "type Cell is struct{value:int;};
         fn update(cells:array<Cell>,i:int[0..1])->array<Cell>{
-            var result=cells;result[i].value+=5;return result;
+            let mut result:array<Cell>=cells;result[i].value+=5;return result;
         }
-        fn main(){let cells=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
+        fn main(){let cells:array<Cell>=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
     let program = check_all(src.as_bytes()).unwrap();
     program.verify_source(src).unwrap();
     let llvm = kakoi_llvm::lower(&program).unwrap();
@@ -85,7 +85,7 @@ fn llvm_lowers_dynamic_scalar_and_record_predicates() {
         type Positive is int where value>0;
         fn ordered(start:int,end:int)->bool{return start<end;}
         fn valid(raw:struct{start:int;end:int;})->bool{return raw in Period;}
-        fn main(){let raw={start:1,end:4};if(raw in Period){let period:Period=raw;
+        fn main(){let raw:struct{start:int;end:int;}={start:1,end:4};if(raw in Period){let period:Period=raw;
             print(valid(raw),period.start,2 in Positive);}}";
     let program = check_all(src.as_bytes()).unwrap();
     program.verify_source(src).unwrap();

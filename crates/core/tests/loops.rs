@@ -11,11 +11,11 @@ fn run(source: &str, expected: &str) {
 fn sum_and_final_fact() {
     run(include_str!("../../../examples/sum.koi"), "8385\n");
     run(
-        "fn main(){var x=0; for(i in int[1..3]){x+=i;} let exact:int[6]=x;print(exact);}",
+        "fn main(){let mut x:int=0; for(i in int[1..3]){x+=i;} let exact:int[6]=x;print(exact);}",
         "6\n",
     );
     run(
-        "fn main(){var x:int[0..1]=0;for(i in int[99]){x+=1;}print(x);}",
+        "fn main(){let mut x:int[0..1]=0;for(i in int[99]){x+=1;}print(x);}",
         "1\n",
     );
 }
@@ -23,7 +23,7 @@ fn sum_and_final_fact() {
 #[test]
 fn empty_preserves_state_but_checks_closed_obligations() {
     run(
-        "fn main(){var x=3;for(i in int[2..1]){x=7;print(1/(i-i));}let y:int[3]=x;print(y);}",
+        "fn main(){let mut x:int=3;for(i in int[2..1]){x=7;print(1/(i-i));}let y:int[3]=x;print(y);}",
         "3\n",
     );
     for (body, code) in [
@@ -31,7 +31,7 @@ fn empty_preserves_state_but_checks_closed_obligations() {
         ("print(1/0);", "ZeroDivisor"),
         ("i=1;", "NotMutable"),
         ("print(i+false);", "InvalidOperation"),
-        ("let i=0;", "DuplicateBinding"),
+        ("let i:int=0;", "DuplicateBinding"),
     ] {
         let src = format!("fn main(){{for(i in int[1] \\ int[1]){{{body}}}}}");
         assert_eq!(check(src.as_bytes()).unwrap_err().code, code, "{src}");
@@ -56,14 +56,15 @@ fn domain_eligibility_and_identity() {
 #[test]
 fn first_middle_last_and_nested_obligations() {
     for n in [1, 3, 5] {
-        let src = format!("fn main(){{var x=0;for(i in int[1..5]){{x+=1;print(1/(x-{n}));}}}}");
+        let src =
+            format!("fn main(){{let mut x:int=0;for(i in int[1..5]){{x+=1;print(1/(x-{n}));}}}}");
         let e = check(src.as_bytes()).unwrap_err();
         assert_eq!(
             (e.code, e.phase, e.span.0),
             ("ZeroDivisor", 7, src.find('/').unwrap())
         );
     }
-    let src = "fn main(){var x:int[0..4]=0;for(i in int[1..2]){for(j in int[1..3]){x+=1;}}}";
+    let src = "fn main(){let mut x:int[0..4]=0;for(i in int[1..2]){for(j in int[1..3]){x+=1;}}}";
     let e = check(src.as_bytes()).unwrap_err();
     assert_eq!((e.code, e.phase), ("ConstraintViolation", 7));
     assert_eq!(e.evidence.unwrap().actual, "5");
@@ -79,11 +80,11 @@ fn first_middle_last_and_nested_obligations() {
 fn nested_control_carries_values_and_restores_shadowed_names() {
     run(
         r#"fn main(){
-        let tag="ok"; var x=4; var y=0;
+        let tag:string="ok"; let mut x:int=4; let mut y:int=0;
         for(i in int[1..3]){
             for(j in int[-2|1..2]){
                 if(i==2 && j==1){x+=10;}else{y+=i;}
-                if(j==1){let x=x+1;print(tag,x);}
+                if(j==1){let x:int=x+1;print(tag,x);}
             }
             if(i==3){for(i in int[3..4]){x+=i;}}
         }
@@ -104,7 +105,7 @@ fn large_domains_have_compact_ir_or_explicit_incomplete_results() {
             .enumerate()
             .any(|(pc, s)| matches!(&s.inst, Inst::Jump(e) if e.target<pc))
     );
-    let src = format!("fn main(){{var v=0;for(i in int[0..{end}]){{v+=1;}}}}");
+    let src = format!("fn main(){{let mut v:int=0;for(i in int[0..{end}]){{v+=1;}}}}");
     assert_eq!(check(src.as_bytes()).unwrap_err().code, "ResourceLimit");
 }
 
@@ -120,17 +121,18 @@ fn nested_depth_respects_parser_limit() {
 
 #[test]
 fn a_gap_cannot_turn_a_partial_trace_into_a_fact() {
-    let src = b"fn main(){print(?bool);var x=0;for(i in int[1..3]){x+=i;}let y:int[6]=x;}";
+    let src = b"fn main(){print(?bool);let mut x:int=0;for(i in int[1..3]){x+=i;}let y:int[6]=x;}";
     check(src).unwrap().verify().unwrap();
-    let src = b"fn main(){var x=0;for(i in bool){x=1;}print(1/x);}";
+    let src = b"fn main(){let mut x:int=0;for(i in bool){x=1;}print(1/x);}";
     assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
 }
 
 #[test]
 fn failed_prerequisites_never_reuse_retired_registers() {
     for expr in ["unknown", "?int[1..0]", "true"] {
-        let src =
-            format!("fn main(){{var x:int={expr};for(i in int[1..3]){{print(x);x=i;}}print(x);}}");
+        let src = format!(
+            "fn main(){{let mut x:int={expr};for(i in int[1..3]){{print(x);x=i;}}print(x);}}"
+        );
         assert!(check(src.as_bytes()).is_err());
     }
 }
@@ -150,7 +152,7 @@ fn explicit_reference_traces_for_gaps_and_corrections() {
             expected.push_str(&format!("{i} {x}\n"));
         }
         let src = format!(
-            "type X is int[-15..15]=>clamp;fn main(){{var x:X={seed};
+            "type X is int[-15..15]=>clamp;fn main(){{let mut x:X={seed};
             for(i in int[0..2|-3..-2|5|1]){{if(x<0||i==2){{x+=i;}}else{{x=x-i;}}print(i,x);}}
             let exact:int[{x}]=base(x);}}"
         );
@@ -179,10 +181,10 @@ fn known_binders_keep_structural_checks_even_without_enumeration() {
 #[test]
 fn incomplete_slots_do_not_hide_later_rank_errors() {
     for (decl, stmt) in [
-        ("var x:int=?int[1..2];", ""),
-        ("var x:int=?int[1..2];", "x=i;"),
-        ("var x=0;", "x=?int[1..2];"),
-        ("var x=0;", "let other:int[1..3 step 2]=1;"),
+        ("let mut x:int=?int[1..2];", ""),
+        ("let mut x:int=?int[1..2];", "x=i;"),
+        ("let mut x:int=0;", "x=?int[1..2];"),
+        ("let mut x:int=0;", "let other:int[1..3 step 2]=1;"),
     ] {
         let src = format!("fn main(){{{decl}for(i in int[1..3]){{{stmt}let y:int[1..2]=i;}}}}");
         let e = check(src.as_bytes()).unwrap_err();
@@ -195,22 +197,24 @@ fn incomplete_slots_do_not_hide_later_rank_errors() {
 fn nested_loops_do_not_invent_writes_under_uncertain_guards() {
     for body in [
         "print(i);",
-        "let x=3;print(x);",
-        "var x=1;x+=i;",
+        "let x:int=3;print(x);",
+        "let mut x:int=1;x+=i;",
         "for(x in int[2]){print(x);}",
         "if(false){x=5;}",
         "for(j in int[1..0]){x=5;}",
         "x=x;",
     ] {
-        let src =
-            format!("fn main(){{var x=0;if(?bool){{for(i in int[1..2]){{{body}}}}}print(1/x);}}");
+        let src = format!(
+            "fn main(){{let mut x:int=0;if(?bool){{for(i in int[1..2]){{{body}}}}}print(1/x);}}"
+        );
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
             "ZeroDivisor",
             "{src}"
         );
     }
-    let src = b"fn main(){var x=0;if(?bool){for(i in int[1..2]){x=i;let x=1;}}print(1/x);}";
+    let src =
+        b"fn main(){let mut x:int=0;if(?bool){for(i in int[1..2]){x=i;let x:int=1;}}print(1/x);}";
     check(src).unwrap().verify().unwrap();
 }
 
@@ -219,7 +223,7 @@ fn unrelated_slots_do_not_exhaust_the_loop_budget() {
     use std::fmt::Write;
     let mut vars = String::new();
     for i in 0..1100 {
-        write!(vars, "var v{i}={i};").unwrap();
+        write!(vars, "let mut v{i}:int={i};").unwrap();
     }
     let src = format!("fn main(){{{vars}for(i in int[1..1000]){{v0+=i;}} print(v0,v1099);}}");
     run(&src, "500500 1099\n");
@@ -258,10 +262,10 @@ fn failed_extended_domain_still_checks_independent_names() {
 #[test]
 fn replay_keeps_aliases_and_assignments_before_shadowing() {
     run(
-        "fn main(){var x=0;let old=x;var y=x;
+        "fn main(){let mut x:int=0;let old:int=x;let mut y:int=x;
         for(i in int[1..3]){
-            if(i<3){for(j in int[1..2]){x+=i;let x=j;y+=x;}}
-            else{let x=i;print(x);}
+            if(i<3){for(j in int[1..2]){x+=i;let x:int=j;y+=x;}}
+            else{let x:int=i;print(x);}
         }
         let exact:int[6]=x;print(old,exact,y);}",
         "3\n0 6 6\n",
@@ -271,18 +275,20 @@ fn replay_keeps_aliases_and_assignments_before_shadowing() {
 #[test]
 fn unavailable_enumeration_distinguishes_self_writes_from_aliases() {
     for ty in ["bool", "int[1..3 step 2]"] {
-        let same = format!("fn main(){{var x=0;for(i in {ty}){{x=x;}}print(1/x);}}");
+        let same = format!("fn main(){{let mut x:int=0;for(i in {ty}){{x=x;}}print(1/x);}}");
         assert_eq!(check(same.as_bytes()).unwrap_err().code, "ZeroDivisor");
         // Initially x and y share a register, but the second rank can copy 1.
-        let alias =
-            format!("fn main(){{var z=0;var x=z;var y=x;for(i in {ty}){{x=y;y=1;}}print(1/x);}}");
+        let alias = format!(
+            "fn main(){{let mut z:int=0;let mut x:int=z;let mut y:int=x;for(i in {ty}){{x=y;y=1;}}print(1/x);}}"
+        );
         assert_eq!(check(alias.as_bytes()).unwrap_err().code, "UnsupportedCore");
     }
 }
 
 #[test]
 fn uncertain_nested_write_cannot_restore_an_entry_fact() {
-    let src = b"fn main(){var x=0;if(?bool){for(i in int[1..2]){if(?bool){x=1;}}}print(1/x);}";
+    let src =
+        b"fn main(){let mut x:int=0;if(?bool){for(i in int[1..2]){if(?bool){x=1;}}}print(1/x);}";
     check(src).unwrap().verify().unwrap();
 }
 
@@ -310,7 +316,7 @@ fn definite_return_stops_replay_but_keeps_closed_checks() {
 fn cursor_replay_counts_toward_the_integer_budget() {
     let lo = kakoi_core::BigInt::from(1u8) << 16384usize;
     let hi = &lo + 4100u32;
-    let src = format!("fn main(){{for(i in int[{lo}..{hi}]){{let alias=i;}}}}");
+    let src = format!("fn main(){{for(i in int[{lo}..{hi}]){{let alias:int=i;}}}}");
     assert_eq!(
         check(src.as_bytes()).err().map(|e| e.code),
         Some("ResourceLimit")
@@ -320,7 +326,7 @@ fn cursor_replay_counts_toward_the_integer_budget() {
 #[test]
 fn carried_replay_counts_toward_the_integer_budget() {
     let x = kakoi_core::BigInt::from(1u8) << 16384usize;
-    let src = format!("fn main(){{var x={x};for(i in int[1..4100]){{x=x;}}}}");
+    let src = format!("fn main(){{let mut x:int={x};for(i in int[1..4100]){{x=x;}}}}");
     assert_eq!(
         check(src.as_bytes()).err().map(|e| e.code),
         Some("ResourceLimit")
@@ -329,7 +335,7 @@ fn carried_replay_counts_toward_the_integer_budget() {
 
 #[test]
 fn missing_output_does_not_hide_an_unchanged_sibling() {
-    let src = b"fn main(){var x=0;var z:int=?int[1..2];
+    let src = b"fn main(){let mut x:int=0;let mut z:int=?int[1..2];
         if(?bool){for(i in int[1..2]){x=x;z=?int[1..2];}}print(1/x);}";
     assert_eq!(check(src).unwrap_err().code, "ZeroDivisor");
 }

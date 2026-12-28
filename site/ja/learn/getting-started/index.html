@@ -27,7 +27,7 @@ type Name is string[len: 1..16];
 
 fn main() {
     let name: Name = &quot;Saku&quot;;
-    var hour: Hour = 23;
+    let mut hour: Hour = 23;
     hour += 1;
     print(name, hour);
 }</code></pre>
@@ -46,7 +46,7 @@ fn main() {
 <h2 id="reference">リファレンス</h2>
 <p>規範的な<a href="/Kakoi/ja/reference/language/#programs-and-expressions">プログラムと式</a>の要約と文法を参照してください。</p>
 <h2 id="next">次の章</h2>
-<p><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a>へ進み、<code>let</code>、<code>var</code>、注釈、推論、名前上の同一性を理解します。</p>
+<p><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a>へ進み、型付き <code>let</code>、<code>let mut</code>、宣言型、名前上の同一性を理解します。</p>
 </article>
 <nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/ja/learn/philosophy/">前へ: 設計思想</a><a href="/Kakoi/ja/learn/bindings-and-values/">次へ: 束縛と値</a></nav>
 </main>

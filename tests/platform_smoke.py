@@ -160,7 +160,7 @@ def main():
 
         functions.write_text(
             "fn first()->int{for(i in int[1..1000000000000000]){"
-            "for(j in int[3..4]){let ignored=?bool;"
+            "for(j in int[3..4]){let ignored:bool=?bool;"
             "if(i==2 && j==3){return i*10+j;}}}return 0;}"
             "fn main(){print(first(),?bool);}", encoding="utf-8")
         env["KAKOI_TEST_RANKS"] = "0,1,0,1"

@@ -168,8 +168,8 @@ def call_frames(driver, run):
     # main + n + 1 frames, including the base case. Read saved only after
     # returning from the other function, then reuse the full depth twice.
     mutual = (
-        "fn left(n:int,x:int)->int{if(n==0){return x;}let saved=n;return right(n-1,x)+saved;}\n"
-        "fn right(n:int,x:int)->int{if(n==0){return x;}let saved=n;return left(n-1,x)+saved;}\n"
+        "fn left(n:int,x:int)->int{if(n==0){return x;}let saved:int=n;return right(n-1,x)+saved;}\n"
+        "fn right(n:int,x:int)->int{if(n==0){return x;}let saved:int=n;return left(n-1,x)+saved;}\n"
     )
     success = Path.cwd() / "frames-256.koi"
     failure = Path.cwd() / "frames-257.koi"
@@ -281,7 +281,7 @@ def recursive_choices(driver, run):
     source.write_bytes((
         "type Digit is int[0..9]=>wrap;\n"
         "fn pick(n:int)->Digit{if(n==0){return ?int[0..9];}"
-        "let saved=n;let x=pick(n-1);return x+saved;}\n"
+        "let saved:int=n;let x:Digit=pick(n-1);return x+saved;}\n"
         "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
         'fn main(){if(false){print(?bool);}print("start");'
         'print(echo(4,"海\\u{0}x"),pick(3),pick(2),?bool);}\n'
@@ -310,7 +310,7 @@ def records(driver, run):
         "fn select(p:Dash, b:bool)->Dash{if(b){return p;}"
         "return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}"
         "fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};"
-        "let q=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
+        "let q:Dash=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
         encoding="utf-8",
     )
     run(driver, "check", source)

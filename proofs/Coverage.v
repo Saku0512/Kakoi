@@ -46,10 +46,10 @@ type Code is string[len: 2, pattern: /^[A-Z]{2}$/];
 type Even is int[0..10 step 2] where { value % 2 == 0 };
 type Tag is struct { value: int; } @expires(1min);
 fn main() {
-    let data = [1, 2];
+    let data: array<int> = [1, 2];
     let code: Code = ""AZ"";
     let tag: Tag = { value: data[1] };
-    let p = odds { let n = ?Die; n + ?Die == 7 };
+    let p: rational = odds { let n: Die = ?Die; n + ?Die == 7 };
     print(tag.value, p, Color::size, Color.red, Even::max, code);
 }".
 Definition corpus := [attackSource;pet;featureSource].

@@ -84,7 +84,7 @@ call arity, nominal types, return types and reachable fallthrough. A valid
 declaration check does not generate code. The checker retains surviving
 branch facts and checks finite loop exits under the compiler work limits.
 In void and value-returning bodies, reachable compound assignments apply
-the destination policy on each write. For example, `var x:int[1]=1; x+=1;`
+the destination policy on each write. For example, `let mut x:int[1]=1; x+=1;`
 fails even in an uncalled function. A reachable end in a non-void function reports `MissingReturn` (phase 7)
 on the closing brace. Argument and value-return mismatches point to the
 candidate expression. Ordinary `check`, `build` and `run`
@@ -135,7 +135,7 @@ Before publishing an artifact, the backend checks for the native target triple a
 
 ## Fixed-width integers in the v0.4.0 compiler branch
 
-Use `i8`, `i16`, `i32`, `i64` or their unsigned `u` counterparts as a type or constructor. For example, `let n = u8(255);` is valid and `print(n + 1);` prints 256. Storing that sum in a `u8` destination fails its upper-bound check. An inferred mutable binding initialized directly from `n` keeps the eight-bit destination. KIR and native code use the existing arbitrary-precision integer operations for intermediates.
+Use `i8`, `i16`, `i32`, `i64` or their unsigned `u` counterparts as a type or constructor. For example, `let n: u8 = u8(255);` is valid and `print(n + 1);` prints 256. Storing that sum in a `u8` destination fails its upper-bound check. A mutable binding declared as `u8` keeps that eight-bit destination. KIR and native code use the existing arbitrary-precision integer operations for intermediates.
 
 ## Scalar IR contract
 
@@ -190,7 +190,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 ## Supported source
 
 - Executable mode requires one parameterless, void `fn main()`, optionally written with `-> void`. Additional scalar functions support typed parameters and results, forward calls, recursion and explicit returns. `check --declarations` accepts declaration fragments without `main`.
-- Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, atomic nested array and record updates, constructor calls, record literals and field reads, `base` and `print`.
+- Initialized typed `let` and `let mut` bindings, assignment, `+=`, `-=`, atomic nested array and record updates, constructor calls, record literals and field reads, `base` and `print`.
 - `int`, `bool`, `char`, `string`, records and simple enums. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, character domains, bounded patterns, prefixes and suffixes.
 - Pure terminating `where` predicates on scalar and record types. Base and record-field checks precede cross-field predicates. Successful membership can establish evidence for the same saved value.
 - Distinct nominal types, strict writes, direct refinements, [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies), independent integer directions, checked `respawn` constants and pure custom corrections. Pending named arithmetic stays raw through further computation, comparison and `base`.
@@ -203,8 +203,8 @@ The [scope checker](../crates/core/src/check.rs) resolves names inside parsed `i
 
 ```text
 fn main() {
-    var divisor = 0;
-    var answer = 0;
+    let mut divisor: int = 0;
+    let mut answer: int = 0;
     if (divisor != 0 && 12 / divisor > 1) {
         answer = 1;
     } else if (divisor == 0) {
@@ -230,7 +230,7 @@ Pattern scanning stops with `ResourceLimit` when the opening slash and interior 
 type Port is int[1..65535];
 
 fn main() {
-    let x = ?int[0..70000];
+    let x: int = ?int[0..70000];
     if (x in Port) {
         let port: Port = x;
         print(port);
@@ -300,7 +300,7 @@ Run [sum.koi](../examples/sum.koi) with `kakoi run examples/sum.koi` or add `--i
 
 ```kakoi
 fn sum() -> int {
-    var total = 0;
+    let mut total: int = 0;
     for (i in int[1..129]) {
         total += i;
     }
@@ -391,7 +391,7 @@ fn main() {
     print(Level(13), Position(13), Dial(13));
     print(Level(-3), Position(-3), Dial(-3));
     print(Health(-1), Health(101), Money(-1), Money(15000));
-    var x: Level = 9;
+    let mut x: Level = 9;
     x = x + 4 - 4;
     print(x);
     x += 4;
@@ -436,12 +436,12 @@ Run `kakoi repl` without arguments. Supply declarations, statements and expressi
 ```sh
 kakoi repl <<'KOI'
 type Hour is int[0..23] => wrap;
-var h = Hour(22);
+let mut h: Hour = Hour(22);
 for (i in int[1..3]) {
     h += 1;
 }
 h
-let roll = ?int[1..6];
+let roll: int = ?int[1..6];
 roll == roll
 KOI
 ```
@@ -459,12 +459,12 @@ The parser, checker and interpreter process one entry at a time. Bindings in the
 
 ## Diagnostics
 
-Both tools default to English on stderr. A source diagnostic includes the original path, a one-based line and byte column, a stable code, a zero-based half-open byte span and a reason. For example, checking a file containing `fn main(){var hour:int[0..23]=24;}` produces the following output.
+Both tools default to English on stderr. A source diagnostic includes the original path, a one-based line and byte column, a stable code, a zero-based half-open byte span and a reason. For example, checking a file containing `fn main(){let mut hour:int[0..23]=24;}` produces the following output.
 
 ```text
-example.koi:1:15: ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23], got value 24
-  | fn main(){var hour:int[0..23]=24;}
-  |               ^^^^
+example.koi:1:19: ConstraintViolation [bytes 18..22]: 'hour' requires int[0..23], got value 24
+  | fn main(){let mut hour:int[0..23]=24;}
+  |                   ^^^^
 ```
 
 The underline uses display cells. The excerpt expands tabs to four-cell stops, omits CRLF terminators, replaces invalid UTF-8 and control characters, and clips long lines around the start of the span. An empty span has one caret. These display choices never change byte coordinates. The renderer emits no terminal styling. Text diagnostics replace control characters, Unicode line separators and bidirectional formatting controls in paths and excerpts. JSON retains the supplied Unicode path.

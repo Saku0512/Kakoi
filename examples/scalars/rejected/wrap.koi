@@ -1,7 +1,7 @@
 type Hour is int => wrap;
 
 fn main() {
-    var hour: Hour = 23;
+    let mut hour: Hour = 23;
     hour += 1;
     print(hour);
     hour -= 1;

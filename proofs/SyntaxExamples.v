@@ -9,7 +9,7 @@ Definition intervalTokens i a b :=
   [Ty;Id i;IsKw;IntKw;Lb;Digits a;Dots;Digits b;Rb].
 Definition clock policy body :=
   intervalTokens 1 0 23 ++ policy ++
-  [FnKw;Main;Lp;Rp;Lc;VarKw;Id 2;Colon;Id 1;Assign;Digits 23;Semi] ++ body ++ [Rc].
+  [FnKw;Main;Lp;Rp;Lc;LetKw;MutKw;Id 2;Colon;Id 1;Assign;Digits 23;Semi] ++ body ++ [Rc].
 Definition wrapping := [PolicyArrow;WrapKw;Semi].
 Definition tick := [Id 2;PlusEq;Digits 1;Semi].
 Example midnight : finalValue (clock wrapping tick) = Some 0%Z.
@@ -132,8 +132,9 @@ Proof. reflexivity. Qed.
 Example not_an_index : parseDraw [Question;Id 1;Lb;Id 2;Rb] = None.
 Proof. reflexivity. Qed.
 Definition oddsExample tail :=
-  [LetKw;Id 1;Assign;OddsKw;Lc;
-   LetKw;Id 2;Assign;Question;IntKw;Lb;Digits 1;Dots;Digits 2;Rb;Semi;
+  [LetKw;Id 1;Colon;Id 3;Assign;OddsKw;Lc;
+   LetKw;Id 2;Colon;IntKw;Lb;Digits 1;Dots;Digits 2;Rb;Assign;
+   Question;IntKw;Lb;Digits 1;Dots;Digits 2;Rb;Semi;
    Id 2;EqEq;Digits 1] ++ tail.
 Example one_half :
   match oddsBinding (oddsExample [Rc;Semi]) with

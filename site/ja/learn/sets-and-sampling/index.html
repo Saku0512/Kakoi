@@ -34,7 +34,7 @@ type OddOrEdge is int[1 | 3 | 5] | Edge;</code></pre>
 <pre class="kakoi"><code>type Die is int[1..6];
 
 fn main() {
-    let roll = ?Die;
+    let roll: Die = ?Die;
     print(Die::min, Die::max, Die::size, roll);
 }</code></pre>
 <p><code>kakoi run FILE --seed 2026 --interpret</code> とネイティブ最適化レベルを指定した実行で、最初の選択を再現できます。</p>

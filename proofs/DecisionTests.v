@@ -6,7 +6,7 @@ Open Scope string_scope.
 Definition decision r :=
   match r with Ready _ | CheckedFragment => None
   | Refused d _ => Some (cause d) | Incomplete c _ _ _ => Some c end.
-Definition source_guard := "fn cancel(x: int[0..9]) {     let difference = x - x;     if (difference in int[0..0]) {         let zero: int[0..0] = difference;         print(zero);     } } fn main(){cancel(3);}".
+Definition source_guard := "fn cancel(x: int[0..9]) {     let difference: int = x - x;     if (difference in int[0..0]) {         let zero: int[0..0] = difference;         print(zero);     } } fn main(){cancel(3);}".
 Example case_guard : decision (checkProgram source_guard) = None.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_interval := "fn cancel(x:int[0..9]){let z:int[0..0]=x-x;}fn main(){cancel(3);}".
@@ -21,10 +21,10 @@ Proof. vm_compute. reflexivity. Qed.
 Definition source_mixed := "fn main(){let z:int[0..9]=?int[0..10];}".
 Example case_mixed : decision (checkProgram source_mixed) = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_constant := "fn main(){let x=3;let z:int[0..0]=x-x;}".
+Definition source_constant := "fn main(){let x:int=3;let z:int[0..0]=x-x;}".
 Example case_constant : decision (checkProgram source_constant) = None.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_join := "fn f(b:bool){var x=0;if(b){x=10;}let z:int[0..9]=x;}fn main(){}".
+Definition source_join := "fn f(b:bool){let mut x:int=0;if(b){x=10;}let z:int[0..9]=x;}fn main(){}".
 Example case_join : decision (checkProgram source_join) = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_dead := "fn main(){print(false && (1/0==0));}".
@@ -48,22 +48,22 @@ Proof. vm_compute. reflexivity. Qed.
 Definition source_unknown := "fn main(){print(first,second);}".
 Example case_unknown : decision (checkProgram source_unknown) = Some UnknownName.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_draw := "fn main(){let x=?int;}".
+Definition source_draw := "fn main(){let x:int=?int;}".
 Example case_draw : decision (checkProgram source_draw) = Some InvalidDomain.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_read := "type T is int @uses(1);fn main(){let x:T=5;print(x-x);}".
 Example case_read : decision (checkProgram source_read) = Some DeniedAccess.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_loop1 := "type T is int @uses(1);fn main(){let t:T=1;for(i in int[1]){let y=t;}}".
+Definition source_loop1 := "type T is int @uses(1);fn main(){let t:T=1;for(i in int[1]){let y:T=t;}}".
 Example case_loop1 : decision (checkProgram source_loop1) = None.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_loop2 := "type T is int @uses(1);fn main(){let t:T=1;for(i in int[1..2]){let y=t;}}".
+Definition source_loop2 := "type T is int @uses(1);fn main(){let t:T=1;for(i in int[1..2]){let y:T=t;}}".
 Example case_loop2 : decision (checkProgram source_loop2) = Some InvalidState.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_opaque := "type Even is int where value % 2 == 0;fn f(x:int){let y:Even=x;}fn main(){}".
 Example case_opaque : decision (checkProgram source_opaque) = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_fact := "type Port is int[1..65535];fn main(){var x=80;if(x in Port){x=0;let y:Port=x;}}".
+Definition source_fact := "type Port is int[1..65535];fn main(){let mut x:int=80;if(x in Port){x=0;let y:Port=x;}}".
 Example case_fact : decision (checkProgram source_fact) = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_secret1 := "type T is int @uses(0);fn main(){let x:T=1728;print(1/(x-1729));}".
@@ -87,7 +87,7 @@ Proof. vm_compute. reflexivity. Qed.
 Definition source_correction := "type Money is int[0..10000]{underflow=>0;overflow=>value/2;};fn main(){print(Money(30000));}".
 Example case_correction : decision (checkProgram source_correction) = Some InvalidCorrection.
 Proof. vm_compute. reflexivity. Qed.
-Definition source_move := "type T is int @uses(1);fn main(){var x:T=1;x=x;}".
+Definition source_move := "type T is int @uses(1);fn main(){let mut x:T=1;x=x;}".
 Example case_move : decision (checkProgram source_move) = Some OwnershipConflict.
 Proof. vm_compute. reflexivity. Qed.
 Definition source_model := "fn main(){print(odds {1 / ?int[0..1] == 1});}".
@@ -115,11 +115,11 @@ Example protected_read : whereAt (checkProgram source_secret1) = Some (55,56) /\
 Proof. vm_compute. auto. Qed.
 Example closing_brace : whereAt (checkProgram source_return) = Some (34,35).
 Proof. vm_compute. reflexivity. Qed.
-Example reserved_read : whereAt (checkProgram source_move) = Some (45,46).
+Example reserved_read : whereAt (checkProgram source_move) = Some (49,50).
 Proof. vm_compute. reflexivity. Qed.
 Example second_move : checkProgram source_loop2 =
   Refused (Issue InvalidState [FunctionSite "main";StatementSite 2; LoopSite; RankSite 1%Z;
-      NameSite "t"] "" None None) (69,70).
+      NameSite "t"] "" None None) (71,72).
 Proof. vm_compute. reflexivity. Qed.
 Example first_bad_rank :
   match explain "type D is int[0..9];fn main(){for(i in int[0..11]){let d:D=i;}}" with
@@ -163,13 +163,13 @@ Proof. vm_compute. reflexivity. Qed.
 Example dormant_mismatch : why "fn f(d:bool){if(false){let x:int[0]=d;}}fn main(){}" = Some WrongType.
 Proof. vm_compute. reflexivity. Qed.
 Example reinitialized : checkFile
-  "type T is int @uses(1);fn main(){var x:T=1;for(i in int[1..2]){let y=x;x=1;}}" = true.
+  "type T is int @uses(1);fn main(){let mut x:T=1;for(i in int[1..2]){let y:T=x;x=1;}}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example empty_preserves_facts : checkFile
-  "fn main(){var n=0;for(i in int[2..1]){n+=i;}let z:int[0]=n;}" = true.
+  "fn main(){let mut n:int=0;for(i in int[2..1]){n+=i;}let z:int[0]=n;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example accumulated_value : trace
-  "fn main(){var n=0;for(i in int[1..2]){n+=i;}let y:int[3]=n;print(y);}" =
+  "fn main(){let mut n:int=0;for(i in int[1..2]){n+=i;}let y:int[3]=n;print(y);}" =
   Some (Some Unit,[[Int 3]]).
 Proof. vm_compute. reflexivity. Qed.
 Example first_rank_returns : trace
@@ -185,10 +185,10 @@ Example diagnostic_example :
 }") = Some (37,42).
 Proof. vm_compute. reflexivity. Qed.
 Example huge_sum : checkFile
-  "fn main(){var n=0;for(i in int[-99999999999999999999..99999999999999999999]){n+=i;}let z:int[0]=n;}" = true.
+  "fn main(){let mut n:int=0;for(i in int[-99999999999999999999..99999999999999999999]){n+=i;}let z:int[0]=n;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example negative_sum : trace
-  "fn main(){var n=10;for(i in int[-4..2]){n-=i;}let z:int[17]=n;print(z);}" =
+  "fn main(){let mut n:int=10;for(i in int[-4..2]){n-=i;}let z:int[17]=n;print(z);}" =
   Some (Some Unit,[[Int 17]]).
 Proof. vm_compute. reflexivity. Qed.
 
@@ -227,10 +227,10 @@ Example exhausted_initializer :
   decision (checkProgram a) = Some DeniedAccess /\ diagnose03 a = diagnose03 b.
 Proof. vm_compute. auto. Qed.
 Example joined_bounds : checkFile
-  "fn f(b:bool){var x=0;if(b){x=1;}else{x=2;}let y:int[1..2]=x;}fn main(){}" = true.
+  "fn f(b:bool){let mut x:int=0;if(b){x=1;}else{x=2;}let y:int[1..2]=x;}fn main(){}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example disjoint_join : why
-  "fn f(b:bool){var x=0;if(b){x=1;}else{x=3;}let y:int[2]=x;}fn main(){}" = Some ConstraintViolation.
+  "fn f(b:bool){let mut x:int=0;if(b){x=1;}else{x=3;}let y:int[2]=x;}fn main(){}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example exhausted_argument : why
   "type T is int @uses(1);fn f(x:T){print(x,x);}fn main(){let v:T=1;f(v);}" = Some DeniedAccess.
@@ -245,7 +245,7 @@ Example excluded_else : checkFile
   "type T is int[0..9];fn f(x:int){if(!(x in T)){return;}let t:T=x;}fn main(){}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example moved_access_span : whereAt (checkProgram
-  "type T is int @uses(1);fn main(){let t:T=1;let y=t;print(t);}") = Some (57,58).
+  "type T is int @uses(1);fn main(){let t:T=1;let y:T=t;print(t);}") = Some (59,60).
 Proof. vm_compute. reflexivity. Qed.
 Example argument_access_span : whereAt (checkProgram
   "type T is int @uses(1);fn f(x:T){print(x,x);}fn main(){let v:T=1;f(v);}") = Some (41,42).
@@ -255,19 +255,19 @@ Example unresolved_annotation : whereAt (checkProgram
 Proof. vm_compute. reflexivity. Qed.
 
 Definition pairedSource :=
-  "fn f(b:bool){var x=0;var y=0;if(b){x=1;y=1;}else{x=2;y=2;}let z:int[0]=x-y;}fn main(){}".
+  "fn f(b:bool){let mut x:int=0;let mut y:int=0;if(b){x=1;y=1;}else{x=2;y=2;}let z:int[0]=x-y;}fn main(){}".
 Definition crossedSource :=
-  "fn f(b:bool){var x=0;var y=0;if(b){x=1;y=2;}else{x=2;y=1;}let z:int[0]=x-y;}fn main(){}".
+  "fn f(b:bool){let mut x:int=0;let mut y:int=0;if(b){x=1;y=2;}else{x=2;y=1;}let z:int[0]=x-y;}fn main(){}".
 Example paired_join : decision (checkProgram pairedSource) = None.
 Proof. vm_compute. reflexivity. Qed.
 Example crossed_join : decision (checkProgram crossedSource) = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example mixed_join : decision (checkProgram
-  "fn f(b:bool){var x=0;var y=0;if(b){x=1;y=1;}else{x=2;y=1;}let z:int[0]=x-y;}fn main(){}") =
+  "fn f(b:bool){let mut x:int=0;let mut y:int=0;if(b){x=1;y=1;}else{x=2;y=1;}let z:int[0]=x-y;}fn main(){}") =
   Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
 Example paired_run : trace
-  "fn f(b:bool){var x=0;var y=0;if(b){x=1;y=1;}else{x=2;y=2;}let z:int[0]=x-y;print(x,z);}fn main(){f(true);f(false);}" =
+  "fn f(b:bool){let mut x:int=0;let mut y:int=0;if(b){x=1;y=1;}else{x=2;y=2;}let z:int[0]=x-y;print(x,z);}fn main(){f(true);f(false);}" =
   Some (Some Unit,[[Int 1;Int 0];[Int 2;Int 0]]).
 Proof. vm_compute. reflexivity. Qed.
 
@@ -282,17 +282,17 @@ Example constructor_expression_span :
     Some ("ConstraintViolation",(40,52)).
 Proof. vm_compute. reflexivity. Qed.
 Example observed_expression_span :
-  primaryAt "type H is int[0..1];fn main(){let h=H(1);print(base(h),h + 2);}" =
-    Some ("ConstraintViolation",(55,60)).
+  primaryAt "type H is int[0..1];fn main(){let h:H=H(1);print(base(h),h + 2);}" =
+    Some ("ConstraintViolation",(57,62)).
 Proof. vm_compute. reflexivity. Qed.
 Example repeated_divisor :
-  primaryAt "fn main(){var x=0;print(1/x,2/0);}" = Some ("ZeroDivisor",(29,30)).
+  primaryAt "fn main(){let mut x:int=0;print(1/x,2/0);}" = Some ("ZeroDivisor",(37,38)).
 Proof. vm_compute. reflexivity. Qed.
 Example flow_on_left :
-  primaryAt "fn main(){var x=1;print(x/0,2%0);}" = Some ("ZeroDivisor",(29,30)).
+  primaryAt "fn main(){let mut x:int=1;print(x/0,2%0);}" = Some ("ZeroDivisor",(37,38)).
 Proof. vm_compute. reflexivity. Qed.
 Example unbound_initializer :
-  primaryAt "fn main(){let value = value;}" = Some ("UnknownName",(22,27)).
+  primaryAt "fn main(){let value:int = value;}" = Some ("UnknownName",(26,31)).
 Proof. vm_compute. reflexivity. Qed.
 Example alias_root :
   primaryAt "type A is B; type B is NoSuchType; fn main(){}" = Some ("UnknownType",(23,33)).
@@ -334,7 +334,7 @@ Example repeated_constructor :
     Some ("ConstraintViolation",(45,48)).
 Proof. vm_compute. reflexivity. Qed.
 Example flow_through_alias :
-  primaryAt "fn main(){var x=0;let y=x;print(1/y,2/0);}" = Some ("ZeroDivisor",(37,38)).
+  primaryAt "fn main(){let mut x:int=0;let y:int=x;print(1/y,2/0);}" = Some ("ZeroDivisor",(49,50)).
 Proof. vm_compute. reflexivity. Qed.
 Example annotated_constructor :
   primaryAt "type H is int[0..1]; fn main(){let x:H=H(2);}" = Some ("ConstraintViolation",(41,42)).
@@ -347,16 +347,16 @@ Example independent_product :
     Some ("InvalidOperation",(43,44)).
 Proof. vm_compute. reflexivity. Qed.
 Example alias_constructor_phase :
-  primaryAt "type H is int[0..1];fn main(){var x=2;let y=x;print(H(y));print(1/0);}" =
-    Some ("ZeroDivisor",(65,66)).
+  primaryAt "type H is int[0..1];fn main(){let mut x:int=2;let y:int=x;print(H(y));print(1/0);}" =
+    Some ("ZeroDivisor",(77,78)).
 Proof. vm_compute. reflexivity. Qed.
 Example flow_candidate_span :
-  primaryAt "type H is int[0..1];fn main(){var x=2;print(H(x));}" =
-    Some ("ConstraintViolation",(46,47)).
+  primaryAt "type H is int[0..1];fn main(){let mut x:int=2;print(H(x));}" =
+    Some ("ConstraintViolation",(54,55)).
 Proof. vm_compute. reflexivity. Qed.
 Example flow_assignment_span :
-  primaryAt "type H is int[0..1];fn main(){var x=2;var a:H=0;a=x;}" =
-    Some ("ConstraintViolation",(48,49)).
+  primaryAt "type H is int[0..1];fn main(){let mut x:int=2;let mut a:H=0;a=x;}" =
+    Some ("ConstraintViolation",(60,61)).
 Proof. vm_compute. reflexivity. Qed.
 Example annotation_constructor_and_value :
   primaryAt "type H is int[0..1];fn main(){let a:H=H(H);}" =
@@ -367,12 +367,12 @@ Example nested_unary_failure :
     Some ("InvalidOperation",(38,39)).
 Proof. vm_compute. reflexivity. Qed.
 Example transitive_failed_dependency :
-  primaryAt "type H is int[0..1];fn main(){let a=1/0;let b=a;print(b,missing);}" =
-    Some ("UnknownName",(56,63)).
+  primaryAt "type H is int[0..1];fn main(){let a:int=1/0;let b:int=a;print(b,missing);}" =
+    Some ("UnknownName",(64,71)).
 Proof. vm_compute. reflexivity. Qed.
 Example suppressed_dependency :
-  primaryAt "type H is int[0..1];fn main(){let a=1/0;let b=a;print(b);}" =
-    Some ("ZeroDivisor",(37,38)).
+  primaryAt "type H is int[0..1];fn main(){let a:int=1/0;let b:int=a;print(b);}" =
+    Some ("ZeroDivisor",(41,42)).
 Proof. vm_compute. reflexivity. Qed.
 Example binary_and_unary_minus :
   primaryAt "type H is int[0..1];fn main(){print(1/0- -true);}" =

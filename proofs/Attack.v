@@ -16,7 +16,7 @@ type Miss is Damage[5];
 type Normal is Damage \ (Critical | Miss);
 
 fn attack(hp: HP) -> HP {
-    let damage = ?Damage;
+    let damage: Damage = ?Damage;
     if (damage in Critical) {
         return hp - base(damage) * 2;
     } else if (damage in Normal) {
@@ -27,7 +27,7 @@ fn attack(hp: HP) -> HP {
 }
 
 fn main() {
-    var hp: HP = 100;
+    let mut hp: HP = 100;
     for (turn in int[1..5]) {
         hp = attack(hp);
         print(turn, hp);

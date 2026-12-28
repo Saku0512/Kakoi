@@ -19,7 +19,7 @@ SOURCES = {
     "InvalidToken": b"fn main(){\x1b}",
     "SyntaxError": b"fn main(){\r\n",
     "UnsupportedExtension": b"fn main(){print(odds{true});}",
-    "DuplicateBinding": b"fn main(){let x=1;let x=2;}",
+    "DuplicateBinding": b"fn main(){let x:int=1;let x:int=2;}",
     "InvalidEntry": b"fn main(x:int){}",
     "UnknownType": b"type T is Absent;fn main(){}",
     "UnknownName": 'fn main(){\r\n\tprint("海",missing);\r\n}'.encode(),
@@ -27,14 +27,14 @@ SOURCES = {
     "InvalidDeclaration": b"type T is bool[1];fn main(){}",
     "MissingReturn": b"fn missing()->int{} fn main(){}",
     "WrongArity": b"fn main(){print(base());}",
-    "NotMutable": b"fn main(){let x=1;x=2;}",
+    "NotMutable": b"fn main(){let x:int=1;x=2;}",
     "WrongType": b"fn main(){let flag:bool=1;}",
     "InvalidOperation": b"fn main(){print(true+1);}",
     "InvalidPolicy": b"type T is int=>wrap;fn main(){}",
     "InvalidEffect": b"type T is int where ?bool;fn main(){}",
     "PredicateError": b"type T is int where 1/value>0;fn main(){let n:T=0;}",
     "ZeroDivisor": b"fn main(){print(1/0);}",
-    "ConstraintViolation": b"fn main(){var hour:int[0..23]=24;}",
+    "ConstraintViolation": b"fn main(){let mut hour:int[0..23]=24;}",
     "InvalidDomain": b"fn main(){print(?int);}",
     "MissingEvidence": b"fn main(){for(i in int[0..2]){let z:int[2]=?int[0..2]+i;}}",
     "UnsupportedCore": b"fn main(){for(i in bool){print(i);}}",
@@ -138,7 +138,7 @@ class Guidance(unittest.TestCase):
                 self.assertNotIn("requires", note)
 
     def test_phase_order_and_notes_before_hints(self):
-        self.src.write_bytes(b"fn main(){print(1/0,unbound);let x=1;x=2;"
+        self.src.write_bytes(b"fn main(){print(1/0,unbound);let x:int=1;x=2;"
                              b"for(i in int[5..6]){for(j in int[1..2]){let y:int[0..6]=i+j;}}}")
         ja = self.cli("check", self.src, "--lang", "ja", status=1)
         codes = ["UnknownName", "NotMutable", "ZeroDivisor", "ConstraintViolation"]
@@ -207,7 +207,7 @@ class Guidance(unittest.TestCase):
 
     def test_different_constraints_on_later_ranks(self):
         # Neither the expected suffix nor the observed string is a message delimiter.
-        src = ('fn main(){for(i in int[0..1]){var s="a, got c";'
+        src = ('fn main(){for(i in int[0..1]){let mut s:string="a, got c";'
                'if(?bool){if(i==0){s="bad";}else{s="apple, got q";}}'
                'let x:string[prefix:"a",suffix:", got c"]=s;}}')
         self.src.write_text(src, encoding="utf-8")
@@ -245,7 +245,7 @@ class Guidance(unittest.TestCase):
             ('fn main(){let x:int[2..1]=?int[0..5];}', "空集合", "[empty]"),
             ('fn main(){let x:string[len:2]="海";}', "スカラー値の数は 1", "候補は 1"),
             ('fn main(){let x:string[bytes:2]="海";}', "バイト数は 3", "候補は 3"),
-            ("fn main(){var c='k';if(?bool){c='a';}let x:char['z']=c;}", "文字の制約", "必要な値は char、"),
+            ("fn main(){let mut c:char='k';if(?bool){c='a';}let x:char['z']=c;}", "文字の制約", "必要な値は char、"),
             ("type Int is bool;fn main(){print(Int(true)+1);}", "基本型 bool と int", "[Bool, Int]"),
             ("fn main(){print(!1);}", "基本型 int", "[Int]"),
             (r"type A is int \ int[3..5];fn main(){let x:A=4;}", "3..5 を除くすべての整数", "all except"),

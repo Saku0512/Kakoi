@@ -79,7 +79,7 @@ macro_rules! source_codes {
 
 source_codes! {
     InvalidEncoding => 1, InvalidToken => 1,
-    SyntaxError => 2,
+    SyntaxError => 2, MissingType => 2, ObsoleteSyntax => 2,
     UnsupportedExtension => 3,
     DuplicateBinding => 4, InvalidEntry => 4, UnknownType => 4, UnknownName => 4,
     DependencyCycle => 4, InvalidDeclaration => 4,

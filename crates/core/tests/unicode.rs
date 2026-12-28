@@ -41,7 +41,7 @@ fn scalar_ranges_are_typed_and_refined() {
     run(
         r"type Edge is char['\u{d7ff}'..'\u{e000}'];type E is char['z'..'a'];
  type Letters is C['A'..'Z'|'猫'];type C is char['B'..'z'|'猫'];
- fn main(){var x:Letters='猫';print(x,'A' in Letters,'B' in Letters,'Z' in Letters,'a' in E);
+ fn main(){let mut x:Letters='猫';print(x,'A' in Letters,'B' in Letters,'Z' in Letters,'a' in E);
  x='Z';print(base(x),x<'猫','\u{d7ff}' in Edge,'\u{e000}' in Edge,'\u{e001}' in Edge);}",
         "猫 false true true false\nZ true true true false\n",
     );
@@ -70,7 +70,7 @@ fn scalar_ranges_are_typed_and_refined() {
             "x",
         ),
         (
-            "fn main(){var c:char['猫']='猫';c='犬';}",
+            "fn main(){let mut c:char['猫']='猫';c='犬';}",
             "ConstraintViolation",
             "c",
         ),
@@ -83,7 +83,7 @@ fn scalar_ranges_are_typed_and_refined() {
 fn utf8_conditions_compose_and_keep_refinements() {
     run(
         r#"type File is string[suffix:".koi",len:5..9];type Label is File[prefix:"海",bytes:7..10];
- fn main(){var f:Label="海.koi";if(f in File){f="海a.koi";}
+ fn main(){let mut f:Label="海.koi";if(f in File){f="海a.koi";}
  print(f,"a.koi" in Label,"海.koi" in Label,"海.koi" in Label[len:6]);
  print("é" in string[len:2,bytes:3],"é" in string[prefix:"e"],"a\u{0}b" in string[suffix:"\u{0}b",bytes:3]);
  print("" in string[prefix:"",suffix:"",bytes:0],"A" in string[prefix:"a"]);}"#,
@@ -161,7 +161,7 @@ fn char_membership_uses_dense_ranks_and_preserves_the_candidate() {
         );
     }
     run(
-        "type A is char;type B is char['猫'];fn main(){let x=A('猫');let y:B=base(x);print(x in B,x,y,base(x)==base(y));}",
+        "type A is char;type B is char['猫'];fn main(){let x:A=A('猫');let y:B=base(x);print(x in B,x,y,base(x)==base(y));}",
         "true 猫 猫 true\n",
     );
     for policy in ["clamp", "wrap", "bounce"] {
@@ -212,7 +212,7 @@ fn invalid_ranges_are_not_feature_gaps() {
         "false true false true\n",
     );
     reject(
-        "type T is char['a'..'z' step 2];fn main(){let x=;}",
+        "type T is char['a'..'z' step 2];fn main(){let x:int=;}",
         "SyntaxError",
         ";",
     );

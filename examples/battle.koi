@@ -2,10 +2,10 @@ type HP is int[0..25] => clamp;
 type Damage is int[1..8];
 
 fn main() {
-    var hp: HP = 25;
+    let mut hp: HP = 25;
     for (turn in int[1..5]) {
         if (hp > 0) {
-            let hit = ?Damage;
+            let hit: Damage = ?Damage;
             hp -= base(hit);
             print("Turn", turn, "damage", hit, "HP", hp);
         } else {

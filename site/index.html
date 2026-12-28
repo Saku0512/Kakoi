@@ -65,7 +65,7 @@
 <pre class="kakoi"><code>type Hour is int[0..23] =&gt; wrap;
 
 fn main() {
-    var hour: Hour = 23;
+    let mut hour: Hour = 23;
     hour += 1;
     print(hour);  // 0
 }</code></pre>

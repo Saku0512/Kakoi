@@ -117,6 +117,8 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             _ => "この文字はここでは使えません。",
         },
         SyntaxError => return syntax(message),
+        MissingType => "束縛には宣言する型が必要です。",
+        ObsoleteSyntax => "var は廃止されました。変更可能な束縛には let mut を使ってください。",
         UnsupportedExtension => return format!("「{}」に必要な拡張機能が無効です。", name()),
         DuplicateBinding if message == "cannot declare 'print'" => {
             "組み込みの print は宣言し直せません。"

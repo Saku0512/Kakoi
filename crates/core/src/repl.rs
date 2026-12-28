@@ -75,11 +75,10 @@ impl Session {
             Err(e) => return Ok(rejected(vec![e], start)),
         };
         // Retain explicit annotations verbatim, including inline restrictions.
-        // For inferred types the checker supplies any nominal identity.
         let mut bindings = vec![];
         for stmt in &file.entries[0].body {
             if let parse::Stmt::Bind(mutable, name, annotation, rhs) = stmt {
-                let keyword = if *mutable { "var" } else { "let" };
+                let keyword = if *mutable { "let mut" } else { "let" };
                 let head = match annotation {
                     parse::Annotation::Scalar(_) => Some(&source[name.1.1..rhs.span.0]),
                     _ => None,
@@ -98,19 +97,11 @@ impl Session {
             return Err(io::Error::other("incorrect session result count"));
         }
         let mut saved = String::new();
-        for ((keyword, name, head), nominal) in bindings.into_iter().zip(names) {
+        for ((keyword, name, head), _nominal) in bindings.into_iter().zip(names) {
             saved.push_str(keyword);
             saved.push(' ');
             saved.push_str(name);
-            if let Some(head) = head {
-                saved.push_str(head);
-            } else {
-                if let Some(ty) = nominal {
-                    saved.push(':');
-                    saved.push_str(&ty);
-                }
-                saved.push('=');
-            }
+            saved.push_str(head.expect("checked bindings have an explicit type"));
             saved.push_str("0;\n");
         }
         if end > start {

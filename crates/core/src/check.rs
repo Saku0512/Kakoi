@@ -1766,7 +1766,6 @@ impl<'a> Checker<'a> {
                     && self.errors.len() == before;
                 let domain = match annotation {
                     Annotation::Scalar(_) => annotated,
-                    Annotation::Inferred => candidate.and_then(|v| self.infer(v)),
                     Annotation::Unsupported => None,
                 };
                 if !self.reserve(*dest) {

@@ -200,7 +200,7 @@ Example limits : syntaxOK "type Digit is int[0..9] @expires(3min) @uses(1);" = t
 Proof. vm_compute. reflexivity. Qed.
 Example separated_unit : syntaxOK "type T is int @expires(3 min);" = false.
 Proof. vm_compute. reflexivity. Qed.
-Example separated_draw : syntaxOK "fn main(){let a=3/* gap */?T;}" = false.
+Example separated_draw : syntaxOK "fn main(){let a:int=3/* gap */?T;}" = false.
 Proof. vm_compute. reflexivity. Qed.
 Example floating_ranges : syntaxOK "type T is float[0.1..2.0];" = true.
 Proof. vm_compute. reflexivity. Qed.
@@ -216,13 +216,13 @@ Example attack_syntax : syntaxOK
  type Miss is Damage[5];
  type Normal is Damage \ (Critical | Miss);
  fn attack(hp: HP) -> HP {
-   let damage = ?Damage;
+   let damage: Damage = ?Damage;
    if (damage in Critical) {return hp - base(damage) * 2;}
    else if (damage in Normal) {return hp - base(damage);}
    else {return hp;}
  }
  fn main() {
-   var hp:HP=100;
+   let mut hp:HP=100;
    for (turn in int[1..5]) {hp = attack(hp); print(turn,hp);}
  }" = true.
 Proof. vm_compute. reflexivity. Qed.

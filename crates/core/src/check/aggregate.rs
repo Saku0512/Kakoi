@@ -664,8 +664,7 @@ mod tests {
 
     #[test]
     fn selectors_use_local_bindings_before_enum_declarations() {
-        let shadow =
-            "type Status is enum { ok, failed }; fn main(){let Status={ok:7};print(Status.ok);}";
+        let shadow = "type Status is enum { ok, failed }; fn main(){let Status:struct{ok:int;}={ok:7};print(Status.ok);}";
         let program = crate::check(shadow.as_bytes()).unwrap();
         let mut output = Vec::new();
         program.interpret(&mut output).unwrap();
@@ -701,8 +700,7 @@ mod tests {
             "{errors:?}"
         );
 
-        let shadowed =
-            "type Status is enum { ok }; fn main(){let Status={other:7};print(Status.ok);}";
+        let shadowed = "type Status is enum { ok }; fn main(){let Status:struct{other:int;}={other:7};print(Status.ok);}";
         let errors = crate::check_all(shadowed.as_bytes()).err().unwrap();
         assert!(
             errors
@@ -721,7 +719,7 @@ mod tests {
             "{errors:?}"
         );
 
-        let scalar = "fn main(){let x=7;print(x.nope);}";
+        let scalar = "fn main(){let x:int=7;print(x.nope);}";
         let errors = crate::check_all(scalar.as_bytes()).err().unwrap();
         assert!(
             errors
@@ -775,7 +773,7 @@ mod tests {
     #[test]
     fn completed_fields_are_invariant_across_bindings_and_calls() {
         let source = "type Hour is int[0..23] => wrap; type Clock is struct {hour:Hour;}; \
-            fn consume(c:Clock) {} fn main(){let raw={hour:24};let c:Clock=raw;consume(raw);}";
+            fn consume(c:Clock) {} fn main(){let raw:struct{hour:int;}={hour:24};let c:Clock=raw;consume(raw);}";
         let errors = crate::check_all(source.as_bytes()).err().unwrap();
         assert!(
             errors.iter().any(|e| e.code == "WrongType"

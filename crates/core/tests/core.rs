@@ -48,7 +48,7 @@ fn invalid_tokens() {
 }
 #[test]
 fn strict_spans() {
-    let s = "fn main(){/*日*/ var h:int[0..23]=23; h += 1;}";
+    let s = "fn main(){/*日*/ let mut h:int[0..23]=23; h += 1;}";
     let start = s.rfind("h +=").unwrap();
     assert_eq!(
         check(s.as_bytes()).unwrap_err().span,
@@ -60,12 +60,12 @@ fn strict_spans() {
         "hour",
     );
     rejects(
-        "type H is int[0..23];fn main(){let a=H(20+4);}",
+        "type H is int[0..23];fn main(){let a:H=H(20+4);}",
         "ConstraintViolation",
         "20+4",
     );
     rejects(
-        "type H is int[0..23];fn main(){let h=H(23);print(h+1);}",
+        "type H is int[0..23];fn main(){let h:H=H(23);print(h+1);}",
         "ConstraintViolation",
         "h+1",
     );
@@ -77,27 +77,27 @@ fn strict_spans() {
 }
 #[test]
 fn nominal_writes() {
-    let types = "type H is int[0..23]=>wrap;type N is H;fn main(){let h=H(23);";
+    let types = "type H is int[0..23]=>wrap;type N is H;fn main(){let h:H=H(23);";
     for (body, code, at) in [
         ("let n:N=h+0;}", "WrongType", "n"),
-        ("let n=N(h);}", "WrongType", "h"),
+        ("let n:N=N(h);}", "WrongType", "h"),
         ("let n:int=h;}", "WrongType", "n"),
         ("let n:N=24;}", "ConstraintViolation", "n"),
         ("let n:H[0..11]=25;}", "ConstraintViolation", "n"),
-        ("let v=N(3)+h;}", "WrongType", "+"),
+        ("let v:N=N(3)+h;}", "WrongType", "+"),
         ("print(h==N(3));}", "WrongType", "=="),
     ] {
         rejects(&format!("{types}{body}"), code, at)
     }
     expect(
-        &format!("{types}let n=N(base(h));let w=h+1;print(n,w,h+1==24,base(h+1),h+1);}}"),
+        &format!("{types}let n:N=N(base(h));let w:H=h+1;print(n,w,h+1==24,base(h+1),h+1);}}"),
         "23 0 true 24 0\n",
     );
 }
 #[test]
 fn ranges_and_forward_references() {
     expect(
-        "type A is B[-3..4]=>wrap; fn main()->void{var a:A=5;print(a);a-=1;print(a);a=14;print(a);} type B is int[-1..6];",
+        "type A is B[-3..4]=>wrap; fn main()->void{let mut a:A=5;print(a);a-=1;print(a);a=14;print(a);} type B is int[-1..6];",
         "-1\n4\n2\n",
     );
     expect(
@@ -125,7 +125,7 @@ fn ranges_and_forward_references() {
 #[test]
 fn expressions() {
     expect(
-        "fn main(){let value=2; var clamp=3;clamp+=value*4;print(10-3-1,clamp,-7/3,-7%3,7%-3, --8, !false, true>false);print();}",
+        "fn main(){let value:int=2; let mut clamp:int=3;clamp+=value*4;print(10-3-1,clamp,-7/3,-7%3,7%-3, --8, !false, true>false);print();}",
         "6 11 -2 -1 1 8 true true\n\n",
     );
     expect(
@@ -134,23 +134,52 @@ fn expressions() {
     );
     rejects("fn main(){print(1<2<3);}", "SyntaxError", "<");
     rejects("fn main(){print(3/(1-1));}", "ZeroDivisor", "/");
-    rejects("fn main(){var a=0;print(3%a);}", "ZeroDivisor", "%");
+    rejects("fn main(){let mut a:int=0;print(3%a);}", "ZeroDivisor", "%");
     rejects("fn main(){print(true+1);}", "InvalidOperation", "+");
-    rejects("fn main(){let a=1; a=2;}", "NotMutable", "a");
-    rejects("fn main(){let a=a;}", "UnknownName", "a");
-    rejects("fn main(){var a:int;}", "SyntaxError", ";");
-    rejects("fn main(){let a=1;var a=2;}", "DuplicateBinding", "a");
+    rejects("fn main(){let a:int=1; a=2;}", "NotMutable", "a");
+    rejects("fn main(){let a:int=a;}", "UnknownName", "a");
+    rejects("fn main(){let mut a:int;}", "SyntaxError", ";");
     rejects(
-        "fn main(){let print=0;print(1);}",
+        "fn main(){let a:int=1;let mut a:int=2;}",
+        "DuplicateBinding",
+        "a",
+    );
+    rejects(
+        "fn main(){let print:int=0;print(1);}",
         "InvalidOperation",
         "print",
     );
     rejects("fn main(){print(1,);}", "SyntaxError", ")");
-    rejects("fn main(){let x = int(1,2);}", "WrongArity", "int");
+    rejects("fn main(){let x:int = int(1,2);}", "WrongArity", "int");
     rejects("fn main(){print(1)}", "SyntaxError", "}");
     rejects("fn main(){};", "SyntaxError", ";");
     rejects("fn main(){}fn main(){}", "DuplicateBinding", "main");
     rejects("type A is int;", "InvalidEntry", "");
+}
+
+#[test]
+fn bindings_require_declared_types_and_use_let_mut() {
+    expect(
+        "type Percentage is int[0..100]=>clamp;fn main(){
+            let initial:Percentage=120;
+            let mut current:Percentage=initial;
+            current=-5;
+            print(initial,current);
+        }",
+        "100 0\n",
+    );
+    for source in [
+        "fn main(){let inferred=1;}",
+        "fn main(){let mut inferred=1;}",
+    ] {
+        rejects(source, "MissingType", "=");
+    }
+    let constructor = "type Count is int;fn main(){let value=Count(1);}";
+    let error = check(constructor.as_bytes()).unwrap_err();
+    assert_eq!(error.code, "MissingType");
+    assert_eq!(&constructor[error.span.0..error.span.1], "=");
+    assert!(error.message.contains("constructor-style declarations"));
+    rejects("fn main(){var legacy:int=3;}", "ObsoleteSyntax", "var");
 }
 #[test]
 fn resource_limits() {
@@ -164,7 +193,7 @@ fn resource_limits() {
     }
     let body = "x=x*x;".repeat(22);
     assert_eq!(
-        check(format!("fn main(){{var x=2;{body}}}").as_bytes())
+        check(format!("fn main(){{let mut x:int=2;{body}}}").as_bytes())
             .unwrap_err()
             .code,
         "ResourceLimit"

@@ -46,9 +46,9 @@ fn exact_values_and_contextual_endpoints() {
         fn third(n:int)->rational { return rational(n)/rational(3); }
         fn inside(x:rational)->bool { return x in Half; }
         fn main() {
-            let a = rational(1)/rational(2);
-            let b = third(-1);
-            let n = rational(340282366920938463463374607431768211457);
+            let a: rational = rational(1)/rational(2);
+            let b: rational = third(-1);
+            let n: rational = rational(340282366920938463463374607431768211457);
             print(a, b, a+b, b-a, a*b, a/b, -b, n*n/n, 1/2);
             print(Positive(a), Choices::size, Half::max, inside(a), b in Unit, a in Choices, a in rational(1/2..2/3], a in rational[..1/2));
             print(rational(0)/rational(-9), a+a, a+a==rational(1), b< -a, b >= -a);

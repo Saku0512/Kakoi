@@ -7,7 +7,7 @@ Set Implicit Arguments.
 Open Scope nat_scope.
 
 Inductive token :=
-| Ty | FamilyKw | IsKw | FnKw | Main | VarKw | LetKw | ReturnKw | ForKw | InKw
+| Ty | FamilyKw | IsKw | FnKw | Main | VarKw | LetKw | MutKw | ReturnKw | ForKw | InKw
 | IfKw | ElseKw | IntKw | BoolKw | WhereKw | OddsKw | TrueKw | FalseKw
 | Id (i : nat) | Digits (n : nat)
 | Lp | Rp | Lb | Rb | Lc | Rc | Semi | Colon | Bar | Dot | Dots | At
@@ -122,7 +122,7 @@ Definition parseProgram (ts : tokens) :=
   | Some ((t,l,h),a) =>
     match shortPolicy a with
     | Some ((p,q), FnKw :: Main :: Lp :: Rp :: Lc ::
-               VarKw :: Id x :: Colon :: Id u :: Assign :: b) =>
+               LetKw :: MutKw :: Id x :: Colon :: Id u :: Assign :: b) =>
       if Nat.eqb t u then
         match signed b with
         | Some (v,Semi :: body) =>

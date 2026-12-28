@@ -23,8 +23,18 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         SyntaxError => (
             "The tokens do not form a complete program. Check delimiters and terminate statements with a semicolon.",
-            "fn main(){let n=1;print(n);}",
+            "fn main(){let n:int=1;print(n);}",
             "括弧の対応と文末のセミコロンを確認してください。",
+        ),
+        MissingType => (
+            "Every binding must declare its destination type between the name and '='. Add ': Type' to the declaration.",
+            "fn main(){let n:int=1;print(n);}",
+            "束縛名と = の間に「: 型」を追加してください。",
+        ),
+        ObsoleteSyntax => (
+            "The 'var' binding syntax was removed. Declare a mutable binding with 'let mut name: Type = value;'.",
+            "fn main(){let mut n:int=1;n=2;print(n);}",
+            "var を let mut に書き換えてください。",
         ),
         UnsupportedExtension => (
             "A required extension is disabled. This compiler enables none. Use a core operation such as a single draw instead of an odds calculation when you only need a sample.",
@@ -33,7 +43,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         DuplicateBinding => (
             "A name is already in use in this scope. Rename the second declaration or assign to an existing variable.",
-            "fn main(){var x=1;x=2;print(x);}",
+            "fn main(){let mut x:int=1;x=2;print(x);}",
             "同じスコープ内では別の名前を使うか、宣言済みの変数に代入してください。",
         ),
         InvalidEntry => (
@@ -48,7 +58,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         UnknownName => (
             "A value or callee is not in scope. Check the spelling and declare local bindings before use.",
-            "fn main(){let total=3;print(total);}",
+            "fn main(){let total:int=3;print(total);}",
             "名前の綴りを確認し、使う前に同じスコープか外側で宣言してください。",
         ),
         DependencyCycle => (
@@ -67,9 +77,9 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "関数には宣言された個数の引数を、コンストラクタや変換には引数を一つ渡してください。",
         ),
         NotMutable => (
-            "The target is immutable. Use var for a changing value or copy a loop index into a separate variable.",
-            "fn main(){var n=1;n+=1;print(n);}",
-            "変更する値には var を使ってください。ループ変数は別の変数にコピーできます。",
+            "The target is immutable. Use let mut for a changing value or copy a loop index into a separate variable.",
+            "fn main(){let mut n:int=1;n+=1;print(n);}",
+            "変更する値には let mut を使ってください。ループ変数は別の変数にコピーできます。",
         ),
         WrongType => (
             "The required type and the supplied type differ. Check nominal names as well as base types. Use base to remove a name when appropriate.",
@@ -88,12 +98,12 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         InvalidEffect => (
             "A validation predicate or helper uses an effect or a dependency whose termination is not established. Use pure terminating operations.",
-            "fn main(){let x=1;print(x);}",
+            "fn main(){let x:int=1;print(x);}",
             "述語とその補助関数から抽選や入出力を除き、検証が終了するようにしてください。",
         ),
         ZeroDivisor => (
             "Division or remainder has a zero divisor. Use a nonzero divisor. A divisor that is zero on only some paths can also fail at runtime.",
-            "fn main(){let d=?int[0..2];if(d!=0){print(12/d);}}",
+            "fn main(){let d:int=?int[0..2];if(d!=0){print(12/d);}}",
             "除算や剰余の計算に入る前に、除数が 0 でないことを確認してください。",
         ),
         InvalidDomain => (
@@ -113,7 +123,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         PredicateError => (
             "A required predicate failed while it was evaluated. Check the underlying operation and supply a value for which it completes.",
-            "fn main(){let n=1;print(1/n);}",
+            "fn main(){let n:int=1;print(1/n);}",
             "述語の中で失敗した演算を確認し、正常に評価できる値を使ってください。",
         ),
         MissingReturn => (
@@ -123,7 +133,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         MissingEvidence => (
             "The checker cannot prove that every candidate fits. Guard the same value before the write instead of drawing again.",
-            "fn main(){let x=?int[0..10];if(x<10){let n:int[0..9]=x;print(n);}}",
+            "fn main(){let x:int=?int[0..10];if(x<10){let n:int[0..9]=x;print(n);}}",
             "代入する値そのものを条件で絞り込み、確認後に抽選し直さないでください。",
         ),
         UnsupportedCore => (
@@ -133,7 +143,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
         ),
         ResourceLimit => (
             "A compiler work limit stopped checking before a complete verdict. Reduce nesting or the number of alternatives. This is not a rejection of the program by the language.",
-            "fn main(){let x=true;print(!x);}",
+            "fn main(){let x:bool=true;print(!x);}",
             "式の入れ子や分岐の候補数を減らしてください。検査は完了していません。",
         ),
         InternalError => (

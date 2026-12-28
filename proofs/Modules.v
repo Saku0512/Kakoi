@@ -76,16 +76,13 @@ Definition bindLocal env d x mut v :=
             ((x,l)::frame)::outer)
     else None end.
 Definition bindSource ds parse env d x mut ts :=
-  let! (annotation,r) :=
-    match ts with
-    | Mark ":"::more => let! (t,rest) := demand UnknownType (readType ds more) in Accepted (Some t,rest)
-    | _ => Accepted (None,ts) end in
+  let! (annotation,r) := match ts with
+    | Mark ":"::more => demand UnknownType (readType ds more)
+    | _ => refusal InvalidStatement end in
   let! rhs := requireMark "=" r in
-  let! (a,tail) := parseDestination annotation parse rhs in
+  let! (a,tail) := parseDestination (Some annotation) parse rhs in
   let! after := requireMark ";" tail in
-  let! v := withFlow env a (match annotation with Some t => checkWrite false t a
-    | _ => if mut && anonymous (label a) && integral (label a) && pending a then
-          Accepted (payload a) else checkObservation a end) in
+  let! v := withFlow env a (checkWrite false annotation a) in
   let! (f,next) := demand (if noVoid v then DuplicateBinding else WrongType)
                            (bindLocal env d x mut v) in Accepted (f,next,after).
 (* A conditional invalidation borrows the computed operand in place. No
@@ -194,28 +191,28 @@ Definition returnSource env out (parse : reportReader expr) d ts :=
    the rest of the block but no runtime value or proof of membership. *)
 Definition dormantBinding ds parse env d x mut ts :=
   let! (annotation,r) := match ts with
-    | Mark ":"::more => let! (t,rest) := demand UnknownType (readType ds more) in Accepted (Some t,rest)
-    | _ => Accepted (None,ts) end in
+    | Mark ":"::more => demand UnknownType (readType ds more)
+    | _ => refusal InvalidStatement end in
   let! rhs := requireMark "=" r in
-  let! (a,tail) := parseDestination annotation parse rhs in
+  let! (a,tail) := parseDestination (Some annotation) parse rhs in
   let! after := requireMark ";" tail in
-  match annotation,known a,env with
-  | Some t,None,frame::outer =>
-    if ordinaryMatch t a && noVoid a then
+  match known a,env with
+  | None,frame::outer =>
+    if ordinaryMatch annotation a && noVoid a then
       if absent frame x then
-        Accepted (((x,Local (List.length d) t mut None)::frame)::outer,d++[(kind t,true)],after)
+        Accepted (((x,Local (List.length d) annotation mut None)::frame)::outer,d++[(kind annotation,true)],after)
       else refusal DuplicateBinding
     else refusal WrongType
-  | _,_,_ =>
+  | _,_ =>
     let! (f,next,rest) := bindSource ds parse env d x mut ts in Accepted (next,allocated f,rest) end.
 Fixpoint dormant fuel ds fs (walk:walker) pos env d ts : diagnosed fragment :=
   match fuel,ts with
-  | S k,Name kw::Name x::r =>
-      if String.eqb kw "let" || String.eqb kw "var" then
-        let! (next,d',tail) := withinSite (StatementSite pos) (withinSite (LocalSite x)
-          (dormantBinding ds (readExpression fuel ds fs env 1) env d x (String.eqb kw "var") r)) in
-        dormant k ds fs walk (S pos) next d' tail
-      else walk env d ts
+  | S k,Name "let"::Name "mut"::Name x::r
+  | S k,Name "let"::Name x::r =>
+      let mut := match ts with Name "let"::Name "mut"::_ => true | _ => false end in
+      let! (next,d',tail) := withinSite (StatementSite pos) (withinSite (LocalSite x)
+        (dormantBinding ds (readExpression fuel ds fs env 1) env d x mut r)) in
+      dormant k ds fs walk (S pos) next d' tail
   | _,_ => walk env d ts end.
 Definition checkArm fuel ds fs walk reachable env d ts :=
   if reachable : bool then walk env d ts
@@ -408,8 +405,8 @@ Definition statementCode fuel ds fs out walk env d ts :=
     Accepted (v,env,[])
   | Name "if"::r => let! (v,tail) := conditional fuel ds fs parse walk env d r in Accepted (v,afterBlock (forgetFacts env) v,tail)
   | Name "for"::r => withinSite LoopSite (loopSource fuel ds fs walk env d r)
+  | Name "let"::Name "mut"::Name x::r => withinSite (LocalSite x) (bindSource ds parse env d x true r)
   | Name "let"::Name x::r => withinSite (LocalSite x) (bindSource ds parse env d x false r)
-  | Name "var"::Name x::r => withinSite (LocalSite x) (bindSource ds parse env d x true r)
   | Name x::Mark "("::r => callStatement fuel ds fs parse env d x r
   | Name x::Mark op::r => withinSite (LocalSite x) (assignSource parse env d x op r)
   | _ => refusal InvalidStatement end.
@@ -520,7 +517,7 @@ Definition resumeStatement fuel ts :=
   | _ => option_map snd (splitDecl false 0 ts) end.
 Definition suppress ts blocked :=
   match ts with
-  | Name "var"::Name x::_ | Name "let"::Name x::_ => x::blocked
+  | Name "let"::Name "mut"::Name x::_ | Name "let"::Name x::_ => x::blocked
   | _ => blocked end.
 (* Replay only independent expression roots. Keep each original suffix for
    byte positions, and respect precedence so a failed operand never becomes
@@ -544,7 +541,7 @@ Fixpoint initializer ts :=
   | _::r => initializer r end.
 Definition independentReads parse ts :=
   match ts with
-  | Name "let"::Name _::r | Name "var"::Name _::r =>
+  | Name "let"::Name "mut"::Name _::r | Name "let"::Name _::r =>
       siblingFailures parse false (initializer r)
   | Name "return"::r | Name "if"::Mark "("::r => siblingFailures parse false r
   | Name x::Mark "("::r => map (pushSite (CallSite x)) (siblingFailures parse false r)
@@ -559,7 +556,7 @@ Definition independent blocked e :=
   | _,_ => true end.
 Definition duplicateLocal (env:scopes) blocked ts :=
   match env,ts with
-  | frame::_,Name "var"::Name x::_ | frame::_,Name "let"::Name x::_ =>
+  | frame::_,Name "let"::Name "mut"::Name x::_ | frame::_,Name "let"::Name x::_ =>
       if absent frame x && negb (existsb (String.eqb x) blocked) then []
       else [Issue DuplicateBinding [LocalSite x] "" None None]
   | _,_ => [] end.

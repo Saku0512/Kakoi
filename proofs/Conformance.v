@@ -27,7 +27,7 @@ Example enum_record_line : stdout
   linesOf ["failed {a: [2, 3], z: 1}"].
 Proof. vm_compute. reflexivity. Qed.
 Example raw_membership : stdout
-  "type H is int[0..23]=>wrap;type R is struct{hour:H;};fn main(){let h:H=23;let stored=[h+1];print([h+1] in array<H>,{hour:h+1} in R,[H(24)] in array<H>,stored in array<H>,([]) in array<H>);}" =
+  "type H is int[0..23]=>wrap;type R is struct{hour:H;};fn main(){let h:H=23;let stored:array<H>=[h+1];print([h+1] in array<H>,{hour:h+1} in R,[H(24)] in array<H>,stored in array<H>,([]) in array<H>);}" =
   linesOf ["false false true true true"].
 Proof. vm_compute. reflexivity. Qed.
 Example nested_candidate : stdout
@@ -35,11 +35,11 @@ Example nested_candidate : stdout
   linesOf ["false [[0]]"].
 Proof. vm_compute. reflexivity. Qed.
 Example stored_membership : stdout
-  "type H is int[0..23]=>wrap;fn main(){let a=[24];print(a in array<H>);}" =
+  "type H is int[0..23]=>wrap;fn main(){let a:array<int>=[24];print(a in array<H>);}" =
   linesOf ["false"].
 Proof. vm_compute. reflexivity. Qed.
 Example layout_by_name : stdout
-  "type R is struct{z:int;a:int;};fn main(){let v={a:1,z:2};let w:R=v;print(w);}" =
+  "type R is struct{z:int;a:int;};fn main(){let v:struct{a:int;z:int;}={a:1,z:2};let w:R=v;print(w);}" =
   linesOf ["{a: 1, z: 2}"].
 Proof. vm_compute. reflexivity. Qed.
 Example evaluation_order : stdout
@@ -55,7 +55,7 @@ Example boolean_truth : stdout
   linesOf ["false"].
 Proof. vm_compute. reflexivity. Qed.
 Example exact_odds : stdout
-  "fn main(){print(odds{let x=?int[1..6];x>=5});}" =
+  "fn main(){print(odds{let x:int=?int[1..6];x>=5});}" =
   linesOf ["1/3"].
 Proof. vm_compute. reflexivity. Qed.
 Example sibling_fields : stdout
@@ -63,7 +63,7 @@ Example sibling_fields : stdout
   linesOf ["1 2"].
 Proof. vm_compute. reflexivity. Qed.
 Example whole_record_move : stdout
-  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f=e;print(f.a,f.b);}" =
+  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f:E=e;print(f.a,f.b);}" =
   linesOf ["1 2"].
 Proof. vm_compute. reflexivity. Qed.
 Example nested_index : stdout
@@ -75,11 +75,11 @@ Example discarded_owner : stdout
   linesOf ["2"].
 Proof. vm_compute. reflexivity. Qed.
 Example projection_exhausted : rejects
-  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let t=e.a;print(t);}" =
+  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let t:int=e.a;print(t);}" =
   true.
 Proof. vm_compute. reflexivity. Qed.
 Example moved_record : rejects
-  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f=e;print(e.a);}" =
+  "type T is int @uses(1);type E is struct{a:T;b:T;};fn main(){let e:E={a:1,b:2};let f:E=e;print(e.a);}" =
   true.
 Proof. vm_compute. reflexivity. Qed.
 Example zero_temporary : rejects

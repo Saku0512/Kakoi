@@ -27,7 +27,7 @@ type Name is string[len: 1..16];
 
 fn main() {
     let name: Name = &quot;Saku&quot;;
-    var hour: Hour = 23;
+    let mut hour: Hour = 23;
     hour += 1;
     print(name, hour);
 }</code></pre>
@@ -46,7 +46,7 @@ fn main() {
 <h2 id="reference">Reference</h2>
 <p>See the normative <a href="/Kakoi/en/reference/language/#programs-and-expressions">Programs and expressions</a> summary and grammar.</p>
 <h2 id="next">Next chapter</h2>
-<p>Continue to <a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a> to understand <code>let</code>, <code>var</code>, annotations, inference, and nominal identity.</p>
+<p>Continue to <a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a> to understand typed <code>let</code>, <code>let mut</code>, declared types, and nominal identity.</p>
 </article>
 <nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/philosophy/">Previous: Design philosophy</a><a href="/Kakoi/en/learn/bindings-and-values/">Next: Bindings and values</a></nav>
 </main>

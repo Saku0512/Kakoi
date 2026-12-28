@@ -93,7 +93,7 @@ ordinary 6
 ```console
 $ kakoi repl <<'KOI'
 type Position is int[0..10] => bounce;
-var p = Position(9)
+let mut p: Position = Position(9)
 p += 4
 p
 p in int[4..7]
