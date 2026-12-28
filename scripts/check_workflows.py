@@ -16,11 +16,7 @@ ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
-PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.4.0'"
-PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.4.0' "
-                 "&& github.event.release.prerelease == false")
-PAGES_DISPATCH = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
-PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE}) || ({PAGES_DISPATCH})"
+PAGES_TRIGGER = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 PAGES_BUILD = "needs.publication.outputs.mode != 'none'"
 PAGES_DEPLOY = "needs.publication.outputs.mode != 'none' && needs.build.result == 'success'"
 PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
@@ -249,11 +245,10 @@ def documentation_site(doc):
 
 
 def pages_preview(doc):
-    require(doc["on"] == {"push": {"branches": ["release/v0.4.0"]},
-                          "release": {"types": ["published"]}, "workflow_dispatch": {}}
+    require(doc["on"] == {"push": {"branches": ["main"]}}
             and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
             and set(doc["jobs"]) == {"publication", "build", "deploy"},
-            "Pages must publish only the reviewed branch or stable release event")
+            "Pages must publish only from main")
     publication, build, deploy = (doc["jobs"][name] for name in ("publication", "build", "deploy"))
     require(publication.get("if") == PAGES_TRIGGER
             and publication.get("outputs") == {"mode": "${{ steps.mode.outputs.mode }}"}
@@ -261,13 +256,10 @@ def pages_preview(doc):
             "Pages publication state must gate preview deployment")
     mode = publication["steps"][0]
     require(mode.get("id") == "mode"
-            and mode.get("env") == {"GH_TOKEN": "${{ github.token }}"}
-            and 'https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.4.0' in
-            mode.get("run", "")
-            and 'echo "mode=release" >> "$GITHUB_OUTPUT"' in mode["run"]
-            and 'echo "mode=preview" >> "$GITHUB_OUTPUT"' in mode["run"]
-            and 'echo "mode=none" >> "$GITHUB_OUTPUT"' in mode["run"],
-            "Pages publication gate must distinguish preview, release and published state")
+            and "env" not in mode
+            and mode.get("run", "").splitlines() == [
+                "set -eu", 'echo "mode=release" >> "$GITHUB_OUTPUT"'],
+            "Pages publication gate must select the checked main revision")
     require(build.get("needs") == "publication" and build.get("if") == PAGES_BUILD
             and "permissions" not in build
             and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
@@ -275,7 +267,7 @@ def pages_preview(doc):
     first, install, render, upload = build["steps"]
     checkout(first)
     require(first.get("with") == {
-                "ref": "${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.4.0' || github.sha }}",
+                "ref": "${{ github.sha }}",
                 "persist-credentials": "false"}
             and "if" not in install and "if" not in render and "if" not in upload
             and install.get("run", "").splitlines() == [
