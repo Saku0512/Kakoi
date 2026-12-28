@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>インストール · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/setup/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/setup/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-docs" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/ja/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/ja/setup/" aria-current="page">インストール</a></li><li><a href="/Kakoi/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/ja/playground/">Playground</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/setup/">English</a></nav></header><p class="preview" role="status">開発プレビュー · コンパイラ v0.4.0 は未リリースです</p>
+<div class="layout"><nav class="chapters" aria-label="章一覧">
+<details open><summary>章一覧</summary><ul><li><a href="/Kakoi/ja/">概要</a></li><li><a href="/Kakoi/ja/setup/" aria-current="page">インストール</a></li><li><a href="/Kakoi/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a></li><li><a href="/Kakoi/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a></li><li><a href="/Kakoi/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/ja/learn/boundary-behavior/">境界動作</a></li><li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a></li><li><a href="/Kakoi/ja/learn/clock/">最初のプログラム</a></li><li><a href="/Kakoi/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/diagnostics/">診断</a></li><li><a href="/Kakoi/ja/reference/">リファレンス</a></li><li><a href="/Kakoi/ja/reference/language/">言語仕様</a></li><li><a href="/Kakoi/ja/reference/compiler/">コンパイラリファレンス</a></li><li><a href="/Kakoi/ja/reference/cli/">CLI コマンド</a></li></ul></details></nav>
+<aside class="outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#prerequisites">対応ホストと前提ツール</a></li><li><a href="#linux-macos">Linux・macOS</a></li><li><a href="#windows-msi">Windows x86-64 MSI（コンパイラ v0.4.0）</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article class="documentation"><h1 id="kakoi-をインストールする">Kakoi をインストールする</h1>
+<p>このガイドはコンパイラ v0.4.0 を対象にします。POSIX インストーラーは常に公開済みの最新安定版を選ぶため、v0.4.0 を使う場合は先に<a href="https://github.com/Saku0512/Kakoi/releases">リリース一覧</a>へ v0.4.0 が掲載されていることを確認してください。v0.4.0 の配布物には後述の Windows MSI も含まれます。アーカイブ、インストーラー、メタデータは同じリリースのものだけを使います。</p>
+<h2 id="prerequisites">対応ホストと前提ツール</h2>
+<table>
+<thead>
+<tr>
+<th>ホスト</th>
+<th>選択される配布物</th>
+<th>ネイティブコンパイル用の外部ツール</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux x86-64、GNU libc</td>
+<td><code>x86_64-unknown-linux-gnu</code></td>
+<td>LLVM 19 の <code>opt</code>/<code>llc</code>、GCC、binutils、glibc ヘッダー</td>
+</tr>
+<tr>
+<td>Linux ARM64、GNU libc</td>
+<td><code>aarch64-unknown-linux-gnu</code></td>
+<td>LLVM 19 の <code>opt</code>/<code>llc</code>、GCC、binutils、glibc ヘッダー</td>
+</tr>
+<tr>
+<td>Linux x86-64、musl libc</td>
+<td><code>x86_64-unknown-linux-musl</code></td>
+<td>LLVM 19 の <code>opt</code>/<code>llc</code>、GCC、binutils、musl ヘッダー</td>
+</tr>
+<tr>
+<td>Linux ARM64、musl libc</td>
+<td><code>aarch64-unknown-linux-musl</code></td>
+<td>LLVM 19 の <code>opt</code>/<code>llc</code>、GCC、binutils、musl ヘッダー</td>
+</tr>
+<tr>
+<td>macOS Intel</td>
+<td><code>x86_64-apple-darwin</code></td>
+<td>LLVM 19 の <code>opt</code>/<code>llc</code>、Xcode Command Line Tools、macOS SDK</td>
+</tr>
+<tr>
+<td>macOS Apple Silicon</td>
+<td><code>aarch64-apple-darwin</code></td>
+<td>LLVM 19 の <code>opt</code>/<code>llc</code>、Xcode Command Line Tools、macOS SDK</td>
+</tr>
+<tr>
+<td>Windows x86-64</td>
+<td><code>x86_64-pc-windows-msvc</code></td>
+<td>LLVM 19 の <code>opt.exe</code>/<code>llc.exe</code>/<code>clang.exe</code>、MSVC、Windows SDK</td>
+</tr>
+</tbody>
+</table>
+<p>上記のツールはホストごとに別途導入してください。インストーラーには含まれません。<code>kakoi doctor</code> でネイティブビルド環境を確認できます。Linux・macOS の導入には <code>curl</code>、<code>tar</code>、<code>awk</code>、<code>sha256sum</code> または <code>shasum</code> が必要です。Python、Bash、<code>jq</code>、<code>sudo</code>、管理者権限は不要です。</p>
+<h2 id="linux-macos">Linux・macOS</h2>
+<p><a href="/Kakoi/install.sh">公開インストーラー</a>の one-liner はアーキテクチャと、Linux の場合は GNU/musl libc を判定します。最新の安定版タグを一度だけ決め、そのタグから配布物を取得します。公開チェックサム、配布物のメタデータ、展開後の全ファイルを検証してから有効化します。</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-fsSL</span> https://saku0512.github.io/Kakoi/install.sh <span class="kw">|</span> <span class="fu">sh</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="bu">export</span> <span class="va">PATH</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$HOME</span><span class="st">/.local/bin:</span><span class="va">$PATH</span><span class="st">&quot;</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> <span class="at">--version</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> doctor</span></code></pre></div>
+<p>標準の導入先は <code>$HOME/.local/opt/kakoi/versions</code> で、管理対象の起動コマンドは <code>$HOME/.local/bin</code> に置かれます。次回以降のシェルでも使う場合は、その bin ディレクトリをシェルの起動設定で PATH に加えてください。別の場所へ導入する場合は、実行前に絶対パスの <code>KAKOI_INSTALL_PREFIX</code> を指定し、その <code>bin</code> ディレクトリを PATH に追加します。</p>
+<p>実行前にスクリプトを確認する場合や公開済みのバージョンを固定する場合は、保存して正確なタグを指定します。</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-fsSL</span> https://saku0512.github.io/Kakoi/install.sh <span class="at">-o</span> install.sh</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh install v0.2.0</span></code></pre></div>
+<p>最新安定版への更新は one-liner を再実行します。取得の失敗や中断では、以前の有効なバージョンが保持されます。導入済みの旧版へ切り替えるか、指定した版を削除する場合は次を使います。</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh rollback v0.2.0</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh uninstall v0.2.0</span></code></pre></div>
+<p>削除時に管理対象の配布ディレクトリへ変更・追加したファイルがあると削除を拒否します。手動取得とチェックサム確認には、<strong>同じ</strong><a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>のアーカイブ、<code>.sha256</code>、依存関係メタデータ、notice、SBOM を使ってください。<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/docs/native_distribution.md">ネイティブ配布ガイド</a>に手順があります。</p>
+<h2 id="windows-msi">Windows x86-64 MSI（コンパイラ v0.4.0）</h2>
+<p>v0.4.0 のリリースページに配布物が掲載されたら、<strong>同じリリース</strong>から <code>kakoi-0.4.0+gREVISION-x86_64-pc-windows-msvc.msi</code> と対応する <code>.msi.sha256</code> を空のディレクトリへ保存します。開く前に PowerShell で MSI を検証します。</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode powershell"><code class="sourceCode powershell"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="va">$msis</span> <span class="op">=</span> <span class="op">@(</span><span class="fu">Get-ChildItem</span> <span class="op">-</span>LiteralPath <span class="op">.</span> <span class="op">-</span>Filter <span class="st">&#39;kakoi-*-x86_64-pc-windows-msvc.msi&#39;</span><span class="op">)</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span><span class="va">$msis</span><span class="op">.</span><span class="fu">Count</span> <span class="op">-ne</span> <span class="dv">1</span><span class="op">)</span> <span class="op">{</span> <span class="cf">throw</span> <span class="st">&#39;Expected exactly one Kakoi MSI&#39;</span> <span class="op">}</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="va">$msi</span> <span class="op">=</span> <span class="va">$msis</span><span class="op">[</span><span class="dv">0</span><span class="op">]</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a><span class="va">$line</span> <span class="op">=</span> <span class="op">(</span><span class="fu">Get-Content</span> <span class="op">-</span>LiteralPath <span class="op">(</span><span class="va">$msi</span><span class="op">.</span><span class="fu">FullName</span> <span class="op">+</span> <span class="st">&#39;.sha256&#39;</span><span class="op">)</span> <span class="op">-</span>Raw<span class="op">).</span><span class="fu">Trim</span><span class="op">()</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a><span class="va">$fields</span> <span class="op">=</span> <span class="va">$line</span> <span class="op">-split</span> <span class="st">&#39;  &#39;</span><span class="op">,</span> <span class="dv">2</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a><span class="dt">if</span> <span class="op">(</span><span class="va">$fields</span><span class="op">.</span><span class="fu">Count</span> <span class="op">-ne</span> <span class="dv">2</span> <span class="op">-or</span> <span class="va">$fields</span><span class="op">[</span><span class="dv">1</span><span class="op">]</span> <span class="op">-ne</span> <span class="va">$msi</span><span class="op">.</span><span class="fu">Name</span><span class="op">)</span> <span class="op">{</span> <span class="cf">throw</span> <span class="st">&#39;Wrong MSI checksum file&#39;</span> <span class="op">}</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a><span class="va">$actual</span> <span class="op">=</span> <span class="op">(</span>Get-FileHash <span class="op">-</span>LiteralPath <span class="va">$msi</span><span class="op">.</span><span class="fu">FullName</span> <span class="op">-</span>Algorithm SHA256<span class="op">).</span><span class="fu">Hash</span><span class="op">.</span><span class="fu">ToLowerInvariant</span><span class="op">()</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span><span class="va">$actual</span> <span class="op">-ne</span> <span class="va">$fields</span><span class="op">[</span><span class="dv">0</span><span class="op">])</span> <span class="op">{</span> <span class="cf">throw</span> <span class="st">&#39;MSI checksum mismatch&#39;</span> <span class="op">}</span></span></code></pre></div>
+<p>検証した MSI をダブルクリックします。標準では現在のユーザーの <code>%LOCALAPPDATA%\Saku0512\Kakoi</code> へ導入され、画面で別の導入先やユーザー PATH の追加を選べます。削除は Windows の <strong>インストールされているアプリ</strong> から行います。新しい MSI は旧版を更新します。旧版へ戻すには新しい版を先にアンインストールする必要があります。MSI に Python は不要です。現時点では<strong>コード署名がない</strong>ため、発行元不明や SmartScreen の警告が表示される場合があります。チェックサムや GitHub の attestation は Authenticode 署名ではありません。実行するか判断する前に配布元のリリースを確認してください。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/ja/">前へ: 概要</a><a href="/Kakoi/ja/learn/">次へ: 学ぶ</a></nav>
+</main>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/ja/tools/">ツール</a>
+<a href="/Kakoi/ja/reference/">リファレンス</a>
+<a href="/Kakoi/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/en/setup/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/ja/setup/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

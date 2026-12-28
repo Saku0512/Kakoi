@@ -208,7 +208,7 @@ class Workflows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copytree(ROOT / ".github", root / ".github")
-            for file in ("Cargo.toml", "Cargo.lock", "deny.toml"):
+            for file in ("Cargo.toml", "Cargo.lock", "deny.toml", "package-lock.json"):
                 shutil.copy(ROOT / file, root)
             for manifest in (ROOT / "crates").glob("*/Cargo.toml"):
                 dst = root / manifest.relative_to(ROOT)
@@ -228,10 +228,18 @@ class Workflows(unittest.TestCase):
                 new.unlink()
             config = root / ".github/dependabot.yml"
             for old, new in [("cargo", "github-actions"), ("directory: /", "directory: /crates"),
-                             ("weekly", "monthly"), ("release/v0.3.0", "main")]:
+                             ("weekly", "monthly"), ("release/v0.4.0", "main")]:
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)
+            lock = root / "package-lock.json"
+            lock.write_text(
+                (ROOT / "package-lock.json").read_text().replace(
+                    "https://registry.npmjs.org/", "https://mirror.example/", 1,
+                ),
+            )
+            with self.assertRaises(ValueError):
+                policy.audit(root)
 
     def test_required_checks_must_be_enforced(self):
         for file, job, index in [
@@ -461,7 +469,7 @@ class Workflows(unittest.TestCase):
         for change in ("pr trigger", "other branch", "skip build", "extra write", "unchecked artifact"):
             doc = deepcopy(source)
             if change == "pr trigger":
-                doc["on"]["pull_request"] = {"branches": ["release/v0.3.0"]}
+                doc["on"]["pull_request"] = {"branches": ["release/v0.4.0"]}
             elif change == "other branch":
                 doc["on"]["push"]["branches"] = ["release/v*"]
             elif change == "skip build":

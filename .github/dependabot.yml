@@ -2,7 +2,7 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
-    target-branch: release/v0.3.0
+    target-branch: release/v0.4.0
     schedule:
       interval: weekly
       day: monday
@@ -10,9 +10,17 @@ updates:
       timezone: Asia/Tokyo
   - package-ecosystem: github-actions
     directory: /
-    target-branch: release/v0.3.0
+    target-branch: release/v0.4.0
     schedule:
       interval: weekly
       day: monday
       time: "09:30"
+      timezone: Asia/Tokyo
+  - package-ecosystem: npm
+    directory: /
+    target-branch: release/v0.4.0
+    schedule:
+      interval: weekly
+      day: monday
+      time: "10:00"
       timezone: Asia/Tokyo

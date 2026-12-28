@@ -11,6 +11,7 @@ import winreg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist
+from site_walkthrough import html_code_blocks
 import windows_msi
 
 
@@ -65,9 +66,9 @@ def path_entries(value):
 
 
 def check_documented_checksum(msi):
-    sources = [(Path(__file__).resolve().parents[1] / "site/releases/v0.3.0" / lang / "setup.md")
+    sources = [(Path(__file__).resolve().parents[1] / "site" / lang / "setup" / "index.html")
                .read_text("utf-8") for lang in ("en", "ja")]
-    snippets = [re.findall(r"```powershell\n(.*?)\n```", source, re.S) for source in sources]
+    snippets = [html_code_blocks(source, "powershell") for source in sources]
     if len(snippets[0]) != 1 or snippets[0] != snippets[1]:
         raise AssertionError("bilingual MSI checksum commands differ")
     result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", snippets[0][0]],

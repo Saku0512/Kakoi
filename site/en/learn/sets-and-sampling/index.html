@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Sets and sampling · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/sets-and-sampling/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/sets-and-sampling/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/en/playground/">Playground</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/sets-and-sampling/">日本語</a></nav></header><p class="preview" role="status">Development preview · compiler v0.4.0 is not released</p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/en/learn/types/">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/" aria-current="page">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="sets-and-sampling">Sets and sampling</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Combine value sets, inspect proven metadata, enumerate finite domains, and replay direct or counted draws with an explicit seed.</p>
+<h2 id="set-operators">Union, intersection, and difference</h2>
+<p>Type expressions use <code>|</code> for union, <code>&amp;</code> for intersection, and <code>\</code> for difference. Operations act on admitted values while nominal compatibility remains a separate rule. Parentheses make grouping explicit.</p>
+<pre class="text"><code>type Die is int[1..6];
+type Even is Die &amp; int[2 | 4 | 6];
+type Edge is Die[1 | 6];
+type Middle is Die \ Edge;
+type OddOrEdge is int[1 | 3 | 5] | Edge;</code></pre>
+<p>The final set keeps holes and removes duplicates. The checker reasons about each operation under a work budget; it does not blindly enumerate huge spans.</p>
+<h2 id="metadata-and-enumeration">Metadata and deterministic enumeration</h2>
+<p>For an eligible type, <code>T::min</code>, <code>T::max</code>, and <code>T::size</code> expose proven extrema and cardinality. Each query has its own evidence requirement. An infinite or opaque domain can support membership while lacking size or enumeration.</p>
+<p>A finite <code>for (x in T)</code> visits distinct values deterministically: integer and character domains use ascending order, arrays and records use their defined product order, and enums use declaration order. Metadata and enumeration observe the value set; they do not apply a boundary policy.</p>
+<h2 id="draws">Direct draws and seed replay</h2>
+<p><code>?T</code> draws one uniformly selected distinct value from an eligible finite domain. The named type is retained. The CLI option <code>--seed N</code> makes the choice stream reproducible across the interpreter and native execution for the same build.</p>
+<pre class="kakoi"><code>type Die is int[1..6];
+
+fn main() {
+    let roll = ?Die;
+    print(Die::min, Die::max, Die::size, roll);
+}</code></pre>
+<p>Run it with <code>kakoi run FILE --seed 2026 --interpret</code> and with a native optimization level to replay the first choice.</p>
+<h2 id="counted-draws">Counted draws and weights</h2>
+<p>The notation <code>n?T</code> describes the general counted-draw form; source code uses an immediate integer such as <code>3?Die</code>. It returns <code>array&lt;T&gt;</code> and samples with replacement. A zero count is valid only when the population itself is eligible. Counted draws are language v0.3.0 core but remain outside the current executable subset.</p>
+<p>Enum variants can use <code>@weight(k)</code>. Weighted sampling chooses according to positive integer weights; ordinary membership, size, extrema, and <code>for</code> still see each variant once. Weighted enums are also outside the current release subset.</p>
+<p>The <code>odds { ... }</code> probability query and lifetime-sensitive sampling belong to extensions. Follow their exact reference contracts instead of treating them as ordinary beginner core.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not assume a bounded domain is uniformly drawable. A rational interval between 0 and 1 is bounded but infinite, and an opaque predicate can leave the finite population unknown.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Define a d6, its even outcomes with intersection, and its non-edge outcomes with difference. Predict all three metadata values, then replay a seeded direct draw in both execution paths.</p>
+<h2 id="reference">Reference</h2>
+<p>See <a href="/Kakoi/en/reference/language/#sets-and-sampling">Sets and sampling</a> and the <a href="/Kakoi/en/reference/language/#extensions">Extensions</a> boundary.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a> to turn rejected checks into concrete fixes.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/control-flow/">Previous: Control flow and functions</a><a href="/Kakoi/en/learn/diagnostics/">Next: Reading diagnostics</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#set-operators">Union, intersection, and difference</a></li><li><a href="#metadata-and-enumeration">Metadata and deterministic enumeration</a></li><li><a href="#draws">Direct draws and seed replay</a></li><li><a href="#counted-draws">Counted draws and weights</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/sets-and-sampling/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/sets-and-sampling/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

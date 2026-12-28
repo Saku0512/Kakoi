@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>境界動作 · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/boundary-behavior/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/boundary-behavior/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/ja/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/ja/setup/">インストール</a></li><li><a href="/Kakoi/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/ja/playground/">Playground</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/learn/boundary-behavior/">English</a></nav></header><p class="preview" role="status">開発プレビュー · コンパイラ v0.4.0 は未リリースです</p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/ja/learn/">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/ja/learn/boundary-behavior/" aria-current="page">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="境界動作">境界動作</h1>
+<h2 id="learning-objective">学習目標</h2>
+<p>領域外の候補への安全な応答を選び、strict 検査、方向付き修正、領域全体からの置換、拡張専用の動作を区別します。</p>
+<h2 id="domain-invariant">保存領域は変わらない</h2>
+<p>境界ポリシーは保存される領域を決して広げません。完了した代入先への書き込みまたは明示的な構築で実行され、宣言型に属する値を生成しなければなりません。基底型の不一致や互換性のない名前上の同一性を修復したり、集約の部品を作り直したりはできません。</p>
+<p>所属判定は観測のままです。<code>x in T</code> は <code>x</code> を調べ、<code>T</code> のポリシーを実行しません。</p>
+<h2 id="built-in-actions">組み込みアクション</h2>
+<table>
+<thead>
+<tr>
+<th>アクション</th>
+<th>意味と適用条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>strict</code></td>
+<td>領域外の候補を拒否する既定動作です。</td>
+</tr>
+<tr>
+<td><code>clamp</code></td>
+<td>適格な区間の最寄りの含まれる端点へ下限超過・上限超過を移します。</td>
+</tr>
+<tr>
+<td><code>wrap</code></td>
+<td>適格な整数または文字区間を循環します。</td>
+</tr>
+<tr>
+<td><code>bounce</code></td>
+<td>適格な整数または文字区間の端で繰り返し反射します。</td>
+</tr>
+<tr>
+<td><code>random</code></td>
+<td>適格な有限領域から抽選した値で失敗候補を置き換えます。</td>
+</tr>
+<tr>
+<td><code>respawn(c)</code></td>
+<td>正しい定数 <code>c</code> で失敗を置き換えます。</td>
+</tr>
+<tr>
+<td><code>die</code></td>
+<td>失敗値を dead にします。寿命拡張の機能です。</td>
+</tr>
+</tbody>
+</table>
+<p>短い形式は <code>type Hour is int[0..23] =&gt; wrap;</code> のように、1つの組み込み動作をすべての失敗へ適用します。次のv0.4.0 コンパイラ対応例は <code>0 7</code> を表示します。</p>
+<pre class="kakoi"><code>type Level is int[0..10] =&gt; clamp;
+type Position is int[0..10] =&gt; bounce;
+
+fn main() {
+    print(Level(-2), Position(13));
+}</code></pre>
+<p>言語 v0.3.0 のポリシーブロックでは方向を分けられます。方向付きポリシーブロックは現在の実行可能範囲外です。</p>
+<pre class="text"><code>type Mixed is int[0..10] {
+    underflow =&gt; clamp;
+    overflow =&gt; bounce;
+};</code></pre>
+<p>方向付きアクションには、利用可能な境界を持ち、未対応の穴がない順序付き領域が必要です。<code>random</code> には母集団を抽選できる根拠が必要です。<code>respawn</code> の定数自体が正しい代入先定数でなければなりません。<code>die</code>、寿命、独自の進化は拡張機能で、無効なことがあります。</p>
+<h2 id="custom-branches">独自分岐と1回の最終検査</h2>
+<p>明示的な <code>underflow</code> と <code>overflow</code> の分岐には、組み込み動作、遷移拡張の <code>evolve(Target)</code>、または適格な独自式を使えます。暗黙の <code>value</code> は代入先の外側の名前を持たない候補です。アクション結果は代入先に対して1回検査され、そのポリシーを再帰的に再生しません。</p>
+<p>内部の穴や最終 <code>where</code> 述語による失敗には方向がありません。型全体の <code>strict</code>、<code>random</code>、正しい <code>respawn</code> は適用可能な無方向の失敗も扱えますが、方向だけのブロックが下限超過や上限超過のふりをすることはできません。</p>
+<h2 id="float-and-nan">float・NaN・正確な制限</h2>
+<p>方向付きの <code>float</code> 修正には追加条件があります。NaN は順序を持たず、有界区間への所属に失敗し、下限超過・上限超過のどちらも選べません。無限の境界や除外された端点も、最寄りの境界や循環が存在するかに影響します。「すべての数値範囲が clamp を使える」と単純化しないでください。<code>float</code>、NaN、開いた境界、穴、述語が関わる場合は、正確な<a href="/Kakoi/ja/reference/language/#boundary-behavior">境界動作リファレンス</a>に従います。</p>
+<h2 id="common-mistake">よくある間違い</h2>
+<p>不連続な領域に方向付きアクションを付け、すべての失敗に方向があると考えないでください。内部の穴には型全体のアクションまたは strict な拒否が必要です。</p>
+<h2 id="exercise">練習</h2>
+<p>0から100で clamp する音量と、0から359で wrap する角度をモデル化します。それぞれ −1 と 361 から構築した結果と、所属判定の答えが変わらない理由を説明してください。</p>
+<h2 id="reference">リファレンス</h2>
+<p>適用条件、方向、最終化の完全な規則は<a href="/Kakoi/ja/reference/language/#boundary-behavior">境界動作</a>にあります。</p>
+<h2 id="next">次の章</h2>
+<p><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a>へ進み、制約付きの値をプログラム構築で使います。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/ja/learn/constraints/">前へ: 制約</a><a href="/Kakoi/ja/learn/control-flow/">次へ: 制御フローと関数</a></nav>
+</main>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#domain-invariant">保存領域は変わらない</a></li><li><a href="#built-in-actions">組み込みアクション</a></li><li><a href="#custom-branches">独自分岐と1回の最終検査</a></li><li><a href="#float-and-nan">float・NaN・正確な制限</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/ja/tools/">ツール</a>
+<a href="/Kakoi/ja/reference/">リファレンス</a>
+<a href="/Kakoi/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/en/learn/boundary-behavior/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/ja/learn/boundary-behavior/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

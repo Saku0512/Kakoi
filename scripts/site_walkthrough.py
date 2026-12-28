@@ -3,28 +3,87 @@
 from __future__ import annotations
 
 import json
+from html.parser import HTMLParser
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
 GUIDES = (
-    "site/releases/v0.3.0/en/learn/reservation.md",
-    "site/releases/v0.3.0/ja/learn/reservation.md",
+    "site/en/learn/reservation/index.html",
+    "site/ja/learn/reservation/index.html",
 )
 LANGUAGE_GUIDES = (
-    "site/releases/v0.3.0/en/language.md",
-    "site/releases/v0.3.0/ja/language.md",
+    "site/en/language/index.html",
+    "site/ja/language/index.html",
 )
+VERIFIED_BOOK_CHAPTERS = (
+    "getting-started",
+    "numbers",
+    "bool-char-string",
+    "arrays-records-enums",
+    "constraints",
+    "boundary-behavior",
+    "control-flow",
+    "sets-and-sampling",
+    "diagnostics",
+    "reservation",
+)
+ACCEPTED_BOOK_EXAMPLES = {
+    "getting-started": (b"Saku 0\n", []),
+    "numbers": (b"256\n", []),
+    "bool-char-string": (b"true K Kakoi\n", []),
+    "arrays-records-enums": (b"[1, 2]\n", []),
+    "constraints": (b"4\n", []),
+    "boundary-behavior": (b"0 7\n", []),
+    "control-flow": (b"15\n", []),
+    "sets-and-sampling": (b"1 6 6 4\n", ["--seed", "2026"]),
+}
+REJECTED_BOOK_EXAMPLES = {
+    "diagnostics": (1, "ConstraintViolation"),
+}
+
+
+class CodeBlockParser(HTMLParser):
+    def __init__(self, language: str):
+        super().__init__()
+        self.language = language
+        self.in_block = False
+        self.current: list[str] = []
+        self.blocks: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "pre":
+            return
+        classes = dict(attrs).get("class", "").split()
+        if self.language in classes:
+            self.in_block = True
+            self.current = []
+
+    def handle_endtag(self, tag):
+        if tag == "pre" and self.in_block:
+            self.blocks.append("".join(self.current).strip("\n"))
+            self.in_block = False
+
+    def handle_data(self, data):
+        if self.in_block:
+            self.current.append(data)
+
+
+def html_code_blocks(source: str, language: str) -> list[str]:
+    parser = CodeBlockParser(language)
+    parser.feed(source)
+    return parser.blocks
 
 
 def console_blocks(source: str) -> list[str]:
-    return re.findall(r"^```console\n(.*?)^```$", source, re.MULTILINE | re.DOTALL)
+    return html_code_blocks(source, "console")
 
 
 def local_targets(source: str, language: str) -> set[str]:
-    targets = set(re.findall(r"\]\((/Kakoi/[^)]*)\)", source))
-    return {target.replace(f"/{language}/", "/LANGUAGE/") for target in targets}
+    targets = set(re.findall(r'href="(/Kakoi/[^"]*)"', source))
+    return {target.replace("/en/", "/LANGUAGE/").replace("/ja/", "/LANGUAGE/")
+            for target in targets}
 
 
 def run(compiler: Path, root: Path, args: list[str], status: int = 0):
@@ -39,7 +98,55 @@ def run(compiler: Path, root: Path, args: list[str], status: int = 0):
     return result
 
 
+def verify_book_examples(root: Path, compiler: Path) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        examples = Path(directory)
+        for chapter in VERIFIED_BOOK_CHAPTERS:
+            sources = [
+                (root / "site" / language / "learn" / chapter
+                 / "index.html").read_text("utf-8")
+                for language in ("en", "ja")
+            ]
+            blocks = [html_code_blocks(source, "kakoi") for source in sources]
+            if blocks[0] != blocks[1]:
+                raise ValueError(f"{chapter}: bilingual Kakoi examples disagree")
+            if chapter == "reservation":
+                continue
+            if not blocks[0]:
+                raise ValueError(f"{chapter}: missing verified Kakoi example")
+            sample = examples / f"{chapter}.koi"
+            sample.write_text(blocks[0][0], encoding="utf-8")
+            if chapter in ACCEPTED_BOOK_EXAMPLES:
+                expected, extra = ACCEPTED_BOOK_EXAMPLES[chapter]
+                checked = run(compiler, root, ["check", str(sample)])
+                if checked.stdout or checked.stderr:
+                    raise ValueError(f"{chapter}: successful check must be silent")
+                executed = run(
+                    compiler, root,
+                    ["run", str(sample), *extra, "--interpret"],
+                )
+                if executed.stdout != expected or executed.stderr:
+                    raise ValueError(
+                        f"{chapter}: output changed: {executed!r}, expected {expected!r}"
+                    )
+            else:
+                status, code = REJECTED_BOOK_EXAMPLES[chapter]
+                rejected = run(
+                    compiler, root,
+                    ["check", str(sample), "--diagnostic-format=json"],
+                    status=status,
+                )
+                if rejected.stdout or not rejected.stderr.endswith(b"\n"):
+                    raise ValueError(f"{chapter}: invalid diagnostic stream")
+                record = json.loads(rejected.stderr)
+                if record.get("code") != code:
+                    raise ValueError(
+                        f"{chapter}: diagnostic changed: {record!r}, expected {code}"
+                    )
+
+
 def verify(root: Path, compiler: Path) -> None:
+    verify_book_examples(root, compiler)
     pages = [(root / name).read_text("utf-8") for name in GUIDES]
     blocks = [console_blocks(page) for page in pages]
     if not blocks[0] or blocks[0] != blocks[1]:
@@ -58,7 +165,7 @@ def verify(root: Path, compiler: Path) -> None:
     if command != "$ kakoi run examples/reservation.koi --interpret":
         raise ValueError(f"unexpected reservation command: {command}")
     accepted = run(compiler, root, command.removeprefix("$ kakoi ").split())
-    if accepted.stdout != output.encode() or accepted.stderr:
+    if accepted.stdout != (output + "\n").encode() or accepted.stderr:
         raise ValueError(f"reservation tutorial output changed: {accepted!r}")
 
     command, code = blocks[0][1].strip().split("\n", 1)
@@ -81,8 +188,7 @@ def verify(root: Path, compiler: Path) -> None:
         raise ValueError(f"localized reservation diagnostics disagree: {records!r}")
 
     language_pages = [(root / name).read_text("utf-8") for name in LANGUAGE_GUIDES]
-    examples = [re.findall(r"^```kakoi\n(.*?)^```$", page, re.MULTILINE | re.DOTALL)
-                for page in language_pages]
+    examples = [html_code_blocks(page, "kakoi") for page in language_pages]
     if len(examples[0]) != 1 or examples[0] != examples[1]:
         raise ValueError("language reference examples disagree")
     with tempfile.TemporaryDirectory() as directory:

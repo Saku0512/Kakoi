@@ -1,24 +1,55 @@
 # Documentation site source
 
-`site/releases/VERSION/en` and `site/releases/VERSION/ja` contain paired, version-owned Markdown pages. Add a new route to `PAGES` and both label maps in `build.py`, then create the same relative `.md` path in each language. Give translated headings the same explicit `{#stable-id}`. Keep every documented release in `DOCUMENTED_RELEASES` so a new Pages artifact retains older URLs. The build rejects broken local links and missing language pages, emits one search index per language and publishes both the unversioned preview routes and stable versioned routes. Keep compiler release status distinct from the language edition. The project root links to the latest published compiler documentation; the development preview remains explicitly available below it.
+`site/` is the deployable static website. English pages live under `site/en/`,
+Japanese pages live under `site/ja/`, and every route owns its checked-in
+`index.html`. Shared presentation and behavior live in `style.css` and
+`src/site.ts`. There is no Markdown renderer or site generator.
 
-Install Pandoc and build locally:
-
-```sh
-python3 -B site/build.py
-```
-
-The output in `site/_build` is ready for the GitHub Pages project path `/Kakoi/`, including the POSIX installer at `/Kakoi/install.sh`. To preview from the root of a local server instead, use:
+Install the pinned TypeScript compiler and the WebAssembly toolchain, then
+compile the browser scripts and playground interpreter:
 
 ```sh
-python3 -B site/build.py --base / --output site/_build
-python3 -m http.server --directory site/_build 8000
+npm ci
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked
+npm run build:site
 ```
 
-Open `http://localhost:8000/en/` or `/ja/`. Build `kakoi-cli` before running `tests/docs_site.py`; the test executes the bilingual clock, reservation, diagnostic and language examples with `target/debug/kakoi`. The CI workflow does this with `/Kakoi/` and retains the output as a PR artifact. A separate workflow publishes a clearly marked development preview from `release/v0.3.0` after checking the built pages. Pull requests never deploy. When the stable `v0.3.0` GitHub release is published, that workflow checks out the exact tag, requires the compiler to report 0.3.0, rebuilds the same examples, and deploys release-qualified output without the preview status. Other tags and prereleases cannot deploy this site. `DOCUMENTED_VERSIONS` controls the version links; the selector stays hidden until it contains at least two documented compiler releases.
-
-To reproduce the release-qualified render after the compiler version has been set to 0.3.0, run:
+For development, start the Vite server instead:
 
 ```sh
-python3 -B site/build.py --output site/_build --published-version v0.3.0 --compiler target/debug/kakoi
+npm run dev:site
 ```
+
+Vite opens `http://127.0.0.1:5173/Kakoi/`. Saving HTML, CSS, JSON, or TypeScript
+automatically reloads the page. Vite transforms `src/site.ts` directly, so a
+manual TypeScript build is not needed while the server is running. After
+changing `crates/playground` or `kakoi-core`, run `npm run build:playground`;
+the development server reloads the regenerated WebAssembly automatically.
+
+The TypeScript compiler writes browser modules under `site/assets/`, and
+`wasm-bindgen` writes the playground module under `site/assets/wasm/`. GitHub
+Pages builds these assets and stages `site/` through `scripts/prepare_site.py`.
+Release-branch pushes retain the development-preview banner; publication from
+the `v0.4.0` release removes that banner in the staged artifact. The checked
+source is never rewritten by publication staging.
+
+`scripts/build_search_index.py` rebuilds the English and Japanese search data
+from the checked HTML as part of `npm run build:site`. The `site/v0.3.0/`
+directory is the self-contained archive of the published v0.3.0 documentation;
+do not regenerate it from the current pages or change its version-qualified
+links and assets.
+Links use the `/Kakoi/` project prefix. For an exact local preview, expose the
+site through a temporary `/Kakoi/` mount:
+
+```sh
+preview=$(mktemp -d)
+ln -s "$PWD/site" "$preview/Kakoi"
+python3 -m http.server --directory "$preview" 8000
+```
+
+Open `http://localhost:8000/Kakoi/`. Run `npm run check:site` to type-check
+without writing output. Build `kakoi-cli` before running `tests/docs_site.py`;
+the documentation test executes the bilingual examples against the local
+compiler and validates the checked-in HTML links, structure, independent
+compiler/language versions, preview/release staging, and the v0.3.0 archive.

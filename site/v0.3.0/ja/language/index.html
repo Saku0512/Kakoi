@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="/Kakoi/v0.3.0/favicon.svg" type="image/svg+xml">
+<title>言語 · Kakoi</title>
+<link rel="stylesheet" href="/Kakoi/v0.3.0/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.3.0/en/language/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.3.0/ja/language/">
+<script src="/Kakoi/v0.3.0/site.js" defer></script></head>
+<body data-compiler-version="v0.3.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.3.0/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header><a class="brand" href="/Kakoi/v0.3.0/ja/">Kakoi</a>
+<form class="search" role="search"><label for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off"><div class="search-results" aria-label="検索結果" hidden></div></form><nav aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/v0.3.0/en/language/">English</a></nav></header>
+
+<p class="release-context"><span>コンパイラ: v0.3.0</span><span>言語エディション: v0.3.0</span></p>
+<div class="layout"><nav class="chapters" aria-label="章一覧">
+<details open><summary>章一覧</summary><ul><li><a href="/Kakoi/v0.3.0/ja/">概要</a></li><li><a href="/Kakoi/v0.3.0/ja/setup/">インストール</a></li><li><a href="/Kakoi/v0.3.0/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/v0.3.0/ja/learn/clock/">最初のプログラム</a></li><li><a href="/Kakoi/v0.3.0/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/v0.3.0/ja/language/" aria-current="page">言語</a></li><li><a href="/Kakoi/v0.3.0/ja/diagnostics/">診断</a></li><li><a href="/Kakoi/v0.3.0/ja/reference/">リファレンス</a></li><li><a href="/Kakoi/v0.3.0/ja/reference/cli/">CLI コマンド</a></li></ul></details></nav>
+<aside class="outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#supported-example">対応する例</a></li><li><a href="#records">レコード</a></li><li><a href="#enums">列挙型</a></li><li><a href="#character-sets">文字集合</a></li><li><a href="#patterns">パターン</a></li><li><a href="#where-predicates">where 述語</a></li><li><a href="#compiler-limits">コンパイラの上限</a></li><li><a href="#deferred-features">未対応の機能</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article><h1 id="言語リファレンス">言語リファレンス</h1>
+<p>このページは、言語エディション v0.3.0 の一部を実装するコンパイラ v0.3.0 を説明します。言語エディションとコンパイラリリースは別のバージョンです。<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md">言語仕様</a>はコンパイラが対応する部分より広い範囲を定義します。</p>
+<h2 id="supported-example">対応する例</h2>
+<p>型宣言では名前と定義の間に <code>is</code> を使い、<code>=</code> は値の代入演算子として残します。次の完全なプログラムは、単純な enum、Unicode 文字ドメイン、<code>chars</code>、パターン、レコード、純粋な <code>where</code> 述語を組み合わせます。ドキュメントテストは、このリリースブランチのコンパイラで以下のバイト列を検査して解釈実行します。出力は <code>confirmed ABC 540 600</code> です。</p>
+<pre class="kakoi"><code>type Status is enum { pending, confirmed };
+type Upper is char[&#39;A&#39;..&#39;Z&#39;];
+type Code is string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
+type Window is struct { start: int[0..1440]; end: int[0..1440]; } where { value.start &lt; value.end };
+
+fn main() {
+    let status = Status.confirmed;
+    let code: Code = &quot;ABC&quot;;
+    let window: Window = { start: 540, end: 600 };
+    print(status, code, window.start, window.end);
+}</code></pre>
+<h2 id="records">レコード</h2>
+<p><code>struct</code> は固定されたレコードの形を宣言します。レコードリテラルではすべてのフィールド名を指定し、<code>.</code> でフィールドを選択します。完成したレコードへの書き込みでは構成要素の型が不変です。コンパイラ v0.3.0 は予約に必要な構築、選択、等価性と互換性がある membership、ガードによる絞り込みに対応します。配列とレコードの変更は未対応です。</p>
+<h2 id="enums">列挙型</h2>
+<p><code>enum</code> は <code>type Status is enum { pending, confirmed };</code> のようにペイロードを持たない異なる variant を宣言します。<code>Status.confirmed</code> のように選択します。コンパイラは単純な variant、表示、等価性に対応します。ペイロード付き variant と網羅的パターンマッチは未対応です。</p>
+<h2 id="character-sets">文字集合</h2>
+<p><code>char</code> の範囲は Unicode スカラー値の集合です。<code>string[chars: Allowed]</code> は、文字列中のすべてのスカラー値が指定した文字ドメインに属することを要求します。スカラー値を数える <code>len</code>、UTF-8 バイトを数える <code>bytes</code> とは別の制約です。</p>
+<h2 id="patterns">パターン</h2>
+<p><code>string[pattern: /.../]</code> は Unicode スカラー列の全体に一致します。対応する正規部分集合には、リテラル、文字クラス、グループ、選択、回数指定があります。キャプチャ、後方参照、先読み・後読み、フラグはありません。フォーマッターはパターンの区切りとバイト列を保持します。</p>
+<h2 id="where-predicates">where 述語</h2>
+<p>純粋な <code>where</code> 述語はスカラーまたは完成したレコードを絞り込みます。<code>where { value.start &lt; value.end }</code> の <code>value</code> は候補のレコードです。フィールド制約をレコード述語より先に検査するため、宿泊者名と区間が両方不正なら、名前の診断が先になります。述語では I/O、抽選、書き込みを実行できません。</p>
+<h2 id="compiler-limits">コンパイラの上限</h2>
+<p>コンパイラはトークン数、数値リテラルの桁数、入れ子、ループランクの移動、フローの選択肢、解析作業量に上限を設けます。判定前に上限へ達すると終了コード4と <code>ResourceLimit</code> を返し、受理・拒否のどちらにもなりません。実行時の呼び出しは <code>main</code> を含む256フレームまでです。正確な値は<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#results-and-limits">コンパイラの上限</a>を参照してください。</p>
+<h2 id="deferred-features">未対応の機能</h2>
+<p>コンパイラ v0.3.0 は配列、レコードの変更、ペイロード付き enum、網羅的パターンマッチ、個数指定の抽選、拡張機能に未対応です。未実装の core 構文を使った正しいソースは終了コード3の <code>UnsupportedCore</code> になります。言語仕様だけをコンパイラの対応表として使わないでください。</p>
+</article>
+<nav class="neighbors" aria-label="章一覧"><a href="/Kakoi/v0.3.0/ja/learn/reservation/">前へ: 予約チュートリアル</a><a href="/Kakoi/v0.3.0/ja/diagnostics/">次へ: 診断</a></nav>
+<footer><a href="https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/site/releases/v0.3.0/ja/language.md">このページを編集</a></footer></main>
+</div>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

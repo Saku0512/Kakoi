@@ -1,0 +1,14 @@
+{
+  "name": "kakoi-documentation",
+  "private": true,
+  "scripts": {
+    "dev:site": "vite --config vite.site.config.mts",
+    "build:playground": "sh scripts/build-playground.sh",
+    "build:site": "npm run build:playground && tsc -p tsconfig.site.json && tsc -p tsconfig.playground-worker.json && python3 -B scripts/build_search_index.py",
+    "check:site": "tsc -p tsconfig.site.json --noEmit && tsc -p tsconfig.playground-worker.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  }
+}
