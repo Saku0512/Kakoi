@@ -18,8 +18,27 @@ if [ "$#" = 1 ]; then
 fi
 cd "$(dirname "$0")"
 proofs=$PWD
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+if [ -n "${KAKOI_PROOF_BUILD_DIR:-}" ]; then
+  case "$KAKOI_PROOF_BUILD_DIR" in
+    /*) ;;
+    *) echo "KAKOI_PROOF_BUILD_DIR must be an absolute path" >&2; exit 2 ;;
+  esac
+  if [ ! -d "$KAKOI_PROOF_BUILD_DIR" ] || [ -L "$KAKOI_PROOF_BUILD_DIR" ]; then
+    echo "KAKOI_PROOF_BUILD_DIR must name a real directory" >&2
+    exit 2
+  fi
+  scratch=$(cd "$KAKOI_PROOF_BUILD_DIR" && pwd -P)
+  case "$scratch/" in
+    "$proofs/"*) echo "KAKOI_PROOF_BUILD_DIR must be outside the proof sources" >&2; exit 2 ;;
+  esac
+  if [ -n "$(find "$scratch" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+    echo "KAKOI_PROOF_BUILD_DIR must be empty" >&2
+    exit 2
+  fi
+else
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+fi
 # Compile independent specifications in the empty directory first.
 # A dependency on any checker or bridge .vo must fail at this point.
 specs="DraftText DraftNumbers DraftEffects DraftChoices DraftRanges DraftReports DraftPatterns DraftOutput DraftProfiles DraftLimits DraftControl DraftLexemes DraftQuotes DraftTokens DraftDecisions DraftOrder"
@@ -55,7 +74,8 @@ if [ "$jobs" != 1 ]; then
   coqdep *.v > dependencies.mk
   make -rR -j "$jobs" -f "$proofs/parallel.mk" objects
 fi
-: > Audit.v
+: > AuditRequires.v
+: > AuditAssumptions.v
 for unit in $units; do
   if [ "$jobs" = 1 ]; then
     if ! coqc -q "$unit.v"; then
@@ -67,7 +87,7 @@ for unit in $units; do
   else
     test -s "$unit.vo"
   fi
-  echo "Require $unit." >>Audit.v
+  echo "Require $unit." >>AuditRequires.v
   # Public results start in column one. These files use one level of modules.
   awk -v unit="$unit" '
     /^Module [[:alnum:]_]+\./ {prefix=$2}
@@ -75,15 +95,20 @@ for unit in $units; do
     /^(Lemma|Theorem|Corollary|Example) / {
       print "Print Assumptions " unit "." prefix $2 "."
     }
-  ' "$unit.v" >>Audit.v
+  ' "$unit.v" >>AuditAssumptions.v
 done
+expected=$(grep -c '^Print Assumptions ' AuditAssumptions.v)
 if [ "$jobs" = 1 ]; then
+  cat AuditRequires.v AuditAssumptions.v >Audit.v
   coqc -q Audit.v > audit.log
 else
-  make -rR -j 2 -f "$proofs/parallel.mk" UNITS="$units" assumptions kernel
+  shard_count=$((jobs - 1))
+  audits=$(python3 -B "$proofs/shard_audit.py" AuditRequires.v AuditAssumptions.v "$shard_count")
+  make -rR -j "$jobs" -f "$proofs/parallel.mk" UNITS="$units" AUDITS="$audits" assumptions kernel
+  : > audit.log
+  for audit in $audits; do cat "$audit.log" >>audit.log; done
 fi
 grep -v "^Closed under the global context" audit.log || true
-expected=$(grep -c '^Print Assumptions ' Audit.v)
 actual=$(grep -c '^Closed under the global context' audit.log || true)
 if [ "$expected" != "$actual" ] || grep -q 'Axioms:' audit.log; then
   echo "Unexpected assumptions or unrecognized audit output" >&2
