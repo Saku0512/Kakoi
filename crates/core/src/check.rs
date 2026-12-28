@@ -1623,6 +1623,7 @@ impl<'a> Checker<'a> {
     ) -> Option<Candidate<'a>> {
         let fields = domain.fields.as_ref()?;
         let selected = fields.get(index)?.1.clone();
+        self.selections.insert(at, index);
         let fact = match self.fact(receiver.id) {
             Value::Record(_, values) => values
                 .get(index)
@@ -1660,6 +1661,7 @@ impl<'a> Checker<'a> {
         at: Span,
     ) -> Option<Candidate<'a>> {
         let element = domain.element.as_ref()?;
+        self.index_elements.insert(at, Arc::clone(element));
         if self.fact(index.id).ty() != Type::Int || index.name.is_some() {
             self.errors.push(at.error(
                 DiagnosticCode::WrongType,
@@ -1895,14 +1897,14 @@ impl<'a> Checker<'a> {
             return;
         };
         for frame in frames.into_iter().rev() {
-            let (rebuilt, parent) = match frame {
+            let (rebuilt, parent, site) = match frame {
                 UpdateFrame::Field {
                     receiver,
                     domain,
                     index,
                     at,
                 } => match self.rebuild_field(receiver, &domain, index, replacement, at) {
-                    Some(value) => (value, domain),
+                    Some(value) => (value, domain, at),
                     None => return,
                 },
                 UpdateFrame::Index {
@@ -1911,7 +1913,7 @@ impl<'a> Checker<'a> {
                     index,
                     at,
                 } => match self.rebuild_index(receiver, &domain, index, replacement, at) {
-                    Some(value) => (value, domain),
+                    Some(value) => (value, domain, at),
                     None => return,
                 },
             };
@@ -1919,6 +1921,21 @@ impl<'a> Checker<'a> {
             let Some(checked) = record(&mut self.errors, result) else {
                 return;
             };
+            // A nested update can cross several independently constrained
+            // aggregate boundaries. Give each symbolic obligation its own
+            // source site instead of overwriting every parent at the root
+            // name span.
+            if self.symbolic {
+                if let Some(boundary) = self.destinations.remove(&dest.1) {
+                    self.destinations.insert(site, boundary);
+                }
+                if self.proof_sites.remove(&dest.1) {
+                    self.proof_sites.insert(site);
+                }
+                if self.flow_sites.remove(&dest.1.0) {
+                    self.flow_sites.insert(site.0);
+                }
+            }
             replacement = checked;
         }
         self.locals.get_mut(dest.0).unwrap().value = Some(replacement);

@@ -538,19 +538,61 @@ impl<'a> Flow<'_, 'a> {
                         self.join(name.1, &mut paths)?;
                     }
                 }
-                Stmt::Update(name, selectors, _, rhs) => {
+                Stmt::Update(name, selectors, op, rhs) => {
                     let outer = self.enter_site(name.1);
                     let rejected = self.c.failed_writes.contains(&name.1);
+                    let mut selected: Values = paths.iter().map(|path| path.get(name.0)).collect();
                     for selector in selectors {
-                        if let Selector::Index(index, _) = selector {
-                            let mut ignored = self.expr(index, &mut paths)?;
-                            ignored.fill(None);
+                        selected = match selector {
+                            Selector::Field(member, _) => {
+                                let index = self.c.selections.get(&member.1).copied();
+                                selected
+                                    .into_iter()
+                                    .map(|value| match (value.as_ref().map(Fact::raw), index) {
+                                        (Some(Fact::Record(parts)), Some(index)) => {
+                                            parts.get(index).cloned().flatten()
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect()
+                            }
+                            Selector::Index(index, at) => {
+                                for (path, value) in paths.iter_mut().zip(selected) {
+                                    path.saved.push(value);
+                                }
+                                let indices = self.expr(index, &mut paths)?;
+                                let arrays = paths
+                                    .iter_mut()
+                                    .map(|path| path.saved.pop().unwrap())
+                                    .collect();
+                                self.index(*at, *at, arrays, indices, &mut paths)?
+                            }
+                        };
+                    }
+                    if op.is_some() {
+                        for (path, value) in paths.iter_mut().zip(selected) {
+                            path.saved.push(value);
                         }
                     }
                     let mut values = self.expr(rhs, &mut paths)?;
+                    if let Some((operator, at)) = op {
+                        selected = paths
+                            .iter_mut()
+                            .map(|path| path.saved.pop().unwrap())
+                            .collect();
+                        values = self.calculate(*at, *operator, selected, values, &mut paths)?;
+                    }
+                    if self.c.destinations.contains_key(&rhs.span) {
+                        self.write(rhs.span, &mut values, &mut paths)?;
+                    }
                     values.fill(None);
-                    if self.c.destinations.contains_key(&name.1) {
-                        self.write(name.1, &mut values, &mut paths)?;
+                    for selector in selectors.iter().rev() {
+                        let at = match selector {
+                            Selector::Field(_, at) | Selector::Index(_, at) => *at,
+                        };
+                        if self.c.destinations.contains_key(&at) {
+                            self.write(at, &mut values, &mut paths)?;
+                        }
                     }
                     if !rejected {
                         for path in &mut paths {

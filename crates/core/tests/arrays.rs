@@ -104,6 +104,52 @@ fn nested_updates_reject_invalid_indices_and_enclosing_constraints() {
 }
 
 #[test]
+fn dynamic_nested_updates_cannot_bypass_enclosing_predicates() {
+    let source = "type Booking is struct{start:int;end:int;} where value.start<value.end;
+        fn adjust(booking:Booking,end:int)->Booking{
+            var result=booking;result.end=end;return result;
+        }
+        fn main(){let booking:Booking={start:1,end:3};print(adjust(booking,0).end);}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.code == "MissingEvidence"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn dynamic_nested_updates_cannot_bypass_leaf_domains() {
+    let source = "type Hour is int[0..23];
+        type Clock is struct{hour:Hour;};
+        fn set(clock:Clock,hour:int)->Clock{
+            var result=clock;result.hour=hour;return result;
+        }
+        fn main(){let clock:Clock={hour:1};print(set(clock,99).hour);}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error.code, "ConstraintViolation" | "MissingEvidence")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn dynamic_nested_updates_reject_provably_negative_indices() {
+    let source = "fn set(values:array<int>,index:int[-1])->array<int>{
+            var result=values;result[index]=0;return result;
+        }
+        fn main(){print(set([1],-1));}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "ConstraintViolation"),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn array_replacement_is_atomic_at_the_kir_boundary() {
     let ty = ArrayType {
         leaf: Leaf::Int,

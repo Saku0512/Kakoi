@@ -557,9 +557,15 @@ impl<'a> Returns<'a, '_> {
             .find_map(|frame| frame.get(name).cloned())
     }
 
-    fn update_domain(&mut self, name: Name<'a>, selectors: &[Selector<'a>]) -> Option<Domain<'a>> {
+    fn update_domain(
+        &mut self,
+        name: Name<'a>,
+        selectors: &[Selector<'a>],
+    ) -> Option<(Domain<'a>, Vec<(Span, Domain<'a>)>)> {
         let mut domain = self.local(name.0).flatten()?.domain;
+        let mut parents = Vec::with_capacity(selectors.len());
         for selector in selectors {
+            let parent = domain.clone();
             domain = match selector {
                 Selector::Field(member, at) => {
                     let Some(fields) = domain.fields.as_ref() else {
@@ -569,7 +575,10 @@ impl<'a> Returns<'a, '_> {
                         ));
                         return None;
                     };
-                    let Some((_, field)) = fields.iter().find(|(field, _)| *field == member.0)
+                    let Some((index, (_, field))) = fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (field, _))| *field == member.0)
                     else {
                         self.errors.push(member.1.error(
                             DiagnosticCode::UnknownName,
@@ -577,6 +586,7 @@ impl<'a> Returns<'a, '_> {
                         ));
                         return None;
                     };
+                    self.scalar.selections.insert(member.1, index);
                     field.clone()
                 }
                 Selector::Index(index, at) => {
@@ -597,11 +607,16 @@ impl<'a> Returns<'a, '_> {
                         ));
                         return None;
                     };
+                    self.scalar.index_elements.insert(*at, Arc::clone(element));
                     element.as_ref().clone()
                 }
             };
+            let at = match selector {
+                Selector::Field(_, at) | Selector::Index(_, at) => *at,
+            };
+            parents.push((at, parent));
         }
-        Some(domain)
+        Some((domain, parents))
     }
 
     fn compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
@@ -1448,9 +1463,9 @@ impl<'a> Returns<'a, '_> {
                     }
                 }
                 Stmt::Update(name, selectors, op, value) => {
-                    let expected = self.update_domain(*name, selectors);
-                    let actual = self.expr_context(value, expected.as_ref());
-                    if let (Some(expected), Some(actual)) = (expected, actual) {
+                    let target = self.update_domain(*name, selectors);
+                    let actual = self.expr_context(value, target.as_ref().map(|(d, _)| d));
+                    if let (Some((expected, parents)), Some(actual)) = (target, actual) {
                         let candidate = if let Some((operator, at)) = op {
                             if operator.result(&[expected.ty, actual.ty]) != Some(expected.ty) {
                                 self.errors.push(at.error(
@@ -1475,6 +1490,16 @@ impl<'a> Returns<'a, '_> {
                                     value.span,
                                     Some(&candidate),
                                 );
+                                for (at, parent) in parents.into_iter().rev() {
+                                    self.scalar
+                                        .destinations
+                                        .insert(at, (Name(name.0, name.1), parent.clone()));
+                                    if parent.stages.has_predicates()
+                                        || parent.stages.has_array_rules()
+                                    {
+                                        self.scalar.proof_sites.insert(at);
+                                    }
+                                }
                             }
                         }
                     }
