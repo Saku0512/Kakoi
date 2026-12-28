@@ -936,6 +936,7 @@ impl<'a> Checker<'a> {
         value: Candidate<'a>,
         domain: &Domain<'a>,
     ) -> Result<Candidate<'a>> {
+        let before = self.errors.len();
         self.locals.0.push(HashMap::new());
         self.locals.insert(
             "value",
@@ -952,6 +953,10 @@ impl<'a> Checker<'a> {
         );
         let result = self.expr(expr);
         self.locals.0.pop();
+        let action_errors = self.errors.split_off(before);
+        if let Some(error) = action_errors.into_iter().next() {
+            return Err(error);
+        }
         result.ok_or_else(|| at.gap("boundary action evaluation"))
     }
 
@@ -1009,6 +1014,7 @@ impl<'a> Checker<'a> {
             return Some(Err(failure));
         };
         let replacement = match action {
+            BoundaryAction::Strict => return Some(Err(failure)),
             BoundaryAction::Builtin(kind) => {
                 let bounds = domain.bounds.as_deref().expect("validated built-in policy");
                 let lo = match self.constant(*at, Value::Int(bounds.minimum().unwrap().clone())) {
@@ -1034,7 +1040,15 @@ impl<'a> Checker<'a> {
             BoundaryAction::Custom(expr) => {
                 match self.boundary_expression(*at, expr, candidate, domain) {
                     Ok(value) => value,
-                    Err(error) => return Some(Err(error)),
+                    Err(error) => {
+                        return Some(Err(name
+                            .1
+                            .error(
+                                DiagnosticCode::InvalidCorrection,
+                                "correction evaluation failed",
+                            )
+                            .related(error.span, &error.message)));
+                    }
                 }
             }
         };
@@ -1043,7 +1057,16 @@ impl<'a> Checker<'a> {
         strict.correction = None;
         let symbolic = self.symbolic;
         self.symbolic = false;
-        let result = self.write(name, &strict, replacement);
+        let result = self.write(name, &strict, replacement).map_err(|error| {
+            if matches!(
+                error.code,
+                "ConstraintViolation" | "MissingEvidence" | "PredicateError"
+            ) {
+                error.recode(DiagnosticCode::InvalidCorrection)
+            } else {
+                error
+            }
+        });
         self.symbolic = symbolic;
         Some(result)
     }
@@ -1069,22 +1092,8 @@ impl<'a> Checker<'a> {
                 Err(error) => return Some(Err(error)),
             }
         } else {
-            let safe = |action: &BoundaryAction<'a>| {
-                matches!(
-                    action,
-                    BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
-                )
-            };
             if domain.stages.has_predicates()
                 || !domain.bounds.as_deref().is_some_and(IntegerSet::contiguous)
-                || !policy
-                    .underflow
-                    .as_ref()
-                    .is_some_and(|(action, _)| safe(action))
-                || !policy
-                    .overflow
-                    .as_ref()
-                    .is_some_and(|(action, _)| safe(action))
             {
                 return None;
             }
@@ -1105,29 +1114,41 @@ impl<'a> Checker<'a> {
                 Ok(id) => id,
                 Err(error) => return Some(Err(error)),
             };
-            let mut replacement = |action: &BoundaryAction<'a>, at: Span| match action {
-                BoundaryAction::Builtin(kind) => self
-                    .apply(at, kind.op(), vec![candidate.id, lo, hi])
+            let mut replacement = |action: Option<&(BoundaryAction<'a>, Span)>| match action {
+                None | Some((BoundaryAction::Strict, _)) => Ok(candidate),
+                Some((BoundaryAction::Builtin(kind), at)) => self
+                    .apply(*at, kind.op(), vec![candidate.id, lo, hi])
                     .map(|id| Candidate { id, ..candidate }),
-                BoundaryAction::Respawn(expr) => self.reset_expression(at, expr, candidate, domain),
-                BoundaryAction::Custom(_) => unreachable!(),
+                Some((BoundaryAction::Respawn(expr), at)) => {
+                    self.reset_expression(*at, expr, candidate, domain)
+                }
+                Some((BoundaryAction::Custom(expr), at)) => self
+                    .boundary_expression(*at, expr, candidate, domain)
+                    .map_err(|error| {
+                        name.1
+                            .error(
+                                DiagnosticCode::InvalidCorrection,
+                                "correction evaluation failed",
+                            )
+                            .related(error.span, &error.message)
+                    }),
             };
-            let (under_action, under_at) = policy.underflow.as_ref().unwrap();
-            let under = match replacement(under_action, *under_at) {
+            let under = match replacement(policy.underflow.as_ref()) {
                 Ok(value) => value,
                 Err(error) => return Some(Err(error)),
             };
-            let (over_action, over_at) = policy.overflow.as_ref().unwrap();
-            let over = match replacement(over_action, *over_at) {
+            let over = match replacement(policy.overflow.as_ref()) {
                 Ok(value) => value,
                 Err(error) => return Some(Err(error)),
             };
+            let over_at = policy.overflow.as_ref().map_or(name.1, |(_, at)| *at);
+            let under_at = policy.underflow.as_ref().map_or(name.1, |(_, at)| *at);
             let upper_value =
-                match self.apply(*over_at, Op::Choose, vec![upper, over.id, candidate.id]) {
+                match self.apply(over_at, Op::Choose, vec![upper, over.id, candidate.id]) {
                     Ok(id) => id,
                     Err(error) => return Some(Err(error)),
                 };
-            let id = match self.apply(*under_at, Op::Choose, vec![lower, under.id, upper_value]) {
+            let id = match self.apply(under_at, Op::Choose, vec![lower, under.id, upper_value]) {
                 Ok(id) => id,
                 Err(error) => return Some(Err(error)),
             };
@@ -1764,6 +1785,7 @@ impl<'a> Checker<'a> {
                 let Some(d) = local.domain.clone() else {
                     return;
                 };
+                let previous = local.value;
                 let candidate = match op {
                     Some((op, span)) => self.read(*dest).zip(rhs).and_then(|(old, v)| {
                         let result = self.operation(*op, *span, &[old, v]);
@@ -1771,11 +1793,20 @@ impl<'a> Checker<'a> {
                     }),
                     None => rhs,
                 };
+                let mut correction_failed = false;
                 let value = candidate.and_then(|v| {
                     let result = self.write(*dest, &d, v);
-                    record(&mut self.errors, result)
+                    match result {
+                        Ok(value) => Some(value),
+                        Err(error) => {
+                            correction_failed = error.code == "InvalidCorrection";
+                            self.errors.push(error);
+                            None
+                        }
+                    }
                 });
-                self.locals.get_mut(dest.0).unwrap().value = value;
+                self.locals.get_mut(dest.0).unwrap().value =
+                    if correction_failed { previous } else { value };
             }
             Stmt::Call(Name(callee, span), args)
                 if callee.is_empty()

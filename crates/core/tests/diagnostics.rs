@@ -298,6 +298,7 @@ fn scan_past_unsupported_constructs_before_classifying() {
 #[test]
 fn validate_disabled_syntax_and_contextual_policies() {
     for (src, bad) in [
+        ("type T is int {};", "}"),
         ("type T is int => respawn();", ")"),
         ("type T is int { overflow => ; };", ";"),
         ("type T is int { lower => wrap; };", "lower"),
@@ -324,6 +325,7 @@ fn well_formed_features_still_stop_before_lowering() {
         "type T is int[1];fn main(){print(?T,2?int[1..3]);}",
         "fn main(){for(i in bool){print(i);}}",
         "type T is int[1..3] => random;",
+        "type T is int[1..3] {overflow=>random;};",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,

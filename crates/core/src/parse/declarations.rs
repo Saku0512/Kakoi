@@ -19,7 +19,8 @@ impl<'a> Parser<'a> {
             self.short_policy()?
         } else if self.take("{") {
             let mut policy = BoundaryPolicy::default();
-            while self.peek().raw != "}" {
+            self.branch(&mut policy)?;
+            if self.peek().raw != "}" {
                 self.branch(&mut policy)?;
             }
             self.expect("}")?;
@@ -117,6 +118,15 @@ impl<'a> Parser<'a> {
         self.expect("=>")?;
         let action = self.peek();
         let value = match action.raw {
+            "strict" if self.tokens[self.pos + 1].raw == ";" => {
+                self.pos += 1;
+                BoundaryAction::Strict
+            }
+            "random" if self.tokens[self.pos + 1].raw == ";" => {
+                self.defer(action.span.gap("boundary policy"));
+                self.pos += 1;
+                BoundaryAction::Strict
+            }
             "wrap" | "clamp" | "bounce" if self.tokens[self.pos + 1].raw == ";" => {
                 self.pos += 1;
                 BoundaryAction::Builtin(match action.raw {

@@ -229,6 +229,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
                 return format!("「{domain}」では「{}」を取得できません。", name());
             }
         },
+        InvalidCorrection => "補正後の値が代入先の制約を満たしません。",
         ConstraintViolation => "値が指定された制約を満たしません。",
         PredicateError => "必要な述語の評価中にエラーが発生しました。",
         MissingEvidence => "すべての候補が制約を満たすと証明できません。",

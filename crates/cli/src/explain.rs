@@ -101,6 +101,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "fn main(){print(?int[1..6]);}",
             "範囲の上下限と空集合の扱いを確認してください。整数の抽選には有限で空でない集合が必要です。",
         ),
+        InvalidCorrection => (
+            "A boundary action produced a value outside its complete destination domain. Correct the action expression so every applied result is valid.",
+            "type Money is int[0..100]{overflow=>value/2;};fn main(){print(Money(150));}",
+            "補正後の値が代入先の全制約を満たすように、境界アクションを修正してください。",
+        ),
         ConstraintViolation => (
             "The value or all possible candidates violate a constraint. Check the destination constraints and supply an admitted value. If the domain is empty, revise its bounds.",
             "fn main(){let hour:int[0..23]=23;print(hour);}",

@@ -183,6 +183,41 @@ fn directional_actions_dispatch_underflow_and_overflow_independently() {
          fn main(){print(normalize(-1),normalize(101),normalize(40));}",
         "50 100 40\n",
     );
+    let source = "type T is int[0..10]{underflow=>respawn(5);overflow=>strict;};
+        fn main(){print(T(11));}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "ConstraintViolation"
+    );
+    run(
+        "type T is int[0..10]{underflow=>0;overflow=>clamp;};
+         fn normalize(raw:int[0..20])->T{return T(raw);}
+         fn main(){print(normalize(20));}",
+        "10\n",
+    );
+    run(
+        "type T is int[0..10]{overflow=>value/2;};
+         fn normalize(raw:int[0..20])->T{return T(raw);}
+         fn main(){print(normalize(20));}",
+        "10\n",
+    );
+    for source in [
+        "type T is int[0..10]{overflow=>value/0;};
+         fn normalize(raw:int[11..20])->T{return T(raw);}fn main(){}",
+        "type T is int[0..10]{overflow=>value/2;};
+         fn normalize(raw:int[20..30])->T{return T(raw);}fn main(){}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "InvalidCorrection"
+        );
+    }
+    let source = "type T is int[0..10]{overflow=>clamp;};
+        fn normalize(raw:int[-1..20])->T{return T(raw);}fn main(){}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "MissingEvidence"
+    );
 }
 
 #[test]
@@ -246,7 +281,16 @@ fn custom_actions_use_the_raw_candidate_once_and_validate_the_result() {
     let errors = kakoi_core::check_all(source.as_bytes()).unwrap_err();
     assert_eq!(
         errors.iter().map(|error| error.code).collect::<Vec<_>>(),
-        ["ConstraintViolation"]
+        ["InvalidCorrection"]
+    );
+
+    let source = "type T is int[0..10]{overflow=>value/0;};fn main(){print(T(11));}";
+    let error = check(source.as_bytes()).unwrap_err();
+    assert_eq!(error.code, "InvalidCorrection");
+    assert_eq!(&source[error.span.0..error.span.1], "11");
+    assert_eq!(
+        &source[error.related[0].span.0..error.related[0].span.1],
+        "/"
     );
 }
 

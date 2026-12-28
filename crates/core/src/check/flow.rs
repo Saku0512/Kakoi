@@ -422,6 +422,136 @@ impl<'a> Flow<'_, 'a> {
         Ok(rules)
     }
 
+    fn directional_action_image(
+        &mut self,
+        at: Span,
+        input: IntegerSet,
+        action: Option<&(BoundaryAction<'a>, Span)>,
+        target: &IntegerSet,
+        path: &Path<'a>,
+    ) -> Result<IntegerSet> {
+        if input.minimum().is_none() {
+            return Ok(input);
+        }
+        Ok(match action.map(|(action, _)| action) {
+            Some(BoundaryAction::Builtin(kind)) => numbers::image(*kind, &input, target),
+            Some(BoundaryAction::Respawn(expr)) => match &expr.node {
+                Node::Lit(Value::Int(value)) => {
+                    IntegerSet::from_intervals(vec![(value.clone(), value.clone())])
+                }
+                _ => input,
+            },
+            Some(BoundaryAction::Custom(expr)) => {
+                let mut paths = vec![path.clone()];
+                paths[0].frames.push(BTreeMap::new());
+                paths[0].bind("value", Some(Fact::Int(Arc::new(input.clone()))));
+                let pending = self.pending;
+                let enclosing = self.enclosing;
+                let before = self.c.errors.len();
+                let result = self.expr(expr, &mut paths);
+                self.pending = pending;
+                self.enclosing = enclosing;
+                let values = result?;
+                let mut correction_failed = false;
+                for error in self.c.errors.split_off(before) {
+                    if error.code == "ResourceLimit" {
+                        self.c.errors.push(error);
+                    } else if !correction_failed {
+                        self.report(
+                            at.error(
+                                DiagnosticCode::InvalidCorrection,
+                                "correction evaluation failed",
+                            )
+                            .related(error.span, &error.message)
+                            .in_flow(true),
+                        );
+                        correction_failed = true;
+                    }
+                }
+                let mut image = IntegerSet::from_intervals(vec![]);
+                for value in values.into_iter().flatten() {
+                    let Fact::Int(set) = value.raw() else {
+                        return Ok(input);
+                    };
+                    image = image.union(set);
+                }
+                if image.minimum().is_none() && !correction_failed {
+                    self.report(
+                        at.error(
+                            DiagnosticCode::InvalidCorrection,
+                            "correction has no successful result",
+                        )
+                        .in_flow(true),
+                    );
+                }
+                let outside = image.difference(target);
+                if nonempty(&outside) {
+                    self.report(
+                        at.error(
+                            DiagnosticCode::InvalidCorrection,
+                            "correction may produce a value outside its destination",
+                        )
+                        .in_flow(true),
+                    );
+                    image.intersection(target)
+                } else {
+                    image
+                }
+            }
+            None | Some(BoundaryAction::Strict) => input,
+        })
+    }
+
+    fn directional_image(
+        &mut self,
+        at: Span,
+        input: &IntegerSet,
+        target: &IntegerSet,
+        policy: &BoundaryPolicy<'a>,
+        path: &Path<'a>,
+    ) -> Result<Option<IntegerSet>> {
+        if input.inverted() || !target.contiguous() {
+            return Ok(None);
+        }
+        let (Some(lo), Some(hi)) = (target.minimum().cloned(), target.maximum()) else {
+            return Ok(None);
+        };
+        let mut under = Vec::new();
+        let mut inside = Vec::new();
+        let mut over = Vec::new();
+        for (start, end) in input.runs() {
+            if start < &lo {
+                under.push((start.clone(), end.clone().min(&lo - 1u8)));
+            }
+            let middle_lo = start.clone().max(lo.clone());
+            let middle_hi = end.clone().min(hi.clone());
+            if middle_lo <= middle_hi {
+                inside.push((middle_lo, middle_hi));
+            }
+            if end > hi {
+                over.push((start.clone().max(&hi + 1u8), end));
+            }
+        }
+        let inside = IntegerSet::from_intervals(inside);
+        Ok(Some(
+            inside
+                .union(&self.directional_action_image(
+                    at,
+                    IntegerSet::from_intervals(under),
+                    policy.underflow.as_ref(),
+                    target,
+                    path,
+                )?)
+                .union(&self.directional_action_image(
+                    at,
+                    IntegerSet::from_intervals(over),
+                    policy.overflow.as_ref(),
+                    target,
+                    path,
+                )?),
+        ))
+    }
+
     // An operation can precede its unfinished operand in source order.
     // Restore the previous bound on success only. On exhaustion we still
     // need the earliest enclosing obligation, even after the cursor moved.
@@ -1134,7 +1264,7 @@ impl<'a> Flow<'_, 'a> {
 
     // Union the evidence at this occurrence across *all* incoming paths.
     // A strict write with partial overlap cannot publish even its good half.
-    fn write(&mut self, at: Span, values: &mut Values, paths: &mut [Path]) -> Result<()> {
+    fn write(&mut self, at: Span, values: &mut Values, paths: &mut [Path<'a>]) -> Result<()> {
         if self.c.failed_writes.contains(&at) {
             return Ok(());
         }
@@ -1181,6 +1311,21 @@ impl<'a> Flow<'_, 'a> {
                         continue;
                     };
                     self.cost(at, input.cost() + target.cost())?;
+                    if !d.stages.has_predicates() {
+                        if let Some(image) = match d.policy.as_ref() {
+                            Some(policy) => {
+                                self.directional_image(at, input, target, policy, path)?
+                            }
+                            None => None,
+                        } {
+                            *input = Arc::new(image);
+                        }
+                        if !input.inverted() && input.minimum().is_none() {
+                            path.failed = true;
+                            *slot = None;
+                            continue;
+                        }
+                    }
                     if let Some(kind) = d.correction {
                         *input = if input.inverted() && matches!(kind, Correction::Clamp) {
                             // Both tails reach an endpoint. Interior holes survive.

@@ -136,6 +136,7 @@ pub enum Correction {
 }
 #[derive(Clone)]
 pub enum BoundaryAction<'a> {
+    Strict,
     Builtin(Correction),
     Respawn(std::rc::Rc<Expr<'a>>),
     Custom(std::rc::Rc<Expr<'a>>),
