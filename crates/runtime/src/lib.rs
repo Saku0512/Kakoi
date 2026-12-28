@@ -254,6 +254,7 @@ macro_rules! export {
     };
 }
 export!(koi_v1_index, Index, array, index);
+export!(koi_v1_array_set, ArraySet, array, index, value);
 export!(koi_v1_array_len, ArrayLen, array);
 export!(koi_v1_array_unique, ArrayUnique, array);
 export!(koi_v1_array_sorted_asc, ArraySortedAsc, array);

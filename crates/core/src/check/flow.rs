@@ -315,6 +315,15 @@ impl Pending<'_, '_> {
                 Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
                     self.site(name.1).min(self.expr(rhs))
                 }
+                Stmt::Update(name, selectors, _, rhs) => selectors
+                    .iter()
+                    .filter_map(|selector| match selector {
+                        Selector::Index(index, _) => Some(self.expr(index)),
+                        Selector::Field(..) => None,
+                    })
+                    .chain([self.site(name.1), self.expr(rhs)])
+                    .min()
+                    .unwrap_or(usize::MAX),
                 Stmt::Call(_, args) => self.args(args),
                 Stmt::Return(_, result) => {
                     return result.as_ref().map_or(usize::MAX, |e| self.expr(e));
@@ -522,6 +531,72 @@ impl<'a> Flow<'_, 'a> {
                             path.bind(name.0, value);
                         } else {
                             path.assign(name.0, value);
+                        }
+                    }
+                    self.enclosing = outer;
+                    if paths.len() > incoming {
+                        self.join(name.1, &mut paths)?;
+                    }
+                }
+                Stmt::Update(name, selectors, op, rhs) => {
+                    let outer = self.enter_site(name.1);
+                    let rejected = self.c.failed_writes.contains(&name.1);
+                    let mut selected: Values = paths.iter().map(|path| path.get(name.0)).collect();
+                    for selector in selectors {
+                        selected = match selector {
+                            Selector::Field(member, _) => {
+                                let index = self.c.selections.get(&member.1).copied();
+                                selected
+                                    .into_iter()
+                                    .map(|value| match (value.as_ref().map(Fact::raw), index) {
+                                        (Some(Fact::Record(parts)), Some(index)) => {
+                                            parts.get(index).cloned().flatten()
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect()
+                            }
+                            Selector::Index(index, at) => {
+                                for (path, value) in paths.iter_mut().zip(selected) {
+                                    path.saved.push(value);
+                                }
+                                let indices = self.expr(index, &mut paths)?;
+                                let arrays = paths
+                                    .iter_mut()
+                                    .map(|path| path.saved.pop().unwrap())
+                                    .collect();
+                                self.index(*at, *at, arrays, indices, &mut paths)?
+                            }
+                        };
+                    }
+                    if op.is_some() {
+                        for (path, value) in paths.iter_mut().zip(selected) {
+                            path.saved.push(value);
+                        }
+                    }
+                    let mut values = self.expr(rhs, &mut paths)?;
+                    if let Some((operator, at)) = op {
+                        selected = paths
+                            .iter_mut()
+                            .map(|path| path.saved.pop().unwrap())
+                            .collect();
+                        values = self.calculate(*at, *operator, selected, values, &mut paths)?;
+                    }
+                    if self.c.destinations.contains_key(&rhs.span) {
+                        self.write(rhs.span, &mut values, &mut paths)?;
+                    }
+                    values.fill(None);
+                    for selector in selectors.iter().rev() {
+                        let at = match selector {
+                            Selector::Field(_, at) | Selector::Index(_, at) => *at,
+                        };
+                        if self.c.destinations.contains_key(&at) {
+                            self.write(at, &mut values, &mut paths)?;
+                        }
+                    }
+                    if !rejected {
+                        for path in &mut paths {
+                            path.assign(name.0, None);
                         }
                     }
                     self.enclosing = outer;

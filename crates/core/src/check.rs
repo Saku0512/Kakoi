@@ -37,6 +37,20 @@ struct Candidate<'a> {
     pending: bool,
     knowledge: Knowledge,
 }
+enum UpdateFrame<'a> {
+    Field {
+        receiver: Candidate<'a>,
+        domain: Domain<'a>,
+        index: usize,
+        at: Span,
+    },
+    Index {
+        receiver: Candidate<'a>,
+        domain: Domain<'a>,
+        index: Candidate<'a>,
+        at: Span,
+    },
+}
 #[derive(Clone)]
 struct Local<'a> {
     // None reserves a conflicting or unresolved binding during recovery.
@@ -1558,6 +1572,9 @@ impl<'a> Checker<'a> {
                 });
                 self.locals.get_mut(dest.0).unwrap().value = value;
             }
+            Stmt::Update(dest, selectors, op, expr) => {
+                self.update(*dest, selectors, *op, expr);
+            }
             Stmt::Call(Name(callee, span), args)
                 if callee.is_empty()
                     || *callee == "print" && self.locals.get("print").is_none() =>
@@ -1595,6 +1612,333 @@ impl<'a> Checker<'a> {
             }
             None => Some(Domain::plain(self.fact(v.id).ty(), v.width)),
         }
+    }
+
+    fn selected_field(
+        &mut self,
+        receiver: Candidate<'a>,
+        domain: &Domain<'a>,
+        index: usize,
+        at: Span,
+    ) -> Option<Candidate<'a>> {
+        let fields = domain.fields.as_ref()?;
+        let selected = fields.get(index)?.1.clone();
+        self.selections.insert(at, index);
+        let fact = match self.fact(receiver.id) {
+            Value::Record(_, values) => values
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| Self::placeholder(&selected)),
+            _ => Self::placeholder(&selected),
+        };
+        let result = self.push(
+            at,
+            Inst::Field {
+                record: receiver.id,
+                index,
+                layout: fields.iter().map(|(_, field)| field.ty).collect(),
+            },
+            Some(fact),
+        );
+        let id = record(&mut self.errors, result)?;
+        if selected.fields.is_some() || selected.element.is_some() {
+            self.aggregate_domains.insert(id, selected.clone());
+        }
+        Some(Candidate {
+            id,
+            width: selected.width,
+            name: selected.name,
+            pending: false,
+            knowledge: receiver.knowledge,
+        })
+    }
+
+    fn selected_index(
+        &mut self,
+        receiver: Candidate<'a>,
+        domain: &Domain<'a>,
+        index: Candidate<'a>,
+        at: Span,
+    ) -> Option<Candidate<'a>> {
+        let element = domain.element.as_ref()?;
+        self.index_elements.insert(at, Arc::clone(element));
+        if self.fact(index.id).ty() != Type::Int || index.name.is_some() {
+            self.errors.push(at.error(
+                DiagnosticCode::WrongType,
+                "an array index must be an unnamed integer",
+            ));
+            return None;
+        }
+        let knowledge = receiver.knowledge.max(index.knowledge);
+        let fact = Op::Index.eval(&[self.fact(receiver.id), self.fact(index.id)]);
+        let known_length = receiver.knowledge == Knowledge::Constant
+            || matches!(self.program.0[receiver.id].inst, Inst::Array { .. })
+                && receiver.knowledge != Knowledge::TypeOnly;
+        let negative = matches!(self.fact(index.id), Value::Int(n) if n < &BigInt::ZERO);
+        if fact.is_err()
+            && (knowledge != Knowledge::TypeOnly && !self.skipped
+                || index.knowledge == Knowledge::Constant && (known_length || negative))
+        {
+            self.errors.push(at.error(
+                DiagnosticCode::ConstraintViolation,
+                "array index is out of bounds",
+            ));
+            return None;
+        }
+        let selected = fact.unwrap_or_else(|_| Self::placeholder(element));
+        let result = self.push(
+            at,
+            Inst::Apply(Op::Index, vec![receiver.id, index.id]),
+            Some(selected),
+        );
+        let id = record(&mut self.errors, result)?;
+        if element.fields.is_some() || element.element.is_some() {
+            self.aggregate_domains.insert(id, element.as_ref().clone());
+        }
+        Some(Candidate {
+            id,
+            width: element.width,
+            name: element.name,
+            pending: false,
+            knowledge,
+        })
+    }
+
+    fn rebuild_field(
+        &mut self,
+        receiver: Candidate<'a>,
+        domain: &Domain<'a>,
+        index: usize,
+        replacement: Candidate<'a>,
+        at: Span,
+    ) -> Option<Candidate<'a>> {
+        let fields = domain.fields.as_ref()?;
+        let mut regs = Vec::with_capacity(fields.len());
+        let mut knowledge = replacement.knowledge.max(receiver.knowledge);
+        for field in 0..fields.len() {
+            if field == index {
+                regs.push(replacement.id);
+            } else {
+                let selected = self.selected_field(receiver, domain, field, at)?;
+                regs.push(selected.id);
+                knowledge = knowledge.max(selected.knowledge);
+            }
+        }
+        let Type::Record(owner) = domain.ty else {
+            return None;
+        };
+        let fact = Value::Record(
+            owner,
+            regs.iter()
+                .map(|&id| self.fact(id).clone())
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        let result = self.push(
+            at,
+            Inst::Record {
+                owner,
+                fields: regs,
+                layout: fields.iter().map(|(_, field)| field.ty).collect(),
+            },
+            Some(fact),
+        );
+        let id = record(&mut self.errors, result)?;
+        self.aggregate_domains.insert(id, domain.clone());
+        Some(Candidate {
+            id,
+            width: None,
+            name: domain.name,
+            pending: false,
+            knowledge,
+        })
+    }
+
+    fn rebuild_index(
+        &mut self,
+        receiver: Candidate<'a>,
+        domain: &Domain<'a>,
+        index: Candidate<'a>,
+        replacement: Candidate<'a>,
+        at: Span,
+    ) -> Option<Candidate<'a>> {
+        let knowledge = receiver
+            .knowledge
+            .max(index.knowledge)
+            .max(replacement.knowledge);
+        let fact = Op::ArraySet.eval(&[
+            self.fact(receiver.id),
+            self.fact(index.id),
+            self.fact(replacement.id),
+        ]);
+        let fact = fact.unwrap_or_else(|_| Self::placeholder(domain));
+        let result = self.push(
+            at,
+            Inst::Apply(Op::ArraySet, vec![receiver.id, index.id, replacement.id]),
+            Some(fact),
+        );
+        let id = record(&mut self.errors, result)?;
+        self.aggregate_domains.insert(id, domain.clone());
+        Some(Candidate {
+            id,
+            width: None,
+            name: domain.name,
+            pending: false,
+            knowledge,
+        })
+    }
+
+    fn update(
+        &mut self,
+        dest: Name<'a>,
+        selectors: &[Selector<'a>],
+        op: Option<(Op, Span)>,
+        expr: &Expr<'a>,
+    ) {
+        if self.loop_site.is_some() && !self.skipped {
+            self.reached_writes.insert(dest.1, self.ranks);
+        }
+        let Some(local) = self.locals.get(dest.0).cloned() else {
+            self.missing_local(dest);
+            return;
+        };
+        if local.mutable == Some(false) {
+            self.errors.push(
+                dest.1
+                    .error(
+                        DiagnosticCode::NotMutable,
+                        format!("'{}' is immutable", dest.0),
+                    )
+                    .related(local.span, "immutable binding"),
+            );
+            return;
+        }
+        let Some(root_domain) = local.domain else {
+            return;
+        };
+        let Some(mut current) = local.value else {
+            return;
+        };
+        let mut domain = root_domain.clone();
+        let mut frames = Vec::with_capacity(selectors.len());
+        for selector in selectors {
+            match selector {
+                Selector::Field(member, at) => {
+                    let Some(fields) = domain.fields.as_ref() else {
+                        self.errors.push(at.error(
+                            DiagnosticCode::InvalidOperation,
+                            "member update requires a record value",
+                        ));
+                        return;
+                    };
+                    let Some(index) = fields.iter().position(|(name, _)| *name == member.0) else {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::UnknownName,
+                            format!("unknown field '{}'", member.0),
+                        ));
+                        return;
+                    };
+                    let next = fields[index].1.clone();
+                    let parent = domain;
+                    let Some(selected) = self.selected_field(current, &parent, index, member.1)
+                    else {
+                        return;
+                    };
+                    frames.push(UpdateFrame::Field {
+                        receiver: current,
+                        domain: parent,
+                        index,
+                        at: *at,
+                    });
+                    current = selected;
+                    domain = next;
+                }
+                Selector::Index(index_expr, at) => {
+                    let Some(element) = domain.element.as_ref().cloned() else {
+                        self.errors.push(at.error(
+                            DiagnosticCode::InvalidOperation,
+                            "indexed update requires an array value",
+                        ));
+                        return;
+                    };
+                    let Some(index) = self.expr(index_expr) else {
+                        return;
+                    };
+                    let parent = domain;
+                    let Some(selected) = self.selected_index(current, &parent, index, *at) else {
+                        return;
+                    };
+                    frames.push(UpdateFrame::Index {
+                        receiver: current,
+                        domain: parent,
+                        index,
+                        at: *at,
+                    });
+                    current = selected;
+                    domain = element.as_ref().clone();
+                }
+            }
+        }
+        let Some(rhs) = self.contextual(expr, Some(&domain)) else {
+            return;
+        };
+        let candidate = match op {
+            Some((operator, at)) => {
+                let result = self.operation(operator, at, &[current, rhs]);
+                let Some(value) = record(&mut self.errors, result) else {
+                    return;
+                };
+                value
+            }
+            None => rhs,
+        };
+        let result = self.write(Name(dest.0, expr.span), &domain, candidate);
+        let Some(mut replacement) = record(&mut self.errors, result) else {
+            return;
+        };
+        for frame in frames.into_iter().rev() {
+            let (rebuilt, parent, site) = match frame {
+                UpdateFrame::Field {
+                    receiver,
+                    domain,
+                    index,
+                    at,
+                } => match self.rebuild_field(receiver, &domain, index, replacement, at) {
+                    Some(value) => (value, domain, at),
+                    None => return,
+                },
+                UpdateFrame::Index {
+                    receiver,
+                    domain,
+                    index,
+                    at,
+                } => match self.rebuild_index(receiver, &domain, index, replacement, at) {
+                    Some(value) => (value, domain, at),
+                    None => return,
+                },
+            };
+            let result = self.write(Name(dest.0, dest.1), &parent, rebuilt);
+            let Some(checked) = record(&mut self.errors, result) else {
+                return;
+            };
+            // A nested update can cross several independently constrained
+            // aggregate boundaries. Give each symbolic obligation its own
+            // source site instead of overwriting every parent at the root
+            // name span.
+            if self.symbolic {
+                if let Some(boundary) = self.destinations.remove(&dest.1) {
+                    self.destinations.insert(site, boundary);
+                }
+                if self.proof_sites.remove(&dest.1) {
+                    self.proof_sites.insert(site);
+                }
+                if self.flow_sites.remove(&dest.1.0) {
+                    self.flow_sites.insert(site.0);
+                }
+            }
+            replacement = checked;
+        }
+        self.locals.get_mut(dest.0).unwrap().value = Some(replacement);
     }
 }
 

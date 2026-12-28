@@ -198,6 +198,45 @@ impl<'a> Surface<'a, '_> {
         self.frames.iter().rev().find_map(|frame| frame.get(name))
     }
 
+    fn update_shape(&mut self, name: Name<'a>, selectors: &[Selector<'a>]) -> Shape<'a> {
+        let mut shape = self.local(name.0).cloned().unwrap_or(Shape::Other);
+        for selector in selectors {
+            shape = match (selector, shape) {
+                (Selector::Field(member, _), Shape::Record(_, fields)) => fields
+                    .into_iter()
+                    .find(|(field, _)| *field == member.0)
+                    .map(|(_, shape)| shape)
+                    .unwrap_or_else(|| {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::UnknownName,
+                            format!("unknown field '{}'", member.0),
+                        ));
+                        Shape::Other
+                    }),
+                (Selector::Field(_, at), _) => {
+                    self.errors.push(at.error(
+                        DiagnosticCode::InvalidOperation,
+                        "member update requires a record value",
+                    ));
+                    Shape::Other
+                }
+                (Selector::Index(index, _), Shape::Array(element)) => {
+                    self.expr(index);
+                    *element
+                }
+                (Selector::Index(index, at), _) => {
+                    self.expr(index);
+                    self.errors.push(at.error(
+                        DiagnosticCode::InvalidOperation,
+                        "indexed update requires an array value",
+                    ));
+                    Shape::Other
+                }
+            };
+        }
+        shape
+    }
+
     // A literal is checked against the destination's fields in declaration
     // order, even when the source lists them in a different order. The
     // parser has already reported duplicate entry names at their own spans.
@@ -452,6 +491,12 @@ impl<'a> Surface<'a, '_> {
                         self.record_fields(&expected, value);
                         self.completed_write(&expected, &actual, value);
                     }
+                }
+                Stmt::Update(name, selectors, _, value) => {
+                    let expected = self.update_shape(*name, selectors);
+                    let actual = self.expr(value);
+                    self.record_fields(&expected, value);
+                    self.completed_write(&expected, &actual, value);
                 }
                 Stmt::Call(name, args) => {
                     self.call(*name, args);
