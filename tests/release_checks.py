@@ -15,6 +15,7 @@ from unittest.mock import patch
 import sys
 
 import compare
+import differential
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import benchmark
@@ -137,6 +138,28 @@ class SBOMGraph(unittest.TestCase):
 
 
 class Comparison(unittest.TestCase):
+    def test_v040_shared_judgments_cover_every_completed_workstream(self):
+        expected = {
+            "v040-width-boundary", "v040-width-overflow",
+            "v040-rational-arithmetic", "v040-rational-zero-divisor",
+            "v040-float-arithmetic", "v040-float-invalid-conversion",
+            "v040-open-stride", "v040-stride-gap",
+            "v040-directional-policy", "v040-invalid-correction",
+            "v040-array-access", "v040-array-bounds",
+            "v040-array-constraints", "v040-array-duplicate",
+            "v040-composite-update", "v040-composite-atomic-rejection",
+        }
+        self.assertEqual(set(compare.V040_NAMES), expected)
+        self.assertLessEqual(expected, {row.name for row in compare.expanded_inventory()})
+
+    def test_v040_differential_inventory_keeps_release_and_atomic_failure_cases(self):
+        self.assertEqual(set(differential.V040_ACCEPTED), {
+            "prorated-charge.koi", "booking-batch.koi",
+        })
+        self.assertIn("booking-batch-invariant.koi", differential.V040_REJECTED)
+        self.assertEqual(differential.V040_REJECTED["booking-batch-invariant.koi"],
+                         "ConstraintViolation")
+
     def test_byte_transport_and_result_framing(self):
         rows = compare.inventory()
         self.assertTrue({"clock", "strict-write", "nominal", "scalar-length", "depth-limit",

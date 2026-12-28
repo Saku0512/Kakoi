@@ -309,7 +309,8 @@ Definition issueSpan s ts d :=
   match rev (sourcePath d),cause d with
   | ClauseSite _ _ n::_,_ => spanOf s atSite n
   | PrintSite i::_,_ => argumentSpan s atSite i
-  | (CallSite _ | CallAt _ _)::_,(ConstraintViolation | MissingEvidence | WrongType) =>
+  | (CallSite _ | CallAt _ _)::_,
+      (ConstraintViolation | MissingEvidence | WrongType | InvalidCorrection) =>
       argumentSpan s atSite 1
   | _,_ => coordinatesOf s atSite end.
 Inductive outcome :=
