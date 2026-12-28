@@ -281,7 +281,7 @@ def recursive_choices(driver, run):
     source.write_bytes((
         "type Digit is int[0..9]=>wrap;\n"
         "fn pick(n:int)->Digit{if(n==0){return ?int[0..9];}"
-        "let saved:int=n;let x:int=pick(n-1);return x+saved;}\n"
+        "let saved:int=n;let x:Digit=pick(n-1);return x+saved;}\n"
         "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
         'fn main(){if(false){print(?bool);}print("start");'
         'print(echo(4,"海\\u{0}x"),pick(3),pick(2),?bool);}\n'
@@ -310,7 +310,7 @@ def records(driver, run):
         "fn select(p:Dash, b:bool)->Dash{if(b){return p;}"
         "return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}"
         "fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};"
-        "let q:int=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
+        "let q:Dash=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
         encoding="utf-8",
     )
     run(driver, "check", source)
