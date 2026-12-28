@@ -208,7 +208,7 @@ class Workflows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copytree(ROOT / ".github", root / ".github")
-            for file in ("Cargo.toml", "Cargo.lock", "deny.toml"):
+            for file in ("Cargo.toml", "Cargo.lock", "deny.toml", "package-lock.json"):
                 shutil.copy(ROOT / file, root)
             for manifest in (ROOT / "crates").glob("*/Cargo.toml"):
                 dst = root / manifest.relative_to(ROOT)
@@ -232,6 +232,14 @@ class Workflows(unittest.TestCase):
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)
+            lock = root / "package-lock.json"
+            lock.write_text(
+                (ROOT / "package-lock.json").read_text().replace(
+                    "https://registry.npmjs.org/", "https://mirror.example/", 1,
+                ),
+            )
+            with self.assertRaises(ValueError):
+                policy.audit(root)
 
     def test_required_checks_must_be_enforced(self):
         for file, job, index in [

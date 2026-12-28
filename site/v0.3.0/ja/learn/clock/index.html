@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>最初のプログラム · Kakoi</title>
+<link rel="stylesheet" href="/Kakoi/v0.3.0/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.3.0/en/learn/clock/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.3.0/ja/learn/clock/">
+<script src="/Kakoi/v0.3.0/site.js" defer></script></head>
+<body data-compiler-version="v0.3.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.3.0/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header><a class="brand" href="/Kakoi/v0.3.0/ja/">Kakoi</a>
+<form class="search" role="search"><label for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off"><div class="search-results" aria-label="検索結果" hidden></div></form><nav aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/v0.3.0/en/learn/clock/">English</a></nav></header>
+
+<p class="release-context"><span>コンパイラ: v0.3.0</span><span>言語エディション: v0.3.0</span></p>
+<div class="layout"><nav class="chapters" aria-label="章一覧">
+<details open><summary>章一覧</summary><ul><li><a href="/Kakoi/v0.3.0/ja/">概要</a></li><li><a href="/Kakoi/v0.3.0/ja/setup/">インストール</a></li><li><a href="/Kakoi/v0.3.0/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/v0.3.0/ja/learn/clock/" aria-current="page">最初のプログラム</a></li><li><a href="/Kakoi/v0.3.0/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/v0.3.0/ja/language/">言語</a></li><li><a href="/Kakoi/v0.3.0/ja/diagnostics/">診断</a></li><li><a href="/Kakoi/v0.3.0/ja/reference/">リファレンス</a></li><li><a href="/Kakoi/v0.3.0/ja/reference/cli/">CLI コマンド</a></li></ul></details></nav>
+<aside class="outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#source">ソース</a></li><li><a href="#expected-result">実行結果</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article><h1 id="最初のプログラム">最初のプログラム</h1>
+<p>時計は <code>.koi</code> の完全なプログラムです。<code>Hour</code> 型では 23 を超える値を書き込むと 0 に戻ります。</p>
+<h2 id="source">ソース</h2>
+<pre class="text"><code>type Hour is int[0..23] =&gt; wrap;
+type Name is string[len: 1..16];
+
+fn main() {
+    let name: Name = &quot;Saku&quot;;
+    var hour: Hour = 23;
+    hour += 1;
+    print(name, hour);
+}</code></pre>
+<p>元のファイルは <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/examples/clock.koi">examples/clock.koi</a> です。ソースからコンパイラを導入したら、リポジトリのルートで実行してください。</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> check examples/clock.koi</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> run examples/clock.koi <span class="at">--interpret</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> run examples/clock.koi <span class="at">-O0</span></span></code></pre></div>
+<h2 id="expected-result">実行結果</h2>
+<p>どちらの実行でも <code>Saku 0</code> が表示されます。<code>check</code> が成功すると出力はありません。次は<a href="/Kakoi/v0.3.0/ja/learn/reservation/">予約チュートリアル</a>で正しいレコードを作り、拒否された区間を修正します。</p>
+</article>
+<nav class="neighbors" aria-label="章一覧"><a href="/Kakoi/v0.3.0/ja/learn/">前へ: 学ぶ</a><a href="/Kakoi/v0.3.0/ja/learn/reservation/">次へ: 予約チュートリアル</a></nav>
+<footer><a href="https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/site/releases/v0.3.0/ja/learn/clock.md">このページを編集</a></footer></main>
+</div>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

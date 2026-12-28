@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
 
@@ -20,7 +21,7 @@ BOOK_ROUTES = (
 )
 
 sys.path.insert(0, str(ROOT))
-from scripts import site_walkthrough
+from scripts import build_search_index, prepare_site, site_walkthrough
 
 
 class Document(HTMLParser):
@@ -131,17 +132,55 @@ class DocumentationSite(unittest.TestCase):
                       "reference/cli"):
             self.assertIn(route, routes[0])
 
-    def test_release_metadata_is_v040_and_not_a_preview(self):
+    def test_preview_keeps_compiler_and_language_versions_independent(self):
         for page in html_pages():
             source = page.read_text("utf-8")
             document = parse(page)
             self.assertEqual(document.body.get("data-compiler-version"), "v0.4.0", page)
-            self.assertEqual(document.body.get("data-language-edition"), "v0.4.0", page)
-            self.assertNotIn("v0.3.0", source, page)
-            self.assertNotIn("Development preview", source, page)
-            self.assertNotIn("開発プレビュー", source, page)
-            self.assertNotIn('class="preview"', source, page)
-            self.assertNotIn('class="release-context"', source, page)
+            self.assertEqual(document.body.get("data-language-edition"), "v0.3.0", page)
+            self.assertEqual(document.body.get("data-publication"), "preview", page)
+            language = "ja" if "/ja/" in page.as_posix() else "en"
+            self.assertEqual(source.count(prepare_site.PREVIEW_BANNERS[language]), 1, page)
+
+    def test_release_staging_removes_only_the_current_preview_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "site"
+            prepare_site.stage(SITE, output, "release")
+            for original in html_pages():
+                page = output / original.relative_to(SITE)
+                source = page.read_text("utf-8")
+                document = parse(page)
+                self.assertEqual(document.body.get("data-publication"), "release", page)
+                self.assertNotIn('class="preview"', source, page)
+            archive = output / "v0.3.0/en/index.html"
+            self.assertEqual(
+                archive.read_bytes(), (SITE / "v0.3.0/en/index.html").read_bytes(),
+            )
+
+    def test_published_v030_routes_remain_self_contained(self):
+        archive = SITE / "v0.3.0"
+        pages = sorted(archive.rglob("*.html"))
+        self.assertEqual(len(pages), 19)
+        for asset in ("style.css", "site.js", "install.sh",
+                      "search-index.en.json", "search-index.ja.json"):
+            self.assertTrue((archive / asset).is_file(), asset)
+        parsed = {page: parse(page) for page in pages}
+        for page, document in parsed.items():
+            for href in document.hrefs:
+                split = urlsplit(href)
+                if split.scheme or split.netloc or href.startswith(("mailto:", "tel:")):
+                    continue
+                if href.startswith("#"):
+                    self.assertIn(unquote(href[1:]), document.ids, (page, href))
+                    continue
+                self.assertTrue(split.path.startswith("/Kakoi/v0.3.0/"), (page, href))
+                relative = unquote(split.path.removeprefix("/Kakoi/v0.3.0/"))
+                target = archive / relative
+                if not target.suffix:
+                    target /= "index.html"
+                self.assertTrue(target.is_file(), (page, href, target))
+                if split.fragment and target.suffix == ".html":
+                    self.assertIn(unquote(split.fragment), parsed[target].ids, (page, href))
 
     def test_every_page_has_a_valid_accessible_outline(self):
         for page in html_pages():
@@ -208,6 +247,24 @@ class DocumentationSite(unittest.TestCase):
                     self.assertIn(unquote(split.fragment), target_document.ids,
                                   (page, href, target))
 
+    def test_repository_source_links_use_the_release_branch(self):
+        prefixes = (
+            "https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/",
+            "https://github.com/Saku0512/Kakoi/blob/v0.2.0/",
+            "https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/",
+        )
+        for page in html_pages():
+            for href in parse(page).hrefs:
+                if not href.startswith("https://github.com/Saku0512/Kakoi/"):
+                    continue
+                if "/blob/" not in href and "/edit/" not in href:
+                    continue
+                prefix = next((candidate for candidate in prefixes
+                               if href.startswith(candidate)), None)
+                self.assertIsNotNone(prefix, (page, href))
+                target = ROOT / unquote(href.split("#", 1)[0].removeprefix(prefix))
+                self.assertTrue(target.is_file(), (page, href, target))
+
     def test_root_is_the_english_portal(self):
         root = parse(SITE / "index.html")
         english = parse(SITE / "en/index.html")
@@ -248,6 +305,7 @@ class DocumentationSite(unittest.TestCase):
     def test_search_indexes_point_at_static_routes(self):
         for language in LANGUAGES:
             entries = json.loads((SITE / f"search-index.{language}.json").read_text("utf-8"))
+            self.assertEqual(entries, build_search_index.build(language))
             self.assertGreater(len(entries), 50)
             for entry in entries:
                 self.assertTrue(entry["title"])

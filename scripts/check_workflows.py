@@ -1,7 +1,9 @@
 """Validate the repository's Actions and Dependabot policy with Python 3.11+ and PyYAML."""
 from pathlib import Path
+import json
 import re
 import tomllib
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -280,14 +282,17 @@ def pages_preview(doc):
                 "npm ci --ignore-scripts",
                 "rustup target add wasm32-unknown-unknown",
                 "cargo install wasm-bindgen-cli --version 0.2.131 --locked"]
-            and "env" not in render
+            and render.get("env") == {
+                "PUBLICATION_MODE": "${{ needs.publication.outputs.mode }}"}
             and render.get("run", "").splitlines() == [
                 "npm run build:site",
                 "cargo build --locked -p kakoi-cli",
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
-                "python3 -B tests/public_install.py -v"]
+                "python3 -B tests/public_install.py -v",
+                ('python3 -B scripts/prepare_site.py --source site '
+                 '--output "$RUNNER_TEMP/kakoi-site" --mode "$PUBLICATION_MODE"')]
             and upload.get("uses") == "actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf"
-            and upload.get("with") == {"path": "site/"},
+            and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
             "Pages artifact must contain the checked site")
     require(deploy.get("needs") == ["publication", "build"] and deploy.get("if") == PAGES_DEPLOY
             and deploy.get("environment") == {
@@ -465,9 +470,10 @@ def dependencies(config):
 def dependabot(root):
     config = read(root / ".github/dependabot.yml")
     updates = config["updates"]
-    require(config["version"] == "2" and len(updates) == 2
-            and {u["package-ecosystem"] for u in updates} == {"cargo", "github-actions"},
-            "both dependency ecosystems must be covered")
+    require(config["version"] == "2" and len(updates) == 3
+            and {u["package-ecosystem"] for u in updates} ==
+            {"cargo", "github-actions", "npm"},
+            "all dependency ecosystems must be covered")
     for update in updates:
         require(update["directory"] == "/" and update["target-branch"] == "release/v0.4.0"
                 and update["schedule"]["interval"] == "weekly"
@@ -478,6 +484,13 @@ def dependabot(root):
     manifests = {d / "Cargo.toml" for pattern in members for d in root.glob(pattern) if d.is_dir()}
     require((root / "Cargo.lock").is_file() and manifests
             and manifests == set((root / "crates").rglob("Cargo.toml")), "workspace coverage changed")
+    lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))
+    resolved = [entry["resolved"] for entry in lock.get("packages", {}).values()
+                if "resolved" in entry]
+    require(lock.get("lockfileVersion") == 3 and resolved
+            and all(urlsplit(url).scheme == "https"
+                    and urlsplit(url).netloc == "registry.npmjs.org" for url in resolved),
+            "npm lockfile must use only the official registry")
 
 
 def audit(root=ROOT):

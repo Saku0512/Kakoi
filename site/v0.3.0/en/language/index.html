@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Language · Kakoi</title>
+<link rel="stylesheet" href="/Kakoi/v0.3.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.3.0/ja/language/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.3.0/en/language/">
+<script src="/Kakoi/v0.3.0/site.js" defer></script></head>
+<body data-compiler-version="v0.3.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.3.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header><a class="brand" href="/Kakoi/v0.3.0/en/">Kakoi</a>
+<form class="search" role="search"><label for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off"><div class="search-results" aria-label="Search results" hidden></div></form><nav aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.3.0/ja/language/">日本語</a></nav></header>
+
+<p class="release-context"><span>Compiler: v0.3.0</span><span>Language edition: v0.3.0</span></p>
+<div class="layout"><nav class="chapters" aria-label="Chapters">
+<details open><summary>Chapters</summary><ul><li><a href="/Kakoi/v0.3.0/en/">Overview</a></li><li><a href="/Kakoi/v0.3.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.3.0/en/learn/">Learn</a></li><li><a href="/Kakoi/v0.3.0/en/learn/clock/">First program</a></li><li><a href="/Kakoi/v0.3.0/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/v0.3.0/en/language/" aria-current="page">Language</a></li><li><a href="/Kakoi/v0.3.0/en/diagnostics/">Diagnostics</a></li><li><a href="/Kakoi/v0.3.0/en/reference/">Reference</a></li><li><a href="/Kakoi/v0.3.0/en/reference/cli/">CLI commands</a></li></ul></details></nav>
+<aside class="outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#supported-example">Supported example</a></li><li><a href="#records">Records</a></li><li><a href="#enums">Enums</a></li><li><a href="#character-sets">Character sets</a></li><li><a href="#patterns">Patterns</a></li><li><a href="#where-predicates">Where predicates</a></li><li><a href="#compiler-limits">Compiler limits</a></li><li><a href="#deferred-features">Deferred features</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article><h1 id="language-reference">Language reference</h1>
+<p>These pages describe compiler v0.3.0 implementing part of language edition v0.3.0. A language edition and a compiler release are separate versions. The <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/language-specification.md">language specification</a> is broader than the supported compiler subset.</p>
+<h2 id="supported-example">Supported example</h2>
+<p>Type declarations use <code>is</code> between the name and definition; <code>=</code> remains the value-assignment operator. This complete program combines a simple enum, a Unicode character domain, <code>chars</code>, a pattern, a record and a pure <code>where</code> predicate. The documentation test checks and interprets these exact bytes with the compiler from this release branch; it prints <code>confirmed ABC 540 600</code>.</p>
+<pre class="kakoi"><code>type Status is enum { pending, confirmed };
+type Upper is char[&#39;A&#39;..&#39;Z&#39;];
+type Code is string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
+type Window is struct { start: int[0..1440]; end: int[0..1440]; } where { value.start &lt; value.end };
+
+fn main() {
+    let status = Status.confirmed;
+    let code: Code = &quot;ABC&quot;;
+    let window: Window = { start: 540, end: 600 };
+    print(status, code, window.start, window.end);
+}</code></pre>
+<h2 id="records">Records</h2>
+<p><code>struct</code> declares a fixed record shape. Record literals name every field, field access uses <code>.</code>, and completed record writes keep component types invariant. Compiler v0.3.0 supports construction, selection, equality-compatible membership and guard narrowing for the reservation subset. Arrays and record mutation remain deferred.</p>
+<h2 id="enums">Enums</h2>
+<p><code>enum</code> declares distinct, payload-free variants such as <code>type Status is enum { pending, confirmed };</code>. Select a variant as <code>Status.confirmed</code>. The compiler supports simple variants, printing and equality; payload variants and exhaustive pattern matching are deferred.</p>
+<h2 id="character-sets">Character sets</h2>
+<p>A <code>char</code> range is a set of Unicode scalar values. <code>string[chars: Allowed]</code> requires every scalar in a string to belong to the named character domain. This is separate from <code>len</code>, which counts scalars, and <code>bytes</code>, which counts UTF-8 bytes.</p>
+<h2 id="patterns">Patterns</h2>
+<p><code>string[pattern: /.../]</code> matches the entire Unicode scalar sequence. The supported regular subset includes literals, classes, groups, alternatives and bounded quantifiers. It has no captures, backreferences, lookaround or flags. Pattern delimiters and bytes are preserved by the formatter.</p>
+<h2 id="where-predicates">Where predicates</h2>
+<p>A pure <code>where</code> predicate filters a scalar or completed record. In <code>where { value.start &lt; value.end }</code>, <code>value</code> is the candidate record. Field constraints run before the record predicate, so an invalid guest name is diagnosed before a reversed interval. Predicates cannot perform I/O, draws or writes.</p>
+<h2 id="compiler-limits">Compiler limits</h2>
+<p>The compiler limits tokens, literal digits, nesting, loop-rank transfers, flow alternatives and analysis work. A limit reached before a decision exits with status 4 and <code>ResourceLimit</code>; it is not acceptance or rejection. Runtime calls allow 256 active frames including <code>main</code>. See the <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md#results-and-limits">compiler limits</a> for exact bounds.</p>
+<h2 id="deferred-features">Deferred features</h2>
+<p>The v0.3.0 compiler does not implement arrays, record mutation, enum payloads, exhaustive matching, counted draws or extensions. Valid source using an unimplemented core construct reports <code>UnsupportedCore</code> with status 3. Do not use the language specification alone as a compiler support matrix.</p>
+</article>
+<nav class="neighbors" aria-label="Chapters"><a href="/Kakoi/v0.3.0/en/learn/reservation/">Previous: Reservation tutorial</a><a href="/Kakoi/v0.3.0/en/diagnostics/">Next: Diagnostics</a></nav>
+<footer><a href="https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/site/releases/v0.3.0/en/language.md">Edit this page</a></footer></main>
+</div>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

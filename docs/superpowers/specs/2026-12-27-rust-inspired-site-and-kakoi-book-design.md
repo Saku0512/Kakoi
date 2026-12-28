@@ -1,5 +1,13 @@
 # Rust-inspired Kakoi portal and Kakoi Book design
 
+> **Status: superseded.** This document records the first portal/Book design.
+> Later reviewed work in PR #214 replaced the generator with checked-in static
+> HTML, added the WebAssembly playground, moved the preview to compiler v0.4.0
+> while retaining language edition v0.3.0, and added a release-only publication
+> staging step. The PR body, `ROADMAP.md`, `site/README.md`, and the checked
+> workflows describe the final implementation; the non-goals and file-level
+> generator instructions below are historical.
+
 ## Intent
 
 Rebuild the Kakoi documentation site around two connected experiences:

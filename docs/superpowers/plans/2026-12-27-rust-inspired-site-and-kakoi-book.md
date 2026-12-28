@@ -1,5 +1,12 @@
 # Rust-inspired Kakoi Portal and Kakoi Book Implementation Plan
 
+> **Status: superseded after completion.** This is the execution record for the
+> original Python/Pandoc implementation. Later reviewed commits in PR #214
+> converted the output to checked-in static HTML, added a WebAssembly playground,
+> and introduced separate preview/release publication staging. Do not use the
+> file lists or commands below for current maintenance; use `site/README.md`,
+> `package.json`, and the checked documentation workflows instead.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Rebuild the bilingual Kakoi documentation as a Rust-inspired language portal whose Learn section is a complete, sequential Kakoi Book.

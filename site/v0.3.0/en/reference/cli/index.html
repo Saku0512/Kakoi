@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLI commands · Kakoi</title>
+<link rel="stylesheet" href="/Kakoi/v0.3.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.3.0/ja/reference/cli/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.3.0/en/reference/cli/">
+<script src="/Kakoi/v0.3.0/site.js" defer></script></head>
+<body data-compiler-version="v0.3.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.3.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header><a class="brand" href="/Kakoi/v0.3.0/en/">Kakoi</a>
+<form class="search" role="search"><label for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off"><div class="search-results" aria-label="Search results" hidden></div></form><nav aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.3.0/ja/reference/cli/">日本語</a></nav></header>
+
+<p class="release-context"><span>Compiler: v0.3.0</span><span>Language edition: v0.3.0</span></p>
+<div class="layout"><nav class="chapters" aria-label="Chapters">
+<details open><summary>Chapters</summary><ul><li><a href="/Kakoi/v0.3.0/en/">Overview</a></li><li><a href="/Kakoi/v0.3.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.3.0/en/learn/">Learn</a></li><li><a href="/Kakoi/v0.3.0/en/learn/clock/">First program</a></li><li><a href="/Kakoi/v0.3.0/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/v0.3.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.3.0/en/diagnostics/">Diagnostics</a></li><li><a href="/Kakoi/v0.3.0/en/reference/">Reference</a></li><li><a href="/Kakoi/v0.3.0/en/reference/cli/" aria-current="page">CLI commands</a></li></ul></details></nav>
+<aside class="outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#check-setup">Check your setup</a></li><li><a href="#check-run">Check and run</a></li><li><a href="#build">Build an executable</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article><h1 id="cli-commands">CLI commands</h1>
+<p>Run commands from a checkout of the repository after installing the source compiler.</p>
+<h2 id="check-setup">Check your setup</h2>
+<p><code>kakoi doctor</code> checks the local LLVM and linker tools. <code>kakoi --version</code> prints the compiler version; it does not identify the language edition.</p>
+<h2 id="check-run">Check and run</h2>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> check examples/clock.koi</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> run examples/clock.koi <span class="at">--interpret</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> run examples/clock.koi <span class="at">-O0</span></span></code></pre></div>
+<p><code>--interpret</code> uses the typed IR interpreter. <code>-O0</code> selects the native path. For the complete option reference, use <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.3.0/docs/compiler.md">the compiler guide</a>.</p>
+<h2 id="build">Build an executable</h2>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> build examples/clock.koi <span class="at">-o</span> clock</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">./clock</span></span></code></pre></div>
+</article>
+<nav class="neighbors" aria-label="Chapters"><a href="/Kakoi/v0.3.0/en/reference/">Previous: Reference</a></nav>
+<footer><a href="https://github.com/Saku0512/Kakoi/edit/release/v0.3.0/site/releases/v0.3.0/en/reference/cli.md">Edit this page</a></footer></main>
+</div>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

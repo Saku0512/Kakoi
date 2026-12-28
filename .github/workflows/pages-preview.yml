@@ -80,15 +80,18 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo install wasm-bindgen-cli --version 0.2.131 --locked
       - name: Compile and validate the static site
+        env:
+          PUBLICATION_MODE: ${{ needs.publication.outputs.mode }}
         run: |
           npm run build:site
           cargo build --locked -p kakoi-cli
           PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v
           python3 -B tests/public_install.py -v
+          python3 -B scripts/prepare_site.py --source site --output "$RUNNER_TEMP/kakoi-site" --mode "$PUBLICATION_MODE"
       - name: Upload checked Pages artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: site/
+          path: ${{ runner.temp }}/kakoi-site/
   deploy:
     needs: [publication, build]
     if: needs.publication.outputs.mode != 'none' && needs.build.result == 'success'
