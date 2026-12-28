@@ -275,6 +275,7 @@ export!(koi_v1_ge, Ge, x, y);
 export!(koi_v1_wrap, Wrap, x, lo, hi);
 export!(koi_v1_clamp, Clamp, x, lo, hi);
 export!(koi_v1_bounce, Bounce, x, lo, hi);
+export!(koi_v1_choose, Choose, condition, yes, no);
 export!(koi_v1_scalar_rank, ScalarRank, x);
 export!(koi_v1_byte_count, ByteCount, x);
 export!(koi_v1_starts_with, StartsWith, x, p);

@@ -168,6 +168,7 @@ pub enum Op {
     Wrap,
     Clamp,
     Bounce,
+    Choose,
     Index,
     ArrayLen,
     ArrayUnique,
@@ -218,6 +219,7 @@ impl Op {
             (Neg, [Int])
             | (Add | Sub | Mul | Div | Rem, [Int, Int])
             | (Wrap | Clamp | Bounce, [Int, Int, Int]) => Some(Int),
+            (Choose, [Bool, a, b]) if a == b => Some(*a),
             (ScalarCount | ByteCount, [String]) | (ScalarRank, [Char]) => Some(Int),
             (StartsWith | EndsWith | CharsIn | PatternMatches, [String, String]) => Some(Bool),
             (Not, [Bool]) | (Between, [Int, Int, Int]) | (Both | Either, [Bool, Bool]) => {
@@ -362,6 +364,11 @@ impl Op {
                 let back = period - &r;
                 Ok(Int(lo + r.min(back)))
             }
+            (Choose, [Bool(condition), yes, no]) => Ok(if *condition {
+                (*yes).clone()
+            } else {
+                (*no).clone()
+            }),
             (op @ (Eq | Ne | Lt | Le | Gt | Ge), [Array(ty, a), Array(other, b)])
                 if ty == other =>
             {

@@ -323,8 +323,6 @@ fn well_formed_features_still_stop_before_lowering() {
     for src in [
         "type T is int[1];fn main(){print(?T,2?int[1..3]);}",
         "fn main(){for(i in bool){print(i);}}",
-        "type T is int where { value > 0 } {underflow => 1; overflow => wrap;};",
-        "type T is int => respawn(1);",
         "type T is int[1..3] => random;",
     ] {
         assert_eq!(
@@ -333,6 +331,13 @@ fn well_formed_features_still_stop_before_lowering() {
             "{src}"
         )
     }
+    assert!(check(b"type T is int=>respawn(1);fn main(){print(T(2));}").is_ok());
+    assert_eq!(
+        check(b"type T is int where value>0{underflow=>1;overflow=>wrap;};fn main(){}")
+            .unwrap_err()
+            .code,
+        "InvalidPolicy"
+    );
     assert!(check(b"fn main(){let p={left:1,right:2};}").is_ok());
     assert!(check(b"fn helper(x:int)->int{return x;}fn main(){}").is_ok());
     for src in [
@@ -384,25 +389,34 @@ fn type_and_expression_syntax_have_distinct_boundaries() {
     check(b"fn main(){let x:array<array<int>>=[[1]];}").unwrap();
     check(b"type P is string[chars:char['A'..'Z'], pattern:/^[A-Z]+$/];fn main(){}").unwrap();
     for src in [
-        "type T is int {underflow => respawn(-1);overflow => wrap;};",
-        "type T is int {underflow => (respawn(x));};",
-        "type T is int {overflow => evolve(x)+1;};",
+        "type T is int {underflow => respawn(-1);overflow => wrap;};fn main(){}",
+        "type T is int {underflow => (respawn(x));};fn main(){}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
+            "InvalidPolicy",
             "{src}"
         );
     }
+    assert_eq!(
+        check(b"type T is int {overflow => evolve(x)+1;};")
+            .unwrap_err()
+            .code,
+        "UnsupportedExtension"
+    );
     for (src, token) in [
-        ("type T is int {overflow=>respawn(x);};", "x"),
-        ("type T is int {overflow=>evolve(2);};", "2"),
         ("type T is int @expires(10/*gap*/min);", "min"),
         ("fn main(){print(2 /*gap*/ ?T);}", "?"),
         ("fn main(){print(?int[0..3].x);}", "."),
     ] {
         reject(src, "SyntaxError", token);
     }
+    assert_eq!(
+        check(b"type T is int[0..1]{overflow=>respawn(x);};fn main(){}")
+            .unwrap_err()
+            .code,
+        "InvalidPolicy"
+    );
 }
 
 #[test]

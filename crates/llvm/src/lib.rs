@@ -46,6 +46,7 @@ fn symbol(op: Op) -> &'static str {
         Wrap => "wrap",
         Clamp => "clamp",
         Bounce => "bounce",
+        Choose => "choose",
         ScalarRank => "scalar_rank",
         ByteCount => "byte_count",
         StartsWith => "starts_with",

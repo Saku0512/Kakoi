@@ -46,14 +46,10 @@ fn distinguish_strict_domains_and_unsupported_forms_from_invalid_policies() {
         fn main(){print(G(4),E::size);}",
         "4 0\n",
     );
-    for decl in ["int[0..10]{overflow=>clamp;}"] {
-        let src = format!("type T is {decl};fn main(){{}}");
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
-            "{src}"
-        );
-    }
+    run(
+        "type T is int[0..10]{overflow=>clamp;};fn main(){print(T(11));}",
+        "10\n",
+    );
     for decl in ["int[0..]=>bounce", "float[0.0..1.0]=>clamp"] {
         let src = format!("type T is {decl};fn main(){{}}");
         assert_eq!(check(src.as_bytes()).unwrap_err().code, "InvalidPolicy");
@@ -169,4 +165,111 @@ fn checking_uses_corrected_values_for_constants_and_reachable_paths() {
             &format!("{overflow}\n"),
         );
     }
+}
+
+#[test]
+fn directional_actions_dispatch_underflow_and_overflow_independently() {
+    run(
+        "type Score is int[1..100]{
+            underflow=>respawn(50);
+            overflow=>clamp;
+        };
+        fn main(){print(Score(-1),Score(101),Score(40));}",
+        "50 100 40\n",
+    );
+    run(
+        "type Score is int[1..100]{underflow=>respawn(50);overflow=>clamp;};
+         fn normalize(raw:int)->Score{return Score(raw);}
+         fn main(){print(normalize(-1),normalize(101),normalize(40));}",
+        "50 100 40\n",
+    );
+}
+
+#[test]
+fn whole_resets_cover_gaps_and_predicates_but_directional_actions_do_not() {
+    run(
+        "type Even is int[0..10] where value%2==0=>respawn(4);
+         type Sparse is int[0|2]=>respawn(2);
+         fn even(raw:int)->Even{return Even(raw);}
+         fn main(){print(Even(3),Even(12),Sparse(1),even(7));}",
+        "4 4 2 4\n",
+    );
+    for source in [
+        "type T is int[0|2]{underflow=>0;overflow=>2;};fn main(){let x=T(1);}",
+        "type T is int[0..10] where value%2==0{underflow=>0;overflow=>10;};fn main(){let x=T(3);}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "ConstraintViolation"
+        );
+    }
+}
+
+#[test]
+fn reset_constants_are_validated_even_when_the_policy_is_unused() {
+    run(
+        "type T is int[0..10]=>respawn(7);fn main(){print(T(11));}",
+        "7\n",
+    );
+    run(
+        "type Half is rational[0..1]=>respawn(2/4);
+         type One is rational[0..1]=>respawn(1);
+         fn main(){print(Half(rational(2)),One(-rational(1)));}",
+        "1/2 1\n",
+    );
+    for source in [
+        "type T is int[0..10]=>respawn(11);fn main(){}",
+        "type T is int[0..10]=>respawn(false);fn main(){}",
+        "type T is int[0..10]=>respawn(2/2);fn main(){}",
+        "type T is int[0..10] where value%2==0=>respawn(3);fn main(){}",
+    ] {
+        let error = check(source.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "InvalidPolicy", "{source}: {error:?}");
+    }
+    assert_eq!(
+        check(b"type T is int[0..10]=>respawn(5+0);fn main(){}")
+            .unwrap_err()
+            .code,
+        "InvalidPolicy"
+    );
+}
+
+#[test]
+fn custom_actions_use_the_raw_candidate_once_and_validate_the_result() {
+    run(
+        "type Money is int[0..10000]{underflow=>0;overflow=>value/2;};
+         fn main(){print(Money(-1),Money(15000));}",
+        "0 7500\n",
+    );
+    let source = "type Money is int[0..10000]{overflow=>value/2;};
+        fn main(){var saved:Money=10;saved=Money(30000);print(1/(saved-10));}";
+    let errors = kakoi_core::check_all(source.as_bytes()).unwrap_err();
+    assert_eq!(
+        errors.iter().map(|error| error.code).collect::<Vec<_>>(),
+        ["ConstraintViolation"]
+    );
+}
+
+#[test]
+fn policy_failures_keep_source_order_and_duplicate_directions_are_rejected() {
+    let source = "type T is int[0..10]=>respawn(5);fn main(){let x=T(1/0);}";
+    let error = check(source.as_bytes()).unwrap_err();
+    assert_eq!(error.code, "ZeroDivisor");
+    assert_eq!(&source[error.span.0..error.span.1], "/");
+
+    let source = "type T is int[0..10]{overflow=>10;overflow=>9;};fn main(){}";
+    let error = check(source.as_bytes()).unwrap_err();
+    assert_eq!(error.code, "InvalidPolicy");
+    assert_eq!(&source[error.span.0..error.span.1], "overflow");
+
+    let source = "type T is int[0..10]{overflow=>?int[0..10];};fn main(){}";
+    assert_eq!(check(source.as_bytes()).unwrap_err().code, "InvalidEffect");
+
+    let source = "type T is int[0..10] where value>=0{
+        overflow=>?int[0..10];
+    };fn main(){}";
+    let errors = kakoi_core::check_all(source.as_bytes()).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code, "InvalidEffect");
+    assert!(errors[0].message.contains("boundary action"));
 }

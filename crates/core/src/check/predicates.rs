@@ -1,4 +1,5 @@
 //! Check effects and validation dependencies reachable from predicates.
+use super::domains::ValidationStage;
 use super::*;
 
 struct NodeInfo<'a> {
@@ -439,7 +440,11 @@ pub(super) fn validate<'a>(
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
 ) {
-    if file.decls.iter().all(|decl| decl.predicate.is_none()) {
+    if file
+        .decls
+        .iter()
+        .all(|decl| decl.predicate.is_none() && decl.policy.is_none())
+    {
         return;
     }
     let mut names = HashMap::new();
@@ -490,6 +495,18 @@ pub(super) fn validate<'a>(
         if let Some((_, predicate)) = &decl.predicate {
             scan.expr(predicate);
         }
+        if let Some(policy) = &decl.policy {
+            for (action, _) in policy
+                .underflow
+                .iter()
+                .chain(policy.overflow.iter())
+                .chain(policy.fallback.iter())
+            {
+                if let BoundaryAction::Respawn(expr) | BoundaryAction::Custom(expr) = action {
+                    scan.expr(expr);
+                }
+            }
+        }
         nodes[id].edges = scan.edges;
         nodes[id].effects = scan.effects;
     }
@@ -536,74 +553,160 @@ pub(super) fn validate<'a>(
     let mut marks = vec![(0usize, 0u8); nodes.len()];
     let mut epoch = 0usize;
     for decl in &file.decls {
-        let Some((at, _)) = &decl.predicate else {
-            continue;
-        };
-        if !types
-            .get(decl.name.0)
-            .and_then(Option::as_ref)
-            .is_some_and(may_have_candidate)
-        {
-            continue;
+        let mut sites = Vec::new();
+        if let Some((at, predicate)) = &decl.predicate {
+            sites.push((*at, predicate.as_ref(), "predicate"));
         }
-        let Some(&root) = names.get(decl.name.0) else {
+        if let Some(policy) = &decl.policy {
+            for (action, at) in policy
+                .underflow
+                .iter()
+                .chain(policy.overflow.iter())
+                .chain(policy.fallback.iter())
+            {
+                if let BoundaryAction::Respawn(expr) | BoundaryAction::Custom(expr) = action {
+                    sites.push((*at, expr.as_ref(), "boundary action"));
+                }
+            }
+        }
+        for (at, expr, subject) in sites {
+            if !types
+                .get(decl.name.0)
+                .and_then(Option::as_ref)
+                .is_some_and(may_have_candidate)
+            {
+                continue;
+            }
+            let Some(&root) = names.get(decl.name.0) else {
+                continue;
+            };
+            // A referenced type can reach any of its validation expressions,
+            // so its graph node above intentionally combines them. The
+            // expression currently being checked is a narrower entry point:
+            // keep it separate to avoid attributing a sibling action's effect
+            // or cycle to this site.
+            let mut scan = Scanner {
+                names: &names,
+                scopes: vec![HashSet::from(["value"])],
+                integer_bounds: vec![
+                    integer_bounds(types, &decl.ty)
+                        .map(|bounds| HashMap::from([("value", bounds)]))
+                        .unwrap_or_default(),
+                ],
+                certain: true,
+                edges: vec![],
+                effects: vec![],
+            };
+            for dependency in &decl.dependencies {
+                scan.name(*dependency);
+            }
+            scan.expr(expr);
+            let entry = nodes.len();
+            nodes.push(NodeInfo {
+                name: decl.name.0,
+                at,
+                edges: scan.edges,
+                effects: scan.effects,
+            });
+            marks.push((0, 0));
+            epoch += 1;
+            let mut path = vec![entry];
+            let mut stack = vec![(entry, 0usize)];
+            marks[entry] = (epoch, 1);
+            while let Some((node, edge)) = stack.pop() {
+                if let Err(error) = budget.charge_domain(1, at) {
+                    errors.push(error);
+                    return;
+                }
+                if edge == 0 {
+                    if let Some((site, kind)) = nodes[node].effects.first() {
+                        let mut error = at.error(
+                            DiagnosticCode::InvalidEffect,
+                            format!("{subject} may perform {kind}"),
+                        );
+                        for &member in &path[1..] {
+                            error = error.related(nodes[member].at, "validation dependency");
+                        }
+                        errors.push(error.related(*site, "prohibited effect"));
+                        break;
+                    }
+                }
+                if let Some(&(next, site)) = nodes[node].edges.get(edge) {
+                    stack.push((node, edge + 1));
+                    let color = if marks[next].0 == epoch {
+                        marks[next].1
+                    } else {
+                        0
+                    };
+                    if color == 1 {
+                        let first = path.iter().position(|&member| member == next).unwrap_or(0);
+                        let cycle = path[first..]
+                            .iter()
+                            .map(|&member| nodes[member].name)
+                            .chain(std::iter::once(nodes[next].name))
+                            .collect::<Vec<_>>()
+                            .join(" -> ");
+                        let mut error = at.error(
+                            DiagnosticCode::InvalidEffect,
+                            format!("validation dependency cycle: {cycle}"),
+                        );
+                        for &member in &path[first..] {
+                            error = error.related(nodes[member].at, "cycle member");
+                        }
+                        errors.push(error.related(site, "cycle closes here"));
+                        break;
+                    }
+                    if color == 0 {
+                        marks[next] = (epoch, 1);
+                        path.push(next);
+                        stack.push((next, 0));
+                    }
+                } else {
+                    marks[node] = (epoch, 2);
+                    path.pop();
+                }
+            }
+            nodes.pop();
+            marks.pop();
+            debug_assert_eq!(names.get(decl.name.0), Some(&root));
+        }
+    }
+
+    let functions = closed_functions(file);
+    for decl in &file.decls {
+        let Some(domain) = types.get(decl.name.0).and_then(Option::as_ref) else {
             continue;
         };
-        epoch += 1;
-        let mut path = vec![root];
-        let mut stack = vec![(root, 0usize)];
-        marks[root] = (epoch, 1);
-        while let Some((node, edge)) = stack.pop() {
-            if let Err(error) = budget.charge_domain(1, *at) {
-                errors.push(error);
-                return;
-            }
-            if edge == 0 {
-                if let Some((site, kind)) = nodes[node].effects.first() {
-                    let mut error = at.error(
-                        DiagnosticCode::InvalidEffect,
-                        format!("predicate may perform {kind}"),
-                    );
-                    for &member in &path[1..] {
-                        error = error.related(nodes[member].at, "validation dependency");
-                    }
-                    errors.push(error.related(*site, "prohibited effect"));
-                    break;
-                }
-            }
-            if let Some(&(next, site)) = nodes[node].edges.get(edge) {
-                stack.push((node, edge + 1));
-                let color = if marks[next].0 == epoch {
-                    marks[next].1
-                } else {
-                    0
-                };
-                if color == 1 {
-                    let first = path.iter().position(|&member| member == next).unwrap_or(0);
-                    let cycle = path[first..]
-                        .iter()
-                        .map(|&member| nodes[member].name)
-                        .chain(std::iter::once(nodes[next].name))
-                        .collect::<Vec<_>>()
-                        .join(" -> ");
-                    let mut error = at.error(
-                        DiagnosticCode::InvalidEffect,
-                        format!("validation dependency cycle: {cycle}"),
-                    );
-                    for &member in &path[first..] {
-                        error = error.related(nodes[member].at, "cycle member");
-                    }
-                    errors.push(error.related(site, "cycle closes here"));
-                    break;
-                }
-                if color == 0 {
-                    marks[next] = (epoch, 1);
-                    path.push(next);
-                    stack.push((next, 0));
-                }
-            } else {
-                marks[node] = (epoch, 2);
-                path.pop();
+        let Some(policy) = &decl.policy else {
+            continue;
+        };
+        for (action, at) in policy
+            .underflow
+            .iter()
+            .chain(policy.overflow.iter())
+            .chain(policy.fallback.iter())
+        {
+            let BoundaryAction::Respawn(expr) = action else {
+                continue;
+            };
+            let valid =
+                evaluate_closed_value(expr, &placeholder(domain), domain, &functions, budget)
+                    .ok()
+                    .flatten()
+                    .map(|value| match (domain.ty, value) {
+                        (Type::Rational, Value::Int(value)) => {
+                            Value::Rational(crate::Rational::from_integer(value))
+                        }
+                        (_, value) => value,
+                    })
+                    .is_some_and(|value| {
+                        replacement_satisfies(&value, domain, &functions, budget).unwrap_or(false)
+                    });
+            if !valid {
+                errors.push(at.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "respawn requires a constant inside the complete destination domain",
+                ));
             }
         }
     }
@@ -1051,6 +1154,104 @@ pub(super) fn evaluate_closed<'a>(
         Value::Bool(result) => Some(result),
         _ => None,
     }))
+}
+
+pub(super) fn evaluate_closed_value<'a>(
+    expr: &Expr<'a>,
+    value: &Value,
+    domain: &Domain<'a>,
+    functions: &ClosedFunctions<'a>,
+    budget: &mut Budget,
+) -> Result<Option<Value>> {
+    let candidate = View {
+        value: value.clone(),
+        domain: Some(domain),
+    };
+    Ok(evaluate(
+        &ClosedExpr::from_expr(expr),
+        &candidate,
+        functions,
+        &HashMap::new(),
+        0,
+        budget,
+    )?
+    .map(|view| view.value))
+}
+
+fn placeholder(domain: &Domain<'_>) -> Value {
+    match domain.ty {
+        Type::Int => Value::Int(BigInt::ZERO),
+        Type::Rational => Value::Rational(BigInt::ZERO.into()),
+        Type::Float => Value::Float(crate::Binary64::new(0.0)),
+        Type::Bool => Value::Bool(false),
+        Type::String => Value::String(String::new().into()),
+        Type::Char => Value::Char('\0'),
+        Type::Array(ty) => Value::Array(ty, Vec::new().into()),
+        Type::Record(owner) => Value::Record(
+            owner,
+            domain
+                .fields
+                .as_ref()
+                .map(|fields| fields.iter().map(|(_, field)| placeholder(field)).collect())
+                .unwrap_or_default(),
+        ),
+        Type::Enum(owner) => Value::Enum(
+            owner,
+            domain
+                .variants
+                .as_ref()
+                .and_then(|variants| variants.first().copied())
+                .unwrap_or("")
+                .into(),
+        ),
+    }
+}
+
+fn replacement_satisfies<'a>(
+    value: &Value,
+    domain: &Domain<'a>,
+    functions: &ClosedFunctions<'a>,
+    budget: &mut Budget,
+) -> Result<bool> {
+    if value.ty() != domain.ty {
+        return Ok(false);
+    }
+    for stage in domain.stages.ordered(Span(0, 0), budget)? {
+        let valid = match stage {
+            ValidationStage::Bounds(set) => match value {
+                Value::Int(n) => set.contains(n),
+                Value::Char(c) => set.contains(&scalar_rank(*c)),
+                _ => false,
+            },
+            ValidationStage::Integer(predicate) => match value {
+                Value::Int(n) => predicate.contains(n),
+                Value::Char(c) => predicate.contains(&scalar_rank(*c)),
+                _ => false,
+            },
+            ValidationStage::Float(predicate) => {
+                matches!(value, Value::Float(n) if predicate.contains(*n))
+            }
+            ValidationStage::Rational(set) => {
+                matches!(value, Value::Rational(n) if set.contains(n))
+            }
+            ValidationStage::Text(rules) => match value {
+                Value::String(text) => rules
+                    .check(text, domain.name, "respawn", Span(0, 0), budget)
+                    .is_ok(),
+                _ => false,
+            },
+            ValidationStage::Array(rules) => {
+                matches!(value, Value::Array(_, values) if rules.violation(values).is_none())
+            }
+            ValidationStage::Predicate(_, predicate) => {
+                evaluate_closed(predicate, value, domain, functions, budget)? == Some(true)
+            }
+        };
+        if !valid {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

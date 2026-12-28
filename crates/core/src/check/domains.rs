@@ -284,6 +284,7 @@ pub(super) struct Domain<'a> {
     pub(super) float: Option<Arc<FloatPredicate>>,
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
+    pub(super) policy: Option<BoundaryPolicy<'a>>,
 }
 pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
     match member {
@@ -308,6 +309,26 @@ impl FixedInt {
 }
 
 impl<'a> Domain<'a> {
+    pub(super) fn policy_guarantees_all(&self) -> bool {
+        self.policy.as_ref().is_some_and(|policy| {
+            matches!(policy.fallback, Some((BoundaryAction::Respawn(_), _)))
+                || !self.stages.has_predicates()
+                    && self.bounds.as_deref().is_some_and(IntegerSet::contiguous)
+                    && policy.underflow.as_ref().is_some_and(|(action, _)| {
+                        matches!(
+                            action,
+                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                        )
+                    })
+                    && policy.overflow.as_ref().is_some_and(|(action, _)| {
+                        matches!(
+                            action,
+                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                        )
+                    })
+        })
+    }
+
     pub(super) fn flow_constraints(&self) -> Vec<String> {
         let mut keys = self.stages.array_rule_keys();
         if self.integer.is_some() || self.float.is_some() {
@@ -364,6 +385,7 @@ impl<'a> Domain<'a> {
             integer: None,
             float: None,
             correction: None,
+            policy: None,
             text: Default::default(),
         }
     }
@@ -436,7 +458,7 @@ impl<'a> Domain<'a> {
                 return Ok(false);
             }
         }
-        if self.correction.is_some() {
+        if self.correction.is_some() || self.policy_guarantees_all() {
             return Ok(true);
         }
         if (self.integer.is_some() || self.float.is_some()) && self.structure != actual.structure {
@@ -624,6 +646,7 @@ fn atom<'a>(
                 set
             });
             d.correction = None;
+            d.policy = None;
             return Ok(Some(d));
         }
     }
@@ -716,6 +739,7 @@ fn atom<'a>(
                 envelope
             });
             d.correction = None;
+            d.policy = None;
             return Ok(Some(d));
         }
         Some(Constraint::Float(_, ranges)) if d.ty == Type::Float => {
@@ -726,6 +750,7 @@ fn atom<'a>(
             });
             d.stages.push(ValidationStage::Float(predicate));
             d.correction = None;
+            d.policy = None;
             return Ok(Some(d));
         }
         Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
@@ -781,6 +806,7 @@ fn atom<'a>(
         set
     });
     d.correction = None;
+    d.policy = None;
     Ok(Some(d))
 }
 
@@ -989,6 +1015,7 @@ fn combine<'a>(
         stages,
         post_predicate_constraints: false,
         correction: None,
+        policy: None,
         text: Default::default(),
         bounds: Some(set),
         integer,
@@ -1190,6 +1217,7 @@ pub(super) fn domain<'a>(
                     integer: None,
                     float: None,
                     correction: None,
+                    policy: None,
                     text: Default::default(),
                 })
             }
@@ -1226,6 +1254,7 @@ pub(super) fn domain<'a>(
                     integer: None,
                     float: None,
                     correction: None,
+                    policy: None,
                 })
             }
             TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
@@ -1273,6 +1302,7 @@ fn declared<'a>(
             .push(ValidationStage::Predicate(predicate.0, predicate.1.clone()));
     }
     ty.correction = d.correction.map(|(kind, _)| kind);
+    ty.policy = d.policy.clone();
     if let Some((kind, span)) = d.correction {
         if ty.ty != Type::Int || !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous) {
             let policy = match kind {
@@ -1285,6 +1315,29 @@ fn declared<'a>(
                 format!("{policy} requires a nonempty closed integer interval"),
             ));
             return None;
+        }
+    }
+    if let Some(policy) = &d.policy {
+        for (action, span) in policy.underflow.iter().chain(policy.overflow.iter()) {
+            let ordered = ty.ty == Type::Int
+                && ty.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
+                && ty.bounds.as_deref().and_then(IntegerSet::maximum).is_some();
+            if !ordered {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "directional actions require a nonempty bounded integer domain",
+                ));
+                return None;
+            }
+            if matches!(action, BoundaryAction::Builtin(_))
+                && !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous)
+            {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "built-in correction requires a contiguous integer interval",
+                ));
+                return None;
+            }
         }
     }
     Some(ty)
@@ -1739,7 +1792,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn validation_stages(
+    pub(super) fn validation_stages(
         &mut self,
         at: Span,
         value: Candidate<'a>,

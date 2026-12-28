@@ -1141,6 +1141,21 @@ impl<'a> Flow<'_, 'a> {
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
+        if d.policy_guarantees_all() {
+            let predicates = d.stages.predicate_ids().collect::<Vec<_>>();
+            let constraints = d.flow_constraints();
+            for (slot, path) in values.iter_mut().zip(paths.iter()) {
+                if path.stopped || path.failed || slot.is_none() {
+                    continue;
+                }
+                let corrected = match (d.ty, d.bounds.as_ref()) {
+                    (Type::Int, Some(bounds)) => Fact::Int(Arc::clone(bounds)),
+                    _ => slot.as_ref().unwrap().clone(),
+                };
+                *slot = Some(corrected.with_witnesses(&predicates, &constraints));
+            }
+            return Ok(());
+        }
         if d.stages.has_predicates() && d.correction.is_some() {
             return Ok(());
         }

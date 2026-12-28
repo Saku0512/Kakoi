@@ -200,6 +200,7 @@ impl<'a> Checker<'a> {
                 integer: None,
                 float: None,
                 correction: None,
+                policy: None,
                 text: Default::default(),
             }
         };
@@ -595,8 +596,8 @@ impl<'a> Checker<'a> {
             }
         }
         let mut id = v.id;
-        let value = self.facts[id].as_ref().unwrap();
-        if d.ty != value.ty() || v.name.is_some() && v.name != d.name {
+        let actual_ty = self.fact(id).ty();
+        if d.ty != actual_ty || v.name.is_some() && v.name != d.name {
             let describe = |name: Option<&str>, ty: Type| {
                 let base = match ty {
                     Type::Int => "int",
@@ -612,7 +613,7 @@ impl<'a> Checker<'a> {
                 name.map_or_else(|| base.into(), |n| format!("{n} ({base})"))
             };
             let expected = describe(d.name, d.ty);
-            let actual = describe(v.name, value.ty());
+            let actual = describe(v.name, actual_ty);
             return Err(span
                 .error(
                     DiagnosticCode::WrongType,
@@ -620,6 +621,12 @@ impl<'a> Checker<'a> {
                 )
                 .with_evidence(dest, expected, actual));
         }
+        if d.policy.is_some() {
+            if let Some(result) = self.declared_policy(Name(dest, span), d, v) {
+                return result;
+            }
+        }
+        let value = self.facts[id].as_ref().unwrap();
         if self.symbolic {
             if v.knowledge != Knowledge::Constant
                 && d.correction.is_none()
@@ -920,6 +927,218 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(())
+    }
+
+    fn boundary_expression(
+        &mut self,
+        at: Span,
+        expr: &Expr<'a>,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+    ) -> Result<Candidate<'a>> {
+        self.locals.0.push(HashMap::new());
+        self.locals.insert(
+            "value",
+            Local {
+                mutable: Some(false),
+                span: at,
+                domain: Some(domain.clone()),
+                value: Some(Candidate {
+                    name: None,
+                    pending: false,
+                    ..value
+                }),
+            },
+        );
+        let result = self.expr(expr);
+        self.locals.0.pop();
+        result.ok_or_else(|| at.gap("boundary action evaluation"))
+    }
+
+    fn reset_expression(
+        &mut self,
+        at: Span,
+        expr: &Expr<'a>,
+        value: Candidate<'a>,
+        domain: &Domain<'a>,
+    ) -> Result<Candidate<'a>> {
+        let mut replacement = self.boundary_expression(at, expr, value, domain)?;
+        if domain.ty == Type::Rational && self.fact(replacement.id).ty() == Type::Int {
+            replacement.id = self.apply(at, Op::ToRational, vec![replacement.id])?;
+        }
+        Ok(replacement)
+    }
+
+    fn declared_policy(
+        &mut self,
+        name: Name<'a>,
+        domain: &Domain<'a>,
+        candidate: Candidate<'a>,
+    ) -> Option<Result<Candidate<'a>>> {
+        let policy = domain.policy.as_ref()?;
+        if candidate.knowledge != Knowledge::Constant {
+            return self.dynamic_declared_policy(name, domain, candidate);
+        }
+        let original = self.fact(candidate.id).clone();
+        let failure = match self.check_predicate_stages(name, domain, original.clone()) {
+            Ok(()) => {
+                return Some(Ok(Candidate {
+                    width: domain.width,
+                    name: domain.name,
+                    pending: false,
+                    ..candidate
+                }));
+            }
+            Err(error) => error,
+        };
+        let directional = match (&original, domain.bounds.as_deref()) {
+            (Value::Int(value), Some(bounds)) => {
+                let lo = bounds.minimum().expect("validated policy lower bound");
+                let hi = bounds.maximum().expect("validated policy upper bound");
+                if value < lo {
+                    policy.underflow.as_ref()
+                } else if value > &hi {
+                    policy.overflow.as_ref()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let Some((action, at)) = directional.or(policy.fallback.as_ref()) else {
+            return Some(Err(failure));
+        };
+        let replacement = match action {
+            BoundaryAction::Builtin(kind) => {
+                let bounds = domain.bounds.as_deref().expect("validated built-in policy");
+                let lo = match self.constant(*at, Value::Int(bounds.minimum().unwrap().clone())) {
+                    Ok(id) => id,
+                    Err(error) => return Some(Err(error)),
+                };
+                let hi = match self.constant(*at, Value::Int(bounds.maximum().unwrap())) {
+                    Ok(id) => id,
+                    Err(error) => return Some(Err(error)),
+                };
+                let id = match self.apply(*at, kind.op(), vec![candidate.id, lo, hi]) {
+                    Ok(id) => id,
+                    Err(error) => return Some(Err(error)),
+                };
+                Candidate { id, ..candidate }
+            }
+            BoundaryAction::Respawn(expr) => {
+                match self.reset_expression(*at, expr, candidate, domain) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+            BoundaryAction::Custom(expr) => {
+                match self.boundary_expression(*at, expr, candidate, domain) {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+        };
+        let mut strict = domain.clone();
+        strict.policy = None;
+        strict.correction = None;
+        let symbolic = self.symbolic;
+        self.symbolic = false;
+        let result = self.write(name, &strict, replacement);
+        self.symbolic = symbolic;
+        Some(result)
+    }
+
+    fn dynamic_declared_policy(
+        &mut self,
+        name: Name<'a>,
+        domain: &Domain<'a>,
+        candidate: Candidate<'a>,
+    ) -> Option<Result<Candidate<'a>>> {
+        let policy = domain.policy.as_ref()?;
+        let value = if let Some((BoundaryAction::Respawn(expr), at)) = &policy.fallback {
+            let valid = match self.validation_stages(*at, candidate, domain, None) {
+                Ok(valid) => valid,
+                Err(error) => return Some(Err(error)),
+            };
+            let replacement = match self.reset_expression(*at, expr, candidate, domain) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            };
+            match self.apply(*at, Op::Choose, vec![valid, candidate.id, replacement.id]) {
+                Ok(id) => Candidate { id, ..candidate },
+                Err(error) => return Some(Err(error)),
+            }
+        } else {
+            let safe = |action: &BoundaryAction<'a>| {
+                matches!(
+                    action,
+                    BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                )
+            };
+            if domain.stages.has_predicates()
+                || !domain.bounds.as_deref().is_some_and(IntegerSet::contiguous)
+                || !policy
+                    .underflow
+                    .as_ref()
+                    .is_some_and(|(action, _)| safe(action))
+                || !policy
+                    .overflow
+                    .as_ref()
+                    .is_some_and(|(action, _)| safe(action))
+            {
+                return None;
+            }
+            let bounds = domain.bounds.as_deref().unwrap();
+            let lo = match self.constant(name.1, Value::Int(bounds.minimum().unwrap().clone())) {
+                Ok(id) => id,
+                Err(error) => return Some(Err(error)),
+            };
+            let hi = match self.constant(name.1, Value::Int(bounds.maximum().unwrap())) {
+                Ok(id) => id,
+                Err(error) => return Some(Err(error)),
+            };
+            let lower = match self.apply(name.1, Op::Lt, vec![candidate.id, lo]) {
+                Ok(id) => id,
+                Err(error) => return Some(Err(error)),
+            };
+            let upper = match self.apply(name.1, Op::Gt, vec![candidate.id, hi]) {
+                Ok(id) => id,
+                Err(error) => return Some(Err(error)),
+            };
+            let mut replacement = |action: &BoundaryAction<'a>, at: Span| match action {
+                BoundaryAction::Builtin(kind) => self
+                    .apply(at, kind.op(), vec![candidate.id, lo, hi])
+                    .map(|id| Candidate { id, ..candidate }),
+                BoundaryAction::Respawn(expr) => self.reset_expression(at, expr, candidate, domain),
+                BoundaryAction::Custom(_) => unreachable!(),
+            };
+            let (under_action, under_at) = policy.underflow.as_ref().unwrap();
+            let under = match replacement(under_action, *under_at) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            };
+            let (over_action, over_at) = policy.overflow.as_ref().unwrap();
+            let over = match replacement(over_action, *over_at) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            };
+            let upper_value =
+                match self.apply(*over_at, Op::Choose, vec![upper, over.id, candidate.id]) {
+                    Ok(id) => id,
+                    Err(error) => return Some(Err(error)),
+                };
+            let id = match self.apply(*under_at, Op::Choose, vec![lower, under.id, upper_value]) {
+                Ok(id) => id,
+                Err(error) => return Some(Err(error)),
+            };
+            Candidate { id, ..candidate }
+        };
+        Some(Ok(Candidate {
+            width: domain.width,
+            name: domain.name,
+            pending: false,
+            ..value
+        }))
     }
 
     // A module name can resolve successfully without denoting a local

@@ -193,7 +193,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 - Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, record literals and field reads, `base` and `print`.
 - `int`, `bool`, `char`, `string`, records and simple enums. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, character domains, bounded patterns, prefixes and suffixes.
 - Pure terminating `where` predicates on scalar and record types. Base and record-field checks precede cross-field predicates. Successful membership can establish evidence for the same saved value.
-- Distinct nominal types, strict writes, direct refinements and [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies) on nonempty closed integer intervals. Pending named arithmetic stays raw through further computation, comparison and `base`.
+- Distinct nominal types, strict writes, direct refinements, [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies), independent integer directions, checked `respawn` constants and pure custom corrections. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - [Single draws](#single-draws) from finite nonempty integer sets and Boolean types.
 - Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
@@ -368,7 +368,9 @@ The compiler distinguishes invalid declarations from features outside this subse
 
 ### Integer boundary policies
 
-The short forms `=> clamp`, `=> bounce` and `=> wrap` apply in both directions. The checker normalizes the integer set first. A single finite closed interval qualifies, including a singleton. A new named type defaults to strict checking, even when its base has a policy. Strict checking allows gaps and empty sets.
+The short forms `=> clamp`, `=> bounce` and `=> wrap` apply in both directions. A policy block can select independent `underflow` and `overflow` actions. `respawn(c)` replaces any invalid candidate with a declaration-time checked constant in the short form, or only the selected direction in a policy block. A pure custom expression can read the original candidate as `value`; its result is checked once against the complete destination before the write commits. Interior gaps and failed predicates do not select a directional action.
+
+The checker normalizes the integer set first. A single finite closed interval qualifies for the three built-ins, including a singleton. A new named type defaults to strict checking, even when its base has a policy. Strict checking allows gaps and empty sets. Duplicate directions, invalid reset constants and custom results outside the destination produce an error without committing the write.
 
 For these three corrections, a supported type that fails the interval requirement produces `InvalidPolicy` at the policy name, even for an unused declaration. Examples include `int`, `int[1|4]`, `int[1..0]`, `bool` and `string`. Types and range forms outside the compiler subset, such as `float[0.0..1.0]` and `int[0..]`, still produce `UnsupportedCore`.
 
@@ -376,10 +378,19 @@ For these three corrections, a supported type that fails the interval requiremen
 type Level is int[0..10] => clamp;
 type Position is int[0..10] => bounce;
 type Dial is int[0..10] => wrap;
+type Health is int[1..100] {
+    underflow => respawn(50);
+    overflow => clamp;
+};
+type Money is int[0..10000] {
+    underflow => 0;
+    overflow => value / 2;
+};
 
 fn main() {
     print(Level(13), Position(13), Dial(13));
     print(Level(-3), Position(-3), Dial(-3));
+    print(Health(-1), Health(101), Money(-1), Money(15000));
     var x: Level = 9;
     x = x + 4 - 4;
     print(x);
