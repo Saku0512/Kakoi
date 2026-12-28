@@ -35,8 +35,11 @@ class Document(HTMLParser):
         self.hrefs = []
         self.scripts = []
         self.styles = []
+        self.icons = []
         self.meta = {}
         self.body = {}
+        self.in_article = False
+        self.article_text = []
         self.current_pages = 0
         self.positive_tabindex = []
         self.text = []
@@ -49,6 +52,8 @@ class Document(HTMLParser):
             self.main_count += 1
         elif tag == "h1":
             self.h1_count += 1
+        elif tag == "article":
+            self.in_article = True
         if re.fullmatch(r"h[1-6]", tag):
             self.headings.append(int(tag[1]))
         if "id" in values:
@@ -59,6 +64,8 @@ class Document(HTMLParser):
             self.scripts.append(values["src"])
         if tag == "link" and values.get("rel") == "stylesheet":
             self.styles.append(values.get("href", ""))
+        if tag == "link" and values.get("rel") == "icon":
+            self.icons.append(values.get("href", ""))
         if tag == "meta" and "name" in values:
             self.meta[values["name"]] = values.get("content", "")
         if tag == "body":
@@ -74,6 +81,12 @@ class Document(HTMLParser):
 
     def handle_data(self, data):
         self.text.append(data)
+        if self.in_article:
+            self.article_text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "article":
+            self.in_article = False
 
 
 def parse(path: Path) -> Document:
@@ -162,10 +175,11 @@ class DocumentationSite(unittest.TestCase):
         pages = sorted(archive.rglob("*.html"))
         self.assertEqual(len(pages), 19)
         for asset in ("style.css", "site.js", "install.sh",
-                      "search-index.en.json", "search-index.ja.json"):
+                      "favicon.svg", "search-index.en.json", "search-index.ja.json"):
             self.assertTrue((archive / asset).is_file(), asset)
         parsed = {page: parse(page) for page in pages}
         for page, document in parsed.items():
+            self.assertEqual(document.icons, ["/Kakoi/v0.3.0/favicon.svg"], page)
             for href in document.hrefs:
                 split = urlsplit(href)
                 if split.scheme or split.netloc or href.startswith(("mailto:", "tel:")):
@@ -197,6 +211,7 @@ class DocumentationSite(unittest.TestCase):
             self.assertEqual(document.meta.get("viewport"), "width=device-width, initial-scale=1")
             self.assertEqual(document.meta.get("text-scale"), "scale")
             self.assertEqual(document.styles, ["/Kakoi/style.css"])
+            self.assertEqual(document.icons, ["/Kakoi/favicon.svg"])
             expected_scripts = ["/Kakoi/assets/site.js"]
             if "/playground/" in page.as_posix():
                 expected_scripts.append("/Kakoi/assets/playground.js")
@@ -264,6 +279,24 @@ class DocumentationSite(unittest.TestCase):
                 self.assertIsNotNone(prefix, (page, href))
                 target = ROOT / unquote(href.split("#", 1)[0].removeprefix(prefix))
                 self.assertTrue(target.is_file(), (page, href, target))
+
+    def test_complete_references_preserve_source_version_claims(self):
+        articles = {}
+        for route, source in (
+            ("language", ROOT / "docs/language-specification.md"),
+            ("compiler", ROOT / "docs/compiler.md"),
+        ):
+            document = parse(SITE / "en/reference" / route / "index.html")
+            article = " ".join("".join(document.article_text).split())
+            articles[route] = article
+            source_text = re.sub(r"\]\([^)]+\)", "]", source.read_text("utf-8"))
+            source_versions = re.findall(r"\bv\d+\.\d+\.\d+\b", source_text)
+            article_versions = re.findall(r"\bv\d+\.\d+\.\d+\b", article)
+            self.assertEqual(article_versions, source_versions, route)
+        self.assertIn(
+            "This edition fixes the language rules for v0.3.0.",
+            articles["language"],
+        )
 
     def test_root_is_the_english_portal(self):
         root = parse(SITE / "index.html")
