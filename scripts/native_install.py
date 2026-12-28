@@ -59,7 +59,15 @@ EXAMPLES = ("examples/clock.koi", "examples/battle.koi", "examples/sum.koi",
             "examples/rejected/reservation-reversed.koi",
             "examples/rejected/reservation-empty.koi",
             "examples/rejected/reservation-name.koi",
-            "examples/rejected/reservation-swapped-ids.koi")
+            "examples/rejected/reservation-swapped-ids.koi",
+            "examples/prorated-charge.koi", "examples/booking-batch.koi",
+            "examples/rejected/prorated-charge-zero-divisor.koi",
+            "examples/rejected/prorated-charge-overflow.koi",
+            "examples/rejected/prorated-charge-invalid-correction.koi",
+            "examples/rejected/booking-batch-duplicate.koi",
+            "examples/rejected/booking-batch-unsorted.koi",
+            "examples/rejected/booking-batch-index.koi",
+            "examples/rejected/booking-batch-invariant.koi")
 
 
 def expected_files(target):

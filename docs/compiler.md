@@ -137,6 +137,10 @@ Before publishing an artifact, the backend checks for the native target triple a
 
 Use `i8`, `i16`, `i32`, `i64` or their unsigned `u` counterparts as a type or constructor. For example, `let n: u8 = u8(255);` is valid and `print(n + 1);` prints 256. Storing that sum in a `u8` destination fails its upper-bound check. A mutable binding declared as `u8` keeps that eight-bit destination. KIR and native code use the existing arbitrary-precision integer operations for intermediates.
 
+The packaged [prorated charge](../examples/prorated-charge.koi) uses a rate of 2,999 cents per 60-minute interval. It keeps `rate * used / interval` as an exact `rational`, then rounds the final result to whole cents with round-half-up: `(2 * rate * used + interval) / (2 * interval)`. The 31-, 30- and 29-minute cases independently exercise a fractional cent below, exactly at and above one half. The rejected companions cover a zero interval, an out-of-range `u16` conversion and a correction that itself divides by zero.
+
+The [booking batch](../examples/booking-batch.koi) combines a fixed-length array of predicate-checked records with a sorted, unique room-ID array. Array indexing is zero-based. A nested write validates the complete enclosing value before it is committed, so a failed update leaves the original batch unchanged. Its rejected companions demonstrate duplicate and unsorted room IDs, index 3 in a three-element batch and an update that would make `start < end` false.
+
 ## Scalar IR contract
 
 Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a register number. Operands must refer to earlier steps with results. Reuse is legal. No instruction can refer to itself, a later step or a print result. A program may be empty. Each instruction has a nonempty half-open byte span with endpoints representable as offsets in a Rust slice. Spans may overlap, repeat or occur out of order. While the original source is available, `verify_source` also checks its bounds and UTF-8 boundaries. A detached program carries no source text.

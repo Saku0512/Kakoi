@@ -123,7 +123,7 @@ verify_payload() {
             print hash, path
             n++
         }
-        END { if ((n != 11 && n != 16) || inside) exit 2 }
+        END { if ((n != 11 && n != 16 && n != 25) || inside) exit 2 }
     ' "$package/manifest.json" > "$temp/files" || fail 'invalid package file manifest'
     awk '{print $2}' "$temp/files" | LC_ALL=C sort > "$temp/paths"
     cat > "$temp/legacy-paths" <<'EOF'
@@ -148,16 +148,31 @@ examples/rejected/reservation-swapped-ids.koi
 examples/reservation.koi
 EOF
     LC_ALL=C sort -o "$temp/current-paths" "$temp/current-paths"
+    cat "$temp/current-paths" > "$temp/v040-paths"
+    cat >> "$temp/v040-paths" <<'EOF'
+examples/booking-batch.koi
+examples/prorated-charge.koi
+examples/rejected/booking-batch-duplicate.koi
+examples/rejected/booking-batch-index.koi
+examples/rejected/booking-batch-invariant.koi
+examples/rejected/booking-batch-unsorted.koi
+examples/rejected/prorated-charge-invalid-correction.koi
+examples/rejected/prorated-charge-overflow.koi
+examples/rejected/prorated-charge-zero-divisor.koi
+EOF
+    LC_ALL=C sort -o "$temp/v040-paths" "$temp/v040-paths"
     if cmp -s "$temp/paths" "$temp/legacy-paths"; then
         expected_layout=12:5
     elif cmp -s "$temp/paths" "$temp/current-paths"; then
         expected_layout=17:6
+    elif cmp -s "$temp/paths" "$temp/v040-paths"; then
+        expected_layout=26:6
     else
         fail 'mixed or incomplete package file manifest'
     fi
     while read -r expected path; do
         case $path in
-            bin/kakoi|bin/kakoic|lib/kakoi/libkakoi_runtime.a|LICENSE|NOTICES.md|INSTALL.md|install.py|examples/clock.koi|examples/battle.koi|examples/sum.koi|examples/functions.koi|examples/reservation.koi|examples/rejected/reservation-reversed.koi|examples/rejected/reservation-empty.koi|examples/rejected/reservation-name.koi|examples/rejected/reservation-swapped-ids.koi) ;;
+            bin/kakoi|bin/kakoic|lib/kakoi/libkakoi_runtime.a|LICENSE|NOTICES.md|INSTALL.md|install.py|examples/clock.koi|examples/battle.koi|examples/sum.koi|examples/functions.koi|examples/reservation.koi|examples/rejected/reservation-reversed.koi|examples/rejected/reservation-empty.koi|examples/rejected/reservation-name.koi|examples/rejected/reservation-swapped-ids.koi|examples/prorated-charge.koi|examples/booking-batch.koi|examples/rejected/prorated-charge-zero-divisor.koi|examples/rejected/prorated-charge-overflow.koi|examples/rejected/prorated-charge-invalid-correction.koi|examples/rejected/booking-batch-duplicate.koi|examples/rejected/booking-batch-unsorted.koi|examples/rejected/booking-batch-index.koi|examples/rejected/booking-batch-invariant.koi) ;;
             *) fail "unexpected package file: $path" ;;
         esac
         [ -f "$package/$path" ] && [ ! -L "$package/$path" ] || fail "missing package file: $path"
@@ -286,11 +301,11 @@ verify_hash "$temp/SHA256SUMS" "$temp/$metadata" "$metadata"
 
 tar -tzf "$temp/$archive" > "$temp/entries" || fail 'invalid archive'
 entry_count=$(wc -l < "$temp/entries" | tr -d ' ')
-case $entry_count in 12|17) ;; *) fail 'wrong archive inventory' ;; esac
+case $entry_count in 12|17|26) ;; *) fail 'wrong archive inventory' ;; esac
 awk -v stem="$stem/" '
     { if (index($0, stem) != 1 || seen[$0]++) exit 2
       path=substr($0, length(stem)+1)
-      if (path !~ /^(bin\/(kakoi|kakoic)|lib\/kakoi\/libkakoi_runtime\.a|LICENSE|NOTICES\.md|INSTALL\.md|install\.py|manifest\.json|examples\/(clock|battle|sum|functions|reservation)\.koi|examples\/rejected\/reservation-(reversed|empty|name|swapped-ids)\.koi)$/) exit 2
+      if (path !~ /^(bin\/(kakoi|kakoic)|lib\/kakoi\/libkakoi_runtime\.a|LICENSE|NOTICES\.md|INSTALL\.md|install\.py|manifest\.json|examples\/(clock|battle|sum|functions|reservation|prorated-charge|booking-batch)\.koi|examples\/rejected\/(reservation-(reversed|empty|name|swapped-ids)|prorated-charge-(zero-divisor|overflow|invalid-correction)|booking-batch-(duplicate|unsorted|index|invariant))\.koi)$/) exit 2
     }
 ' "$temp/entries" || fail 'unsafe archive entries'
 tar -tvzf "$temp/$archive" | awk 'substr($1,1,1) != "-" { bad=1 } END { exit bad }' || fail 'archive contains non-regular entries'

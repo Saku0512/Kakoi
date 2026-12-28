@@ -1,0 +1,12 @@
+type RoomId is int;
+type UserId is int;
+type GuestName is string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
+type Minute is int[0..1440];
+type Reservation is struct { room: RoomId; user: UserId; guest: GuestName; start: Minute; end: Minute; } where { value.start < value.end };
+type Batch is array<Reservation>[len: 3];
+type RoomIds is array<RoomId>[len: 3, sorted: asc, unique: true];
+
+fn main() {
+    let rooms: RoomIds = [RoomId(205), RoomId(101), RoomId(410)];
+    print(rooms);
+}

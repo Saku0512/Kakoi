@@ -708,6 +708,53 @@ esac""")
                     else:
                         self.assertEqual(raw, reference)
 
+    def test_v040_charge_and_booking_scenarios_at_every_level(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        accepted = {
+            "prorated-charge.koi": (
+                b"rate 2999 cents per 60 minutes\n"
+                b"below 92969/60 1549\n"
+                b"half 2999/2 1500\n"
+                b"above 86971/60 1450\n"
+                b"bounds 0 65535\n"
+            ),
+            "booking-batch.koi": (
+                b"rooms [101, 205, 410]\n"
+                b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+                b"{780, Alex, 410, 720, 9}]\n"
+                b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+                b"{780, Alex, 410, 720, 9}]\n"
+            ),
+        }
+        for name, expected in accepted.items():
+            source = examples / name
+            for mode in ["--interpret", *LEVELS]:
+                with self.subTest(name=name, mode=mode):
+                    self.assertEqual(self.cli("kakoi", "run", source, mode), expected)
+
+        rejected = {
+            "prorated-charge-zero-divisor.koi": "ZeroDivisor",
+            "prorated-charge-overflow.koi": "ConstraintViolation",
+            "prorated-charge-invalid-correction.koi": "InvalidCorrection",
+            "booking-batch-duplicate.koi": "ConstraintViolation",
+            "booking-batch-unsorted.koi": "ConstraintViolation",
+            "booking-batch-index.koi": "ConstraintViolation",
+            "booking-batch-invariant.koi": "ConstraintViolation",
+        }
+        for name, code in rejected.items():
+            source = examples / "rejected" / name
+            reference = None
+            for mode in ["--interpret", *LEVELS]:
+                with self.subTest(name=name, mode=mode):
+                    raw = self.cli(
+                        "kakoi", "run", source, mode, "--diagnostic-format=json", status=1,
+                    )
+                    self.assertEqual(json.loads(raw)["code"], code)
+                    if reference is None:
+                        reference = raw
+                    else:
+                        self.assertEqual(raw, reference)
+
     def test_characters_and_utf8_at_every_level(self):
         rows = [r"""
             type Edge is char['\u{d7ff}'..'\u{e000}'|'🌙'];

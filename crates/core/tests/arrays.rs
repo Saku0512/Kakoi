@@ -191,6 +191,49 @@ fn array_replacement_is_atomic_at_the_kir_boundary() {
 }
 
 #[test]
+fn rejected_reservation_update_and_kir_replacement_preserve_the_prior_batch() {
+    let source = include_str!("../../../examples/rejected/booking-batch-invariant.koi");
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert_eq!(errors[0].code, "ConstraintViolation", "{errors:?}");
+    assert_eq!(&source[errors[0].span.0..errors[0].span.1], "batch");
+
+    let record = |room: i32, user: i32, guest: &str, start: i32, end: i32| {
+        Value::Record(
+            0,
+            vec![
+                Value::Int(room.into()),
+                Value::Int(user.into()),
+                Value::String(guest.into()),
+                Value::Int(start.into()),
+                Value::Int(end.into()),
+            ]
+            .into(),
+        )
+    };
+    let ty = ArrayType {
+        leaf: Leaf::Record(0),
+        depth: 1,
+    };
+    let original = Value::Array(
+        ty,
+        vec![
+            record(101, 7, "Saku", 540, 600),
+            record(205, 8, "Mina", 600, 660),
+            record(410, 9, "Alex", 720, 780),
+        ]
+        .into(),
+    );
+    let prior = original.clone();
+    let invalid_index = Value::Int(3.into());
+    let replacement = record(999, 99, "Other", 0, 1);
+    assert_eq!(
+        Op::ArraySet.eval(&[&original, &invalid_index, &replacement]),
+        Err("IndexOutOfBounds")
+    );
+    assert_eq!(original, prior);
+}
+
+#[test]
 fn declared_arrays_keep_their_element_type_across_replacement() {
     assert_eq!(
         run("fn main(){let mut a:array<int>=[1,2];a=[];a=[7];print(a[0]);}"),

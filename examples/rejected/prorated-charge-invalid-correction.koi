@@ -1,0 +1,11 @@
+type Cents is u16 {
+    overflow => value / 0;
+};
+
+fn normalize(raw: int[65536..65537]) -> Cents {
+    return Cents(raw);
+}
+
+fn main() {
+    print(normalize(65536));
+}

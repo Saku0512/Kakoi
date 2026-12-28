@@ -102,6 +102,54 @@ def reservations(driver, run, prefix):
             recovered)
 
 
+def v040_scenarios(driver, run, prefix):
+    examples = prefix / "examples"
+    accepted = {
+        "prorated-charge.koi": (
+            b"rate 2999 cents per 60 minutes\n"
+            b"below 92969/60 1549\n"
+            b"half 2999/2 1500\n"
+            b"above 86971/60 1450\n"
+            b"bounds 0 65535\n"
+        ),
+        "booking-batch.koi": (
+            b"rooms [101, 205, 410]\n"
+            b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n"
+            b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n"
+        ),
+    }
+    modes = ("--interpret", "-O0", "-O1", "-O2", "-O3")
+    for name, expected in accepted.items():
+        source = examples / name
+        run(driver, "fmt", "--check", source)
+        for mode in modes:
+            result = run(driver, "run", source, mode)
+            require(result.stdout == expected and not result.stderr, result)
+
+    rejected = {
+        "prorated-charge-zero-divisor.koi": "ZeroDivisor",
+        "prorated-charge-overflow.koi": "ConstraintViolation",
+        "prorated-charge-invalid-correction.koi": "InvalidCorrection",
+        "booking-batch-duplicate.koi": "ConstraintViolation",
+        "booking-batch-unsorted.koi": "ConstraintViolation",
+        "booking-batch-index.koi": "ConstraintViolation",
+        "booking-batch-invariant.koi": "ConstraintViolation",
+    }
+    for name, code in rejected.items():
+        source = examples / "rejected" / name
+        diagnostics = []
+        for mode in modes:
+            result = run(
+                driver, "run", source, mode, "--diagnostic-format=json", status=1,
+            )
+            record = check_diagnostic(result, source, code)
+            require(record.get("phase") in (6, 7), result)
+            diagnostics.append(result.stderr)
+        require(len(set(diagnostics)) == 1, diagnostics)
+
+
 def function_tools(driver, run):
     # Write only to the external work directory. Keep the installed tree intact.
     source = Path.cwd() / "関数 fragment.koi"
@@ -396,6 +444,7 @@ def exercise(prefix, target):
     string_constraints(driver, run)
     closed_predicates(driver, run)
     reservations(driver, run, prefix)
+    v040_scenarios(driver, run, prefix)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

@@ -269,13 +269,22 @@ class Comparison(unittest.TestCase):
 
 
 class Packaging(unittest.TestCase):
-    def test_reservation_examples_ship_in_every_distribution(self):
+    def test_release_scenarios_ship_in_every_distribution(self):
         examples = {
             "examples/reservation.koi",
+            "examples/prorated-charge.koi",
+            "examples/booking-batch.koi",
             "examples/rejected/reservation-reversed.koi",
             "examples/rejected/reservation-empty.koi",
             "examples/rejected/reservation-name.koi",
             "examples/rejected/reservation-swapped-ids.koi",
+            "examples/rejected/prorated-charge-zero-divisor.koi",
+            "examples/rejected/prorated-charge-overflow.koi",
+            "examples/rejected/prorated-charge-invalid-correction.koi",
+            "examples/rejected/booking-batch-duplicate.koi",
+            "examples/rejected/booking-batch-unsorted.koi",
+            "examples/rejected/booking-batch-index.koi",
+            "examples/rejected/booking-batch-invariant.koi",
         }
         self.assertLessEqual(examples, set(package.GUIDE_FILES))
         self.assertLessEqual(examples, set(native_install.EXAMPLES))
