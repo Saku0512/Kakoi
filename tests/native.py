@@ -772,11 +772,29 @@ esac""")
         rows.append("var c:C0=9;var b:B0=9;if(b==9){c+=4;b+=4;}print(c,b);"
                     "c-=4;b-=9;print(c,b,b+10 in B0,base(b+10),b+10);")
         expected.extend(["10 7", "6 2 false 12 8"])
-        self.src.write_text("".join(types)+"fn main(){"+"".join(rows)+"}", encoding="utf-8")
+        types.append("type Reset is int[1..100]{underflow=>respawn(50);overflow=>clamp;};"
+                     "type Even is int[0..10] where value%2==0=>respawn(4);")
+        helpers = ("fn reset(raw:int)->Reset{return Reset(raw);}"
+                   "fn even(raw:int)->Even{return Even(raw);}")
+        rows.append("print(reset(-1),reset(101),even(7));")
+        expected.append("50 100 4")
+        self.src.write_text("".join(types)+helpers+"fn main(){"+"".join(rows)+"}", encoding="utf-8")
         for mode in ["--interpret", *LEVELS]:
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),
                                  ("\n".join(expected)+"\n").encode())
+
+    def test_custom_corrections_at_every_level(self):
+        self.src.write_text("""type Money is int[0..10000]{
+                underflow=>0;
+                overflow=>value/2;
+            };
+            type Masked is int[0..10]{overflow=>value/(value-5);};
+            fn normalize(raw:int[5..20])->Masked{return Masked(raw);}
+            fn main(){print(Money(-1),Money(15000),normalize(5));}""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"0 7500 5\n")
 
     def test_generated_arithmetic(self):
         seed = int(os.getenv("KAKOI_SEED", "317"))

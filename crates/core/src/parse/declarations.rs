@@ -1,7 +1,9 @@
 //! Recognize the complete declaration before reporting a feature gap.
-use super::{Correction, Decl, Expr, Node, Parser};
-use crate::{Result, Span};
+use super::{BoundaryAction, BoundaryPolicy, Correction, Decl, Expr, Node, Parser, Value};
+use crate::{DiagnosticCode, Result, Span, lex::Kind};
 use std::rc::Rc;
+
+type ParsedPolicy<'a> = (Option<(Correction, Span)>, Option<BoundaryPolicy<'a>>);
 
 impl<'a> Parser<'a> {
     pub(super) fn type_decl(&mut self) -> Result<Option<Decl<'a>>> {
@@ -13,19 +15,18 @@ impl<'a> Parser<'a> {
         let predicate_start = self.type_uses.len();
         let predicate = self.predicate()?;
         let predicate_end = self.type_uses.len();
-        let correction = if self.take("=>") {
+        let (correction, policy) = if self.take("=>") {
             self.short_policy()?
-        } else {
-            let open = self.peek();
-            if self.take("{") {
-                self.defer(open.span.gap("directional policy"));
-                self.branch()?;
-                if self.peek().raw != "}" {
-                    self.branch()?;
-                }
-                self.expect("}")?;
+        } else if self.take("{") {
+            let mut policy = BoundaryPolicy::default();
+            self.branch(&mut policy)?;
+            if self.peek().raw != "}" {
+                self.branch(&mut policy)?;
             }
-            None
+            self.expect("}")?;
+            (None, Some(policy))
+        } else {
+            (None, None)
         };
         self.attributes()?;
         self.expect(";")?;
@@ -38,6 +39,7 @@ impl<'a> Parser<'a> {
             dependencies,
             predicate,
             correction,
+            policy,
         }))
     }
 
@@ -70,7 +72,7 @@ impl<'a> Parser<'a> {
         Ok(None)
     }
 
-    fn short_policy(&mut self) -> Result<Option<(Correction, Span)>> {
+    fn short_policy(&mut self) -> Result<ParsedPolicy<'a>> {
         let action = self.peek();
         let correction = match action.raw {
             "wrap" => Some(Correction::Wrap),
@@ -81,47 +83,165 @@ impl<'a> Parser<'a> {
                 self.extension();
                 None
             }
-            "random" | "respawn" => {
+            "random" => {
                 self.defer(action.span.gap("boundary policy"));
                 None
+            }
+            "respawn" => {
+                self.pos += 1;
+                self.expect("(")?;
+                let value = self.reset_constant()?;
+                self.expect(")")?;
+                return Ok((
+                    None,
+                    Some(BoundaryPolicy {
+                        fallback: Some((BoundaryAction::Respawn(value), action.span)),
+                        ..BoundaryPolicy::default()
+                    }),
+                ));
             }
             _ => return Err(self.syntax("expected a boundary policy")),
         };
         self.pos += 1;
-        if action.raw == "respawn" {
-            self.expect("(")?;
-            self.constant()?;
-            self.expect(")")?;
-        }
-        Ok(correction.map(|kind| (kind, action.span)))
+        Ok((correction.map(|kind| (kind, action.span)), None))
     }
 
-    fn branch(&mut self) -> Result<()> {
-        if !self.take("underflow") && !self.take("overflow") {
+    fn branch(&mut self, policy: &mut BoundaryPolicy<'a>) -> Result<()> {
+        let direction = self.peek();
+        let underflow = if self.take("underflow") {
+            true
+        } else if self.take("overflow") {
+            false
+        } else {
             return Err(self.syntax("expected underflow or overflow"));
-        }
+        };
         self.expect("=>")?;
-        // Only a complete, unparenthesized action selects a contextual
-        // built-in. In a longer expression these spellings are ordinary IDs.
-        let start = self.pos;
         let action = self.peek();
-        let expr = self.expr(0, 0)?;
-        match (action.raw, expr.node) {
-            ("die", Node::Read(_)) => self.disable_at(action.span),
-            ("evolve", Node::Call(_, _)) => {
+        let value = match action.raw {
+            "strict" if self.tokens[self.pos + 1].raw == ";" => {
+                self.pos += 1;
+                BoundaryAction::Strict
+            }
+            "random" if self.tokens[self.pos + 1].raw == ";" => {
+                self.defer(action.span.gap("boundary policy"));
+                self.pos += 1;
+                BoundaryAction::Strict
+            }
+            "wrap" | "clamp" | "bounce" if self.tokens[self.pos + 1].raw == ";" => {
+                self.pos += 1;
+                BoundaryAction::Builtin(match action.raw {
+                    "wrap" => Correction::Wrap,
+                    "clamp" => Correction::Clamp,
+                    _ => Correction::Bounce,
+                })
+            }
+            "respawn" if self.tokens[self.pos + 1].raw == "(" => {
+                self.pos += 2;
+                let replacement = self.reset_constant()?;
+                self.expect(")")?;
+                BoundaryAction::Respawn(replacement)
+            }
+            "die" if self.tokens[self.pos + 1].raw == ";" => {
                 self.disable_at(action.span);
-                self.pos = start + 2;
-                self.name()?;
-                self.expect(")")?;
+                self.pos += 1;
+                BoundaryAction::Custom(Rc::new(Expr {
+                    height: 1,
+                    node: super::Node::Read(super::Name("die", action.span)),
+                    span: action.span,
+                }))
             }
-            ("respawn", Node::Call(_, _)) => {
-                self.pos = start + 2;
-                self.constant()?;
-                self.expect(")")?;
+            "evolve" if self.tokens[self.pos + 1].raw == "(" => {
+                self.disable_at(action.span);
+                BoundaryAction::Custom(Rc::new(self.expr(0, 0)?))
             }
-            _ => {}
+            _ => BoundaryAction::Custom(Rc::new(self.expr(0, 0)?)),
+        };
+        self.expect(";")?;
+        let slot = if underflow {
+            &mut policy.underflow
+        } else {
+            &mut policy.overflow
+        };
+        if slot.is_some() {
+            self.defer(direction.span.error(
+                DiagnosticCode::InvalidPolicy,
+                format!("duplicate {} action", direction.raw),
+            ));
+        } else {
+            *slot = Some((value, action.span));
         }
-        self.expect(";")
+        Ok(())
+    }
+
+    fn reset_constant(&mut self) -> Result<Rc<Expr<'a>>> {
+        let start = self.peek().span;
+        let negative = self.take("-");
+        let token = self.peek();
+        let value = match &token.kind {
+            Kind::Integer => {
+                let mut numerator = self.number()?;
+                if negative {
+                    numerator = -numerator;
+                }
+                if self.take("/") {
+                    let denominator_at = self.peek().span;
+                    let denominator = self.number()?;
+                    if denominator == crate::BigInt::ZERO {
+                        self.defer(denominator_at.error(
+                            DiagnosticCode::InvalidDeclaration,
+                            "fraction denominator must be nonzero",
+                        ));
+                        Value::Rational(crate::Rational::from_integer(crate::BigInt::ZERO))
+                    } else {
+                        Value::Rational(crate::Rational::new(numerator, denominator))
+                    }
+                } else {
+                    Value::Int(numerator)
+                }
+            }
+            Kind::Float(number) => {
+                let number = *number;
+                self.pos += 1;
+                Value::Float(if negative {
+                    crate::Binary64::new(-number.get())
+                } else {
+                    number
+                })
+            }
+            Kind::Char(value) if !negative => {
+                let value = *value;
+                self.pos += 1;
+                Value::Char(value)
+            }
+            Kind::Text(value) if !negative => {
+                let value = value.as_str().into();
+                self.pos += 1;
+                Value::String(value)
+            }
+            _ if !negative && matches!(token.raw, "true" | "false") => {
+                let value = token.raw == "true";
+                self.pos += 1;
+                Value::Bool(value)
+            }
+            _ if token.raw == ")" => return Err(self.syntax("expected a reset constant")),
+            _ => {
+                return Err(start.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "respawn requires a literal reset constant",
+                ));
+            }
+        };
+        if self.peek().raw != ")" {
+            return Err(start.error(
+                DiagnosticCode::InvalidPolicy,
+                "respawn requires a literal reset constant",
+            ));
+        }
+        Ok(Rc::new(Expr {
+            height: 1,
+            node: Node::Lit(value),
+            span: Span(start.0, self.tokens[self.pos - 1].span.1),
+        }))
     }
 
     fn attributes(&mut self) -> Result<()> {

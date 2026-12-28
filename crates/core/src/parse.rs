@@ -134,6 +134,19 @@ pub enum Correction {
     Clamp,
     Bounce,
 }
+#[derive(Clone)]
+pub enum BoundaryAction<'a> {
+    Strict,
+    Builtin(Correction),
+    Respawn(std::rc::Rc<Expr<'a>>),
+    Custom(std::rc::Rc<Expr<'a>>),
+}
+#[derive(Clone, Default)]
+pub struct BoundaryPolicy<'a> {
+    pub underflow: Option<(BoundaryAction<'a>, Span)>,
+    pub overflow: Option<(BoundaryAction<'a>, Span)>,
+    pub fallback: Option<(BoundaryAction<'a>, Span)>,
+}
 impl Correction {
     pub fn op(self) -> Op {
         match self {
@@ -149,6 +162,7 @@ pub struct Decl<'a> {
     pub dependencies: Vec<Name<'a>>,
     pub predicate: Option<(Span, std::rc::Rc<Expr<'a>>)>,
     pub correction: Option<(Correction, Span)>,
+    pub policy: Option<BoundaryPolicy<'a>>,
 }
 pub struct Parameter<'a> {
     pub name: Name<'a>,
