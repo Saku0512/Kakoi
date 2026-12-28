@@ -1,0 +1,6 @@
+type Cents is u16;
+
+fn main() {
+    let cents: Cents = Cents(65536);
+    print(cents);
+}

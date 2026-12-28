@@ -1,0 +1,16 @@
+type RoomId is u16[1..999];
+type Minute is u16[0..1440];
+type Booking is struct { room: RoomId; start: Minute; end: Minute; } where value.start < value.end;
+type Batch is array < Booking >[len: 3];
+type RoomIds is array < RoomId >[len: 3, sorted: asc, unique: true];
+
+fn main() {
+    let batch: Batch =[{ room: 101, start: 540, end: 600 }, { room: 205, start: 600, end: 660 }, { room: 410, start: 720, end: 780 }];
+    let rooms: RoomIds =[101, 205, 410];
+    let original: Batch = batch;
+    let mut updated: Batch = batch;
+    updated[1].end = 690;
+    print("rooms", rooms);
+    print("original", original[1].room, original[1].start, original[1].end);
+    print("updated", updated[1].room, updated[1].start, updated[1].end);
+}

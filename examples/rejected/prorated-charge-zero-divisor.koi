@@ -1,0 +1,3 @@
+fn main() {
+    print(rational(2999) * rational(30) / rational(0));
+}

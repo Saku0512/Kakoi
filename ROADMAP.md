@@ -233,8 +233,8 @@ Model one request using nominal room and user IDs, a constrained name and a reco
 
 Add signed and unsigned fixed-width integers, exact rationals, binary64, open and strided ranges, directional policies, `respawn` and custom corrections. Add arrays, indexed access, nested aggregates, length, ordering and uniqueness constraints. Preserve the original value if a composite update fails.
 
-- [ ] Compute a prorated room charge with exact arithmetic and an explicit rounding rule. Compare boundary values, invalid corrections, zero divisors and numeric conversions in both execution modes.
-- [ ] Validate a batch of bookings and a sorted list of distinct room IDs. Reject a duplicate, an out-of-range index and a nested update that would break a record invariant.
+- [x] Compute a prorated room charge with exact arithmetic and an explicit rounding rule. Compare boundary values, invalid corrections, zero divisors and numeric conversions in both execution modes.
+- [x] Validate a batch of bookings and a sorted list of distinct room IDs. Reject a duplicate, an out-of-range index and a nested update that would break a record invariant.
 
 ## v0.5.0
 

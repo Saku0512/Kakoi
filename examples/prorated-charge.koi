@@ -1,0 +1,20 @@
+type Cents is u16;
+type RateCents is Cents[2999];
+type UsedMinutes is u16[29..31];
+type IntervalMinutes is u16[60];
+
+fn exact(rate: RateCents, used: UsedMinutes, interval: IntervalMinutes) -> rational {
+    return rational(base(rate)) * rational(base(used)) / rational(base(interval));
+}
+fn roundHalfUp(rate: RateCents, used: UsedMinutes, interval: IntervalMinutes) -> u64 {
+    return u64((base(rate) * base(used) * 2 + base(interval)) / (base(interval) * 2));
+}
+fn main() {
+    let rate: RateCents = 2999;
+    let interval: IntervalMinutes = 60;
+    print("rate", rate, "cents per", interval, "minutes");
+    print("below", exact(rate, 31, interval), roundHalfUp(rate, 31, interval));
+    print("half", exact(rate, 30, interval), roundHalfUp(rate, 30, interval));
+    print("above", exact(rate, 29, interval), roundHalfUp(rate, 29, interval));
+    print("bounds", Cents(0), Cents(65535));
+}

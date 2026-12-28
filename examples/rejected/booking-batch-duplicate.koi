@@ -1,0 +1,7 @@
+type RoomId is u16[1..999];
+type RoomIds is array<RoomId>[len: 3, sorted: asc, unique: true];
+
+fn main() {
+    let rooms: RoomIds = [101, 205, 205];
+    print(rooms);
+}
