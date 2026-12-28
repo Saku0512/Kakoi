@@ -14,6 +14,7 @@ class Check:
     log: Path
     command: Sequence[str]
     env: Mapping[str, str] | None = None
+    cwd: Path | None = None
 
 
 class CheckFailure(RuntimeError):
@@ -21,6 +22,20 @@ class CheckFailure(RuntimeError):
         super().__init__(f"{check.log.name} failed with exit status {returncode}")
         self.check = check
         self.returncode = returncode
+
+
+def run_artifacts(output: Path, installed: Path,
+                  env: Mapping[str, str] | None = None) -> None:
+    """Build the independent package and benchmark evidence concurrently."""
+    root = Path(__file__).resolve().parents[1]
+    run_parallel([
+        Check(output / "package.log",
+              ["python3", "scripts/package.py", str(output),
+               "--installed", str(installed)], env=env, cwd=root),
+        Check(output / "benchmarks.md",
+              ["python3", "scripts/benchmark.py", "--installed", str(installed),
+               "--repeats", "5", "--level", "0"], env=env, cwd=root),
+    ])
 
 
 def run_parallel(checks: Sequence[Check]) -> None:
@@ -31,7 +46,7 @@ def run_parallel(checks: Sequence[Check]) -> None:
             try:
                 process = subprocess.Popen(
                     list(check.command), stdout=stream, stderr=subprocess.STDOUT,
-                    env=check.env,
+                    env=check.env, cwd=check.cwd,
                 )
             except BaseException:
                 stream.close()
@@ -63,8 +78,18 @@ def run_parallel(checks: Sequence[Check]) -> None:
 
 
 def main(argv: Sequence[str]) -> int:
+    if len(argv) == 4 and argv[1] == "--artifacts":
+        output, installed = map(Path, argv[2:])
+        try:
+            run_artifacts(output, installed)
+        except CheckFailure as failure:
+            sys.stderr.write(failure.check.log.read_text(encoding="utf-8", errors="replace"))
+            print(failure, file=sys.stderr)
+            return failure.returncode or 1
+        return 0
     if len(argv) != 4:
-        print("Usage: candidate_checks.py OUTPUT_DIRECTORY INSTALLED_PREFIX PROOF_BUILD_DIRECTORY",
+        print("Usage: candidate_checks.py OUTPUT_DIRECTORY INSTALLED_PREFIX PROOF_BUILD_DIRECTORY\n"
+              "   or: candidate_checks.py --artifacts OUTPUT_DIRECTORY INSTALLED_PREFIX",
               file=sys.stderr)
         return 2
     output, installed, proof_build = map(Path, argv[1:])

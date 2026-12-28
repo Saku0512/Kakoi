@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import redirect_stdout
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +18,8 @@ from scalar import diagnostics
 from scalar_cases import CASES, Case
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from candidate_checks import Check, CheckFailure, run_parallel
 sys.path.insert(0, str(ROOT / "proofs"))
 from source_input import emit_input, example
 
@@ -78,7 +81,7 @@ def judgment(i, row):
     return f"summary {mode} input{i}"
 
 
-def generate(rows, path):
+def generate_prelude(path):
     with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
         print("""From Coq Require Import Ascii String List.
 Require Import Verdicts Modules Checking.
@@ -92,17 +95,39 @@ Definition summary (fragment : bool) s :=
   | Incomplete c span _ _ => stableCode c ++ " " ++ positionText span
   | CheckedFragment => if fragment then "accept" else "unexpected-fragment"
   end.""")
-        for i, row in enumerate(rows):
+
+
+def generate(rows, path, offset=0, shared_prelude=False):
+    with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
+        if shared_prelude:
+            print("""From Coq Require Import Ascii String List.
+Require Import SharedPrelude.
+Import ListNotations.
+Open Scope string_scope.""")
+        else:
+            print("""From Coq Require Import Ascii String List.
+Require Import Verdicts Modules Checking.
+Import ListNotations.
+Open Scope string_scope.
+Set Printing Width 10000.
+Definition summary (fragment : bool) s :=
+  match check03 (if fragment then Fragment else Executable) core None s with
+  | Ready _ => if fragment then "unexpected-executable" else "accept"
+  | Refused d span => stableCode (cause d) ++ " " ++ positionText span
+  | Incomplete c span _ _ => stableCode c ++ " " ++ positionText span
+  | CheckedFragment => if fragment then "accept" else "unexpected-fragment"
+  end.""")
+        for i, row in enumerate(rows, offset):
             emit_input(f"input{i}", row.source)
             print(f'Eval vm_compute in ("{i}:" ++ {judgment(i, row)}).')
 
 
-def generate_obligations(rows, path):
+def generate_obligations(rows, path, modules=("SharedCases",)):
     """Prove the pinned primary result for each newly shared obligation."""
     with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
-        print("""From Coq Require Import String.
-Require Import SharedCases.
-Open Scope string_scope.""")
+        print("From Coq Require Import String.")
+        print(f"Require Import SharedPrelude {' '.join(modules)}.")
+        print("Open Scope string_scope.")
         for i, row in enumerate(rows):
             if row.name not in EXPANDED_NAMES:
                 continue
@@ -114,6 +139,54 @@ Open Scope string_scope.""")
             name = row.name.replace("-", "_")
             print(f'Example expanded_{name} : {judgment(i, row)} = "{summary}".')
             print("Proof. vm_compute. reflexivity. Qed.")
+
+
+def generate_obligation_cases(rows, path):
+    """Emit only the input definitions referenced by expanded obligations."""
+    with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
+        print("""From Coq Require Import Ascii String List.
+Require Import SharedPrelude.
+Import ListNotations.
+Open Scope string_scope.""")
+        for i, row in enumerate(rows):
+            if row.name in EXPANDED_NAMES:
+                emit_input(f"input{i}", row.source)
+
+
+def shared_case_shards(rows, count):
+    """Return contiguous, balanced shards with their global row offsets."""
+    count = min(count, len(rows))
+    width, extra = divmod(len(rows), count)
+    result = []
+    offset = 0
+    for index in range(count):
+        size = width + (index < extra)
+        result.append((offset, rows[offset:offset + size]))
+        offset += size
+    return result
+
+
+def compile_shared_cases(scratch, modules, env=None):
+    """Compile independent case shards together and return ordered output."""
+    checks = [Check(scratch / f"{module}.log",
+                    ["coqc", "-q", f"{module}.v"], env=env, cwd=scratch)
+              for module in modules]
+    try:
+        run_parallel(checks)
+    except CheckFailure as failure:
+        sys.stderr.write(failure.check.log.read_text(encoding="utf-8", errors="replace"))
+        raise
+    return "".join((scratch / f"{module}.log").read_text() for module in modules)
+
+
+def check_generated_modules(scratch, case_modules, env=None):
+    """Kernel-check generated modules after the audited dependencies passed."""
+    modules = ["SharedPrelude", *case_modules,
+               "SharedObligationCases", "SharedObligations"]
+    command = ["coqchk", "-silent"]
+    for module in modules:
+        command.extend(("-norec", module))
+    subprocess.run(command, cwd=scratch, env=env, check=True, timeout=300)
 
 
 def record(verdict, code=None, start=None, end=None):
@@ -237,10 +310,18 @@ def write_report(path, data):
 
 def main(scratch, output):
     rows = inventory()
-    generate(rows, scratch / "SharedCases.v")
-    run = subprocess.run(["coqc", "-q", "SharedCases.v"], cwd=scratch, check=True,
-                         stdout=subprocess.PIPE, text=True, timeout=300)
-    answers = parse_coq(run.stdout, rows)
+    jobs = int(os.environ.get("KAKOI_PROOF_JOBS", "1"))
+    if jobs not in range(1, 5):
+        raise ValueError("KAKOI_PROOF_JOBS must be 1, 2, 3 or 4")
+    generate_prelude(scratch / "SharedPrelude.v")
+    subprocess.run(["coqc", "-q", "SharedPrelude.v"], cwd=scratch,
+                   check=True, timeout=300)
+    shards = shared_case_shards(rows, jobs)
+    modules = ["SharedCases" if len(shards) == 1 else f"SharedCases{i + 1}"
+               for i in range(len(shards))]
+    for module, (offset, shard) in zip(modules, shards):
+        generate(shard, scratch / f"{module}.v", offset, shared_prelude=True)
+    answers = parse_coq(compile_shared_cases(scratch, modules), rows)
     with tempfile.TemporaryDirectory() as tmp:
         cases = {row.name: result(row, *rust(row, Path(tmp)), answer)
                  for row, answer in zip(rows, answers)}
@@ -248,11 +329,14 @@ def main(scratch, output):
     write_report(output, actual)
     print("Rust / Coq:", actual["counts"])
     verify_report(actual)
-    generate_obligations(rows, scratch / "SharedObligations.v")
+    generate_obligation_cases(rows, scratch / "SharedObligationCases.v")
+    subprocess.run(["coqc", "-q", "SharedObligationCases.v"], cwd=scratch,
+                   check=True, timeout=300)
+    generate_obligations(rows, scratch / "SharedObligations.v",
+                         ("SharedObligationCases",))
     subprocess.run(["coqc", "-q", "SharedObligations.v"], cwd=scratch,
                    check=True, timeout=300)
-    subprocess.run(["coqchk", "-silent", "SharedObligations"], cwd=scratch,
-                   check=True, timeout=300)
+    check_generated_modules(scratch, modules)
     print(f"Passed {len(EXPANDED_NAMES)} expanded Coq case proofs and coqchk.")
 
 

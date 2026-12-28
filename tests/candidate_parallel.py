@@ -1,6 +1,7 @@
 """Behavioral tests for parallel candidate prerequisites."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import candidate_checks
 sys.path.insert(0, str(ROOT / "proofs"))
 import shard_audit
+import compare as comparison
 
 
 class ParallelChecks(unittest.TestCase):
@@ -105,6 +107,105 @@ class AssumptionShards(unittest.TestCase):
                  "Print Assumptions Alpha.fact1.",
                  "Print Assumptions Alpha.fact3."],
             )
+
+
+class ComparisonShards(unittest.TestCase):
+    def test_coq_case_shards_overlap_and_results_keep_source_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            tools = work / "bin"
+            tools.mkdir()
+            compiler = tools / "coqc"
+            compiler.write_text(
+                "#!/bin/sh\n"
+                "name=${2%.v}\n"
+                "touch \"$name.started\"\n"
+                "i=0\n"
+                "while [ \"$(find . -name 'SharedCases*.started' | wc -l)\" -lt 3 ]; do\n"
+                "  i=$((i + 1)); [ \"$i\" -lt 100 ] || exit 9\n"
+                "  sleep 0.01\n"
+                "done\n"
+                "echo \"$name\"\n"
+            )
+            compiler.chmod(0o755)
+            modules = ["SharedCases1", "SharedCases2", "SharedCases3"]
+            for module in modules:
+                (work / f"{module}.v").write_text("(* fixture *)\n")
+            env = os.environ.copy()
+            env["PATH"] = f"{tools}:{env['PATH']}"
+
+            output = comparison.compile_shared_cases(work, modules, env)
+
+            self.assertEqual(output.splitlines(), modules)
+
+    def test_obligation_module_contains_only_proved_case_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "SharedObligationCases.v"
+            rows = comparison.inventory()
+
+            comparison.generate_obligation_cases(rows, path)
+
+            definitions = re.findall(r"^Definition (input\d+) :=", path.read_text(), re.M)
+            expected = [f"input{i}" for i, row in enumerate(rows)
+                        if row.name in comparison.EXPANDED_NAMES]
+            self.assertEqual(definitions, expected)
+
+    def test_kernel_check_covers_each_generated_module_without_rechecking_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            tools = work / "bin"
+            tools.mkdir()
+            checker = tools / "coqchk"
+            checker.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS\"\n")
+            checker.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{tools}:{env['PATH']}"
+            env["ARGS"] = str(work / "args")
+
+            comparison.check_generated_modules(
+                work, ["SharedCases1", "SharedCases2"], env)
+
+            self.assertEqual((work / "args").read_text().splitlines(), [
+                "-silent", "-norec", "SharedPrelude",
+                "-norec", "SharedCases1", "-norec", "SharedCases2",
+                "-norec", "SharedObligationCases",
+                "-norec", "SharedObligations",
+            ])
+
+
+class ArtifactChecks(unittest.TestCase):
+    def test_package_and_benchmark_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            output = work / "output"
+            output.mkdir()
+            installed = work / "installed"
+            installed.mkdir()
+            tools = work / "bin"
+            tools.mkdir()
+            python = tools / "python3"
+            python.write_text(
+                "#!/bin/sh\n"
+                "name=$(basename \"$1\" .py)\n"
+                "touch \"$OUT/$name.started\"\n"
+                "i=0\n"
+                "while [ \"$(find \"$OUT\" -name '*.started' | wc -l)\" -lt 2 ]; do\n"
+                "  i=$((i + 1)); [ \"$i\" -lt 100 ] || exit 9\n"
+                "  sleep 0.01\n"
+                "done\n"
+                "echo \"$name overlapped\"\n"
+            )
+            python.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{tools}:{env['PATH']}"
+            env["OUT"] = str(output)
+
+            candidate_checks.run_artifacts(output, installed, env)
+
+            self.assertEqual((output / "package.log").read_text().strip(),
+                             "package overlapped")
+            self.assertEqual((output / "benchmarks.md").read_text().strip(),
+                             "benchmark overlapped")
 
 
 if __name__ == "__main__":
