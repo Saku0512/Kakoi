@@ -70,6 +70,14 @@ fn assigned<'a>(body: &[Stmt<'a>], mode: Writes<'_, 'a>) -> BTreeSet<&'a str> {
                 }
                 writes.insert(name.0);
             }
+            Stmt::Update(name, ..) => {
+                if let Writes::Reached(visits, entry) = mode {
+                    if visits.get(&name.1).is_none_or(|rank| *rank >= entry) {
+                        continue;
+                    }
+                }
+                writes.insert(name.0);
+            }
             Stmt::Bind(_, name, ..) => {
                 writes.remove(name.0);
             }

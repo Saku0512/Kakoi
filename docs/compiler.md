@@ -190,7 +190,7 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 ## Supported source
 
 - Executable mode requires one parameterless, void `fn main()`, optionally written with `-> void`. Additional scalar functions support typed parameters and results, forward calls, recursion and explicit returns. `check --declarations` accepts declaration fragments without `main`.
-- Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, constructor calls, record literals and field reads, `base` and `print`.
+- Initialized `let` and `var` bindings, type inference, assignment, `+=`, `-=`, atomic nested array and record updates, constructor calls, record literals and field reads, `base` and `print`.
 - `int`, `bool`, `char`, `string`, records and simple enums. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, character domains, bounded patterns, prefixes and suffixes.
 - Pure terminating `where` predicates on scalar and record types. Base and record-field checks precede cross-field predicates. Successful membership can establish evidence for the same saved value.
 - Distinct nominal types, strict writes, direct refinements, [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies), independent integer directions, checked `respawn` constants and pure custom corrections. Pending named arithmetic stays raw through further computation, comparison and `base`.

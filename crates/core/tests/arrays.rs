@@ -1,5 +1,5 @@
 use kakoi_core::check_all;
-use kakoi_core::ir::{Inst, Op, Type};
+use kakoi_core::ir::{ArrayType, Inst, Leaf, Op, Type, Value};
 
 fn run(source: &str) -> Vec<u8> {
     let ir = check_all(source.as_bytes()).unwrap();
@@ -17,6 +17,159 @@ fn contextual_arrays_cross_calls_and_preserve_element_writes() {
         fn select(xs:Row, i:int)->Hour {return xs[i];}
         fn main(){let grid=rows();print(grid[0],select(grid[1],0),select([7,8],1),Row([]));}";
     assert_eq!(run(source), b"[] 0 8 []\n");
+}
+
+#[test]
+fn nested_record_and_array_updates_rebuild_the_root() {
+    let source = "type Hour is int[0..23]=>wrap;
+        type Clock is struct{hour:Hour;label:string;};
+        type Row is array<Clock>;
+        type Dashboard is struct{rows:array<Row>;ready:bool;};
+        fn main(){
+            var board:Dashboard={ready:true,rows:[
+                [{hour:1,label:\"a\"},{hour:2,label:\"b\"}],
+                [{hour:3,label:\"c\"}]
+            ]};
+            board.rows[0][1].hour=26;
+            board.rows[1][0].label=\"z\";
+            print(board.rows[0][0].hour,board.rows[0][1].hour,
+                board.rows[0][1].label,board.rows[1][0].label,board.ready);
+        }";
+    assert_eq!(run(source), b"1 2 b z true\n");
+}
+
+#[test]
+fn nested_updates_accept_dynamic_indices_and_compound_assignment() {
+    let source = "type Cell is struct{value:int;};
+        fn update(cells:array<Cell>,i:int[0..1])->array<Cell>{
+            var result=cells;result[i].value+=5;return result;
+        }
+        fn main(){let cells=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
+    assert_eq!(run(source), b"1 7\n");
+}
+
+#[test]
+fn nested_updates_report_invalid_destinations() {
+    for (source, code) in [
+        ("fn main(){let value={x:1};value.x=2;}", "NotMutable"),
+        ("fn main(){var value={x:1};value.y=2;}", "UnknownName"),
+        ("fn main(){var value=1;value.x=2;}", "InvalidOperation"),
+        ("fn main(){var value=1;value[0]=2;}", "InvalidOperation"),
+        ("fn main(){var value=[1];value[true]=2;}", "WrongType"),
+        ("fn main(){var value=[1];value[0]=false;}", "WrongType"),
+    ] {
+        let errors = check_all(source.as_bytes()).unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.code == code),
+            "{source}: expected {code}, got {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn nested_updates_reject_invalid_indices_and_enclosing_constraints() {
+    for (source, fragment) in [
+        (
+            "type Rooms is array<int>[len:3,sorted:asc,unique:true];
+             fn main(){var rooms:Rooms=[1,2,3];rooms[1]=3;}",
+            "rooms",
+        ),
+        (
+            "type Booking is struct{start:int;end:int;} where value.start<value.end;
+             type Batch is array<Booking>[len:2];
+             fn main(){var batch:Batch=[{start:1,end:3},{start:4,end:6}];
+                 batch[0].end=0;}",
+            "batch",
+        ),
+        (
+            "type Booking is struct{start:int;end:int;};
+             fn main(){var batch=[{start:1,end:3}];batch[1].end=4;}",
+            "[",
+        ),
+    ] {
+        let errors = check_all(source.as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == "ConstraintViolation"),
+            "{source}: {errors:?}"
+        );
+        let primary = &errors[0];
+        assert_eq!(
+            &source[primary.span.0..primary.span.1],
+            fragment,
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
+fn dynamic_nested_updates_cannot_bypass_enclosing_predicates() {
+    let source = "type Booking is struct{start:int;end:int;} where value.start<value.end;
+        fn adjust(booking:Booking,end:int)->Booking{
+            var result=booking;result.end=end;return result;
+        }
+        fn main(){let booking:Booking={start:1,end:3};print(adjust(booking,0).end);}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.code == "MissingEvidence"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn dynamic_nested_updates_cannot_bypass_leaf_domains() {
+    let source = "type Hour is int[0..23];
+        type Clock is struct{hour:Hour;};
+        fn set(clock:Clock,hour:int)->Clock{
+            var result=clock;result.hour=hour;return result;
+        }
+        fn main(){let clock:Clock={hour:1};print(set(clock,99).hour);}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error.code, "ConstraintViolation" | "MissingEvidence")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn dynamic_nested_updates_reject_provably_negative_indices() {
+    let source = "fn set(values:array<int>,index:int[-1])->array<int>{
+            var result=values;result[index]=0;return result;
+        }
+        fn main(){print(set([1],-1));}";
+    let errors = check_all(source.as_bytes()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "ConstraintViolation"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn array_replacement_is_atomic_at_the_kir_boundary() {
+    let ty = ArrayType {
+        leaf: Leaf::Int,
+        depth: 1,
+    };
+    let original = Value::Array(ty, vec![Value::Int(1.into()), Value::Int(2.into())].into());
+    let invalid_index = Value::Int(2.into());
+    let replacement = Value::Int(9.into());
+    assert_eq!(
+        Op::ArraySet.eval(&[&original, &invalid_index, &replacement]),
+        Err("IndexOutOfBounds")
+    );
+    assert_eq!(original.to_string(), "[1, 2]");
+
+    let valid_index = Value::Int(0.into());
+    let updated = Op::ArraySet
+        .eval(&[&original, &valid_index, &replacement])
+        .unwrap();
+    assert_eq!(updated.to_string(), "[9, 2]");
+    assert_eq!(original.to_string(), "[1, 2]");
 }
 
 #[test]

@@ -336,6 +336,35 @@ fn linked_arithmetic_failures_preserve_prior_output_at_every_level() {
     }
 }
 
+/// Exercise nested aggregate replacement through the linked runtime as well
+/// as the interpreter. scripts/check.sh supplies the matching runtime.
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn linked_nested_updates_match_the_interpreter_at_every_level() {
+    let src = b"type Cell is struct{value:int;};
+        fn update(cells:array<Cell>,i:int[0..1])->array<Cell>{
+            var result=cells;result[i].value+=5;return result;
+        }
+        fn main(){let cells=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
+    let ir = kakoi_core::check_all(src).unwrap();
+    let mut expected = Vec::new();
+    ir.interpret(&mut expected).unwrap();
+    assert_eq!(expected, b"1 7\n");
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("native-nested-update");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        let actual = std::process::Command::new(exe).output().unwrap();
+        assert!(actual.status.success(), "{level:?}: {actual:?}");
+        assert_eq!(actual.stdout, expected, "{level:?}");
+        assert!(actual.stderr.is_empty(), "{level:?}: {actual:?}");
+    }
+}
+
 mod blocks {
     use super::*;
     use kakoi_core::ir::Edge;

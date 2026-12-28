@@ -170,6 +170,7 @@ pub enum Op {
     Bounce,
     Choose,
     Index,
+    ArraySet,
     ArrayLen,
     ArrayUnique,
     ArraySortedAsc,
@@ -210,6 +211,7 @@ impl Op {
         use Type::*;
         match (self, args) {
             (Index, [Array(ty), Int]) => Some(ty.element()),
+            (ArraySet, [Array(ty), Int, value]) if ty.element() == *value => Some(Array(*ty)),
             (ArrayLen, [Array(_)]) => Some(Int),
             (ArrayUnique | ArraySortedAsc | ArraySortedDesc, [Array(_)]) => Some(Bool),
             (ToRational, [Int])
@@ -251,6 +253,15 @@ impl Op {
                 .and_then(|i| items.get(i))
                 .cloned()
                 .ok_or("IndexOutOfBounds"),
+            (ArraySet, [Array(ty, items), Int(i), value]) => {
+                let index = usize::try_from(i).map_err(|_| "IndexOutOfBounds")?;
+                if index >= items.len() || value.ty() != ty.element() {
+                    return Err("IndexOutOfBounds");
+                }
+                let mut updated = items.to_vec();
+                updated[index] = (*value).clone();
+                Ok(Array(*ty, updated.into()))
+            }
             (ArrayLen, [Array(_, items)]) => Ok(Int(items.len().into())),
             (ArrayUnique, [Array(_, items)]) => {
                 for (i, value) in items.iter().enumerate() {

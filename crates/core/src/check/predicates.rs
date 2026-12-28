@@ -367,6 +367,26 @@ impl<'a> Scanner<'a, '_> {
                         self.effects.push((name.1, "mutation"));
                     }
                 }
+                Stmt::Update(name, selectors, _, value) => {
+                    for selector in selectors {
+                        if let Selector::Index(index, _) = selector {
+                            self.expr(index);
+                        }
+                    }
+                    self.expr(value);
+                    if let Some((_, bounds)) = self
+                        .scopes
+                        .iter()
+                        .zip(&mut self.integer_bounds)
+                        .rev()
+                        .find(|(scope, _)| scope.contains(name.0))
+                    {
+                        bounds.remove(name.0);
+                    }
+                    if self.certain {
+                        self.effects.push((name.1, "mutation"));
+                    }
+                }
                 Stmt::Call(name, args) => {
                     for arg in args {
                         self.expr(arg);
