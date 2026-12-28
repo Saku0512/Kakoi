@@ -1,7 +1,7 @@
 {
-  "inventory_sha256": "f271893cb32b4aec501da6c472b1bb0c371184c71c2e266d3371fbf6ccf85cf6",
+  "inventory_sha256": "7de7af3ef9404dd3614f4efc199b3dee1c762e15012b36e54df31557d53aaa2c",
   "differences": {
-    "depth-limit": ["Conformance and limits", "b4d05deccb7ece573bd2faed02b1f6fe8602b7e7ce78d3a6fad8f8683d6c6e8a", ["limit", "ResourceLimit", 87, 91], ["accept", null, null, null]],
+    "depth-limit": ["Conformance and limits", "b4d05deccb7ece573bd2faed02b1f6fe8602b7e7ce78d3a6fad8f8683d6c6e8a", ["limit", "ResourceLimit", 87, 91], ["reject", "WrongType", 14, 15]],
     "odds": ["Exact probability", "29fc6d7e2259ef1715346c2c0de3cac75af20e88b29d09b0cd386b4b15a1d713", ["unsupported", "UnsupportedExtension", 16, 20], ["unsupported", "UnsupportedExtension", 16, 20]]
   }
 }
