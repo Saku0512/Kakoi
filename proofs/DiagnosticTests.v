@@ -15,16 +15,16 @@ Example diag_display : why
   "fn display(x:int[1..100]){let small:int[0..50]=x;}fn main(){}" = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_later : why
-  "type D is int[0..9];fn main(){let x=10;let d:D=x;}" = Some ConstraintViolation.
+  "type D is int[0..9];fn main(){let x:int=10;let d:D=x;}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_loop : why
   "type D is int[0..9];fn main(){for(i in int[0..11]){let d:D=i;}}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_assign : why
-  "type D is int[0..9];fn main(){var d:D=2;d=?int[8..11];}" = Some MissingEvidence.
+  "type D is int[0..9];fn main(){let mut d:D=2;d=?int[8..11];}" = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_compound : why
-  "type D is int[0..9];fn main(){var d:D=9;d+=1;}" = Some ConstraintViolation.
+  "type D is int[0..9];fn main(){let mut d:D=9;d+=1;}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_nested : why
   "type D is int[0..9];fn main(){if(true){let d:D=10;}}" = Some ConstraintViolation.
@@ -60,10 +60,10 @@ Example diag_name : why
   "fn main(){print(missing);}" = Some UnknownName.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_immutable : why
-  "fn main(){let x=1;x=2;}" = Some NotMutable.
+  "fn main(){let x:int=1;x=2;}" = Some NotMutable.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_repeated : why
-  "fn main(){let x=1;let x=2;}" = Some DuplicateBinding.
+  "fn main(){let x:int=1;let x:int=2;}" = Some DuplicateBinding.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_quota : why
   "type T is int @uses(0);fn main(){let x:T=1;print(x);}" = Some DeniedAccess.

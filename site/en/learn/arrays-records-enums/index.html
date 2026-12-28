@@ -21,7 +21,7 @@
 <h2 id="arrays">Arrays and literal inference</h2>
 <p><code>array&lt;T&gt;</code> is a finite ordered sequence of <code>T</code>. Array literals use <code>[a, b]</code>; indexing is zero-based. A destination such as <code>array&lt;int&gt;</code> supplies the element type, including to <code>[]</code>. Without a destination, literal inference selects one common element type before any element is finalized. An empty literal therefore needs context.</p>
 <p>Array constraints include scalar <code>len</code>, element <code>unique</code>, <code>sorted: asc|desc</code>, and outer set/predicate rules. Length counts elements. The verified example below exercises basic arrays; consult the compiler reference for the exact boundary of advanced constraints and operations.</p>
-<pre class="text"><code>let values = [1, 2, 3];
+<pre class="text"><code>let values: array&lt;int&gt; = [1, 2, 3];
 let empty: array&lt;int&gt; = [];
 type Pair is array&lt;int&gt;[len: 2];
 type OrderedNames is array&lt;string&gt;[len: 1..8, unique: true, sorted: asc];</code></pre>

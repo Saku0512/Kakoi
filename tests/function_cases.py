@@ -20,7 +20,7 @@ SHARED = (
          b"fn main(){show(log(2),log(3));}", "accept", stdout=b"2\n3\n2 3\n", exit_status=0),
     Case("fn-wrap", "Built-in actions",
          b"type H is int[0..23]=>wrap;fn next(x:H)->H{return x+1;}"
-         b"fn main(){var h:H=23;print(base(h+1),next(h),h+1 in H,h+1==24);}",
+         b"fn main(){let mut h:H=23;print(base(h+1),next(h),h+1 in H,h+1==24);}",
          "accept", stdout=b"24 0 false true\n", exit_status=0),
     Case("fn-recursive-sum", CALLS,
          b"fn sum(n:int)->int{if(n==0){return 0;}return n+sum(n-1);}"
@@ -55,7 +55,7 @@ DRAW = (b"fn take(n:int)->int{print(n);return n+?int[0..9];}"
 EXECUTION = (
     Case("fn-recursive-ranks", "Order and effects",
          b"fn step(n:int)->int{if(n==0){return ?int[0..9];}"
-         b"let x=?int[0..9];return x+10*step(n-1);}"
+         b"let x:int=?int[0..9];return x+10*step(n-1);}"
          b"fn main(){print(step(2),?bool);}", "accept",
          stdout=b"731 false\n", exit_status=0, ranks="1,3,7,0"),
     Case("fn-ranks", "Order and effects", DRAW, "accept",

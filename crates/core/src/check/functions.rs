@@ -1393,13 +1393,6 @@ impl<'a> Returns<'a, '_> {
                     let actual = self.expr_context(value, annotation_domain.as_ref());
                     let declared = match annotation {
                         Annotation::Scalar(_) => annotation_domain,
-                        Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
-                            Some(n) => self.types.get(n).cloned().flatten(),
-                            None if *mutable && d.fields.is_none() && d.element.is_none() => {
-                                Some(Domain::plain(d.ty, d.width))
-                            }
-                            None => Some(d.clone()),
-                        }),
                         Annotation::Unsupported => None,
                     };
                     let written = declared

@@ -16,10 +16,10 @@ type Dial is int[-2..2]=>wrap;
 type Mirror is int[-2..2]=>bounce;
 type Step is int[-5|-1|1|5];
 fn main(){
-    var c:Limit=2; var w:Dial=2; var b:Mirror=2;
-    var tag="海";
+    let mut c:Limit=2; let mut w:Dial=2; let mut b:Mirror=2;
+    let mut tag:string="海";
     for(i in int[-1|1..2]){
-        let d=?Step;
+        let d:Step=?Step;
         print(tag,d);
         if(d<0 || ?bool){
             if(d<0){tag="e\u{301}";}else{tag="🌙";}
@@ -34,10 +34,10 @@ fn main(){
 EFFECTS = """fn main(){
     for(i in int[9..8]){print(?bool);}
     for(i in int[1..2]){
-        let gate=?bool;
+        let gate:bool=?bool;
         print("試",i,gate);
         if(gate && ?bool){
-            let n=?int[0..255];
+            let n:int=?int[0..255];
             print(n,n,12/?int[0..1],?bool);
         }else{print(?int[0..255]);}
     }

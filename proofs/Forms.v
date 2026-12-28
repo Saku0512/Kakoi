@@ -109,10 +109,11 @@ Definition event a b k :=
              (Chance.Leaf (hit a b k)) (Chance.Leaf false) end.
 Definition parseOdds ts :=
   match ts with
-  | [LetKw; Id _; Assign; OddsKw; Lc;
-     LetKw; Id x; Assign; Question; IntKw; Lb; Digits a; Dots; Digits b; Rb; Semi;
+  | [LetKw; Id _; Colon; Id _; Assign; OddsKw; Lc;
+     LetKw; Id x; Colon; IntKw; Lb; Digits a; Dots; Digits b; Rb; Assign;
+       Question; IntKw; Lb; Digits a'; Dots; Digits b'; Rb; Semi;
      Id y; EqEq; Digits k; Rc; Semi] =>
-    Some (x,y,a,b,k)
+    if (Nat.eqb a a' && Nat.eqb b b') then Some (x,y,a,b,k) else None
   | _ => None end.
 Definition oddsBinding ts :=
   match parseOdds ts with

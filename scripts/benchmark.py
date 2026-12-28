@@ -17,13 +17,13 @@ def inputs():
     yield "sum", (ROOT / "examples/sum.koi").read_bytes(), b"8385\n"
     yield "functions", (ROOT / "examples/functions.koi").read_bytes(), b"120 23 7 42\n"
     adds = "".join(f"x+={i};\n" for i in range(1, 1001))
-    yield "straight", f"fn main(){{var x=0;\n{adds}print(x);}}".encode(), b"500500\n"
+    yield "straight", f"fn main(){{let mut x:int=0;\n{adds}print(x);}}".encode(), b"500500\n"
     a, b = 2**2048 - 9, 2**521 + 11
     body = "x=x*y+1;" * 64
     result = a
     for _ in range(64):
         result = result * b + 1
-    yield "integer", f"fn main(){{var x={a};let y={b};{body}print(x%y,x/{a}%{b});}}".encode(), (
+    yield "integer", f"fn main(){{let mut x:int={a};let y:int={b};{body}print(x%y,x/{a}%{b});}}".encode(), (
         f"{result%b} {result//a%b}\n".encode())
     text = "海🐚é" * 512
     yield "Unicode", f'fn main(){{let s:string[len:{len(text)}]="{text}";print(s);}}'.encode(), (

@@ -259,7 +259,7 @@ type Code is string[pattern: /^[A-Z]{3}-[0-9]{4}$/];
 type Hour is int[0..23];
 fn main() {
     let code: Code = "ABC-0512";
-    var hour: Hour = 9;
+    let mut hour: Hour = 9;
     let rate: float = 0.5;
     let active: bool = true;
     hour = 10;
@@ -267,7 +267,7 @@ fn main() {
 }
 ```
 
-A file may declare closed integer intervals with signed endpoints and string types with a pattern or a scalar count (`len: n` or `len: a..b`). The checker supports the default strict integer policy, explicit `strict`, `wrap`, `clamp` and `bounce`. A single parameterless `main` follows the declarations. It contains straight-line code with an optional final bare return. Each `let` or `var` requires an explicit type and a literal initializer. Primitive choices are integer, float, boolean, character and string. Plain assignments take literals. Integer variables also accept `+=` and `-=` with signed integer literals. Output arguments are local names. General expressions, variable-to-variable assignments, nested scopes and calls to user functions are outside this checker.
+A file may declare closed integer intervals with signed endpoints and string types with a pattern or a scalar count (`len: n` or `len: a..b`). The checker supports the default strict integer policy, explicit `strict`, `wrap`, `clamp` and `bounce`. A single parameterless `main` follows the declarations. It contains straight-line code with an optional final bare return. Each `let` or `let mut` binding requires an explicit type and a literal initializer. Primitive choices are integer, float, boolean, character and string. Plain assignments take literals. Mutable integer bindings also accept `+=` and `-=` with signed integer literals. Output arguments are local names. General expressions, variable-to-variable assignments, nested scopes and calls to user functions are outside this checker.
 
 #### Soundness of the executable checker
 
@@ -298,7 +298,7 @@ The negative examples first require a successful grammar check. A scanning failu
 ```text
 type Hour is int[0..23] => wrap @writes(3);
 fn main() {
-  var h: Hour = 23;
+  let mut h: Hour = 23;
   /* cross the boundary */ h += 1;
 }
 ```
@@ -313,7 +313,7 @@ For every successful `build depth source = Some p`, `file_safety` gives that gra
 type Hour is int[0..23] => wrap @writes(3);
 
 fn main() {
-    var h: Hour = 23;
+    let mut h: Hour = 23;
     h += 1;
     return;
 }
@@ -332,7 +332,7 @@ For an explicit quota, `metered` checks one private write identity per replaceme
 `parseDraw` covers a named or integer atom with an optional singleton constraint, including counted draws and a single selector after grouping. `ungrouped_refines` and `grouped_selects` distinguish `?T[0]` from `(?T)[0]`. `no_index_fallback` rejects a second ungrouped bracket. These are syntax results. The parser does not decide whether the type is enumerable or the selector is valid for the result.
 
 ```text
-let p = odds { let n = ?int[1..2]; n == 1 };
+let p: rational = odds { let n: int[1..2] = ?int[1..2]; n == 1 };
 ```
 
 `oddsBinding` requires the reference to match the local binder, a nonempty closed interval with unsigned endpoints, and an unsigned comparison literal. Both bindings end in `;` and the final comparison has no terminator. `binding_counts` compares the weighted decision tree with an independent enumeration of all integers from the lower to the upper endpoint. The numerator counts occurrences of the tested value and the denominator counts all outcomes. The example reduces to the canonical rational $1/2$.
@@ -349,7 +349,7 @@ The checker requires at least two distinct members, nonempty disjoint intervals,
 
 ```text
 type Hour is int[0..23] => wrap;
-var h: Hour = 23;
+let mut h: Hour = 23;
 h += 1;
 ```
 

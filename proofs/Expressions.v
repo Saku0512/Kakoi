@@ -163,10 +163,10 @@ Fixpoint oddsBlock fuel ds (parse:scopes -> reportReader expr) outer frame next 
     match ts with
     | Name "let"::Name x::rest =>
       let! (dst,r) := match rest with Mark ":"::more =>
-        let! (d,tail) := demand UnknownType (readType ds more) in Accepted (Some d,tail)
-      | _ => Accepted (None,rest) end in
+        demand UnknownType (readType ds more)
+      | _ => refusal BadOdds end in
       let! rhs := requireMark "=" r in let! (a,more) := withinSite (LocalSite x) (readAt rhs) in let! tail := requireMark ";" more in
-      let! v := withinSite (LocalSite x) (match dst with Some d => checkWrite false d a | None => demand BadOdds (inferItem a) end) in
+      let! v := withinSite (LocalSite x) (checkWrite false dst a) in
       if absent frame x && pureTerm allowed true (tree v) && nonTimed (limits (info (label v))) then
         oddsBlock k ds parse outer ((x,Local next (label v) false None)::frame)
           (S next) ((next,v)::bs) tail else refusal BadOdds

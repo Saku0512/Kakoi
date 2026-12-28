@@ -24,7 +24,7 @@
 <h2 id="finite-loops">Finite loops</h2>
 <p><code>for (item in T) { ... }</code> enumerates each distinct value of an eligible finite type exactly once in deterministic order. Integer domains use ascending order. Empty domains run zero iterations. Infinite domains and domains whose finiteness cannot be established are invalid loop sources.</p>
 <pre class="kakoi"><code>fn sum() -&gt; int {
-    var total = 0;
+    let mut total: int = 0;
     for (n in int[1..5]) {
         total += n;
     }

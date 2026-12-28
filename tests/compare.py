@@ -63,8 +63,8 @@ def inventory():
         raise ValueError("clock bytes differ from the specification")
     rows = [Case("clock", "Source and execution", clock, "accept", stdout=b"Saku 0\n", exit_status=0),
             *CASES, Case("depth-limit", "Conformance and limits",
-                         b"fn main(){let a=" + b"!" * 64 + b"true;}", "limit",
-                         ((None, "ResourceLimit", 80, 84),)), *DIAGNOSTIC_CASES,
+                         b"fn main(){let a:string=" + b"!" * 64 + b"true;}", "limit",
+                         ((None, "ResourceLimit", 87, 91),)), *DIAGNOSTIC_CASES,
             *expanded_inventory()]
     if len({row.name for row in rows}) != len(rows):
         raise ValueError("duplicate fixture name")

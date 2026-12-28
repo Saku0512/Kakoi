@@ -158,7 +158,7 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
         type B is int[0..2]=>bounce;
         fn probe(b:bool)->int { if(b){return 1;} if(!b){return 2;} }
         fn main(){
-            var x=0;
+            let mut x:int=0;
             if (1 in int[0|2]) { x=1; }
             print(N(3),C(3),B(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
                   1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k",chars:char['a'..'z'],pattern:/o./],

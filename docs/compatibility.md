@@ -6,7 +6,7 @@ The compiler targets **language edition v0.3.0** with extensions disabled. Its o
 
 | Area | Available in compiler v0.3.0 candidate | Outside this release |
 | --- | --- | --- |
-| Program | Executable `fn main()`, functions with forward calls, recursion and early returns, declaration-only checking, type declarations, `let`, `var`, assignment, nested scopes and `print` | Modules, lifetime features and extensions |
+| Program | Executable `fn main()`, functions with forward calls, recursion and early returns, declaration-only checking, type declarations, typed `let`, `let mut`, assignment, nested scopes and `print` | Modules, lifetime features and extensions |
 | Control flow | `if` chains, short-circuit Boolean operators and ascending iteration over distinct members of finite integer sets | Iteration over other types |
 | Values | Arbitrary-precision `int`, `bool`, Unicode scalar `char`, UTF-8 `string`, nominal identities, records, simple enums and `base` | Fixed-width integers, floating point, arrays and payload enums |
 | Constraints | Integer and character set operations, finite integer cardinality and extrema, scalar and record membership, closed ranges, string lengths, affixes, character domains, bounded patterns and pure terminating `where` predicates | Open or strided ranges, general non-integer metadata, string indexing, `contains` and `lex` |

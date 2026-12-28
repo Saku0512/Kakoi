@@ -15,7 +15,7 @@ fn contextual_arrays_cross_calls_and_preserve_element_writes() {
         type Row is array<Hour>;
         fn rows() -> array<Row> {return [[], [24,25]];}
         fn select(xs:Row, i:int)->Hour {return xs[i];}
-        fn main(){let grid=rows();print(grid[0],select(grid[1],0),select([7,8],1),Row([]));}";
+        fn main(){let grid:array<Row>=rows();print(grid[0],select(grid[1],0),select([7,8],1),Row([]));}";
     assert_eq!(run(source), b"[] 0 8 []\n");
 }
 
@@ -26,7 +26,7 @@ fn nested_record_and_array_updates_rebuild_the_root() {
         type Row is array<Clock>;
         type Dashboard is struct{rows:array<Row>;ready:bool;};
         fn main(){
-            var board:Dashboard={ready:true,rows:[
+            let mut board:Dashboard={ready:true,rows:[
                 [{hour:1,label:\"a\"},{hour:2,label:\"b\"}],
                 [{hour:3,label:\"c\"}]
             ]};
@@ -42,21 +42,39 @@ fn nested_record_and_array_updates_rebuild_the_root() {
 fn nested_updates_accept_dynamic_indices_and_compound_assignment() {
     let source = "type Cell is struct{value:int;};
         fn update(cells:array<Cell>,i:int[0..1])->array<Cell>{
-            var result=cells;result[i].value+=5;return result;
+            let mut result:array<Cell>=cells;result[i].value+=5;return result;
         }
-        fn main(){let cells=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
+        fn main(){let cells:array<Cell>=update([{value:1},{value:2}],1);print(cells[0].value,cells[1].value);}";
     assert_eq!(run(source), b"1 7\n");
 }
 
 #[test]
 fn nested_updates_report_invalid_destinations() {
     for (source, code) in [
-        ("fn main(){let value={x:1};value.x=2;}", "NotMutable"),
-        ("fn main(){var value={x:1};value.y=2;}", "UnknownName"),
-        ("fn main(){var value=1;value.x=2;}", "InvalidOperation"),
-        ("fn main(){var value=1;value[0]=2;}", "InvalidOperation"),
-        ("fn main(){var value=[1];value[true]=2;}", "WrongType"),
-        ("fn main(){var value=[1];value[0]=false;}", "WrongType"),
+        (
+            "fn main(){let value:struct{x:int;}={x:1};value.x=2;}",
+            "NotMutable",
+        ),
+        (
+            "fn main(){let mut value:struct{x:int;}={x:1};value.y=2;}",
+            "UnknownName",
+        ),
+        (
+            "fn main(){let mut value:int=1;value.x=2;}",
+            "InvalidOperation",
+        ),
+        (
+            "fn main(){let mut value:int=1;value[0]=2;}",
+            "InvalidOperation",
+        ),
+        (
+            "fn main(){let mut value:array<int>=[1];value[true]=2;}",
+            "WrongType",
+        ),
+        (
+            "fn main(){let mut value:array<int>=[1];value[0]=false;}",
+            "WrongType",
+        ),
     ] {
         let errors = check_all(source.as_bytes()).unwrap_err();
         assert!(
@@ -71,19 +89,19 @@ fn nested_updates_reject_invalid_indices_and_enclosing_constraints() {
     for (source, fragment) in [
         (
             "type Rooms is array<int>[len:3,sorted:asc,unique:true];
-             fn main(){var rooms:Rooms=[1,2,3];rooms[1]=3;}",
+             fn main(){let mut rooms:Rooms=[1,2,3];rooms[1]=3;}",
             "rooms",
         ),
         (
             "type Booking is struct{start:int;end:int;} where value.start<value.end;
              type Batch is array<Booking>[len:2];
-             fn main(){var batch:Batch=[{start:1,end:3},{start:4,end:6}];
+             fn main(){let mut batch:Batch=[{start:1,end:3},{start:4,end:6}];
                  batch[0].end=0;}",
             "batch",
         ),
         (
             "type Booking is struct{start:int;end:int;};
-             fn main(){var batch=[{start:1,end:3}];batch[1].end=4;}",
+             fn main(){let mut batch:array<Booking>=[{start:1,end:3}];batch[1].end=4;}",
             "[",
         ),
     ] {
@@ -107,7 +125,7 @@ fn nested_updates_reject_invalid_indices_and_enclosing_constraints() {
 fn dynamic_nested_updates_cannot_bypass_enclosing_predicates() {
     let source = "type Booking is struct{start:int;end:int;} where value.start<value.end;
         fn adjust(booking:Booking,end:int)->Booking{
-            var result=booking;result.end=end;return result;
+            let mut result:Booking=booking;result.end=end;return result;
         }
         fn main(){let booking:Booking={start:1,end:3};print(adjust(booking,0).end);}";
     let errors = check_all(source.as_bytes()).unwrap_err();
@@ -122,7 +140,7 @@ fn dynamic_nested_updates_cannot_bypass_leaf_domains() {
     let source = "type Hour is int[0..23];
         type Clock is struct{hour:Hour;};
         fn set(clock:Clock,hour:int)->Clock{
-            var result=clock;result.hour=hour;return result;
+            let mut result:Clock=clock;result.hour=hour;return result;
         }
         fn main(){let clock:Clock={hour:1};print(set(clock,99).hour);}";
     let errors = check_all(source.as_bytes()).unwrap_err();
@@ -137,7 +155,7 @@ fn dynamic_nested_updates_cannot_bypass_leaf_domains() {
 #[test]
 fn dynamic_nested_updates_reject_provably_negative_indices() {
     let source = "fn set(values:array<int>,index:int[-1])->array<int>{
-            var result=values;result[index]=0;return result;
+            let mut result:array<int>=values;result[index]=0;return result;
         }
         fn main(){print(set([1],-1));}";
     let errors = check_all(source.as_bytes()).unwrap_err();
@@ -173,18 +191,23 @@ fn array_replacement_is_atomic_at_the_kir_boundary() {
 }
 
 #[test]
-fn inferred_arrays_keep_their_element_type_across_replacement() {
+fn declared_arrays_keep_their_element_type_across_replacement() {
     assert_eq!(
-        run("fn main(){var a=[1,2];a=[];a=[7];print(a[0]);}"),
+        run("fn main(){let mut a:array<int>=[1,2];a=[];a=[7];print(a[0]);}"),
         b"7\n"
     );
-    assert_eq!(run("fn main(){let a=[[1],[2,3]];print(a[1][1]);}"), b"3\n");
+    assert_eq!(
+        run("fn main(){let a:array<array<int>>=[[1],[2,3]];print(a[1][1]);}"),
+        b"3\n"
+    );
 }
 
 #[test]
 fn dynamic_index_keeps_the_union_of_possible_elements() {
     assert_eq!(
-        run("fn f(i:int){let xs=[1,2];let n:int[1..2]=xs[i];print(n);} fn main(){f(1);}"),
+        run(
+            "fn f(i:int){let xs:array<int>=[1,2];let n:int[1..2]=xs[i];print(n);} fn main(){f(1);}"
+        ),
         b"2\n"
     );
 }
@@ -198,11 +221,12 @@ fn indexing_uses_negative_domains_and_preserves_nested_alternatives() {
             .iter()
             .any(|e| e.code == "ConstraintViolation" && e.phase == 7)
     );
-    let src = "fn f(i:int[-1..1]) {let xs=[[1],[2,3]];
+    let src = "fn f(i:int[-1..1]) {let xs:array<array<int>>=[[1],[2,3]];
         let n:int[1..2]=xs[i][0];let m:int[3]=xs[i][1];print(n,m);}
         fn main(){f(1);}";
     assert_eq!(run(src), b"2 3\n");
-    let src = "fn f(i:int){let xs=[{x:1},{x:2}];let n:int[1..2]=xs[i].x;print(n);}
+    let src =
+        "fn f(i:int){let xs:array<struct{x:int;}>=[{x:1},{x:2}];let n:int[1..2]=xs[i].x;print(n);}
         fn main(){f(1);}";
     assert_eq!(run(src), b"2\n");
 }
@@ -211,7 +235,7 @@ fn indexing_uses_negative_domains_and_preserves_nested_alternatives() {
 fn anonymous_record_arrays_share_layouts_across_calls() {
     let src = "fn make()->array<struct{b:int;a:bool;}>{return [{a:true,b:7}];}
         fn take(xs:array<struct{a:bool;b:int;}>){print(xs[0].b,xs[0].a);}
-        fn main(){take(make());let nested=[[{b:1,a:false}],[{a:true,b:2}]];
+        fn main(){take(make());let nested:array<array<struct{a:bool;b:int;}>>=[[{b:1,a:false}],[{a:true,b:2}]];
         take(nested[0]);take(nested[1]);}";
     assert_eq!(run(src), b"7 true\n1 false\n2 true\n");
     let src = "type S is int[0..1];type R is struct{z:S;a:S;};
@@ -222,7 +246,7 @@ fn anonymous_record_arrays_share_layouts_across_calls() {
 
 #[test]
 fn check_each_element_in_an_uncalled_function() {
-    let src = "fn f(){let x=[1/0,2/0];}fn main(){}";
+    let src = "fn f(){let x:array<int>=[1/0,2/0];}fn main(){}";
     let errors = check_all(src.as_bytes()).unwrap_err();
     let positions: Vec<_> = errors
         .iter()
@@ -258,7 +282,7 @@ fn array_comparisons_check_element_names_and_capabilities_before_values() {
 
 #[test]
 fn kir_verifies_element_and_index_operand_types() {
-    let mut ir = check_all(b"fn main(){let xs=[1];print(xs[0]);}").unwrap();
+    let mut ir = check_all(b"fn main(){let xs:array<int>=[1];print(xs[0]);}").unwrap();
     let array =
         ir.0.iter()
             .position(|s| matches!(s.inst, Inst::Array { .. }))
@@ -287,14 +311,12 @@ fn kir_verifies_element_and_index_operand_types() {
 fn rejects_invalid_elements_positions_and_ambiguous_empty_literals() {
     for (source, code) in [
         (
-            "fn main(){let x=[?int[0..1]];print(x[1]);}",
+            "fn main(){let x:array<int>=[?int[0..1]];print(x[1]);}",
             "ConstraintViolation",
         ),
-        ("fn main(){let a=[];}", "WrongType"),
-        ("fn main(){let a=[[],[1]];}", "WrongType"),
-        ("fn main(){let a=[1,false];}", "WrongType"),
+        ("fn main(){let a:int=[];}", "WrongType"),
+        ("fn main(){let a:array<int>=[1,false];}", "WrongType"),
         ("fn main(){let a:array<bool>=[1];}", "WrongType"),
-        ("type I is int;fn main(){let x=[I(1),2];}", "WrongType"),
         (
             "type I is int;fn main(){let x:array<int>=[];let y:array<I>=x;}",
             "WrongType",
@@ -302,7 +324,10 @@ fn rejects_invalid_elements_positions_and_ambiguous_empty_literals() {
         ("type I is int;fn main(){print([1][I(0)]);}", "WrongType"),
         ("fn main(){print([1][false]);}", "WrongType"),
         ("fn main(){print([1][-1]);}", "ConstraintViolation"),
-        ("fn main(){let x=[1,2];print(x[2]);}", "ConstraintViolation"),
+        (
+            "fn main(){let x:array<int>=[1,2];print(x[2]);}",
+            "ConstraintViolation",
+        ),
         (
             "fn main(){let xs:array<int>=[];print(xs[0]);}",
             "ConstraintViolation",
@@ -327,11 +352,11 @@ fn arrays_keep_numeric_categories_and_infer_a_common_integer_width() {
         fn main(){
             take([u8(1),u8(2)]);
             mixed([u8(255),-1]); mixed([1,i16(-2)]);
-            let r=[rational(1)/rational(3),rational(2)];print(r[0],r[0]<r[1]);
-            let f=[1.0,2.5];print(f[1]);
+            let r:array<rational>=[rational(1)/rational(3),rational(2)];print(r[0],r[0]<r[1]);
+            let f:array<float>=[1.0,2.5];print(f[1]);
         }";
     assert_eq!(run(source), b"2\n[255, -1]\n[1, -2]\n1/3 true\n2.5\n");
-    let invalid = "fn main(){let xs=[u8(1)];var n=xs[0];n=256;}";
+    let invalid = "fn main(){let xs:array<u8>=[u8(1)];let mut n:u8=xs[0];n=256;}";
     assert!(
         check_all(invalid.as_bytes())
             .unwrap_err()

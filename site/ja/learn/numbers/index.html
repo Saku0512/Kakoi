@@ -23,7 +23,7 @@
 <p>整数演算は最初に数学上の結果を計算します。次の固定幅または制約付きの代入先がそれを検査します。除算は0方向へ切り捨て、剰余は <code>a % b == a - (a / b) * b</code> を満たします。0による除算や剰余は、書き込みが起こる前にエラーになります。</p>
 <pre class="kakoi"><code>fn main() {
     let byte: u8 = 255;
-    let mathematical = byte + 1;
+    let mathematical: int = byte + 1;
     print(mathematical);
 }</code></pre>
 <p>このプログラムは 256 を表示します。<code>mathematical</code> を strict な <code>u8</code> へ戻すと、上位ビットを切り捨てず失敗します。</p>
@@ -31,7 +31,7 @@
 <p><code>float</code> は IEEE 754 binary64 です。10進リテラルは最近接・偶数丸めで一度丸めます。各演算は個別に丸め、無限大、符号付きゼロ、Kakoi から観測できる単一の NaN を生成することがあります。有界区間は NaN を除外し、無制約の型は受理します。v0.3.0 言語規則は float を定めていますが、現在のv0.4.0 コンパイラではまだ実行できません。</p>
 <h2 id="rational">正確な <code>rational</code></h2>
 <p><code>rational</code> は分母が0でない正確な整数比を保持します。最大公約数で正規化し、分母を正に保ちます。整数比は明示的に構築し、<code>int</code> から暗黙には昇格しません。</p>
-<pre class="text"><code>let half = rational(1) / rational(2);  // 正確な 1/2
+<pre class="text"><code>let half: rational = rational(1) / rational(2);  // 正確な 1/2
 type Chance is rational[0..1];</code></pre>
 <p><code>1/2</code> のような分数構文は rational の制約定数で使えます。式の中の <code>/</code> は除算なので、正確な分数には rational オペランドを使います。現在のv0.4.0 コンパイラではこのカテゴリもまだ実行できません。</p>
 <h2 id="numeric-categories">暗黙の数値昇格はない</h2>

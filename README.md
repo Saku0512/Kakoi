@@ -18,7 +18,7 @@ type Name is string[len: 1..16];
 
 fn main() {
     let name: Name = "Saku";
-    var hour: Hour = 23;
+    let mut hour: Hour = 23;
     hour += 1;
     print(name, hour);  // Saku 0
 }
@@ -70,7 +70,7 @@ Both runs print `0` and `23` on separate lines. The last check fails because 99 
 
 `kakoi check` can [check guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) for single integer and Boolean draws. It considers all possible values. Both engines support [single draws](docs/compiler.md#single-draws). Run `kakoi run examples/die.koi` to roll a six-sided die. To select the fourth distinct value from a set with a gap, run `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret`. It prints `2`.
 
-Use [`kakoi fmt --check examples/clock.koi`](docs/compiler.md#format-a-program) to check formatting without editing the file. Omit `--check` to format in place. In [`kakoi repl`](docs/compiler.md#interactive-sessions), enter `var h = 23;`, `h += 1;` and `h` on separate lines to print `24`. Use `:reset` to start over or `:quit` to leave.
+Use [`kakoi fmt --check examples/clock.koi`](docs/compiler.md#format-a-program) to check formatting without editing the file. Omit `--check` to format in place. In [`kakoi repl`](docs/compiler.md#interactive-sessions), enter `let mut h: int = 23;`, `h += 1;` and `h` on separate lines to print `24`. Use `:reset` to start over or `:quit` to leave.
 
 ## Replay a five-turn battle
 

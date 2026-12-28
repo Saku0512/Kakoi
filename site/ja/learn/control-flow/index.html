@@ -24,7 +24,7 @@
 <h2 id="finite-loops">有限ループ</h2>
 <p><code>for (item in T) { ... }</code> は、適格な有限型の異なる各値を決定的な順序で正確に1回ずつ列挙します。整数領域は昇順です。空領域は0回実行します。無限領域や有限性を確立できない領域はループ元にできません。</p>
 <pre class="kakoi"><code>fn sum() -&gt; int {
-    var total = 0;
+    let mut total: int = 0;
     for (n in int[1..5]) {
         total += n;
     }

@@ -14,7 +14,7 @@ type Name is string[len: 1..16];
 
 fn main() {
     let name: Name = ""Saku"";
-    var hour: Hour = 23;
+    let mut hour: Hour = 23;
     hour += 1;
     print(name, hour);  // Saku 0
 }
@@ -54,20 +54,20 @@ Proof.
 Qed.
 
 Example repeated_updates : runFile
-  "type H is int[0..23]=>wrap; fn main(){var h:H=23; h+=1; print(h); h-=49; print(h);}"
+  "type H is int[0..23]=>wrap; fn main(){let mut h:H=23; h+=1; print(h); h-=49; print(h);}"
   = Some (Some Unit,[[Int 0];[Int 23]]).
 Proof. vm_compute. reflexivity. Qed.
 Example signed_bounds : runFile
-  "type C is int[-2..2]=>wrap; fn main(){var i:C=3; i+= -1; print(i); i=9; print(i);}"
+  "type C is int[-2..2]=>wrap; fn main(){let mut i:C=3; i+= -1; print(i); i=9; print(i);}"
   = Some (Some Unit,[[Int 2];[Int (-1)]]).
 Proof. vm_compute. reflexivity. Qed.
 Example different_policies : runFile
   "type C is int[1..5]=>clamp;type B is int[1..5]=>bounce;
-   fn main(){var c:C=4;var b:B=4;c+=3;b+=3;print(c,b);}"
+   fn main(){let mut c:C=4;let mut b:B=4;c+=3;b+=3;print(c,b);}"
   = Some (Some Unit,[[Int 5;Int 3]]).
 Proof. vm_compute. reflexivity. Qed.
 Example exact_facts : runFile
-  "type H is int[0..23];fn main(){var h:H=0;h=21;h+=2;h-=1;print(h);}"
+  "type H is int[0..23];fn main(){let mut h:H=0;h=21;h+=2;h-=1;print(h);}"
   = Some (Some Unit,[[Int 22]]).
 Proof. vm_compute. reflexivity. Qed.
 Example unicode_length : typeCheck 120
@@ -88,23 +88,23 @@ Example too_long : rejectedAfterParsing
   "type N is string[len:1..16];fn main(){let name:N=""12345678901234567"";}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example strict_overflow : rejectedAfterParsing
-  "type H is int[0..23];fn main(){var h:H=22;h+=1;h+=1;}" = true.
+  "type H is int[0..23];fn main(){let mut h:H=22;h+=1;h+=1;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example strict_underflow : rejectedAfterParsing
-  "type H is int[0..23]=>strict;fn main(){var h:H=0;h-=1;}" = true.
+  "type H is int[0..23]=>strict;fn main(){let mut h:H=0;h-=1;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example immutable_offset : rejectedAfterParsing
   "type H is int[0..23]=>wrap;fn main(){let h:H=23;h+=1;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example invalid_base : rejectedAfterParsing
-  "type H is int[0..23]=>wrap;fn main(){var h:H=""23"";}" = true.
+  "type H is int[0..23]=>wrap;fn main(){let mut h:H=""23"";}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example non_numeric : rejectedAfterParsing
-  "fn main(){var name:string=""abc"";name+=1;}" = true.
+  "fn main(){let mut name:string=""abc"";name+=1;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example invalid_interval : rejectedAfterParsing
   "type H is int[23..0]=>wrap;fn main(){}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example offset_before_init : rejectedAfterParsing
-  "fn main(){x+=1;var x:int=0;}" = true.
+  "fn main(){x+=1;let mut x:int=0;}" = true.
 Proof. vm_compute. reflexivity. Qed.

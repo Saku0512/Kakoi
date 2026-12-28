@@ -8,14 +8,14 @@ use kakoi_core::{
 fn open_guards_cannot_hide_a_strict_write() {
     for body in [
         r#"fn f(s:string)->string[len:1,prefix:"a"]{if(s in string[len:1] || s in string[prefix:"a"]){return s;}return "a";}"#,
-        r#"fn f(s:string,t:string){var v=s;if(v=="a"){v=t;let x:string[len:1]=v;}}"#,
+        r#"fn f(s:string,t:string){let mut v:string=s;if(v=="a"){v=t;let x:string[len:1]=v;}}"#,
         r#"fn id(s:string)->string{return s;}fn f(s:string){if(id(s)=="a"){let x:string[len:1]=s;}}"#,
         "fn f(c:char['a'..'c'])->char['b']{if(c in char['a']){return 'b';}return c;}",
         "type D is int[0..10]=>clamp;fn f(n:int)->int[0]{if(n in int[0..10]){return 0;}let d:D=n;return base(d);}",
-        r#"fn f(s:string,t:string){var v=s;if(v in string[len:1]){v=t;let x:string[len:1]=v;}}"#,
+        r#"fn f(s:string,t:string){let mut v:string=s;if(v in string[len:1]){v=t;let x:string[len:1]=v;}}"#,
         "fn f(n:int)->int[0]{if(n>0){return n;}return 0;}",
         "fn f(n:int){if(n>0){}else{let x:int[1]=n;}}",
-        "fn f(n:int){if(n+1>0){var x:int[1]=1;x=n;}}",
+        "fn f(n:int){if(n+1>0){let mut x:int[1]=1;x=n;}}",
         "fn f(n:int){for(i in int[1]){if(i<n){f2(n);}}}fn f2(x:int[0]){}",
         "fn f(n:int,x:int[0]){if(n>0){f(n-1,n);}}",
         "fn f(n:int){if(n>0 && test(n)){return;}}fn test(x:int[0])->bool{return true;}",
@@ -74,7 +74,7 @@ fn negative_text_guards_and_intersections_follow_the_value() {
         check_body(body);
     }
     for body in [
-        r#"fn f(s:string,t:string)->int{var v=s;if(v=="a"){return 1;}v=t;if(v!="a"){return 2;}}"#,
+        r#"fn f(s:string,t:string)->int{let mut v:string=s;if(v=="a"){return 1;}v=t;if(v!="a"){return 2;}}"#,
         r#"fn f(s:string)->int{if(s=="a"){return 1;}if(s!="ab"){return 2;}}"#,
         r#"fn f(s:string)->int{if(s in string[len:1]){return 1;}if(!(s in string[len:1..2])){return 2;}}"#,
         r#"fn f(s:string[len:1])->int{if(!(s in string[bytes:3])){return 1;}}"#,
@@ -95,7 +95,7 @@ fn guards_survive_only_on_the_corresponding_edges() {
         "fn f(n:int)->int[0]{if(n!=0){return 0;}return n;}",
         "fn f(n:int)->int[0..9]{if(!(n in int[0..9])){return 0;}return n;}",
         "fn f(n:int){if(n in int[0..9] && test(n)){return;}}fn test(x:int[0..9])->bool{return true;}",
-        "fn f(n:int)->int{var x=n;for(i in int[1..2]){x+=i;}return x;}",
+        "fn f(n:int)->int{let mut x:int=n;for(i in int[1..2]){x+=i;}return x;}",
         "type D is int[0..9]=>wrap;fn f(n:int)->int[0..9]{let d:D=n;return base(d);}",
         r"type N is int \ int[0];fn f(n:N)->int{if(base(n)!=0){return 1;}}",
         "fn f(s:string)->string[len:1]{if(s in string[len:1]){return s;}return \"a\";}",

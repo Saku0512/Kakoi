@@ -53,7 +53,7 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
         "type T is int[0..1] where helper(value);fn helper(x:int[0..1])->bool{print(x);return true;}fn main(){}",
         "type Base is int[0];type T is Base where helper(value);fn helper(x:Base)->bool{print(x);return true;}fn main(){}",
         "type T is struct{x:int;} where helper(value.x);fn helper(x:int)->bool{print(x);return true;}fn main(){}",
-        "type T is int where helper(value);fn helper(x:int)->bool{var y=x;y=1;return true;}fn main(){}",
+        "type T is int where helper(value);fn helper(x:int)->bool{let mut y:int=x;y=1;return true;}fn main(){}",
         "type T is int where helper(value);fn helper(x:int)->bool{if(x>0){print(x);}return true;}fn main(){}",
         "type T is int where helper(value);fn helper(x:int)->bool{if(x==1){return true;}print(x);return true;}fn main(){}",
         "type T is int where helper(value);fn helper(x:int)->bool{return helper(x);}fn main(){}",
@@ -72,7 +72,7 @@ fn pure_context_rejects_reachable_effects_and_dependency_cycles() {
 #[test]
 fn skipped_failing_logic_operands_do_not_hide_later_effects() {
     for source in [
-        "type T is int where helper(value);fn helper(x:int)->bool{let y=true||1/0>0;print(x);return y;}fn main(){}",
+        "type T is int where helper(value);fn helper(x:int)->bool{let y:bool=true||1/0>0;print(x);return y;}fn main(){}",
         "type T is int where helper(value);fn helper(x:int)->bool{if(true||1/0>0){print(x);}return true;}fn main(){}",
     ] {
         let diagnostics = check_all(source.as_bytes()).unwrap_err();
@@ -93,7 +93,7 @@ fn statically_skipped_effects_do_not_create_validation_dependencies() {
         "type T is int where helper(value);fn helper(x:int)->bool{for(i in int[1..0]){print(i);}return true;}fn main(){}",
         "type T is int[0] where helper(value);fn helper(x:int[0])->bool{if(x!=0){print(x);}return true;}fn main(){}",
         "type Zero is int[0];type T is Zero where helper(value);fn helper(x:Zero)->bool{if(x!=0){print(x);}return true;}fn main(){}",
-        "type T is int where helper(value);fn helper(x:int)->bool{for(i in int[1..2]){let y=i+1;}return true;}fn main(){}",
+        "type T is int where helper(value);fn helper(x:int)->bool{for(i in int[1..2]){let y:int=i+1;}return true;}fn main(){}",
         "type T is int[1..0] where ?bool;fn main(){}",
     ] {
         assert!(check_all(source.as_bytes()).is_ok(), "{source}");
@@ -127,7 +127,7 @@ fn indirect_helper_cycle_reports_the_dependency_path() {
 
 #[test]
 fn a_definite_earlier_failure_does_not_invent_a_reachable_effect() {
-    let source = "type T is int where helper(value);fn helper(x:int)->bool{let z=1/0;print(x);return true;}fn main(){}";
+    let source = "type T is int where helper(value);fn helper(x:int)->bool{let z:int=1/0;print(x);return true;}fn main(){}";
     assert_eq!(codes(source), ["ZeroDivisor"]);
 }
 
@@ -159,13 +159,13 @@ fn closed_predicates_distinguish_false_from_evaluation_failure() {
     );
     assert_eq!(
         codes(
-            "type T is int where outer(value);fn outer(x:int)->bool{return inner(x);}fn inner(x:int)->bool{let y=x;if(y>0){return true;}return false;}fn main(){let n:T=0;}"
+            "type T is int where outer(value);fn outer(x:int)->bool{return inner(x);}fn inner(x:int)->bool{let y:int=x;if(y>0){return true;}return false;}fn main(){let n:T=0;}"
         ),
         ["ConstraintViolation"]
     );
     assert_eq!(
         codes(
-            "type T is int where helper(value);fn helper(x:int)->bool{if(x>0){let y=x;}return false;}fn main(){let n:T=1;}"
+            "type T is int where helper(value);fn helper(x:int)->bool{if(x>0){let y:int=x;}return false;}fn main(){let n:T=1;}"
         ),
         ["ConstraintViolation"]
     );
@@ -181,7 +181,7 @@ fn closed_scalar_and_record_predicates_execute_after_static_validation() {
     assert_eq!(out, b"3 4\n");
     assert!(validate_declarations(b"type Even is int where value%2==0;").is_ok());
     assert_eq!(
-        codes("type T is int where value>0;fn main(){var x=1;let n:T=x;}"),
+        codes("type T is int where value>0;fn main(){let mut x:int=1;let n:T=x;}"),
         ["MissingEvidence"]
     );
     assert_eq!(
@@ -311,7 +311,7 @@ fn guarded_dynamic_candidates_supply_only_the_matching_write_evidence() {
     let record = "type Period is struct{start:int;end:int;}
             where value.start<value.end;
         fn keep(initial:Period,raw:struct{start:int;end:int;}){
-            var saved=initial;
+            let mut saved:Period=initial;
             if(raw in Period){saved=raw;}
             print(saved.start,saved.end);
         }
@@ -325,7 +325,7 @@ fn guarded_dynamic_candidates_supply_only_the_matching_write_evidence() {
 fn predicate_witnesses_do_not_survive_reassignment_or_partial_joins() {
     for source in [
         "type Positive is int where value>0;
-            fn keep(raw:int){var value=raw;if(value in Positive){value=0;
+            fn keep(raw:int){let mut value:int=raw;if(value in Positive){value=0;
                 let checked:Positive=value;}}fn main(){}",
         "type Positive is int where value>0;
             fn keep(raw:int,choose:bool){if(choose&&raw in Positive){print(raw);}
@@ -346,7 +346,7 @@ fn predicate_witnesses_cover_unrestricted_text_membership() {
 #[test]
 fn main_body_uses_the_same_guarded_predicate_flow_as_helpers() {
     let source = "type Positive is int where value>0;
-        fn main(){var raw=1;if(raw in Positive){let value:Positive=raw;print(value);}}";
+        fn main(){let mut raw:int=1;if(raw in Positive){let value:Positive=raw;print(value);}}";
     assert_eq!(run(source), b"1\n");
 }
 

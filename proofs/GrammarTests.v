@@ -8,7 +8,7 @@ Definition whole ts := accepts draft 100 (Link "program") (labels ts).
 Definition clockHeader :=
   ["type";"ID";"is";"int";"[";"INT";"..";"INT";"]";"=>";"wrap";"@";"writes";"(";"INT";")";";"].
 Definition clockMain :=
-  ["fn";"ID";"(";")";"{";"var";"ID";":";"ID";"=";"INT";";";"ID";"+=";"INT";";";"}"].
+  ["fn";"ID";"(";")";"{";"let";"mut";"ID";":";"ID";"=";"INT";";";"ID";"+=";"INT";";";"}"].
 Example clock_derivation :
   derives draft (Link "program") (labels (clockHeader ++ clockMain)) [].
 Proof. apply full_input. exists 100%nat. vm_compute. reflexivity. Qed.

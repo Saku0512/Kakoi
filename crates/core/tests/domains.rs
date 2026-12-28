@@ -16,7 +16,7 @@ fn examples_forward_lookup_and_precedence() {
         type A is int[1..10];type B is int[5..15];
         type P is A|B\A;type Q is (A|B)\A;type R is A\B&int[3..8];
         type S is A\(B&int[3..8]); type U is int[9|1..3|2..4|6|5|8..7];
-        fn main(){let Either=0;print(Either::size,Both::min,OnlyA::max,Either);
+        fn main(){let Either:int=0;print(Either::size,Both::min,OnlyA::max,Either);
         print(P::size,Q::size,R::size,S::size,U::size,7 in U);}",
         "15 5 4 0\n15 5 2 6 7 false\n",
     );
@@ -28,7 +28,7 @@ fn metadata_and_scalar_membership() {
         r#"type W is int[0..3]=>wrap;type X is int[1..4];type E is X\X;
         type G is int[-999999999999999999999999..0|999999999999999999999999];
         type Text is string[len:2];type N is int\int[1..3];type Z is N&int[-1..4];
-        fn main(){var x=4;let a=X(4);let n:int=G::size;
+        fn main(){let mut x:int=4;let a:X=X(4);let n:int=G::size;
           print(G::min,G::max,n,E::size,Z::size);
           print(x in W,x,W(x),a in W,W(3)+1 in W,true in bool);
           print(1 in E,"海🌙" in Text,"海" in string[len:2],3 in N,4 in N);
@@ -178,7 +178,7 @@ fn huge_gap_and_overlapping_ranges() {
 fn observation_uses_one_raw_candidate_even_for_disjoint_targets() {
     use kakoi_core::ir::{Inst, Op};
     let source = r#"type W is int[0..3]=>wrap;fn main(){
-        var n=3;print(W(n)+1 in int[0|2|4],n);
+        let mut n:int=3;print(W(n)+1 in int[0|2|4],n);
         if(false && 1/(n-3) in int[0..9]){print(1);}
     }"#;
     run(source, "true 3\n");
@@ -201,12 +201,12 @@ fn grouped_names_refinements_and_declared_destinations() {
         r#"type W is int[0..2]=>wrap;type X is int[-2..4|7];
         type R is X[-1..1|4..7];type S is (W|int[3])=>wrap;
         fn main(){let n:(W)=3;let k:R=7;let p:S=4;
-        var x:int[0|2]=0;if(n==0){x=2;}print(n,k,p,x,R::size);}"#,
+        let mut x:int[0|2]=0;if(n==0){x=2;}print(n,k,p,x,R::size);}"#,
         "0 7 0 2 5\n",
     );
     for body in [
         "let bad:W[0..1]=3;",
-        "var bad:int[0|2]=0;if(true){bad=1;}",
+        "let mut bad:int[0|2]=0;if(true){bad=1;}",
         "let bad:int[4..3]=3;",
     ] {
         let src = format!("type W is int[0..2]=>wrap;fn main(){{{body}}}");

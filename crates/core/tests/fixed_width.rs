@@ -22,14 +22,17 @@ fn fixed_width_domains_check_mathematical_values_before_storing() {
             let ty = format!("{prefix}{bits}");
             assert_eq!(
                 output(&format!(
-                    "let a:{ty}={lo};let b={ty}({hi});print(a,b,b+1,{ty}::size);"
+                    "let a:{ty}={lo};let b:{ty}={ty}({hi});print(a,b,b+1,{ty}::size);"
                 )),
                 format!("{lo} {hi} {} {}\n", hi + 1, hi - lo + 1)
             );
             for outside in [lo - 1, hi + 1] {
-                rejects(&format!("let x={ty}({outside});"), "ConstraintViolation");
                 rejects(
-                    &format!("var x={ty}(0);x={outside};"),
+                    &format!("let x:{ty}={ty}({outside});"),
+                    "ConstraintViolation",
+                );
+                rejects(
+                    &format!("let mut x:{ty}={ty}(0);x={outside};"),
                     "ConstraintViolation",
                 );
             }
@@ -40,15 +43,16 @@ fn fixed_width_domains_check_mathematical_values_before_storing() {
         "9223372036854775808\n"
     );
     rejects("let x:i8=i8(-128)/-1;", "ConstraintViolation");
-    rejects("let x=i8(1)/u32(0);", "ZeroDivisor");
+    rejects("let x:i8=i8(1)/u32(0);", "ZeroDivisor");
 }
 
 #[test]
 fn widths_survive_base_and_refinements_but_unnamed_arithmetic_widens() {
-    let source = b"type Byte is u8[0..7];fn main(){var x=base(Byte(3));x=255;print(x);x=256;}";
+    let source =
+        b"type Byte is u8[0..7];fn main(){let mut x:u8=base(Byte(3));x=255;print(x);x=256;}";
     assert_eq!(check(source).unwrap_err().code, "ConstraintViolation");
     assert_eq!(
-        output("var x=u8(255)+u8(1);x+=1;print(x,256 in u8,-128 in i8);"),
+        output("let mut x:int=u8(255)+u8(1);x+=1;print(x,256 in u8,-128 in i8);"),
         "257 false true\n"
     );
     rejects("let x:u8[0..300]=256;", "ConstraintViolation");
@@ -73,7 +77,7 @@ fn closed_predicates_check_fixed_width_conversions_metadata_and_membership() {
 fn predicate_effects_use_the_nearest_binding_and_reachable_width_ranks() {
     for (body, expected) in [
         (
-            "if(true){let x=0-1;if(x<0){print(x);}}return true;",
+            "if(true){let x:int=0-1;if(x<0){print(x);}}return true;",
             Some("InvalidEffect"),
         ),
         ("for(i in u8[256..300]){print(1);}return true;", None),

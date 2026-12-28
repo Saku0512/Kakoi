@@ -62,9 +62,9 @@ fn correct_at_each_write_and_leave_intermediate_arithmetic_raw() {
         r"type C is int[0..100]=>clamp;type B is int[0..10]=>bounce;
         type N is int[-9..-4]=>clamp;type W is int[0..10]=>wrap;
         fn main(){
-            var x:C=90; x=x+20-20;print(x); x+=20; x-=20;print(x);
-            var y=B(13);print(y); y+=16;print(y); y=-3; y=y*5;print(y);
-            let clamp:N=-12; let bounce=N(0);print(clamp,bounce,N(-6),W(-1),W(11));
+            let mut x:C=90; x=x+20-20;print(x); x+=20; x-=20;print(x);
+            let mut y:B=B(13);print(y); y+=16;print(y); y=-3; y=y*5;print(y);
+            let clamp:N=-12; let bounce:N=N(0);print(clamp,bounce,N(-6),W(-1),W(11));
             print(base(C(90)+20),C(90)+20 in C,C(90)+20,C(90)+20>100);
             print(base(B(9)+4),B(9)+4 in B,B(9)+4,B(9)+4-4);
         }",
@@ -95,7 +95,7 @@ fn exact_periods_negative_intervals_and_arbitrary_precision() {
     run(
         "type B is int[-8..-3]=>bounce;type T is int[0..10]=>bounce;
         type C is int[-8..-3]=>clamp;
-        fn main(){let n=100000000000000000000000000000000000000000000000000;
+        fn main(){let n:int=100000000000000000000000000000000000000000000000000;
             print(T(13),T(-3),T(23),T(n+13),T(-n-3),T(n),T(-n+10));
             print(B(-18),B(2),B(7),B(-13),B(-9),B(0),C(n),C(-n));}",
         "7 3 3 7 3 0 10\n-8 -8 -3 -3 -7 -6 -3 -8\n",
@@ -112,7 +112,7 @@ fn lower_one_correction_per_write_and_none_for_membership() {
     ] {
         let src = format!(
             "type T is int[0..10]=>{name};fn main(){{
-            var x:T=9;x=x+3-2;x+=1;print(x+10 in T,base(x+10),x);
+            let mut x:T=9;x=x+3-2;x+=1;print(x+10 in T,base(x+10),x);
         }}"
         );
         let program = check(src.as_bytes()).unwrap();
@@ -139,12 +139,12 @@ fn checking_uses_corrected_values_for_constants_and_reachable_paths() {
         let decl = format!("type T is int[0..10]=>{policy};");
         // The candidate at the correction site is 13 or -3.
         for (body, stored, phase) in [
-            ("let x=T(13);", overflow, 6),
-            ("let x=T(9)+4;", overflow, 6),
+            ("let x:T=T(13);", overflow, 6),
+            ("let x:T=T(9)+4;", overflow, 6),
             ("let x:T=-3;", underflow, 6),
-            ("var x:T=1;x=-3;", underflow, 7),
-            ("var x=T(9);x+=4;", overflow, 7),
-            ("var x:T=1;if(x==1){x-=4;}", underflow, 7),
+            ("let mut x:T=1;x=-3;", underflow, 7),
+            ("let mut x:T=T(9);x+=4;", overflow, 7),
+            ("let mut x:T=1;if(x==1){x-=4;}", underflow, 7),
         ] {
             let src = format!("{decl}fn main(){{{body}print(1/(x-{stored}));}}");
             let error = check(src.as_bytes()).unwrap_err();
@@ -158,7 +158,7 @@ fn checking_uses_corrected_values_for_constants_and_reachable_paths() {
         run(
             &format!(
                 "{decl}fn main(){{
-            var x:T=9;x+=4;
+            let mut x:T=9;x+=4;
             if(x==13){{print(1/(x-13));}}else{{print(x);}}
         }}"
             ),
@@ -236,8 +236,8 @@ fn whole_resets_cover_gaps_and_predicates_but_directional_actions_do_not() {
         "4 4 2 4\n",
     );
     for source in [
-        "type T is int[0|2]{underflow=>0;overflow=>2;};fn main(){let x=T(1);}",
-        "type T is int[0..10] where value%2==0{underflow=>0;overflow=>10;};fn main(){let x=T(3);}",
+        "type T is int[0|2]{underflow=>0;overflow=>2;};fn main(){let x:T=T(1);}",
+        "type T is int[0..10] where value%2==0{underflow=>0;overflow=>10;};fn main(){let x:T=T(3);}",
     ] {
         assert_eq!(
             check(source.as_bytes()).unwrap_err().code,
@@ -283,7 +283,7 @@ fn custom_actions_use_the_raw_candidate_once_and_validate_the_result() {
         "0 7500\n",
     );
     let source = "type Money is int[0..10000]{overflow=>value/2;};
-        fn main(){var saved:Money=10;saved=Money(30000);print(1/(saved-10));}";
+        fn main(){let mut saved:Money=10;saved=Money(30000);print(1/(saved-10));}";
     let errors = kakoi_core::check_all(source.as_bytes()).unwrap_err();
     assert_eq!(
         errors.iter().map(|error| error.code).collect::<Vec<_>>(),
@@ -302,7 +302,7 @@ fn custom_actions_use_the_raw_candidate_once_and_validate_the_result() {
 
 #[test]
 fn policy_failures_keep_source_order_and_duplicate_directions_are_rejected() {
-    let source = "type T is int[0..10]=>respawn(5);fn main(){let x=T(1/0);}";
+    let source = "type T is int[0..10]=>respawn(5);fn main(){let x:T=T(1/0);}";
     let error = check(source.as_bytes()).unwrap_err();
     assert_eq!(error.code, "ZeroDivisor");
     assert_eq!(&source[error.span.0..error.span.1], "/");

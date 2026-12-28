@@ -135,11 +135,14 @@ Fixpoint commands ds fuel (ts : list lexeme) : option (list command) :=
     let next := fun c tail => option_map (cons c) (commands ds n tail) in
     match ts with
     | [Mark "}"] | [Name "return";Mark ";";Mark "}"] => Some []
-    | Name k::Name x::Mark ":"::Name t::Mark "="::rhs =>
-      if String.eqb k "let" || String.eqb k "var" then
-        match findType ds t,literalInput rhs with
-        | Some f,Some (v,rest) => next (Init (Slot x (String.eqb k "var") f) v) rest
-        | _,_ => None end else None
+    | Name "let"::Name "mut"::Name x::Mark ":"::Name t::Mark "="::rhs =>
+      match findType ds t,literalInput rhs with
+      | Some f,Some (v,rest) => next (Init (Slot x true f) v) rest
+      | _,_ => None end
+    | Name "let"::Name x::Mark ":"::Name t::Mark "="::rhs =>
+      match findType ds t,literalInput rhs with
+      | Some f,Some (v,rest) => next (Init (Slot x false f) v) rest
+      | _,_ => None end
     | Name x::Mark "="::rhs =>
         match literalInput rhs with Some (v,rest) => next (Update x v) rest | _ => None end
     | Name x::Mark ("+=" as op)::rhs | Name x::Mark ("-=" as op)::rhs =>
@@ -466,7 +469,7 @@ Definition mixed :=
  type Hour is int[0..23];
  fn main() {
    let code: Code = ""ABC-0512"";
-   var hour: Hour = 9;
+   let mut hour: Hour = 9;
    let rate: float = 0.5;
    let active: bool = true;
    hour = 10;
@@ -485,13 +488,13 @@ Example bad_pattern_value : loadSource 120
 Proof. vm_compute. reflexivity. Qed.
 Example immutable : loadSource 120 "fn main(){let a:int=0;a=1;}" = None.
 Proof. vm_compute. reflexivity. Qed.
-Example before_initialization : loadSource 120 "fn main(){print(a);var a:int=0;}" = None.
+Example before_initialization : loadSource 120 "fn main(){print(a);let mut a:int=0;}" = None.
 Proof. vm_compute. reflexivity. Qed.
-Example duplicate_name : loadSource 120 "fn main(){var x:int=0;let x:int=3;}" = None.
+Example duplicate_name : loadSource 120 "fn main(){let mut x:int=0;let x:int=3;}" = None.
 Proof. vm_compute. reflexivity. Qed.
-Example outside : loadSource 120 "type T is int[0..2];fn main(){var x:T=0;x=3;}" = None.
+Example outside : loadSource 120 "type T is int[0..2];fn main(){let mut x:T=0;x=3;}" = None.
 Proof. vm_compute. reflexivity. Qed.
-Example wrong_base : loadSource 120 "fn main(){var n:int=1;n=1.0;}" = None.
+Example wrong_base : loadSource 120 "fn main(){let mut n:int=1;n=1.0;}" = None.
 Proof. vm_compute. reflexivity. Qed.
 Example hidden_print : loadSource 120 "fn main(){let print:int=2;print(print);}" = None.
 Proof. vm_compute. reflexivity. Qed.

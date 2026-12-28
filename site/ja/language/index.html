@@ -44,7 +44,7 @@ type Code is string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
 type Window is struct { start: int[0..1440]; end: int[0..1440]; } where { value.start &lt; value.end };
 
 fn main() {
-    let status = Status.confirmed;
+    let status: Status = Status.confirmed;
     let code: Code = &quot;ABC&quot;;
     let window: Window = { start: 540, end: 600 };
     print(status, code, window.start, window.end);

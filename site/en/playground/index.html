@@ -23,7 +23,7 @@
 <label class="visually-hidden" for="playground-source">Kakoi source code</label><textarea id="playground-source" class="playground-source" aria-describedby="playground-shortcut" aria-invalid="false" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" required>type Limit is int[0..10]=>clamp;
 
 fn main() {
-    let value = Limit(14);
+    let value: Limit = Limit(14);
     print("clamped", value);
 }</textarea></section>
 <section class="playground-panel"><header class="playground-panel-header"><h2>Output</h2><span id="playground-status" role="status" aria-live="polite">Ready</span></header>

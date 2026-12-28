@@ -79,23 +79,23 @@ fn all_module_names_are_registered_before_resolving_bodies() {
 
 #[test]
 fn parameter_loop_and_local_scopes_resolve_without_module_fallback() {
-    let duplicate = "fn f(x: int) { let x = 1; } fn main() {}";
-    let later = duplicate.rfind("x =").unwrap();
+    let duplicate = "fn f(x: int) { let x: int = 1; } fn main() {}";
+    let later = duplicate.rfind("x: int").unwrap();
     assert!(
         errors(duplicate)
             .iter()
             .any(|d| d.code == "DuplicateBinding" && d.span == Span(later, later + 1))
     );
-    let nested = "fn f(x: int) { if (true) { let x = 1; print(x); } for (i in int[1..2]) { print(i); } print(x); } fn main() {}";
+    let nested = "fn f(x: int) { if (true) { let x: int = 1; print(x); } for (i in int[1..2]) { print(i); } print(x); } fn main() {}";
     assert!(check_all(nested.as_bytes()).is_ok());
-    let loop_duplicate = "fn f() { for (i in int[1..2]) { let i = 1; } } fn main() {}";
-    let later = loop_duplicate.rfind("i =").unwrap();
+    let loop_duplicate = "fn f() { for (i in int[1..2]) { let i: int = 1; } } fn main() {}";
+    let later = loop_duplicate.rfind("i: int").unwrap();
     assert!(
         errors(loop_duplicate)
             .iter()
             .any(|d| d.code == "DuplicateBinding" && d.span == Span(later, later + 1))
     );
-    let noncallable = "fn f() { let f = 1; f(); } fn main() {}";
+    let noncallable = "fn f() { let f: int = 1; f(); } fn main() {}";
     // The later occurrence is the call site, not the binding.
     let call = noncallable.rfind("f();").unwrap();
     assert!(
@@ -116,10 +116,10 @@ fn parameter_loop_and_local_scopes_resolve_without_module_fallback() {
             .iter()
             .any(|d| d.code == "NotMutable" && d.related.iter().any(|n| n.span == Span(5, 6)))
     );
-    let initializer = "fn f() { let x = x; } fn main() {}";
+    let initializer = "fn f() { let x: int = x; } fn main() {}";
     assert!(errors(initializer).iter().any(|d| d.code == "UnknownName"));
     contains(
-        "fn unused() { let x = print; } fn main() {}",
+        "fn unused() { let x: int = print; } fn main() {}",
         "InvalidOperation",
         "print",
     );
@@ -274,7 +274,7 @@ fn declaration_check_rejects_unsupported_and_closed_errors_in_uncalled_bodies() 
         );
     }
     for source in [
-        "fn f() { let x = 1 / (1 - 1); }",
+        "fn f() { let x: int = 1 / (1 - 1); }",
         "fn f() { return; print(1 / 0); }",
     ] {
         let errors = validate_declarations(source.as_bytes()).unwrap_err();
@@ -305,8 +305,8 @@ fn declaration_check_preserves_metadata_names_and_checks_domain_eligibility() {
             "type C is char; fn f() { print(C::size); }",
             "UnsupportedCore",
         ),
-        ("fn f() { let x=?int; }", "InvalidDomain"),
-        ("fn f() { let x=?int[1..0]; }", "InvalidDomain"),
+        ("fn f() { let x:int=?int; }", "InvalidDomain"),
+        ("fn f() { let x:int=?int[1..0]; }", "InvalidDomain"),
         ("fn f() { for (i in int) { print(i); } }", "InvalidDomain"),
     ] {
         let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
@@ -318,7 +318,7 @@ fn declaration_check_preserves_metadata_names_and_checks_domain_eligibility() {
     for source in [
         "type T is int[1..2]; fn f()->T { return T::min; }",
         "type T is int[1..2]; fn f()->int { return T::size; }",
-        "fn f() { let x=?bool; for (i in int[1..0]) { print(i); } }",
+        "fn f() { let x:bool=?bool; for (i in int[1..0]) { print(i); } }",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
     }
@@ -330,8 +330,8 @@ fn declaration_check_preserves_nominal_identity_through_boolean_and_compound_ope
         "type A is bool; fn f(a:A)->bool { return !a; }",
         "type A is bool; fn f(a:A)->bool { return a && true; }",
         "type A is bool; type B is bool; fn f(a:A,b:B)->bool { return a && b; }",
-        "type A is int; type B is int; fn f(a:A,b:B) { var x:A=a; x+=b; }",
-        "type A is int; fn f(a:A) { var x:int=1; x+=a; }",
+        "type A is int; type B is int; fn f(a:A,b:B) { let mut x:A=a; x+=b; }",
+        "type A is int; fn f(a:A) { let mut x:int=1; x+=a; }",
     ] {
         let diagnostics = validate_declarations(source.as_bytes()).unwrap_err();
         assert!(
@@ -342,7 +342,7 @@ fn declaration_check_preserves_nominal_identity_through_boolean_and_compound_ope
     for source in [
         "type A is bool; fn f(a:A)->A { return !a; }",
         "type A is bool; fn f(a:A)->A { return a && true; }",
-        "type A is int; fn f(a:A) { var x:A=a; x+=1; }",
+        "type A is int; fn f(a:A) { let mut x:A=a; x+=1; }",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
     }
@@ -413,7 +413,7 @@ fn conflicts_do_not_publish_signatures_or_local_types() {
     for source in [
         "fn f(x:int){} fn f(){} fn g(){f(); print(missing);}",
         "fn g(x:int,x:bool)->bool {print(missing); return x;}",
-        "fn g()->bool {let x=1; let x=true; print(missing); return x;}",
+        "fn g()->bool {let x:int=1; let x:bool=true; print(missing); return x;}",
     ] {
         let ds = validate_declarations(source.as_bytes()).unwrap_err();
         let codes: Vec<_> = ds.iter().map(|d| d.code).collect();
@@ -431,7 +431,7 @@ fn closed_operations_and_domain_errors_match_in_both_modes() {
             "UnsupportedCore",
         ),
         ("fn f(){let x:int[1..2]=3;}", "ConstraintViolation"),
-        ("fn f(){var x:int[1..2]=1; x=3;}", "ConstraintViolation"),
+        ("fn f(){let mut x:int[1..2]=1; x=3;}", "ConstraintViolation"),
         ("type T is int[1]; fn f(){T(3);}", "ConstraintViolation"),
         ("type T is int[0]; fn f(){print(1/T::min);}", "ZeroDivisor"),
         (
@@ -473,22 +473,22 @@ fn main_only_checks_precede_lowering_gaps() {
 }
 
 #[test]
-fn immutable_facts_and_inferred_writes_observe_lexical_scope() {
+fn immutable_facts_and_declared_writes_observe_lexical_scope() {
     for (source, code) in [
         (
-            "fn unused() { let z = 0; let n = z; return; print(1 / n); }",
+            "fn unused() { let z: int = 0; let n: int = z; return; print(1 / n); }",
             "ZeroDivisor",
         ),
         (
-            "fn unused() { let z = 0; if (true) { let z = 1; } print(1 / z); }",
+            "fn unused() { let z: int = 0; if (true) { let z: int = 1; } print(1 / z); }",
             "ZeroDivisor",
         ),
         (
-            "type T is int[0..1]=>wrap; fn f(){let z=T(1)+1; print(1/z);}",
+            "type T is int[0..1]=>wrap; fn f(){let z:T=T(1)+1; print(1/z);}",
             "ZeroDivisor",
         ),
         (
-            "type T is int[1]; fn unused() { let x = T(1) + 1; }",
+            "type T is int[1]; fn unused() { let x: T = T(1) + 1; }",
             "ConstraintViolation",
         ),
         (
@@ -501,11 +501,11 @@ fn immutable_facts_and_inferred_writes_observe_lexical_scope() {
         assert_eq!(ds[0].code, code, "{source}");
     }
     for source in [
-        "fn f(){var x=?int[0..1]; x=4;}",
-        "fn f(n:int[0..1]){var x=n; x=4;}",
-        "fn f(){let z=0; if(true){let z=1; print(1/z);}}",
-        "fn f(){let z=0; for(z in int[1..2]){print(1/z);}}",
-        "fn f(){var x=0; x=1; let n=x; print(1/n);}",
+        "fn f(){let mut x:int=?int[0..1]; x=4;}",
+        "fn f(n:int[0..1]){let mut x:int=n; x=4;}",
+        "fn f(){let z:int=0; if(true){let z:int=1; print(1/z);}}",
+        "fn f(){let z:int=0; for(z in int[1..2]){print(1/z);}}",
+        "fn f(){let mut x:int=0; x=1; let n:int=x; print(1/n);}",
         "type T is int[1]; fn f(){print(base(T(1)+1));}",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
@@ -536,9 +536,9 @@ fn recovery_keeps_independent_names_without_dependent_returns() {
 #[test]
 fn closed_compound_writes_check_the_destination_in_uncalled_functions() {
     for source in [
-        "fn f(){var x:int[1]=1;x+=1;}",
-        "type T is int[1]; fn f(){var x:T=T(1);x+=1;}",
-        "fn f(){var x:int[1]=1;if(true){print(1);}x+=1;}",
+        "fn f(){let mut x:int[1]=1;x+=1;}",
+        "type T is int[1]; fn f(){let mut x:T=T(1);x+=1;}",
+        "fn f(){let mut x:int[1]=1;if(true){print(1);}x+=1;}",
     ] {
         for result in [
             check_all(source.as_bytes()).map(drop),
@@ -551,19 +551,21 @@ fn closed_compound_writes_check_the_destination_in_uncalled_functions() {
             );
         }
     }
-    assert!(validate_declarations(b"fn f(){var x:int[1]=1;x+=0;}").is_ok());
-    assert!(validate_declarations(b"type T is int[0..1]=>wrap;fn f(){var x:T=T(1);x+=1;}").is_ok());
-    assert!(validate_declarations(b"fn f(){var x:int[1]=1;if(?bool){x=1;}x+=0;}").is_ok());
+    assert!(validate_declarations(b"fn f(){let mut x:int[1]=1;x+=0;}").is_ok());
+    assert!(
+        validate_declarations(b"type T is int[0..1]=>wrap;fn f(){let mut x:T=T(1);x+=1;}").is_ok()
+    );
+    assert!(validate_declarations(b"fn f(){let mut x:int[1]=1;if(?bool){x=1;}x+=0;}").is_ok());
 }
 
 #[test]
 fn compound_writes_use_reachable_values_and_finalize_each_step() {
     for source in [
-        "fn f(){var x:int[1]=1; x+=1;}",
-        "fn f()->int{var x:int[1]=1; x+=1; return x;}",
-        "fn f(){var x:int[0..1]=0; x=1; x+=1;}",
-        "fn f(){var x:int[0..1]=0; for(i in int[1..2]){x+=1;}}",
-        "fn f(b:bool){var x:int[0..1]=0; if(b){return;} else {x=1;} x+=1;}",
+        "fn f(){let mut x:int[1]=1; x+=1;}",
+        "fn f()->int{let mut x:int[1]=1; x+=1; return x;}",
+        "fn f(){let mut x:int[0..1]=0; x=1; x+=1;}",
+        "fn f(){let mut x:int[0..1]=0; for(i in int[1..2]){x+=1;}}",
+        "fn f(b:bool){let mut x:int[0..1]=0; if(b){return;} else {x=1;} x+=1;}",
     ] {
         let at = source.find("x+=").unwrap();
         let ds = validate_declarations(source.as_bytes()).unwrap_err();
@@ -572,14 +574,14 @@ fn compound_writes_use_reachable_values_and_finalize_each_step() {
         assert_eq!(ds[0].code, "ConstraintViolation");
         assert_eq!((ds[0].phase, ds[0].span), (7, Span(at, at + 1)));
     }
-    let entry = b"fn main(){var x:int[1]=1; x+=1;}";
+    let entry = b"fn main(){let mut x:int[1]=1; x+=1;}";
     let ds = validate_declarations(entry).unwrap_err();
     assert_eq!(ds[0].code, "ConstraintViolation");
     for source in [
-        "type T is int[0..1]=>wrap; fn f(){var x:T=1; x+=1; let z:int[0]=base(x);}",
-        "fn f(){var x:int[1]=1; if(false){x+=1;} for(i in int[1..0]){x+=1;}}",
-        "fn f(){var x:int[1]=1; return; x+=1;}",
-        "fn f(b:bool){var x:int[0..1]=0; if(b){x=1; return;} x+=1;}",
+        "type T is int[0..1]=>wrap; fn f(){let mut x:T=1; x+=1; let z:int[0]=base(x);}",
+        "fn f(){let mut x:int[1]=1; if(false){x+=1;} for(i in int[1..0]){x+=1;}}",
+        "fn f(){let mut x:int[1]=1; return; x+=1;}",
+        "fn f(b:bool){let mut x:int[0..1]=0; if(b){x=1; return;} x+=1;}",
     ] {
         assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
         assert_eq!(errors(source)[0].code, "InvalidEntry", "{source}");

@@ -98,7 +98,7 @@ fn nested_records_pass_through_early_returns_and_correct_fields_again() {
         fn select(p:Dash,b:bool)->Dash{if(b){return p;}
             return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}
         fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};
-            let q=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}";
+            let q:Dash=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}";
     assert_eq!(run(source), "0 海 true\n".as_bytes());
 }
 
@@ -154,7 +154,7 @@ fn verifier_rejects_wrong_record_layout_and_field_index() {
 #[test]
 fn record_guard_evidence_expires_after_assignment() {
     let source = "type Small is int[0..1];type Raw is struct{x:int;};type R is struct{x:Small;};
-        fn take(n:int){var raw:Raw={x:n};if(raw in R){raw={x:2};let r:R={x:raw.x};}}
+        fn take(n:int){let mut raw:Raw={x:n};if(raw in R){raw={x:2};let r:R={x:raw.x};}}
         fn main(){take(0);}";
     let errors = check_all(source.as_bytes()).unwrap_err();
     assert!(
@@ -181,7 +181,7 @@ fn record_field_facts_survive_calls_and_short_circuit_branches() {
         fn inspect(n:int,choose:bool){
             let raw:Raw=relay({label:\"x\",x:n});
             if(choose && raw in Bounded){let x:Small=raw.x;print(x);}
-            let matched=raw in Bounded;
+            let matched:bool=raw in Bounded;
             if(matched){let x:Small=raw.x;print(x);}
         }
         fn main(){inspect(1,true);inspect(0,false);inspect(2,true);}";
@@ -193,7 +193,7 @@ fn record_membership_does_not_narrow_a_fresh_evaluation() {
     let source = "type Small is int[0..1];type Raw is struct{x:int;};
         type Bounded is struct{x:Small;};
         fn make(n:int)->Raw{return {x:n};}
-        fn main(){let n=?int[0..2];
+        fn main(){let n:int=?int[0..2];
             if(make(n) in Bounded){let x:Small=make(n).x;print(x);}}";
     let errors = check_all(source.as_bytes()).unwrap_err();
     assert!(

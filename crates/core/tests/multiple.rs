@@ -13,8 +13,8 @@ fn errors(source: &str, expected: &[(u8, &str, &str)]) {
 #[test]
 fn independent_writes_and_failed_prerequisites() {
     let source = r#"fn main(){
-        var hour:int[0..23]=24;
-        let later=hour+1; print(later);
+        let mut hour:int[0..23]=24;
+        let later:int=hour+1; print(later);
         let text:string[len:1]="海🐚";
         print(text, hour);
     }"#;
@@ -36,7 +36,7 @@ fn independent_writes_and_failed_prerequisites() {
 #[test]
 fn phases_precede_spans_and_siblings_survive() {
     errors(
-        "fn main(){var x=0; let y=x; print(1/y, 1/0, 1%0, 1+true, missing + other);}",
+        "fn main(){let mut x:int=0; let y:int=x; print(1/y, 1/0, 1%0, 1+true, missing + other);}",
         &[
             (4, "UnknownName", "missing"),
             (4, "UnknownName", "other"),
@@ -47,7 +47,7 @@ fn phases_precede_spans_and_siblings_survive() {
         ],
     );
     errors(
-        "fn main(){let x=0; x=1/0; let y:int[0]=1; print(never);}",
+        "fn main(){let x:int=0; x=1/0; let y:int[0]=1; print(never);}",
         &[
             (4, "UnknownName", "never"),
             (5, "NotMutable", "x"),
@@ -56,7 +56,7 @@ fn phases_precede_spans_and_siblings_survive() {
         ],
     );
     errors(
-        "fn main(){var x:int[1]=1; x+=1; let y:int[1]=2; print(x);}",
+        "fn main(){let mut x:int[1]=1; x+=1; let y:int[1]=2; print(x);}",
         &[
             (6, "ConstraintViolation", "y"),
             (7, "ConstraintViolation", "x"),
@@ -67,7 +67,7 @@ fn phases_precede_spans_and_siblings_survive() {
 #[test]
 fn declaration_errors_do_not_cascade() {
     errors(
-        "type X is A; type A is B; type B is A; type C is Missing; type D is D; type E is bool=>wrap; fn main(){let x:X=1;let c=C(0);print(x,c,z);}",
+        "type X is A; type A is B; type B is A; type C is Missing; type D is D; type E is bool=>wrap; fn main(){let x:X=1;let c:C=C(0);print(x,c,z);}",
         &[
             (4, "DependencyCycle", "A"),
             (4, "UnknownType", "Missing"),
@@ -85,7 +85,7 @@ fn declaration_errors_do_not_cascade() {
         ],
     );
     errors(
-        "fn main(){let a:Ghost=1/0; let b=a; let c=something(1%0,absent); print(c);}",
+        "fn main(){let a:Ghost=1/0; let b:int=a; let c:int=something(1%0,absent); print(c);}",
         &[
             (4, "UnknownType", "Ghost"),
             (4, "UnknownName", "something"),
@@ -120,11 +120,11 @@ fn declaration_clauses_and_entry_are_independent() {
 #[test]
 fn invalid_assignments_do_not_reuse_stale_facts() {
     errors(
-        "fn main(){var d=0;d=bad;print(1/d);d=0;print(2/d);}",
+        "fn main(){let mut d:int=0;d=bad;print(1/d);d=0;print(2/d);}",
         &[(4, "UnknownName", "bad"), (7, "ZeroDivisor", "/")],
     );
     errors(
-        "fn main(){let x=1;let x=2/0;print(unknown);}",
+        "fn main(){let x:int=1;let x:int=2/0;print(unknown);}",
         &[
             (4, "DuplicateBinding", "x"),
             (4, "UnknownName", "unknown"),
@@ -135,7 +135,7 @@ fn invalid_assignments_do_not_reuse_stale_facts() {
 
 #[test]
 fn resource_exhaustion_never_returns_a_partial_program() {
-    let mut source = String::from("fn main(){var v=2;");
+    let mut source = String::from("fn main(){let mut v:int=2;");
     for _ in 0..20 {
         source.push_str("v=v*v;");
     }
@@ -162,7 +162,7 @@ fn resolved_names_are_not_unknown_values() {
         "type T is int;fn main(){T=3; print(missing);}",
         &[(4, "UnknownName", "missing"), (5, "InvalidOperation", "T")],
     );
-    check(b"type T is int;fn main(){let T=T(1);let main=true;print(T,main);}").unwrap();
+    check(b"type T is int;fn main(){let T:T=T(1);let main:bool=true;print(T,main);}").unwrap();
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn conflicting_declarations_check_independent_parts_without_exporting_facts() {
         ],
     );
     errors(
-        "fn main(){let n=0;let n=true;print(1/n,n(),other);}",
+        "fn main(){let n:int=0;let n:bool=true;print(1/n,n(),other);}",
         &[(4, "DuplicateBinding", "n"), (4, "UnknownName", "other")],
     );
 }
@@ -195,7 +195,7 @@ fn conflicting_declarations_check_independent_parts_without_exporting_facts() {
 #[test]
 fn entry_errors_preserve_independent_obligations_in_separate_scopes() {
     errors(
-        "fn main(){let n=0;}fn main(){let n=1;print(1/0,absent);}",
+        "fn main(){let n:int=0;}fn main(){let n:int=1;print(1/0,absent);}",
         &[
             (4, "DuplicateBinding", "main"),
             (4, "UnknownName", "absent"),
@@ -211,7 +211,7 @@ fn entry_errors_preserve_independent_obligations_in_separate_scopes() {
         ],
     );
     errors(
-        "fn main(){}fn main(){print(1/0);let x=;}",
+        "fn main(){}fn main(){print(1/0);let x:int=;}",
         &[(2, "SyntaxError", ";")],
     );
 }
@@ -219,7 +219,7 @@ fn entry_errors_preserve_independent_obligations_in_separate_scopes() {
 #[test]
 fn failed_reassignment_invalidates_facts_but_keeps_the_binding_kind() {
     errors(
-        "fn main(){var x=0;x=bad;print(1/x);x();x=0;print(2/x);}",
+        "fn main(){let mut x:int=0;x=bad;print(1/x);x();x=0;print(2/x);}",
         &[
             (4, "UnknownName", "bad"),
             (5, "InvalidOperation", "x"),
@@ -227,7 +227,7 @@ fn failed_reassignment_invalidates_facts_but_keeps_the_binding_kind() {
         ],
     );
     errors(
-        "fn main(){let x=0;x=1;print(1/x);}",
+        "fn main(){let x:int=0;x=1;print(1/x);}",
         &[(5, "NotMutable", "x")],
     );
 }

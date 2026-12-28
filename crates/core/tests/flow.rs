@@ -24,7 +24,7 @@ fn correlated_join_decision_table() {
         (1, 1, 2, 1, Some("MissingEvidence")),
     ] {
         let body = format!(
-            "var x=0;var y=0;if(?bool){{x={a};y={b};}}else{{x={c};y={d};}}let z:int[0]=x-y;"
+            "let mut x:int=0;let mut y:int=0;if(?bool){{x={a};y={b};}}else{{x={c};y={d};}}let z:int[0]=x-y;"
         );
         if let Some(code) = code {
             rejects(&body, code);
@@ -32,32 +32,36 @@ fn correlated_join_decision_table() {
             accepted(&body);
         }
     }
-    accepted("let key=?int[1..3];var flag=false;if(key==2){flag=true;}if(flag){let x:int[2]=key;}");
-    accepted("var x=2;if(?bool){let x=0;print(x);}let z:int[2]=x;");
+    accepted(
+        "let key:int=?int[1..3];let mut flag:bool=false;if(key==2){flag=true;}if(flag){let x:int[2]=key;}",
+    );
+    accepted("let mut x:int=2;if(?bool){let x:int=0;print(x);}let z:int[2]=x;");
     rejects(
-        "var x:int[1..2]=1;if(?bool){x=2;}x=3;",
+        "let mut x:int[1..2]=1;if(?bool){x=2;}x=3;",
         "ConstraintViolation",
     );
     rejects(
-        "var x=0;if(?bool){x=1;}else{x=2;}let z:int[0]=x;",
+        "let mut x:int=0;if(?bool){x=1;}else{x=2;}let z:int[0]=x;",
         "ConstraintViolation",
     );
 }
 
 #[test]
 fn membership_comparisons_and_short_circuit() {
-    accepted("let x=?int[0..70000];if(x in Port){let p:Port=x;}else{let n:int[0|65536..70000]=x;}");
-    accepted("let x=?int[0..70000];if(0<x&&65535>=x){let p:Port=x;}");
-    accepted("let x=?int[0..70000];if(x<1||x>65535){}else{let p:Port=x;}");
-    accepted("let x=?int[0..9];print(x==0||Port(x)>0,x!=0&&Port(x)>0);");
-    accepted("let x=?int[0..9];if(!(x in int[0|3|6])){let y:int[1..2|4..5|7..9]=x;}");
-    rejects("let x=?int[0..65535];let p:Port=x;", "MissingEvidence");
+    accepted(
+        "let x:int=?int[0..70000];if(x in Port){let p:Port=x;}else{let n:int[0|65536..70000]=x;}",
+    );
+    accepted("let x:int=?int[0..70000];if(0<x&&65535>=x){let p:Port=x;}");
+    accepted("let x:int=?int[0..70000];if(x<1||x>65535){}else{let p:Port=x;}");
+    accepted("let x:int=?int[0..9];print(x==0||Port(x)>0,x!=0&&Port(x)>0);");
+    accepted("let x:int=?int[0..9];if(!(x in int[0|3|6])){let y:int[1..2|4..5|7..9]=x;}");
+    rejects("let x:int=?int[0..65535];let p:Port=x;", "MissingEvidence");
     rejects(
-        "var x=?int[0..5];if(x in Port){x=0;let p:Port=x;}",
+        "let mut x:int=?int[0..5];if(x in Port){x=0;let p:Port=x;}",
         "ConstraintViolation",
     );
     rejects(
-        "var x=?int[0..5];if(x in Port){x=?int[0..5];let p:Port=x;}",
+        "let mut x:int=?int[0..5];if(x in Port){x=?int[0..5];let p:Port=x;}",
         "MissingEvidence",
     );
     rejects(
@@ -68,38 +72,43 @@ fn membership_comparisons_and_short_circuit() {
 
 #[test]
 fn evidence_uses_declared_identity_and_interval_arithmetic() {
-    accepted("let x=?Port;let p:Port=x;let q:int[1..65535]=base(x);");
-    rejects("let x=?Port;let p:int=x;", "WrongType");
-    rejects("let x=?int[0..9];let y:int[0]=x-x;", "MissingEvidence");
-    accepted("let x=?int[0..9];let d=x-x;if(d in int[0]){let z:int[0]=d;}");
-    accepted("let x=?int[0|2];let y:int[0|2]=x;");
-    rejects("let x=?int[0|2];let y:int[0|2]=x+0;", "MissingEvidence");
-    rejects("let x=?int[1..9];if(x==2){print(1/(x-2));}", "ZeroDivisor");
-    accepted("let x=?int[0..5];print(7/x);");
-    rejects("let x=?int[1..0];", "InvalidDomain");
-    rejects("let x=?int;", "InvalidDomain");
+    accepted("let x:Port=?Port;let p:Port=x;let q:int[1..65535]=base(x);");
+    rejects("let x:Port=?Port;let p:int=x;", "WrongType");
+    rejects("let x:int=?int[0..9];let y:int[0]=x-x;", "MissingEvidence");
+    accepted("let x:int=?int[0..9];let d:int=x-x;if(d in int[0]){let z:int[0]=d;}");
+    accepted("let x:int=?int[0|2];let y:int[0|2]=x;");
+    rejects("let x:int=?int[0|2];let y:int[0|2]=x+0;", "MissingEvidence");
+    rejects(
+        "let x:int=?int[1..9];if(x==2){print(1/(x-2));}",
+        "ZeroDivisor",
+    );
+    accepted("let x:int=?int[0..5];print(7/x);");
+    rejects("let x:int=?int[1..0];", "InvalidDomain");
+    rejects("let x:int=?int;", "InvalidDomain");
 }
 
 #[test]
 fn ranks_and_exits_remain_correlated() {
-    accepted("var x=0;var y=0;for(i in int[1..3]){if(?bool){x+=i;y+=i;}}let z:int[0]=x-y;");
+    accepted(
+        "let mut x:int=0;let mut y:int=0;for(i in int[1..3]){if(?bool){x+=i;y+=i;}}let z:int[0]=x-y;",
+    );
     rejects(
-        "var x=0;for(i in int[1..3]){if(?bool){x+=1;}let y:int[0..2]=x;}",
+        "let mut x:int=0;for(i in int[1..3]){if(?bool){x+=1;}let y:int[0..2]=x;}",
         "MissingEvidence",
     );
-    accepted("let x=?int[1..3];for(i in int[2..1]){let y:int[0]=x;}");
+    accepted("let x:int=?int[1..3];for(i in int[2..1]){let y:int[0]=x;}");
     rejects(
-        "let x=?int[1..3];for(i in int[2..1]){let y:int[0]=1;}",
+        "let x:int=?int[1..3];for(i in int[2..1]){let y:int[0]=1;}",
         "ConstraintViolation",
     );
 }
 
 #[test]
 fn impossible_exits_and_failed_prerequisites() {
-    accepted("var d=0;if(?bool){d=1;}print(1/d);let ok:int[1]=d;");
-    accepted("var d=0;if(?bool){d=1;}let b=1/d>0;let ok:int[1]=d;");
-    rejects("let x=?Missing;", "UnknownType");
-    let errors = validate(b"fn main(){let x=?int[0..2];if(x==0){let y:int[9]=1/x;print(bad,y);}else{let z:int[0]=x;}}").unwrap_err();
+    accepted("let mut d:int=0;if(?bool){d=1;}print(1/d);let ok:int[1]=d;");
+    accepted("let mut d:int=0;if(?bool){d=1;}let b:bool=1/d>0;let ok:int[1]=d;");
+    rejects("let x:Missing=?Missing;", "UnknownType");
+    let errors = validate(b"fn main(){let x:int=?int[0..2];if(x==0){let y:int[9]=1/x;print(bad,y);}else{let z:int[0]=x;}}").unwrap_err();
     assert_eq!(
         errors.iter().map(|d| (d.phase, d.code)).collect::<Vec<_>>(),
         [
@@ -112,15 +121,15 @@ fn impossible_exits_and_failed_prerequisites() {
 
 #[test]
 fn bounded_paths_and_depth() {
-    accepted("var x=0;for(i in int[1..129]){if(?bool){x+=1;}}let y:int[0..129]=x;");
-    let mut src = String::from("var x=0;");
+    accepted("let mut x:int=0;for(i in int[1..129]){if(?bool){x+=1;}}let y:int[0..129]=x;");
+    let mut src = String::from("let mut x:int=0;");
     for i in 0..14 {
         src += &format!("if(?bool){{x+={};}}", 1 << i);
     }
     rejects(&src, "ResourceLimit");
     for prefix in ["if(true){", "for(i in int[1]){"] {
         accepted(&format!(
-            "let x=?bool;{}print(x==true);{}",
+            "let x:bool=?bool;{}print(x==true);{}",
             prefix.repeat(62),
             "}".repeat(62)
         ));
@@ -139,7 +148,7 @@ fn every_comparison_in_both_directions() {
     ] {
         for test in [format!("x{op}0"), format!("0{reverse}x")] {
             accepted(&format!(
-                "let x=?int[-2..2];if({test}){{let p:int[{yes}]=x;}}else{{let q:int[{no}]=x;}}"
+                "let x:int=?int[-2..2];if({test}){{let p:int[{yes}]=x;}}else{{let q:int[{no}]=x;}}"
             ));
         }
     }
@@ -211,9 +220,9 @@ fn correction_images_cover_turns_and_gaps() {
 
 #[test]
 fn only_successful_operands_reach_later_obligations() {
-    accepted("var d=0;if(?bool){d=1;}print(1/d,Port(d));");
+    accepted("let mut d:int=0;if(?bool){d=1;}print(1/d,Port(d));");
     let errors = validate(
-        b"type A is int[1];type B is int[1];fn main(){var n=0;if(?A==?B){print(1/n);}print(unknown);}",
+        b"type A is int[1];type B is int[1];fn main(){let mut n:int=0;if(?A==?B){print(1/n);}print(unknown);}",
     )
     .unwrap_err();
     assert_eq!(
@@ -225,7 +234,8 @@ fn only_successful_operands_reach_later_obligations() {
 #[test]
 fn executable_kir_keeps_operator_bytes_across_nested_joins() {
     use kakoi_core::ir::{Inst, Op};
-    let src = "fn main(){print('海');var n=1;for(i in int[1..2]){if(i>1){n=n+2;}}print(n);}";
+    let src =
+        "fn main(){print('海');let mut n:int=1;for(i in int[1..2]){if(i>1){n=n+2;}}print(n);}";
     let program = check_all(src.as_bytes()).unwrap();
     program.verify_source(src).unwrap();
     for (op, token) in [(Op::Gt, ">"), (Op::Add, "+")] {
@@ -249,14 +259,16 @@ fn diagnostics(body: &str) -> Vec<kakoi_core::Diagnostic> {
 
 #[test]
 fn successful_boolean_alternatives_keep_guard_associations() {
-    accepted("let x=?int[0..9];let ok=x in Port;if(ok){let p:Port=x;}else{let n:int[0]=x;}");
-    accepted("let x=?int[0..9];let ok=x>0&&x<=9;if(ok){let p:Port=x;}");
-    accepted("let x=?int[0..9];if(true==(x in Port)){let p:Port=x;}");
+    accepted(
+        "let x:int=?int[0..9];let ok:bool=x in Port;if(ok){let p:Port=x;}else{let n:int[0]=x;}",
+    );
+    accepted("let x:int=?int[0..9];let ok:bool=x>0&&x<=9;if(ok){let p:Port=x;}");
+    accepted("let x:int=?int[0..9];if(true==(x in Port)){let p:Port=x;}");
     rejects(
-        "var x=?int[0..9];let ok=x in Port;x=?int[0..9];if(ok){let p:Port=x;}",
+        "let mut x:int=?int[0..9];let ok:bool=x in Port;x=?int[0..9];if(ok){let p:Port=x;}",
         "MissingEvidence",
     );
-    let prefix = "let x=?int[0..1];var d=0;if(?bool){d=1;}print(x==0||1/d==1);";
+    let prefix = "let x:int=?int[0..1];let mut d:int=0;if(?bool){d=1;}print(x==0||1/d==1);";
     accepted(&format!("{prefix}if(d==0){{let y:int[0]=x;}}"));
     rejects(&format!("{prefix}if(d==0){{print(1/x);}}"), "ZeroDivisor");
 }
@@ -267,13 +279,13 @@ fn a_singleton_is_not_necessarily_a_constant() {
         for condition in [format!("x=={operand}"), format!("{operand}==x")] {
             rejects(
                 &format!(
-                    "let x=?int[0..2];var n=1;let fresh=?int[1];if({condition}){{let z:int[1]=x;}}"
+                    "let x:int=?int[0..2];let mut n:int=1;let fresh:int=?int[1];if({condition}){{let z:int[1]=x;}}"
                 ),
                 "MissingEvidence",
             );
         }
     }
-    accepted("let x=?int[0..2];let n=2-1;if(x==n){let z:int[1]=x;}");
+    accepted("let x:int=?int[0..2];let n:int=2-1;if(x==n){let z:int[1]=x;}");
 }
 
 #[test]
@@ -286,7 +298,7 @@ fn surviving_ranks_compete_by_location_before_rank() {
     assert_eq!(errors[0].related[0].message, "zero-based loop ranks [1]");
     assert_eq!(errors[1].related[0].message, "zero-based loop ranks [0]");
     let errors = diagnostics(
-        "let b=?bool;for(i in int[0..1]){if(!b&&i==1){let early:int[0]=i;}if(b&&i==0){let late:int[1]=i;}}",
+        "let b:bool=?bool;for(i in int[0..1]){if(!b&&i==1){let early:int[0]=i;}if(b&&i==0){let late:int[1]=i;}}",
     );
     assert_eq!(
         errors
@@ -295,7 +307,7 @@ fn surviving_ranks_compete_by_location_before_rank() {
             .collect::<Vec<_>>(),
         ["early", "late"]
     );
-    let errors = diagnostics("let x=?int[0..5];if(x==0){print(1/x);}let y:int[1..5]=x;");
+    let errors = diagnostics("let x:int=?int[0..5];if(x==0){print(1/x);}let y:int[1..5]=x;");
     assert_eq!(errors.len(), 1);
 }
 
@@ -303,23 +315,23 @@ fn surviving_ranks_compete_by_location_before_rank() {
 fn invalid_prerequisites_preserve_independent_checks() {
     for arm in [
         "if(missing){}",
-        "if(missing){let d=1;}",
+        "if(missing){let d:int=1;}",
         "if(missing){d=1;}d=0;",
     ] {
-        let errors = diagnostics(&format!("var d=0;{arm}print(1/d,?bool);"));
+        let errors = diagnostics(&format!("let mut d:int=0;{arm}print(1/d,?bool);"));
         assert_eq!(
             errors.iter().map(|e| e.code).collect::<Vec<_>>(),
             ["UnknownName", "ZeroDivisor"]
         );
     }
     for arm in ["if(missing){d=1;}", "if(true||missing){print(1/d);}"] {
-        let errors = diagnostics(&format!("var d=0;{arm}print(?bool);"));
+        let errors = diagnostics(&format!("let mut d:int=0;{arm}print(?bool);"));
         assert_eq!(
             errors.iter().map(|e| e.code).collect::<Vec<_>>(),
             ["UnknownName"]
         );
     }
-    let errors = diagnostics("var d=0;for(i in int[0]){print(1/i);}print(1/d,?bool);");
+    let errors = diagnostics("let mut d:int=0;for(i in int[0]){print(1/i);}print(1/d,?bool);");
     assert_eq!(
         errors.iter().map(|e| e.code).collect::<Vec<_>>(),
         ["ZeroDivisor", "ZeroDivisor"]
@@ -329,20 +341,20 @@ fn invalid_prerequisites_preserve_independent_checks() {
         errors.iter().map(|e| e.code).collect::<Vec<_>>(),
         ["WrongType", "InvalidDomain"]
     );
-    let errors = diagnostics("let x=?int;x=1;");
+    let errors = diagnostics("let x:int=?int;x=1;");
     assert_eq!(
         errors.iter().map(|e| e.code).collect::<Vec<_>>(),
         ["NotMutable", "InvalidDomain"]
     );
     rejects(
-        "let b=?bool;var x=0;for(i in bool){x=x;print(i);}print(1/x);",
+        "let b:bool=?bool;let mut x:int=0;for(i in bool){x=x;print(i);}print(1/x);",
         "ZeroDivisor",
     );
 }
 
 #[test]
 fn resource_errors_preserve_the_operation_and_known_primary() {
-    let src = "var x=0;for(i in int[1..13]){x=x*2;if(?bool){x+=1;}}";
+    let src = "let mut x:int=0;for(i in int[1..13]){x=x*2;if(?bool){x+=1;}}";
     let e = diagnostics(&format!("let n:int[0]=?int[0..1];{src}"));
     assert_eq!(e[0].code, "MissingEvidence");
     let e = diagnostics(src);
@@ -353,7 +365,7 @@ fn resource_errors_preserve_the_operation_and_known_primary() {
     }
     let x = kakoi_core::BigInt::from(1u8) << 16384usize;
     rejects(
-        &format!("let b=?bool;var n={x};for(i in int[1..4100]){{n=n;}}"),
+        &format!("let b:bool=?bool;let mut n:int={x};for(i in int[1..4100]){{n=n;}}"),
         "ResourceLimit",
     );
 }
@@ -379,11 +391,11 @@ fn repeated_failures_keep_distinct_rank_details() {
 #[test]
 fn unused_draw_does_not_hide_independent_errors() {
     for body in [
-        "var d=0;for(i in bool){if(false){d=1;}}print(1/d);",
-        "var d=0;if(missing){for(i in int[1..0]){d=1;}}print(1/d);",
-        "var d=0;if(missing){}else if(false){d=1;}print(1/d);",
-        "var d=0;if(missing){if(true){}else{d=1;}}print(1/d);",
-        "var d=0;for(i in int[0]){print(1/i);let y:int[1]=d;}print(1/d);",
+        "let mut d:int=0;for(i in bool){if(false){d=1;}}print(1/d);",
+        "let mut d:int=0;if(missing){for(i in int[1..0]){d=1;}}print(1/d);",
+        "let mut d:int=0;if(missing){}else if(false){d=1;}print(1/d);",
+        "let mut d:int=0;if(missing){if(true){}else{d=1;}}print(1/d);",
+        "let mut d:int=0;for(i in int[0]){print(1/i);let y:int[1]=d;}print(1/d);",
     ] {
         let codes = |src: &str| {
             diagnostics(src)
@@ -420,7 +432,7 @@ fn repeated_missing_evidence_keeps_differing_candidates() {
 
 #[test]
 fn completed_arm_error_survives_later_incomplete_loop() {
-    let limit = "var x=0;for(i in int[1..13]){x=x*2;if(?bool){x+=1;}}";
+    let limit = "let mut x:int=0;for(i in int[1..13]){x=x*2;if(?bool){x+=1;}}";
     let earlier = "let z:int[0]=?int[0..1];";
     for body in [
         format!("if(true){{{earlier}{limit}}}"),
@@ -433,8 +445,8 @@ fn completed_arm_error_survives_later_incomplete_loop() {
 #[test]
 fn rejected_writes_never_publish_the_successful_subset() {
     for src in [
-        "var x=0;if(?bool){x=1;}let k:int[0]=x;print(1/k);",
-        "var k:int[0..1]=1;var x=0;if(?bool){x=2;}for(i in int[0..1]){if(i==1){print(1/k);}k=x;}",
+        "let mut x:int=0;if(?bool){x=1;}let k:int[0]=x;print(1/k);",
+        "let mut k:int[0..1]=1;let mut x:int=0;if(?bool){x=2;}for(i in int[0..1]){if(i==1){print(1/k);}k=x;}",
     ] {
         let e = diagnostics(src);
         assert_eq!(
@@ -442,7 +454,9 @@ fn rejected_writes_never_publish_the_successful_subset() {
             ["MissingEvidence"]
         );
     }
-    let e = diagnostics("var x=0;if(?bool){x=1;}var d=0;let k:int[0]=x;print(1/k,1/d);");
+    let e = diagnostics(
+        "let mut x:int=0;if(?bool){x=1;}let mut d:int=0;let k:int[0]=x;print(1/k,1/d);",
+    );
     assert_eq!(
         e.iter().map(|d| d.code).collect::<Vec<_>>(),
         ["MissingEvidence", "ZeroDivisor"]
@@ -451,8 +465,7 @@ fn rejected_writes_never_publish_the_successful_subset() {
 
 #[test]
 fn resource_limits_respect_the_earliest_pending_obligation() {
-    let prefix =
-        "var x=0;for(i in int[1..12]){x=x*2;if(?bool){x+=1;}}if(?bool){let y:int[0]=?int[0..1];}";
+    let prefix = "let mut x:int=0;for(i in int[1..12]){x=x*2;if(?bool){x+=1;}}if(?bool){let y:int[0]=?int[0..1];}";
     for tail in ["else if(?bool&&?bool){}", "else{if(?bool&&?bool){}}"] {
         assert_eq!(
             diagnostics(&format!("{prefix}{tail}"))[0].code,
@@ -489,10 +502,10 @@ fn constant_nonzero_divisors_cannot_change_an_earlier_verdict() {
 
 #[test]
 fn exhausted_operand_does_not_reopen_completed_operations() {
-    let prefix = "var x=0;for(i in int[1..12]){x=x*2;if(?bool){x+=1;}}";
+    let prefix = "let mut x:int=0;for(i in int[1..12]){x=x*2;if(?bool){x+=1;}}";
     let tail = "(x/(x+1)==1/?int[0])==(?bool&&?bool)";
     for body in [
-        format!("{prefix}let b={tail};"),
+        format!("{prefix}let b:bool={tail};"),
         format!("{prefix}if({tail}){{}}"),
         format!("{prefix}print({tail});"),
     ] {
@@ -502,7 +515,7 @@ fn exhausted_operand_does_not_reopen_completed_operations() {
 
 #[test]
 fn failed_inputs_disqualify_pending_consumers_but_not_surviving_ranks() {
-    let setup = "var m=?int[2];for(i in int[1..15]){m=m*m;}";
+    let setup = "let mut m:int=?int[2];for(i in int[1..15]){m=m*m;}";
     let costly = "m%?int[1..5000]";
     let early = "if(i==1){let c:int[2]=i;}";
     let bad = format!("let b:int[1]=1/i+{costly};");
@@ -535,10 +548,12 @@ fn failed_ranks_preserve_payloads_untouched_by_reachable_writes() {
         "if(true){}else{d=1;}",
         "d=d;",
         "for(k in int[1..0]){d=1;}",
-        "if(false){d=1;}else{var d=1;d=2;}",
+        "if(false){d=1;}else{let mut d:int=1;d=2;}",
     ] {
         for suffix in ["", "print(?bool);"] {
-            let src = format!("var d=0;for(i in int[0]){{{prefix}print(1/i);}}print(1/d);{suffix}");
+            let src = format!(
+                "let mut d:int=0;for(i in int[0]){{{prefix}print(1/i);}}print(1/d);{suffix}"
+            );
             let errors = diagnostics(&src);
             assert_eq!(
                 errors.iter().map(|e| e.code).collect::<Vec<_>>(),
@@ -550,7 +565,7 @@ fn failed_ranks_preserve_payloads_untouched_by_reachable_writes() {
         }
     }
     for suffix in ["", "print(?bool);"] {
-        let src = format!("var d=1;for(i in int[0]){{d=0;print(1/i);}}print(1/d);{suffix}");
+        let src = format!("let mut d:int=1;for(i in int[0]){{d=0;print(1/i);}}print(1/d);{suffix}");
         assert_eq!(diagnostics(&src).len(), 1, "{src}");
     }
 }
@@ -560,7 +575,7 @@ fn recovery_tracks_writes_reached_across_the_current_loop_invocation() {
     for suffix in ["", "print(?bool);"] {
         for (domain, guard) in [("0", "i==1"), ("-2|0", "i>0"), ("0", "i!=0&&d==0")] {
             let src = format!(
-                "var d=0;for(i in int[{domain}]){{if({guard}){{d=1;}}print(1/i);}}print(1/d);{suffix}"
+                "let mut d:int=0;for(i in int[{domain}]){{if({guard}){{d=1;}}print(1/i);}}print(1/d);{suffix}"
             );
             let errors = diagnostics(&src);
             assert_eq!(
@@ -571,12 +586,12 @@ fn recovery_tracks_writes_reached_across_the_current_loop_invocation() {
         }
         // A real assignment on the preceding rank invalidates the exit.
         let src = format!(
-            "var d=1;for(i in int[-1..0]){{if(i<0){{d=0;}}print(1/i);}}print(1/d);{suffix}"
+            "let mut d:int=1;for(i in int[-1..0]){{if(i<0){{d=0;}}print(1/i);}}print(1/d);{suffix}"
         );
         assert_eq!(diagnostics(&src).len(), 1, "{src}");
         // The same inner statement ran on a previous invocation only.
         let src = format!(
-            "for(j in int[0..1]){{var d=0;for(i in int[0]){{if(j==0){{d=1;}}print(1/(1-j));}}print(1/d);}}{suffix}"
+            "for(j in int[0..1]){{let mut d:int=0;for(i in int[0]){{if(j==0){{d=1;}}print(1/(1-j));}}print(1/d);}}{suffix}"
         );
         let errors = diagnostics(&src);
         assert_eq!(

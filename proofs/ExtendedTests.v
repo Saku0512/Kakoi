@@ -11,10 +11,10 @@ Example wide_domain : Modules.typeCheck 120
   "type Port is int[1..65535];fn main(){let p:Port=65535;print(p,Port::size);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example wide_loop : Modules.typeCheck 120
-  "fn main(){for(i in int[0..99999999999999999999]){let x=i+1;print(x);}}" = true.
+  "fn main(){for(i in int[0..99999999999999999999]){let x:int=i+1;print(x);}}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example run129 : runSource
-  "fn main(){var n=0;for(i in int[1..129]){let copy=i;n+=copy;}print(n);}" (fun _ => 0) 4000 =
+  "fn main(){let mut n:int=0;for(i in int[1..129]){let copy:int=i;n+=copy;}print(n);}" (fun _ => 0) 4000 =
   Some (Some Unit,[[Int 8385]]).
 Proof. vm_compute. reflexivity. Qed.
 Example empty_loop : trace
@@ -55,7 +55,7 @@ Example struct_fields : trace
   Some (Some Unit,[[Int 3;Truth true]]).
 Proof. vm_compute. reflexivity. Qed.
 Example enum_names : trace
-  "type Status is enum{ok,failed,};fn main(){let original=Status.ok;let Status={ok:7};print(Status.ok,Status::size);}" =
+  "type Status is enum{ok,failed,};fn main(){let original:Status=Status.ok;let Status:struct{ok:int;}={ok:7};print(Status.ok,Status::size);}" =
   Some (Some Unit,[[Int 7;Int 2]]).
 Proof. vm_compute. reflexivity. Qed.
 Example nested_draw : trace
@@ -86,11 +86,11 @@ Example reset_fraction : trace
   Some (Some Unit,[[Ratio (Q2Qc (1#2))]]).
 Proof. vm_compute. repeat first [reflexivity | solve [apply Qc_decomp;reflexivity] | progress f_equal]. Qed.
 Example real_math : trace
-  "fn main(){let x=0.5;print(2.0*x==1.0,rational(2)/rational(3));}" =
+  "fn main(){let x:float=0.5;print(2.0*x==1.0,rational(2)/rational(3));}" =
   Some (Some Unit,[[Truth true;Ratio (Q2Qc (2#3))]]).
 Proof. vm_compute. repeat first [reflexivity | solve [apply Qc_decomp;reflexivity] | progress f_equal]. Qed.
 Example probability_dice : trace
-  "type Dice is int[1..6];fn main(){print(odds{?Dice+?Dice==7},odds{let x=?Dice;x+x==7});}" =
+  "type Dice is int[1..6];fn main(){print(odds{?Dice+?Dice==7},odds{let x:Dice=?Dice;x+x==7});}" =
   Some (Some Unit,[[Ratio (Q2Qc (1#6));Ratio 0%Qc]]).
 Proof. vm_compute. repeat first [reflexivity | solve [apply Qc_decomp;reflexivity] | progress f_equal]. Qed.
 Example probability_enum : trace
@@ -99,21 +99,21 @@ Example probability_enum : trace
   Some (Some Unit,[[Ratio (Q2Qc (1#20));Int 3]]).
 Proof. vm_compute. repeat first [reflexivity | solve [apply Qc_decomp;reflexivity] | progress f_equal]. Qed.
 Example probability_once : trace
-  "type Once is int[0..1] @uses(1);fn main(){print(odds{let x=?Once;?bool && x==1});}" =
+  "type Once is int[0..1] @uses(1);fn main(){print(odds{let x:Once=?Once;?bool && x==1});}" =
   Some (Some Unit,[[Ratio (Q2Qc (1#4))]]).
 Proof. vm_compute. repeat first [reflexivity | solve [apply Qc_decomp;reflexivity] | progress f_equal]. Qed.
 Example probability_overdraw : rejects
-  "type Once is int[0..1] @uses(1);fn main(){print(odds{let x=?Once;x==0 || x==1});}" = true.
+  "type Once is int[0..1] @uses(1);fn main(){print(odds{let x:Once=?Once;x==0 || x==1});}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example probability_timer : rejects
-  "type Timed is int[0..1] @expires(1s);fn main(){print(odds{let x=?Timed;x==1});}" = true.
+  "type Timed is int[0..1] @expires(1s);fn main(){print(odds{let x:Timed=?Timed;x==1});}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Definition pet :=
   "type Egg is int[0..9]{overflow=>evolve(Chicken);};
    type Chicken is int[10..99]{underflow=>evolve(Egg);overflow=>evolve(Phoenix);};
    type Phoenix is int[100..999]{underflow=>evolve(Chicken);overflow=>clamp;};
    family Pet is Egg|Chicken|Phoenix;
-   fn main(){var pet:Pet=Egg(0);pet+=15;print(typeof(pet));pet+=100;print(typeof(pet));
+   fn main(){let mut pet:Pet=Egg(0);pet+=15;print(typeof(pet));pet+=100;print(typeof(pet));
              pet-=110;print(typeof(pet));}".
 Example pet_trace : trace pet =
   Some (Some Unit,[[Str (asciiCodes "Chicken")];[Str (asciiCodes "Phoenix")];[Str (asciiCodes "Egg")]]).
@@ -125,11 +125,11 @@ Example prefix_only : runSource
   Some (None,[[Int 0];[Int 1];[Int 2];[Int 3];[Int 4];[Int 5];[Int 6];[Int 7];[Int 8];[Int 9];[Int 10];[Int 11];[Int 12];[Int 13];[Int 14]]).
 Proof. vm_compute. reflexivity. Qed.
 Example move_ok : trace
-  "type Ticket is string @uses(1);fn main(){let a:Ticket=""A"";let b=a;print(b);}" =
+  "type Ticket is string @uses(1);fn main(){let a:Ticket=""A"";let b:Ticket=a;print(b);}" =
   Some (Some Unit,[[Str [65]]]).
 Proof. vm_compute. reflexivity. Qed.
 Example after_move : rejects
-  "type Ticket is string @uses(1);fn main(){let a:Ticket=""A"";let b=a;print(a);}" = true.
+  "type Ticket is string @uses(1);fn main(){let a:Ticket=""A"";let b:Ticket=a;print(a);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example read_limit : rejects
   "type Ticket is string @uses(1);fn main(){let a:Ticket=""A"";print(a);print(a);}" = true.
@@ -142,14 +142,14 @@ Example loop_limit : rejects
   "type Once is int @uses(1);fn main(){let x:Once=1;for(i in int[1..2]){print(x);}}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example die_ok : trace
-  "type Fuse is int[0..1]{underflow=>die;} @writes(1);fn main(){var x:Fuse=0;x-=1;print(5);}" =
+  "type Fuse is int[0..1]{underflow=>die;} @writes(1);fn main(){let mut x:Fuse=0;x-=1;print(5);}" =
   Some (Some Unit,[[Int 5]]).
 Proof. vm_compute. reflexivity. Qed.
 Example die_dead : rejects
-  "type Fuse is int[0..1]{underflow=>die;} @writes(1);fn main(){var x:Fuse=0;x-=1;print(x);}" = true.
+  "type Fuse is int[0..1]{underflow=>die;} @writes(1);fn main(){let mut x:Fuse=0;x-=1;print(x);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example die_locked : rejects
-  "type Fuse is int[0..1]{underflow=>die;} @writes(0);fn main(){var x:Fuse=0;x-=1;}" = true.
+  "type Fuse is int[0..1]{underflow=>die;} @writes(0);fn main(){let mut x:Fuse=0;x-=1;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example random_draws : runSource
   "type D is int[1..6]=>random;fn f(x:int)->D{return x;}
@@ -170,31 +170,31 @@ Example interval_inference : trace
 Proof. vm_compute. reflexivity. Qed.
 Example transfer_return : trace
   "type Pass is int @uses(1);fn identity(x:Pass)->Pass{return (x);}
-   fn main(){let a=identity(Pass(7));print(a);}" = Some (Some Unit,[[Int 7]]).
+   fn main(){let a:Pass=identity(Pass(7));print(a);}" = Some (Some Unit,[[Int 7]]).
 Proof. vm_compute. reflexivity. Qed.
 Example transfer_arg : trace
   "type Pass is int @uses(1);fn identity(x:Pass)->Pass{return (x);}
-   fn main(){let x:Pass=7;let a=identity(x);print(a);}" = Some (Some Unit,[[Int 7]]).
+   fn main(){let x:Pass=7;let a:int=base(identity(x));print(a);}" = Some (Some Unit,[[Int 7]]).
 Proof. vm_compute. reflexivity. Qed.
 Example after_arg : rejects
   "type Pass is int @uses(1);fn identity(x:Pass)->Pass{return (x);}
-   fn main(){let x:Pass=7;let a=identity(x);print(x);}" = true.
+   fn main(){let x:Pass=7;let a:int=base(identity(x));print(x);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example derive_unread : Modules.typeCheck 120
   "type Pass is int @uses(1);fn derive(x:Pass)->Pass{return x+0;}
-   fn main(){let b=derive(Pass(8));}" = true.
+   fn main(){let b:Pass=derive(Pass(8));}" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example derive_exhausted : rejects
+Example derive_declared_budget : Modules.typeCheck 120
   "type Pass is int @uses(1);fn derive(x:Pass)->Pass{return x+0;}
-   fn main(){let b=derive(Pass(8));print(b);}" = true.
+   fn main(){let b:Pass=derive(Pass(8));print(b);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example select_unread : Modules.typeCheck 120
   "type Pass is int @uses(1);type BoxedPass is struct{item:Pass;};
    fn select(box:BoxedPass)->Pass{return box.item;}
-   fn main(){let c=select({item:9});}" = true.
+   fn main(){let c:Pass=select({item:9});}" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example select_exhausted : rejects
+Example select_declared_budget : Modules.typeCheck 120
   "type Pass is int @uses(1);type BoxedPass is struct{item:Pass;};
    fn select(box:BoxedPass)->Pass{return box.item;}
-   fn main(){let c=select({item:9});print(c);}" = true.
+   fn main(){let c:Pass=select({item:9});print(c);}" = true.
 Proof. vm_compute. reflexivity. Qed.

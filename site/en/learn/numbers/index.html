@@ -23,7 +23,7 @@
 <p>Integer arithmetic first computes the mathematical result. The next fixed-width or constrained destination checks it. Division truncates toward zero; remainder satisfies <code>a % b == a - (a / b) * b</code>. Division or remainder by zero is an error before a write can occur.</p>
 <pre class="kakoi"><code>fn main() {
     let byte: u8 = 255;
-    let mathematical = byte + 1;
+    let mathematical: int = byte + 1;
     print(mathematical);
 }</code></pre>
 <p>The program prints 256. Writing <code>mathematical</code> back to a strict <code>u8</code> would fail rather than truncate high bits.</p>
@@ -31,7 +31,7 @@
 <p><code>float</code> uses IEEE 754 binary64. Decimal literals round once to nearest, ties to even. Operations round separately and may produce infinities, signed zeros, or Kakoi's single observable NaN. A bounded interval excludes NaN; the unconstrained type accepts it. v0.3.0 language rules specify floats, but the current v0.4.0 compiler does not execute them.</p>
 <h2 id="rational">Exact <code>rational</code></h2>
 <p><code>rational</code> stores exact integer ratios with a nonzero denominator. Values normalize by greatest common divisor and keep a positive denominator. Construct integer ratios explicitly; there is no implicit promotion from <code>int</code>.</p>
-<pre class="text"><code>let half = rational(1) / rational(2);  // exact 1/2
+<pre class="text"><code>let half: rational = rational(1) / rational(2);  // exact 1/2
 type Chance is rational[0..1];</code></pre>
 <p>Fraction syntax such as <code>1/2</code> is available for rational constraint constants. In an expression, <code>/</code> remains division, so use rational operands for an exact fraction. The current v0.4.0 compiler does not yet execute this category.</p>
 <h2 id="numeric-categories">No implicit numeric promotion</h2>

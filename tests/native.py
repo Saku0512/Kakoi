@@ -68,8 +68,8 @@ class Native(unittest.TestCase):
             type Half is rational[1/2];
             fn quotient(x:int, y:int)->rational{return rational(x)/rational(y);}
             fn main(){
-                let third=quotient(2,-6);
-                let big=rational(18446744073709551617);
+                let third:rational=quotient(2,-6);
+                let big:rational=rational(18446744073709551617);
                 print(quotient(2,4) in Half,third,big*big/big,third+third+third,1/2);
             }""")
         for mode in ["--interpret", *LEVELS]:
@@ -78,7 +78,7 @@ class Native(unittest.TestCase):
                                  b"true -1/3 18446744073709551617 -1 0\n")
         self.src.write_text("""
             fn main(){
-                let d=?int[0..1];
+                let d:int=?int[0..1];
                 print("before");
                 print("partial", rational(1)/rational(d));
             }""")
@@ -327,7 +327,7 @@ esac""")
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"9 true\n")
 
     def test_order_and_failure_at_every_level(self):
-        self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){var h=H(23);
+        self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){let mut h:H=H(23);
             print("a\u{0}b",base(h+1),h+1);h+=1;print(h,-7/3,-7%3,18446744073709551616+1);
             h-=1;print(h);}''')
         expected = b"a\x00b 24 0\n0 -2 -1 18446744073709551617\n23\n"
@@ -367,10 +367,10 @@ esac""")
     def test_seeded_draws_at_every_level(self):
         self.src.write_text("""type Gap is int[-4..-2 | 2..4];
             fn main(){
-                let single=?int[9];
-                let x=?Gap;
-                let unused=?bool;
-                let gate=?bool;
+                let single:int=?int[9];
+                let x:Gap=?Gap;
+                let unused:bool=?bool;
+                let gate:bool=?bool;
                 if(false && ?bool){print(?int[1..6]);}
                 if(true || ?bool){print(single,x,x,gate);}
                 print(?int[0..340282366920938463463374607431768211456],?int[0..255]);
@@ -453,13 +453,13 @@ esac""")
         self.src.write_text("""type Face is int[1..6]=>wrap;
             type Gate is bool;
             fn main(){
-                let singleton=?int[9];
-                let unused=?bool;
-                let x=?Face;
+                let singleton:int=?int[9];
+                let unused:bool=?bool;
+                let x:Face=?Face;
                 print(x,x,x+1,base(x+1));
-                var sum=0;
+                let mut sum:int=0;
                 for(i in int[1..4]){
-                    let gate=?Gate;
+                    let gate:Gate=?Gate;
                     if(gate && ?bool){sum+=?int[10..16];}
                     else if(gate || ?bool){sum+=?int[1..7];}
                     print(i,gate,sum);
@@ -480,13 +480,13 @@ esac""")
     def test_nested_draws_against_reference(self):
         self.src.write_text("""type T is int[0..10]=>clamp;
             fn main(){
-                var hp:T=?int[-5..15];var x=?int[-6..4];var y=?int[2..9];
+                let mut hp:T=?int[-5..15];let mut x:int=?int[-6..4];let mut y:int=?int[2..9];
                 for(i in int[-2|1..2]){
                     for(j in int[3..4]){
-                        let a=x;
+                        let a:int=x;
                         if(?bool && (?bool || x<0)){x=y;y=a;hp+=?int[-4..6];}
                         else if(?bool){hp-=?int[1..5];y+=j;}
-                        else{x+=i;let x=?int[1..2];print(x);}
+                        else{x+=i;let x:int=?int[1..2];print(x);}
                         print(hp,x,y,a);
                     }
                 }
@@ -556,20 +556,20 @@ esac""")
             a, b, c = (bool(n & mask) for mask in (4, 2, 1))
             rows.append(f"""
                 if (true) {{
-                    let a={str(a).lower()}; let b={str(b).lower()}; let c={str(c).lower()};
-                    var result=0;
+                    let a:bool={str(a).lower()}; let b:bool={str(b).lower()}; let c:bool={str(c).lower()};
+                    let mut result:int=0;
                     if(a){{if(b){{result=1;}}else{{result=2;}}}}
                     else if(b){{result=3;}}else if(c){{result=4;}}
-                    let mixed=a||b&&c;
+                    let mixed:bool=a||b&&c;
                     print(result,a&&b,a||b,mixed,(a||b)&&c);
                 }}
             """)
             result = (1 if b else 2) if a else (3 if b else 4 if c else 0)
             expected.append(f"{result} {a and b} {a or b} {a or b and c} {(a or b) and c}".lower())
         rows.append("""
-            var d=0; var x=9;
+            let mut d:int=0; let mut x:int=9;
             if(false && 1/d==0){print(99);}
-            if(true || 1/d==0){let x=x+1;d=x;}else if(1/d==0){print(98);}
+            if(true || 1/d==0){let x:int=x+1;d=x;}else if(1/d==0){print(98);}
             print(x,d,20/d);
         """)
         expected.append("9 10 2")
@@ -597,11 +597,11 @@ esac""")
             with self.subTest(example=total.name, mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", total, mode), b"8385\n")
         self.src.write_text(f"""fn main() {{
-            let tag="あ"; var x=1; var y=2;
+            let tag:string="あ"; let mut x:int=1; let mut y:int=2;
             for (i in int[2..1]) {{ print(0); x=0; }}
             for (i in int[{big}|-5..-3|-4..-1|1]) {{
                 for (j in int[0..2]) {{
-                    if (i<0 && j!=1) {{ let old=x; x=y; y=old; }}
+                    if (i<0 && j!=1) {{ let old:int=x; x=y; y=old; }}
                     else {{ x+=i+j; }}
                     print(i,j,x,y,tag);
                 }}
@@ -625,10 +625,10 @@ esac""")
             type W is int[0..3]=>wrap;
             type Pair is string[len:2];
             fn main(){{
-                let Gap=123;
+                let Gap:int=123;
                 print(Gap,Gap::min,Gap::max,Gap::size,Empty::size);
                 print(Huge::size,Huge::min,Huge::max,Single::min,Single::size);
-                var x=4;
+                let mut x:int=4;
                 print(x in W, W(x), x, W(3)+1 in W, W(3)+1);
                 print("海🌙" in Pair, "é" in Pair, "é" in Pair, "a\u{{0}}" in Pair);
                 if(x in Gap && x in int[4|7]){{x=0;}}
@@ -715,8 +715,8 @@ esac""")
             type File is string[suffix:".koi",len:5..9];
             type Label is File[prefix:"海",bytes:7..10];
             fn main(){
-                var c:Letter='A';
-                var s:Label="海.koi";
+                let mut c:Letter='A';
+                let mut s:Label="海.koi";
                 if(c=='A' && s in Label){c='あ';s="海a.koi";}
                 print(c,base(c)=='あ',s,s in Label[len:6],char('🌙')>'猫');
                 print('\u{0}','\u{10ffff}','\'','\\','\t');
@@ -769,7 +769,7 @@ esac""")
                 n = x + trips * period
                 rows.append(f"print(C{i}({n}),B{i}({n}));")
                 expected.append(f"{min(hi, max(lo, n))} {reflect(x, lo, hi)}")
-        rows.append("var c:C0=9;var b:B0=9;if(b==9){c+=4;b+=4;}print(c,b);"
+        rows.append("let mut c:C0=9;let mut b:B0=9;if(b==9){c+=4;b+=4;}print(c,b);"
                     "c-=4;b-=9;print(c,b,b+10 in B0,base(b+10),b+10);")
         expected.extend(["10 7", "6 2 false 12 8"])
         types.append("type Reset is int[1..100]{underflow=>respawn(50);overflow=>clamp;};"
