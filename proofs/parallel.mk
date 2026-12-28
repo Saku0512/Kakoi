@@ -8,8 +8,11 @@ objects: $(patsubst %.v,%.vo,$(wildcard *.v))
 	coqc -q "$*.v"
 
 # Independent, read-only consumers of the completed proof objects.
-assumptions:
-	coqc -q Audit.v > audit.log
+AUDITS ?= Audit
+assumptions: $(addsuffix .log,$(AUDITS))
+
+%.log: %.v
+	coqc -q "$*.v" > "$@"
 
 kernel:
 	coqchk -silent $(UNITS)
