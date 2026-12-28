@@ -68,8 +68,10 @@ PRORATED_CHARGE_OUTPUT = (
 )
 BOOKING_BATCH_OUTPUT = (
     b"rooms [101, 205, 410]\n"
-    b"original 205 600 660\n"
-    b"updated 205 600 690\n"
+    b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+    b"{780, Alex, 410, 720, 9}]\n"
+    b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+    b"{780, Alex, 410, 720, 9}]\n"
 )
 REQUIRED = BIN | NOTICES | {RUNTIME} | set(GUIDE_FILES)
 WORKSPACE = {

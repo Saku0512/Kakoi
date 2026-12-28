@@ -114,8 +114,10 @@ def v040_scenarios(driver, run, prefix):
         ),
         "booking-batch.koi": (
             b"rooms [101, 205, 410]\n"
-            b"original 205 600 660\n"
-            b"updated 205 600 690\n"
+            b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n"
+            b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n"
         ),
     }
     modes = ("--interpret", "-O0", "-O1", "-O2", "-O3")
