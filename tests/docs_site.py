@@ -159,6 +159,10 @@ class DocumentationSite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "site"
             prepare_site.stage(SITE, output, "release")
+            self.assertEqual((output / "install.sh").read_bytes(),
+                             (SITE / "install.sh").read_bytes())
+            self.assertEqual((output / "v0.3.0/install.sh").read_bytes(),
+                             (SITE / "v0.3.0/install.sh").read_bytes())
             for original in html_pages():
                 page = output / original.relative_to(SITE)
                 source = page.read_text("utf-8")
