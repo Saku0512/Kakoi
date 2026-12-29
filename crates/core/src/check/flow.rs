@@ -436,8 +436,65 @@ impl<'a> Flow<'_, 'a> {
         at: Span,
         expr: &Expr<'a>,
         input: &IntegerSet,
+        domain: &Domain<'a>,
         path: &Path<'a>,
     ) -> Result<(IntegerSet, bool)> {
+        // Evaluate a finite image exactly when the action calls a pure
+        // helper. The ordinary interval evaluator cannot infer the helper's
+        // body from its signature alone. Keep the budget small; an
+        // unevaluated helper cannot prove a valid correction image.
+        if predicates::calls_closed_function(expr, &self.c.predicate_functions) {
+            let size = input
+                .cardinality()
+                .and_then(|count| usize::try_from(count).ok())
+                .filter(|size| *size <= 256)
+                .ok_or_else(|| {
+                    at.error(
+                        DiagnosticCode::ResourceLimit,
+                        "custom correction image exceeds 256 candidates",
+                    )
+                })?;
+            let functions = Arc::clone(&self.c.predicate_functions);
+            let mut image = Vec::with_capacity(size);
+            let mut complete = true;
+            for rank in 0..size {
+                self.cost(at, 1)?;
+                let raw = Value::Int(input.select(&BigInt::from(rank)).unwrap());
+                let evaluated = predicates::evaluate_closed_value(
+                    expr,
+                    &raw,
+                    domain,
+                    &functions,
+                    &mut self.c.budget,
+                );
+                match evaluated {
+                    Ok(Some(Value::Int(value))) => image.push((value.clone(), value)),
+                    Ok(_) => {
+                        complete = false;
+                        break;
+                    }
+                    Err(error) if error.code == "ResourceLimit" => return Err(error),
+                    Err(error) => {
+                        self.report(
+                            at.error(
+                                DiagnosticCode::InvalidCorrection,
+                                "correction evaluation failed",
+                            )
+                            .related(error.span, &error.message)
+                            .in_flow(true),
+                        );
+                        return Ok((input.clone(), true));
+                    }
+                }
+            }
+            if complete {
+                return Ok((IntegerSet::from_intervals(image), false));
+            }
+            return Err(at.error(
+                DiagnosticCode::ResourceLimit,
+                "custom correction helper is outside the closed evaluation subset",
+            ));
+        }
         let mut paths = vec![path.clone()];
         paths[0].frames.push(BTreeMap::new());
         paths[0].bind("value", Some(Fact::Int(Arc::new(input.clone()))));
@@ -481,6 +538,7 @@ impl<'a> Flow<'_, 'a> {
         action: Option<&(BoundaryAction<'a>, Span)>,
         fallback: BigInt,
         target: &IntegerSet,
+        domain: &Domain<'a>,
         path: &Path<'a>,
     ) -> Result<IntegerSet> {
         Ok(match action.map(|(action, _)| action) {
@@ -496,13 +554,13 @@ impl<'a> Flow<'_, 'a> {
             Some(BoundaryAction::Custom(expr)) => {
                 let fallback = IntegerSet::from_intervals(vec![(fallback.clone(), fallback)]);
                 if !input.contains(fallback.minimum().unwrap()) {
-                    self.custom_action_image(at, expr, &fallback, path)?;
+                    self.custom_action_image(at, expr, &fallback, domain, path)?;
                 }
                 if input.minimum().is_none() {
                     return Ok(input);
                 }
                 let (image, correction_failed) =
-                    self.custom_action_image(at, expr, &input, path)?;
+                    self.custom_action_image(at, expr, &input, domain, path)?;
                 if image.minimum().is_none() && !correction_failed {
                     self.report(
                         at.error(
@@ -536,6 +594,7 @@ impl<'a> Flow<'_, 'a> {
         input: &IntegerSet,
         target: &IntegerSet,
         policy: &BoundaryPolicy<'a>,
+        domain: &Domain<'a>,
         path: &Path<'a>,
     ) -> Result<Option<IntegerSet>> {
         if input.inverted() || !target.contiguous() {
@@ -569,6 +628,7 @@ impl<'a> Flow<'_, 'a> {
                     policy.underflow.as_ref(),
                     &lo - 1u8,
                     target,
+                    domain,
                     path,
                 )?)
                 .union(&self.directional_action_image(
@@ -577,6 +637,7 @@ impl<'a> Flow<'_, 'a> {
                     policy.overflow.as_ref(),
                     hi + 1u8,
                     target,
+                    domain,
                     path,
                 )?),
         ))
@@ -1410,7 +1471,7 @@ impl<'a> Flow<'_, 'a> {
                     if !d.stages.has_predicates() {
                         if let Some(image) = match d.policy.as_ref() {
                             Some(policy) => {
-                                self.directional_image(at, input, target, policy, path)?
+                                self.directional_image(at, input, target, policy, &d, path)?
                             }
                             None => None,
                         } {

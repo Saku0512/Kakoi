@@ -816,6 +816,28 @@ pub(super) struct ClosedFunction<'a> {
 
 pub(super) type ClosedFunctions<'a> = HashMap<&'a str, ClosedFunction<'a>>;
 
+pub(super) fn calls_closed_function(expr: &Expr<'_>, functions: &ClosedFunctions<'_>) -> bool {
+    match &expr.node {
+        Node::Call(name, args) => {
+            functions.contains_key(name.0)
+                || args.iter().any(|arg| calls_closed_function(arg, functions))
+        }
+        Node::Apply(_, _, args) | Node::Array(args) | Node::Unsupported(_, _, args) => {
+            args.iter().any(|arg| calls_closed_function(arg, functions))
+        }
+        Node::Logic { terms, .. } => terms
+            .iter()
+            .any(|term| calls_closed_function(term, functions)),
+        Node::Select(parent, _, _) | Node::Membership(_, parent, _) => {
+            calls_closed_function(parent, functions)
+        }
+        Node::Record(fields) => fields
+            .iter()
+            .any(|(_, value)| calls_closed_function(value, functions)),
+        _ => false,
+    }
+}
+
 enum ClosedControl<T> {
     Continue,
     Return(T),

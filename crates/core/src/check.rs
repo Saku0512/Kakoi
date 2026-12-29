@@ -965,11 +965,52 @@ impl<'a> Checker<'a> {
                 }),
             },
         );
-        let result = self.expr(expr);
+        let module = self.module;
+        if !self.call_sigs.is_empty()
+            && predicates::calls_closed_function(expr, &self.predicate_functions)
+        {
+            self.module = true;
+        }
+        let mut result = self.expr(expr);
+        self.module = module;
         self.locals.0.pop();
         let action_errors = self.errors.split_off(before);
         if let Some(error) = action_errors.into_iter().next() {
             return Err(error);
+        }
+        // The structural function pass needs the actual value of a pure
+        // closed helper to prove a correction of a known candidate. The KIR
+        // expression above still checks the call's signature and argument
+        // types; only a successfully evaluated pure expression is folded.
+        if value.knowledge == Knowledge::Constant
+            && predicates::calls_closed_function(expr, &self.predicate_functions)
+        {
+            if let Some(candidate) = result {
+                let raw = self.fact(value.id).clone();
+                let functions = Arc::clone(&self.predicate_functions);
+                let evaluated = predicates::evaluate_closed_value(
+                    expr,
+                    &raw,
+                    domain,
+                    &functions,
+                    &mut self.budget,
+                )?;
+                if let Some(closed) = evaluated {
+                    if closed.ty() == self.fact(candidate.id).ty() {
+                        let id = self.constant(expr.span, closed)?;
+                        result = Some(Candidate {
+                            id,
+                            knowledge: Knowledge::Constant,
+                            ..candidate
+                        });
+                    }
+                } else {
+                    return Err(at.error(
+                        DiagnosticCode::ResourceLimit,
+                        "custom correction helper is outside the closed evaluation subset",
+                    ));
+                }
+            }
         }
         result.ok_or_else(|| at.gap("boundary action evaluation"))
     }
@@ -1055,13 +1096,18 @@ impl<'a> Checker<'a> {
                 match self.boundary_expression(*at, expr, candidate, domain) {
                     Ok(value) => value,
                     Err(error) => {
-                        return Some(Err(name
-                            .1
-                            .error(
-                                DiagnosticCode::InvalidCorrection,
-                                "correction evaluation failed",
-                            )
-                            .related(error.span, &error.message)));
+                        return Some(Err(
+                            if error.code == "ResourceLimit" || matches!(error.phase, 4 | 5) {
+                                error
+                            } else {
+                                name.1
+                                    .error(
+                                        DiagnosticCode::InvalidCorrection,
+                                        "correction evaluation failed",
+                                    )
+                                    .related(error.span, &error.message)
+                            },
+                        ));
                     }
                 }
             }
@@ -1153,12 +1199,16 @@ impl<'a> Checker<'a> {
                             .map(|id| Candidate { id, ..candidate })?;
                         self.boundary_expression(*at, expr, masked, domain)
                             .map_err(|error| {
-                                name.1
-                                    .error(
-                                        DiagnosticCode::InvalidCorrection,
-                                        "correction evaluation failed",
-                                    )
-                                    .related(error.span, &error.message)
+                                if error.code == "ResourceLimit" || matches!(error.phase, 4 | 5) {
+                                    error
+                                } else {
+                                    name.1
+                                        .error(
+                                            DiagnosticCode::InvalidCorrection,
+                                            "correction evaluation failed",
+                                        )
+                                        .related(error.span, &error.message)
+                                }
                             })
                     }
                 };
@@ -2493,6 +2543,34 @@ pub(crate) fn lower_with_exports(
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
+    }
+    // Effect validation gives a definite error for the same action. An
+    // incomplete closed evaluation of that impure action is not the cause.
+    let invalid_effects = errors
+        .iter()
+        .filter(|error| error.code == "InvalidEffect")
+        .map(|error| error.span)
+        .collect::<HashSet<_>>();
+    errors.retain(|error| error.code != "ResourceLimit" || !invalid_effects.contains(&error.span));
+    // Function validation already checked all bodies and the entry for
+    // definite structural errors. Retrying an invalid module without its
+    // signatures would add a misleading action failure.
+    if function_gap.is_some() && errors.iter().any(|error| (1..=5).contains(&error.phase)) {
+        return Err(ordered_diagnostics(errors));
+    }
+    // An unsupported closed helper leaves its correction image unproved.
+    // Do not retry the entry in the non-module checker without call
+    // signatures: that recovery path would mislabel it InvalidCorrection.
+    if let Some(index) = errors
+        .iter()
+        .position(|error| error.code == "ResourceLimit")
+    {
+        let limit = errors.remove(index);
+        errors.retain(|error| error.phase == 4 && error.span.0 < limit.span.0);
+        if errors.is_empty() {
+            errors.push(limit);
+        }
+        return Err(ordered_diagnostics(errors));
     }
     if session {
         if !errors.is_empty() {
