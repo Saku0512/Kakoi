@@ -490,6 +490,13 @@ fn dynamic_array_membership_checks_elements_and_outer_rules() {
             if(flag){raw=[0,1];}print(raw in Row);}
         fn main(){inspect(false);inspect(true);}";
     assert_eq!(run(symbolic), b"false\ntrue\n");
+
+    let carried = "type Small is int[0..1];type Row is array<Small>;
+        fn main(){let mut raw:array<int>=[0];
+            for(i in int[0..1]){if(i==1){raw=[0,2];}
+                if(raw in Row){print(1);}else{print(0);}}
+        }";
+    assert_eq!(run(carried), b"1\n0\n");
 }
 
 #[test]

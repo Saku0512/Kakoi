@@ -2072,7 +2072,10 @@ impl<'a> Checker<'a> {
                 .as_ref()
                 .clone();
             let known = v.knowledge == Knowledge::Constant
-                || v.knowledge == Knowledge::Flow && !self.symbolic && !self.skipped;
+                || v.knowledge == Knowledge::Flow
+                    && !self.symbolic
+                    && !self.skipped
+                    && self.loop_site.is_none();
             let test = if known {
                 let Value::Array(_, items) = self.fact(v.id) else {
                     unreachable!("array candidate has an array fact")
