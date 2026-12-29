@@ -321,6 +321,17 @@ fn custom_actions_resolve_pure_helpers_without_confusing_respawn_with_the_builti
         "0\n",
     );
 
+    for (argument, code) in [("", "WrongArity"), ("true", "WrongType")] {
+        let source = format!(
+            "type T is int[0..1] {{ overflow => fix({argument}); }};
+             fn fix(i: int) -> int {{ return 0; }}
+             fn main() {{ print(T(2)); }}"
+        );
+        let errors = kakoi_core::check_all(source.as_bytes()).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code, code, "{source}");
+    }
+
     let impure = "type T is int[0..1] { overflow => fix(value); };
         fn fix(i: int) -> int { print(i); return 0; }
         fn main() { print(T(2)); }";

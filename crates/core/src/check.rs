@@ -1096,16 +1096,18 @@ impl<'a> Checker<'a> {
                 match self.boundary_expression(*at, expr, candidate, domain) {
                     Ok(value) => value,
                     Err(error) => {
-                        return Some(Err(if error.code == "ResourceLimit" {
-                            error
-                        } else {
-                            name.1
-                                .error(
-                                    DiagnosticCode::InvalidCorrection,
-                                    "correction evaluation failed",
-                                )
-                                .related(error.span, &error.message)
-                        }));
+                        return Some(Err(
+                            if error.code == "ResourceLimit" || matches!(error.phase, 4 | 5) {
+                                error
+                            } else {
+                                name.1
+                                    .error(
+                                        DiagnosticCode::InvalidCorrection,
+                                        "correction evaluation failed",
+                                    )
+                                    .related(error.span, &error.message)
+                            },
+                        ));
                     }
                 }
             }
@@ -1197,7 +1199,7 @@ impl<'a> Checker<'a> {
                             .map(|id| Candidate { id, ..candidate })?;
                         self.boundary_expression(*at, expr, masked, domain)
                             .map_err(|error| {
-                                if error.code == "ResourceLimit" {
+                                if error.code == "ResourceLimit" || matches!(error.phase, 4 | 5) {
                                     error
                                 } else {
                                     name.1
@@ -2550,7 +2552,10 @@ pub(crate) fn lower_with_exports(
         .map(|error| error.span)
         .collect::<HashSet<_>>();
     errors.retain(|error| error.code != "ResourceLimit" || !invalid_effects.contains(&error.span));
-    if !invalid_effects.is_empty() && function_gap.is_some() {
+    // Function validation already checked all bodies and the entry for
+    // definite structural errors. Retrying an invalid module without its
+    // signatures would add a misleading action failure.
+    if function_gap.is_some() && errors.iter().any(|error| (1..=5).contains(&error.phase)) {
         return Err(ordered_diagnostics(errors));
     }
     // An unsupported closed helper leaves its correction image unproved.
