@@ -26,7 +26,7 @@ VERSION_SWITCHERS = {
     ),
     "ja": (
         '<nav class="version-switcher" aria-label="ドキュメントのバージョン">'
-        '<a href="/Kakoi/v0.3.0/">v0.3.0</a>'
+        '<a href="/Kakoi/v0.3.0/ja/">v0.3.0</a>'
         '<span aria-current="page">v0.4.0</span></nav>'
     ),
 }

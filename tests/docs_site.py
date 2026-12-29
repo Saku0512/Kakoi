@@ -166,7 +166,9 @@ class DocumentationSite(unittest.TestCase):
                 self.assertEqual(document.body.get("data-publication"), "release", page)
                 self.assertNotIn('class="preview"', source, page)
                 self.assertIn('class="version-switcher"', source, page)
-                self.assertIn('href="/Kakoi/v0.3.0/"', source, page)
+                previous = "/Kakoi/v0.3.0/ja/" if "/ja/" in page.as_posix() \
+                    else "/Kakoi/v0.3.0/"
+                self.assertIn(f'href="{previous}"', source, page)
                 self.assertIn('aria-current="page">v0.4.0</span>', source, page)
             archive = output / "v0.3.0/en/index.html"
             self.assertEqual(
@@ -192,7 +194,7 @@ class DocumentationSite(unittest.TestCase):
                     split = urlsplit(href)
                     if split.scheme or split.netloc or href.startswith(("mailto:", "tel:", "#")):
                         continue
-                    if split.path == "/Kakoi/v0.3.0/":
+                    if split.path in {"/Kakoi/v0.3.0/", "/Kakoi/v0.3.0/ja/"}:
                         continue
                     self.assertTrue(split.path.startswith("/Kakoi/v0.4.0/"), (page, href))
 
