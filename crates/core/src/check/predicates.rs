@@ -1027,7 +1027,10 @@ fn evaluate<'d, 'a>(
             let Some(target) = target else {
                 return Ok(None);
             };
-            if let Some(set) = target.bounds {
+            if let Some(predicate) = target.integer {
+                budget.charge_domain(predicate.cost(), at)?;
+                Ok(plain(Value::Bool(predicate.contains(&n))))
+            } else if let Some(set) = target.bounds {
                 budget.charge_domain(set.cost(), at)?;
                 Ok(plain(Value::Bool(set.contains(&n))))
             } else {
