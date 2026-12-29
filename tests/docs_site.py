@@ -1,6 +1,7 @@
 """Integration checks for the checked-in bilingual static website."""
 
 from html.parser import HTMLParser
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -330,6 +331,25 @@ class DocumentationSite(unittest.TestCase):
             "This edition fixes the language rules for v0.3.0.",
             articles["language"],
         )
+        compiler = articles["compiler"]
+        source_digest = hashlib.sha256((ROOT / "docs/compiler.md").read_bytes()).hexdigest()
+        self.assertIn(
+            f'data-source-sha256="{source_digest}"',
+            (SITE / "en/reference/compiler/index.html").read_text("utf-8"),
+        )
+        for expected in (
+            "The packaged prorated charge",
+            "The booking batch combines",
+            "signed and unsigned fixed-width integers",
+            "Open character ranges are supported.",
+        ):
+            self.assertIn(expected, compiler)
+        links = parse(SITE / "en/reference/compiler/index.html").hrefs
+        self.assertIn("/Kakoi/ja/learn/", links)
+        self.assertIn(
+            "https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/docs/compatibility.md",
+            links,
+        )
 
     def test_root_is_the_english_portal(self):
         root = parse(SITE / "index.html")
@@ -380,6 +400,25 @@ class DocumentationSite(unittest.TestCase):
                 path = urlsplit(entry["url"]).path.removeprefix("/Kakoi/")
                 target = SITE / unquote(path) / "index.html"
                 self.assertTrue(target.is_file(), entry["url"])
+                fragment = urlsplit(entry["url"]).fragment
+                if fragment:
+                    self.assertIn(unquote(fragment), parse(target).ids, entry["url"])
+
+    def test_playground_byte_spans_select_unicode_source(self):
+        script = """import { readFileSync } from 'node:fs';
+globalThis.document = { querySelector: () => null, body: { dataset: {} } };
+const source = readFileSync(process.argv[1]);
+const module = await import('data:text/javascript;base64,' + source.toString('base64'));
+const text = 'fn main(){print("海🐚",bad);}';
+const start = new TextEncoder().encode(text.slice(0, text.indexOf('bad'))).length;
+const selected = module.selectionForByteSpan(text, { start, end: start + 3 });
+if (text.slice(selected.start, selected.end) !== 'bad') process.exit(1);
+"""
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script, str(SITE / "assets/playground.js")],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_documented_cli_commands_match_the_binary(self):
         compiler = ROOT / "target/debug/kakoi"

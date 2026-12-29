@@ -44,6 +44,16 @@ interface WorkerResponse {
   readonly error?: string;
 }
 
+// Compiler spans count UTF-8 bytes; textarea selections count UTF-16 code units.
+export function selectionForByteSpan(source: string, span: SourceSpan): SourceSpan {
+  const bytes = new TextEncoder().encode(source);
+  const decoder = new TextDecoder();
+  return {
+    start: decoder.decode(bytes.subarray(0, span.start)).length,
+    end: decoder.decode(bytes.subarray(0, span.end)).length,
+  };
+}
+
 function executeInWorker(
   workerUrl: string,
   source: string,
@@ -130,7 +140,8 @@ if (form && sourceInput && seedInput && runButton && output && status &&
       if (primary) {
         sourceInput.setAttribute("aria-invalid", "true");
         sourceInput.focus();
-        sourceInput.setSelectionRange(primary.span.start, primary.span.end);
+        const selection = selectionForByteSpan(sourceInput.value, primary.span);
+        sourceInput.setSelectionRange(selection.start, selection.end);
       }
     } catch (error) {
       status.textContent = labels.failed;

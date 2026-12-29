@@ -135,7 +135,7 @@ impl<'a> Parser<'a> {
                     _ => Correction::Bounce,
                 })
             }
-            "respawn" if self.tokens[self.pos + 1].raw == "(" => {
+            "respawn" if self.standalone_respawn() => {
                 self.pos += 2;
                 let replacement = self.reset_constant()?;
                 self.expect(")")?;
@@ -171,6 +171,33 @@ impl<'a> Parser<'a> {
             *slot = Some((value, action.span));
         }
         Ok(())
+    }
+
+    fn standalone_respawn(&self) -> bool {
+        if self
+            .tokens
+            .get(self.pos + 1)
+            .is_none_or(|token| token.raw != "(")
+        {
+            return false;
+        }
+        let mut depth = 0;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
+            match token.raw {
+                "(" => depth += 1,
+                ")" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self
+                            .tokens
+                            .get(index + 1)
+                            .is_some_and(|next| next.raw == ";");
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn reset_constant(&mut self) -> Result<Rc<Expr<'a>>> {

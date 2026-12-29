@@ -92,6 +92,25 @@ class Conformance(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"1.0 2 -1 1 3\n")
 
+    def test_bounded_float_array_equality_and_order(self):
+        self.src.write_text("""type Unit is float[0.0..1.0];
+            type Row is array<Unit>[unique:true,sorted:asc,len:2];
+            fn main(){let row:Row=[Unit(0.0),Unit(1.0)];print(row);}""", encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"[0.0, 1.0]\n")
+
+    def test_respawn_call_inside_expression_is_not_a_boundary_action(self):
+        self.src.write_text("""type T is int[0..10]{overflow=>respawn(1)+2;};
+            fn main(){print(T(11));}""", encoding="utf-8")
+        error = json.loads(self.cli("kakoi", "check", self.src,
+                                    "--diagnostic-format=json", status=1))
+        self.assertEqual(error["code"], "InvalidCorrection")
+        related, = error["related"]
+        self.assertEqual(related["message"], "unknown callee 'respawn'")
+        self.assertEqual(self.src.read_bytes()[related["span"]["start"]:related["span"]["end"]],
+                         b"respawn")
+
     def test_binary64_diagnostics_across_execution_engines(self):
         for expr, code in [("float(1)", "WrongType"), ("int(1.0)", "WrongType"),
                            ("1.0+1", "InvalidOperation"), ("2.0%1.0", "InvalidOperation"),
