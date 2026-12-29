@@ -35,7 +35,7 @@ jobs:
           python3 -B scripts/ci_scope.py
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || {
             [ "$GITHUB_EVENT_NAME" = pull_request ] &&
-            ! git diff --quiet "$DIFF_BASE" HEAD -- .github/workflows/{candidate,portability}.yml scripts/{release,native_release,windows_msi,provenance}.py
+            ! git diff --quiet "$DIFF_BASE" HEAD -- .github/workflows/{candidate,portability}.yml scripts/{release,native_release,native_dist,sbom,spdx_inventory,spdx_upstream,windows_msi,provenance}.py
           }; then
             echo "transfer=true" >> "$GITHUB_OUTPUT"
           fi
@@ -101,6 +101,13 @@ jobs:
           sh scripts/candidate.sh "$RUNNER_TEMP/candidate"
           digest=$(sha256sum "$RUNNER_TEMP/candidate/SHA256SUMS")
           echo "verified_sums=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Validate the sealed Debian SPDX document with upstream tools
+        if: steps.scope.outputs.mode == 'full' && steps.candidate.outcome == 'success'
+        run: |
+          apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv "$RUNNER_TEMP/spdx-venv"
+          "$RUNNER_TEMP/spdx-venv/bin/python" -m pip install 'spdx-tools==0.8.5'
+          "$RUNNER_TEMP/spdx-venv/bin/python" -B scripts/spdx_upstream.py "$RUNNER_TEMP/candidate" 1
       - name: Stage candidate evidence
         if: always() && steps.scope.outputs.mode == 'full'
         run: |

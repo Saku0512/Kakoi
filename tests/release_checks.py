@@ -136,6 +136,21 @@ class SBOMGraph(unittest.TestCase):
         for (name, version) in listed:
             self.assertEqual(selected[f"{name}@{version}"]["checksum"],
                              locked[(name, version)]["checksum"])
+        with patch.object(dist.subprocess, "check_output", side_effect=output):
+            native_rows, _ = dist.cargo_inventory(package.TARGET)
+        self.assertEqual({(row["name"], row["version"]) for row in native_rows}, set(listed))
+
+        foreign = next(p for p in packages if p["name"] not in package.WORKSPACE)
+        foreign["source"] = "registry+https://registry.example.invalid/index"
+        lock_data = tomllib.loads((package.ROOT / "Cargo.lock").read_text())
+        next(p for p in lock_data["package"] if (p["name"], p["version"]) ==
+             (foreign["name"], foreign["version"]))["source"] = foreign["source"]
+        with patch.object(package, "verify_cargo_notices"), \
+             patch.object(sbom.tomllib, "loads", return_value=lock_data), \
+             patch.object(sbom.subprocess, "check_output", side_effect=output):
+            for builder in (sbom.cargo_graph, lambda: dist.cargo_inventory(package.TARGET)):
+                with self.assertRaisesRegex(ValueError, "unsupported Cargo registry"):
+                    builder()
 
 
 class Comparison(unittest.TestCase):

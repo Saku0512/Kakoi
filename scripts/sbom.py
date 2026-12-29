@@ -16,7 +16,8 @@ from datetime import datetime, timezone
 import jsonschema
 
 import package
-from spdx_inventory import cargo_external_refs, check_cargo_purls, check_file_checksums, file_checksums
+from spdx_inventory import (cargo_external_refs, check_cargo_purls, check_file_checksums,
+                            file_checksums, require_crates_io)
 
 ROOT = package.ROOT
 NAME = "sbom.spdx.json"
@@ -78,10 +79,10 @@ def cargo_graph():
     for key, p in external.items():
         lock = locked.get(key, {})
         require(p.get("source") == lock.get("source") and
-                (p.get("source") or "").startswith("registry+") and
                 re.fullmatch(r"[0-9a-f]{64}", lock.get("checksum", "")) and
                 p.get("license") == listed[key],
                 f"unreviewed Cargo component {key}")
+        require_crates_io(p.get("source"))
         p["checksum"] = lock["checksum"]
     edges = set()
     for pid, node in nodes.items():

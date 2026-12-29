@@ -8,23 +8,23 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from spdx_tools.spdx.parser.parse_anything import parse_file
-from spdx_tools.spdx.validation.document_validator import validate_full_spdx_document
 from packageurl import PackageURL
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist
 import package
 import sbom
+from spdx_upstream import validate_documents
 from spdx_inventory import cargo_external_refs, check_cargo_purls, check_file_checksums, file_checksums
 
 
 class Compatibility(unittest.TestCase):
     def validate_upstream(self, document, directory):
-        path = directory / "fixture.spdx.json"
+        path = directory / "fixture.sbom.spdx.json"
         path.write_text(json.dumps(document), encoding="utf-8")
-        messages = validate_full_spdx_document(parse_file(str(path)))
-        self.assertEqual(messages, [], messages)
+        self.assertEqual(validate_documents(directory, 1), [path])
+        with self.assertRaisesRegex(ValueError, "expected 2 regular SPDX documents"):
+            validate_documents(directory, 2)
 
     def test_native_targets_and_rejected_components(self):
         row = {"name": "serde_json", "version": "1.0.157", "license": "MIT",
@@ -34,9 +34,11 @@ class Compatibility(unittest.TestCase):
             root = Path(tmp)
             for target in native_dist.SYSTEM:
                 with self.subTest(target=target):
+                    target_dir = root / target
+                    target_dir.mkdir()
                     document = native_dist.sbom("kakoi-fixture", target, "0.4.0", "1.85.1",
                                                 b"archive", files, [row])
-                    self.validate_upstream(document, root)
+                    self.validate_upstream(document, target_dir)
                     check_file_checksums(document["files"],
                                          {name: file_checksums(data) for name, data in files.items()})
                     check_cargo_purls(document["packages"], {(row["name"], row["version"])})
@@ -49,6 +51,7 @@ class Compatibility(unittest.TestCase):
                                      ("cargo", row["name"], row["version"]))
                     self.assertTrue(all("externalRefs" not in p for p in document["packages"]
                                         if p["name"] in native_dist.WORKSPACE or p["name"] == "rust-std"))
+            self.assertEqual(len(validate_documents(root, 7)), 7)
 
             entry = document["files"][0]
             original = json.loads(json.dumps(entry["checksums"]))

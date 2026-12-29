@@ -2,6 +2,13 @@
 import hashlib
 from urllib.parse import quote
 
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def require_crates_io(source):
+    if source != CRATES_IO_SOURCE:
+        raise ValueError(f"unsupported Cargo registry for crates.io PURL: {source}")
+
 
 def file_checksums(contents):
     # SPDX 2.3 requires SHA-1 for files; SHA-256 remains the integrity digest.

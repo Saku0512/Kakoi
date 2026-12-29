@@ -19,7 +19,8 @@ import zipfile
 
 import native_install as installer
 from package import WORKSPACE
-from spdx_inventory import cargo_external_refs, check_cargo_purls, check_file_checksums, file_checksums
+from spdx_inventory import (cargo_external_refs, check_cargo_purls, check_file_checksums,
+                            file_checksums, require_crates_io)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,9 +98,9 @@ def cargo_inventory(target):
         locked = lock.get((name, version), {})
         require(notice is not None and notice[0] == license_id and
                 p["source"] == locked.get("source") and
-                (p["source"] or "").startswith("registry+") and
                 re.fullmatch(r"[0-9a-f]{64}", locked.get("checksum", "")),
                 f"review external Cargo dependency and notice: {name} {version}")
+        require_crates_io(p["source"])
         rows.append({"name": name, "version": version, "license": license_id,
                      "copyright": notice[1], "source_sha256": locked["checksum"],
                      "scope": "normal" if (name, version, license_id) in normal else "build-only"})
