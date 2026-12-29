@@ -1,5 +1,6 @@
 """Replay the same effect traces through the installed interpreter and LLVM."""
 from itertools import product
+import json
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,28 @@ from unittest.mock import patch
 
 
 LEVELS = ("--interpret", "-O0", "-O1", "-O2", "-O3")
+ROOT = Path(__file__).resolve().parents[1]
+V040_ACCEPTED = {
+    "prorated-charge.koi": (
+        b"rate 2999 cents per 60 minutes\n"
+        b"below 92969/60 1549\n"
+        b"half 2999/2 1500\n"
+        b"above 86971/60 1450\n"
+        b"bounds 0 65535\n"
+    ),
+    "booking-batch.koi": (
+        b"rooms [101, 205, 410]\n"
+        b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+        b"{780, Alex, 410, 720, 9}]\n"
+        b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+        b"{780, Alex, 410, 720, 9}]\n"
+    ),
+}
+V040_REJECTED = {
+    # A leaf value is individually valid, but violates the enclosing record
+    # predicate.  Every engine must reject before emitting or committing it.
+    "booking-batch-invariant.koi": "ConstraintViolation",
+}
 POLICIES = r"""type Limit is int[-2..2]=>clamp;
 type Dial is int[-2..2]=>wrap;
 type Mirror is int[-2..2]=>bounce;
@@ -226,6 +249,31 @@ class Differential(unittest.TestCase):
                     run = ["kakoi", "run", path.name, level]
                     checked(path, level, run, (0, expected + b"9223372036854775808\n", b""), ranks="0")
                     checked(path, level, run, failure(expected, "ZeroDivisor"), ranks="1")
+
+    def test_v040_release_scenarios_and_failed_composite_write(self):
+        examples = ROOT / "examples"
+        for name, expected in V040_ACCEPTED.items():
+            source = examples / name
+            for level in LEVELS:
+                with self.subTest(name=name, level=level):
+                    checked(source, level, ["kakoi", "run", source.name, level],
+                            (0, expected, b""))
+
+        for name, code in V040_REJECTED.items():
+            source = examples / "rejected" / name
+            diagnostics = []
+            for level in LEVELS:
+                with self.subTest(name=name, level=level):
+                    result = subprocess.run(
+                        ["kakoi", "run", source.name, level, "--diagnostic-format=json"],
+                        cwd=source.parent, capture_output=True, timeout=45,
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    record = json.loads(result.stderr)
+                    self.assertEqual(record["code"], code)
+                    self.assertEqual(record["file"], source.name)
+                    diagnostics.append(result.stderr)
+            self.assertEqual(len(set(diagnostics)), 1)
 
     def test_nested_joins_and_policy_writes(self):
         self.exercise(POLICIES, policy_cases, count=216,

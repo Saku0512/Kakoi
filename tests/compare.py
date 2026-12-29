@@ -16,6 +16,7 @@ from function_cases import EXECUTION, SHARED
 from reservation_cases import SHARED as RESERVATION_SHARED
 from scalar import diagnostics
 from scalar_cases import CASES, Case
+from v040_cases import CASES as V040_SHARED, NAMES as V040_NAMES
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -25,8 +26,8 @@ from source_input import emit_input, example
 
 BASELINE = ROOT / "tests/coq-differences.json"
 
-# Named executable obligations from the expanded conformance map. Keep the
-# original source and independent Rust expectations in expanded_cases.py.
+# Named executable obligations from the curated shared maps. Keep the original
+# source and independent Rust expectations in their fixture modules.
 # Each feature here is compared as a primary verdict/code/byte span, not as
 # an execution trace; draw seeds and ranks do not affect either checker.
 EXPANDED_NAMES = (
@@ -38,11 +39,12 @@ EXPANDED_NAMES = (
     "boolean-draw-positive", "characters-positive", "utf8-bytes-negative",
     *(row.name for row in SHARED),
     *(row.name for row in RESERVATION_SHARED),
+    *V040_NAMES,
 )
 
 
 def expanded_inventory():
-    rows = [*expanded(), *SHARED, *RESERVATION_SHARED]
+    rows = [*expanded(), *SHARED, *RESERVATION_SHARED, *V040_SHARED]
     cases = {row.name: row for row in rows}
     if len(cases) != len(rows) or any(name not in cases for name in EXPANDED_NAMES):
         raise ValueError("missing or duplicate expanded shared fixture")

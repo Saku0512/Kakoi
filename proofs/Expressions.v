@@ -303,7 +303,8 @@ Fixpoint readExpression fuel ds fs env minP ts : diagnosed (expr*tokens)%type :=
       match n,xs with
       | S m,Mark "."::Name f::more => let! b := demand InvalidAggregate (fieldOf a f) in loop m b more
       | S m,Mark "["::more => let! (i,r) := parse env 1 more in let! tail := requireMark "]" r in
-        let! v := demand InvalidIndex (selectAt a i) in loop m v tail
+        let! v := withinSite (OperatorSite "[" (untilSemicolon more) false)
+          (demand InvalidIndex (selectAt a i)) in loop m v tail
       | S m,Name "in"::more => if minP <=? 3 then
         let! (t,suffix) := demand UnknownType (readType ds more) in
         let! b := demand WrongType (membership a t) in loop m b suffix else Accepted (a,xs)
