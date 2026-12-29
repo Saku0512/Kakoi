@@ -1949,6 +1949,96 @@ impl<'a> Checker<'a> {
         })
     }
 
+    fn array_membership_loop(
+        &mut self,
+        at: Span,
+        array: Candidate<'a>,
+        source: &Domain<'a>,
+        target: &Domain<'a>,
+    ) -> Result<Reg> {
+        // A parameter or a loop-carried array has no fixed compile-time
+        // length. Check its elements in KIR so the observation is exact for
+        // the value at this site, including empty and nested arrays.
+        let length = self.apply(at, Op::ArrayLen, vec![array.id])?;
+        let zero = self.constant(at, Value::Int(BigInt::ZERO))?;
+        let yes = self.constant(at, Value::Bool(true))?;
+        let header = self.program.0.len() + 1;
+        self.mark(
+            at,
+            Inst::Jump(Edge {
+                target: header,
+                args: vec![array.id, length, zero, yes],
+            }),
+        );
+        self.mark(at, Inst::Block);
+        let array_head = self.push(at, Inst::Param, Some(self.fact(array.id).clone()))?;
+        let length_head = self.push(at, Inst::Param, Some(self.fact(length).clone()))?;
+        let index_head = self.push(at, Inst::Param, Some(Value::Int(BigInt::ZERO)))?;
+        let good_head = self.push(at, Inst::Param, Some(Value::Bool(true)))?;
+        let within = self.apply(at, Op::Lt, vec![index_head, length_head])?;
+        let active = self.apply(at, Op::Both, vec![within, good_head])?;
+        let branch = self.mark(
+            at,
+            Inst::Branch(
+                active,
+                Edge {
+                    target: 0,
+                    args: vec![],
+                },
+                Edge {
+                    target: 0,
+                    args: vec![],
+                },
+            ),
+        );
+        let body = self.mark(at, Inst::Block);
+        let array_body = self.push(at, Inst::Param, Some(self.fact(array.id).clone()))?;
+        let length_body = self.push(at, Inst::Param, Some(self.fact(length).clone()))?;
+        let index_body = self.push(at, Inst::Param, Some(Value::Int(BigInt::ZERO)))?;
+        let item = self.push(
+            at,
+            Inst::Apply(Op::Index, vec![array_body, index_body]),
+            Some(Self::placeholder(source)),
+        )?;
+        if matches!(source.ty, Type::Array(_) | Type::Record(_)) {
+            self.aggregate_domains.insert(item, source.clone());
+        }
+        let tested = self.membership(
+            at,
+            Candidate {
+                id: item,
+                width: source.width,
+                name: source.name,
+                knowledge: Knowledge::TypeOnly,
+                pending: false,
+            },
+            target.clone(),
+        )?;
+        let one = self.constant(at, Value::Int(1.into()))?;
+        let next_index = self.apply(at, Op::Add, vec![index_body, one])?;
+        self.mark(
+            at,
+            Inst::Jump(Edge {
+                target: header,
+                args: vec![array_body, length_body, next_index, tested.id],
+            }),
+        );
+        let exit = self.mark(at, Inst::Block);
+        let result = self.push(at, Inst::Param, Some(Value::Bool(false)))?;
+        self.program.0[branch].inst = Inst::Branch(
+            active,
+            Edge {
+                target: body,
+                args: vec![array_head, length_head, index_head],
+            },
+            Edge {
+                target: exit,
+                args: vec![good_head],
+            },
+        );
+        Ok(result)
+    }
+
     pub(super) fn membership(
         &mut self,
         at: Span,
@@ -1956,6 +2046,12 @@ impl<'a> Checker<'a> {
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
         if let Type::Array(expected) = d.ty {
+            let target = d.element.as_ref().ok_or_else(|| {
+                at.error(
+                    DiagnosticCode::InternalError,
+                    "array element domain is missing",
+                )
+            })?;
             let source = self.aggregate_domains.get(&v.id).cloned().or_else(|| {
                 v.name
                     .and_then(|name| self.types.get(name).cloned().flatten())
@@ -1969,7 +2065,99 @@ impl<'a> Checker<'a> {
                     "membership requires a compatible array element type",
                 ));
             }
-            let test = self.validation_stages(at, v, &d, None)?;
+            let element = source
+                .as_ref()
+                .and_then(|source| source.element.as_ref())
+                .unwrap_or(target)
+                .as_ref()
+                .clone();
+            let test = if v.knowledge == Knowledge::Constant {
+                let Value::Array(_, items) = self.fact(v.id) else {
+                    unreachable!("array candidate has an array fact")
+                };
+                let items = items.to_vec();
+                let mut combined = None;
+                for (index, fact) in items.into_iter().enumerate() {
+                    self.budget.charge_domain(1, at)?;
+                    let prior_truth = combined
+                        .map(|old| matches!(self.fact(old), Value::Bool(true)))
+                        .unwrap_or(true);
+                    let branch = combined.map(|old| {
+                        self.mark(
+                            at,
+                            Inst::Branch(
+                                old,
+                                Edge {
+                                    target: 0,
+                                    args: vec![],
+                                },
+                                Edge {
+                                    target: 0,
+                                    args: vec![],
+                                },
+                            ),
+                        )
+                    });
+                    let rhs = branch.map(|_| self.mark(at, Inst::Block));
+                    let index = self.constant(at, Value::Int(index.into()))?;
+                    let id =
+                        self.push(at, Inst::Apply(Op::Index, vec![v.id, index]), Some(fact))?;
+                    if matches!(element.ty, Type::Array(_) | Type::Record(_)) {
+                        self.aggregate_domains.insert(id, element.clone());
+                    }
+                    let was_skipped = self.skipped;
+                    self.skipped |= !prior_truth;
+                    let tested = self.membership(
+                        at,
+                        Candidate {
+                            id,
+                            width: element.width,
+                            name: element.name,
+                            knowledge: v.knowledge,
+                            pending: false,
+                        },
+                        target.as_ref().clone(),
+                    );
+                    self.skipped = was_skipped;
+                    let next = tested?.id;
+                    combined = Some(match (combined, branch, rhs) {
+                        (None, _, _) => next,
+                        (Some(old), Some(branch), Some(rhs)) => {
+                            let fact = if prior_truth {
+                                self.fact(next).clone()
+                            } else {
+                                Value::Bool(false)
+                            };
+                            let join = self.program.0.len() + 1;
+                            self.mark(
+                                at,
+                                Inst::Jump(Edge {
+                                    target: join,
+                                    args: vec![next],
+                                }),
+                            );
+                            self.mark(at, Inst::Block);
+                            self.program.0[branch].inst = Inst::Branch(
+                                old,
+                                Edge {
+                                    target: rhs,
+                                    args: vec![],
+                                },
+                                Edge {
+                                    target: join,
+                                    args: vec![old],
+                                },
+                            );
+                            self.push(at, Inst::Param, Some(fact))?
+                        }
+                        _ => unreachable!(),
+                    });
+                }
+                combined.map_or_else(|| self.constant(at, Value::Bool(true)), Ok)?
+            } else {
+                self.array_membership_loop(at, v, &element, target)?
+            };
+            let test = self.validation_stages(at, v, &d, Some(test))?;
             return Ok(Candidate {
                 id: test,
                 width: None,

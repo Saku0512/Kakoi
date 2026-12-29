@@ -439,6 +439,38 @@ fn array_constraints_validate_length_order_and_uniqueness() {
 }
 
 #[test]
+fn array_membership_checks_every_element_without_correcting_it() {
+    let source = "type Small is int[0..1]=>clamp;
+        type Row is array<Small>;
+        fn main(){
+            let empty:array<int>=[];
+            print([2] in Row,[0,1] in Row,empty in Row);
+            print([[0],[2]] in array<Row>,[[0],[1]] in array<Row>);
+        }";
+    assert_eq!(run(source), b"false true true\nfalse true\n");
+}
+
+#[test]
+fn dynamic_array_membership_checks_elements_and_outer_rules() {
+    let source = "type Small is int[0..1];
+        type Row is array<Small>[len:1..2,unique:true];
+        fn inspect(raw:array<int>){print(raw in Row);}
+        fn main(){inspect([2]);inspect([0,1]);inspect([1,1]);inspect([]);}";
+    assert_eq!(run(source), b"false\ntrue\nfalse\nfalse\n");
+
+    let nested = "type Small is int[0..1];type Row is array<Small>;
+        fn inspect(raw:array<array<int>>){print(raw in array<Row>);}
+        fn main(){inspect([[0],[2]]);inspect([[0],[1]]);inspect([]);}";
+    assert_eq!(run(nested), b"false\ntrue\ntrue\n");
+
+    let pattern = "type Word is string[pattern:/^[A-Z]+$/];
+        type Words is array<Word>;
+        fn inspect(raw:array<string>){print(raw in Words);}
+        fn main(){inspect([\"OK\"]);inspect([\"no\"]);inspect([]);}";
+    assert_eq!(run(pattern), b"true\nfalse\ntrue\n");
+}
+
+#[test]
 fn array_constraints_apply_after_element_correction() {
     let source = "type Hour is int[0..23]=>wrap;
         type Schedule is array<Hour>[len:2,sorted:asc,unique:true];
