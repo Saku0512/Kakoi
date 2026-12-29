@@ -477,6 +477,19 @@ fn dynamic_array_membership_checks_elements_and_outer_rules() {
         }
         fn main(){inspect([2]);}";
     assert_eq!(run(flow), b"false\ntrue\n");
+
+    let branching = "type Small is int[0..1];type Row is array<Small>;
+        fn main(){let mut raw:array<int>=[2];
+            if(raw in Row){print(1);}else{print(0);}
+            raw=[1];if(raw in Row){print(1);}
+        }";
+    assert_eq!(run(branching), b"0\n1\n");
+
+    let symbolic = "type Small is int[0..1];type Row is array<Small>;
+        fn inspect(flag:bool){let mut raw:array<int>=[2];
+            if(flag){raw=[0,1];}print(raw in Row);}
+        fn main(){inspect(false);inspect(true);}";
+    assert_eq!(run(symbolic), b"false\ntrue\n");
 }
 
 #[test]

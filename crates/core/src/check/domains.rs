@@ -2071,7 +2071,9 @@ impl<'a> Checker<'a> {
                 .unwrap_or(target)
                 .as_ref()
                 .clone();
-            let test = if v.knowledge == Knowledge::Constant {
+            let known = v.knowledge == Knowledge::Constant
+                || v.knowledge == Knowledge::Flow && !self.symbolic && !self.skipped;
+            let test = if known {
                 let Value::Array(_, items) = self.fact(v.id) else {
                     unreachable!("array candidate has an array fact")
                 };
@@ -2159,17 +2161,25 @@ impl<'a> Checker<'a> {
             };
             // The loop's compile-time Boolean is only a placeholder. Its
             // runtime result must not make later array rules look unreachable.
-            let knowledge = if v.knowledge == Knowledge::Constant {
-                Knowledge::Constant
+            let stage_knowledge = if known {
+                v.knowledge
             } else {
                 Knowledge::TypeOnly
             };
-            let test = self.validation_stages(at, Candidate { knowledge, ..v }, &d, Some(test))?;
+            let test = self.validation_stages(
+                at,
+                Candidate {
+                    knowledge: stage_knowledge,
+                    ..v
+                },
+                &d,
+                Some(test),
+            )?;
             return Ok(Candidate {
                 id: test,
                 width: None,
                 name: None,
-                knowledge,
+                knowledge: v.knowledge,
                 pending: false,
             });
         }
