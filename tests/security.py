@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import check_workflows as policy
 import cleanup_branch as cleanup
 import package
+import site_publication
 
 
 class SecurityDocs(unittest.TestCase):
@@ -485,8 +486,9 @@ class Workflows(unittest.TestCase):
 
     def test_pages_publish_only_from_main_after_checked_build(self):
         source = policy.read(ROOT / ".github/workflows/pages-preview.yml")
-        self.assertEqual(source["on"], {"push": {"branches": ["main"]}})
-        for change in ("pr trigger", "other branch", "release trigger", "manual trigger",
+        self.assertEqual(source["on"], {"push": {"branches": ["main"]},
+                                        "workflow_dispatch": {}})
+        for change in ("pr trigger", "other branch", "release trigger", "missing manual trigger",
                        "skip build", "extra write", "unchecked artifact"):
             doc = deepcopy(source)
             if change == "pr trigger":
@@ -495,8 +497,8 @@ class Workflows(unittest.TestCase):
                 doc["on"]["push"]["branches"] = ["release/v*"]
             elif change == "release trigger":
                 doc["on"]["release"] = {"types": ["published"]}
-            elif change == "manual trigger":
-                doc["on"]["workflow_dispatch"] = {}
+            elif change == "missing manual trigger":
+                del doc["on"]["workflow_dispatch"]
             elif change == "skip build":
                 doc["jobs"]["deploy"]["needs"] = []
             elif change == "extra write":
@@ -505,6 +507,29 @@ class Workflows(unittest.TestCase):
                 doc["jobs"]["build"]["steps"][2]["run"] = "exit 0"
             with self.subTest(change=change), self.assertRaises(ValueError):
                 policy.workflow("pages-preview.yml", doc)
+
+    def test_pages_wait_for_a_published_release_at_the_checked_revision(self):
+        revision = "a" * 40
+        release = {"tag_name": "v0.4.0", "draft": False, "prerelease": False,
+                   "published_at": "2026-12-29T00:00:00Z"}
+        tag = {"object": {"type": "commit", "sha": revision}}
+        records = {"releases/tags/v0.4.0": release, "git/ref/tags/v0.4.0": tag}
+        fetch = records.get
+
+        self.assertEqual(site_publication.select_mode(revision, fetch), "release")
+        self.assertEqual(site_publication.select_mode("b" * 40, fetch), "none")
+        records["releases/tags/v0.4.0"] = None
+        self.assertEqual(site_publication.select_mode(revision, fetch), "none")
+        for state in ({"draft": True}, {"prerelease": True}):
+            records["releases/tags/v0.4.0"] = release | state
+            self.assertEqual(site_publication.select_mode(revision, fetch), "none")
+        records["releases/tags/v0.4.0"] = release
+        records["git/ref/tags/v0.4.0"] = {"object": {"type": "tag", "sha": "c" * 40}}
+        records["git/tags/" + "c" * 40] = {"object": {"type": "commit", "sha": revision}}
+        self.assertEqual(site_publication.select_mode(revision, fetch), "release")
+        records["git/tags/" + "c" * 40] = {"object": {"type": "tree", "sha": revision}}
+        with self.assertRaisesRegex(ValueError, "does not name a commit"):
+            site_publication.select_mode(revision, fetch)
 
     def test_confirmation_records_only_the_checked_commit(self):
         security = policy.read(ROOT / ".github/workflows/security.yml")

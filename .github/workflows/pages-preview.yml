@@ -2,6 +2,7 @@ name: Pages documentation
 on:
   push:
     branches: [main]
+  workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
@@ -9,17 +10,21 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publication:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - id: mode
-        name: Select stable publication
-        run: |
-          set -eu
-          echo "mode=release" >> "$GITHUB_OUTPUT"
+        name: Select published stable revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/site_publication.py
   build:
     needs: publication
     if: needs.publication.outputs.mode != 'none'
