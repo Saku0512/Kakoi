@@ -85,7 +85,7 @@ Proof. rewrite exact_attack_bytes. exact attack_file_safe. Qed.""")
     print("""Theorem draft_status_safe : Modules.fileSafe 120 fromNames.
 Proof. apply Modules.typecheck_sound. vm_compute. reflexivity. Qed.""")
     emit_input("fromReturning", ownership)
-    print("""Example draft_declared_return_destinations_reject : Modules.typeCheck 120 fromReturning = false.
+    print("""Example draft_declared_return_destinations_reject : ModuleTests.rejects fromReturning = true.
 Proof. vm_compute. reflexivity. Qed.""")
     for name in ("fromDraft", "fromStatements", "fromNames"):
         print(f"""Theorem agreement_{name} : agreement 120 {name}.
