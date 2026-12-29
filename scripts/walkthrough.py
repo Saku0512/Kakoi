@@ -8,7 +8,8 @@ MATRIX = "docs/compatibility.md"
 BAD = "examples/rejected/identifier.koi"
 SAMPLES = ("examples/clock.koi", "examples/battle.koi", "examples/die.koi",
            "examples/identifier.koi", BAD, "examples/guard.koi",
-           "examples/sum.koi", "examples/functions.koi")
+           "examples/sum.koi", "examples/functions.koi",
+           "examples/prorated-charge.koi", "examples/booking-batch.koi")
 FILES = (*GUIDES, MATRIX, *SAMPLES)
 
 # Only these invocations run. Never pass Markdown to a shell.
@@ -28,6 +29,8 @@ COMMANDS = (
     "run examples/functions.koi -O3",
     "check --declarations examples/functions.koi",
     "repl <<'KOI'",
+    "run examples/prorated-charge.koi --interpret",
+    "run examples/booking-batch.koi -O3",
 )
 
 

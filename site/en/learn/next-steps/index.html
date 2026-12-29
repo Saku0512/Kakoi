@@ -34,7 +34,7 @@ kakoi run example.koi --interpret
 kakoi run example.koi -O0</code></pre>
 <p>Record the compiler revision when comparing results. Use <code>--seed</code> for programs with draws, JSON diagnostics for automation, and both execution paths when qualifying observable behavior. A successful example proves only that case on that build.</p>
 <h2 id="boundaries">Conformance and roadmap boundaries</h2>
-<p>Language edition v0.3.0 includes core rules and separately gated extensions. The compiler v0.4.0 branch implements a documented subset; some arrays, counted draws, weighted sampling, <code>float</code>, <code>rational</code>, and extension behaviors remain outside executable coverage. <code>UnsupportedCore</code> is an implementation boundary, not a rewrite of the language definition.</p>
+<p>Language edition v0.3.0 includes core rules and separately gated extensions. The compiler v0.4.0 branch executes fixed-width integers, <code>float</code>, <code>rational</code>, constrained arrays and directional corrections. Payload enums, counted draws, weighted sampling, lifetime values and extension behaviors remain outside executable coverage. <code>UnsupportedCore</code> is an implementation boundary, not a rewrite of the language definition.</p>
 <p>Conformance tests, Rust tests, and selected Coq comparisons increase confidence but do not prove the entire compiler, LLVM lowering, runtime, or all generated binaries. Consult the repository roadmap for planned implementation milestones; do not infer delivery dates from language syntax.</p>
 <h2 id="project-model">Build a project model</h2>
 <p>Start from domain vocabulary rather than storage primitives:</p>

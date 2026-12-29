@@ -75,10 +75,10 @@
 <p>標準の導入先は <code>$HOME/.local/opt/kakoi/versions</code> で、管理対象の起動コマンドは <code>$HOME/.local/bin</code> に置かれます。次回以降のシェルでも使う場合は、その bin ディレクトリをシェルの起動設定で PATH に加えてください。別の場所へ導入する場合は、実行前に絶対パスの <code>KAKOI_INSTALL_PREFIX</code> を指定し、その <code>bin</code> ディレクトリを PATH に追加します。</p>
 <p>実行前にスクリプトを確認する場合や公開済みのバージョンを固定する場合は、保存して正確なタグを指定します。</p>
 <div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">-fsSL</span> https://saku0512.github.io/Kakoi/install.sh <span class="at">-o</span> install.sh</span>
-<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh install v0.2.0</span></code></pre></div>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh install v0.3.0</span></code></pre></div>
 <p>最新安定版への更新は one-liner を再実行します。取得の失敗や中断では、以前の有効なバージョンが保持されます。導入済みの旧版へ切り替えるか、指定した版を削除する場合は次を使います。</p>
-<div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh rollback v0.2.0</span>
-<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh uninstall v0.2.0</span></code></pre></div>
+<div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh rollback v0.3.0</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="fu">sh</span> install.sh uninstall v0.3.0</span></code></pre></div>
 <p>削除時に管理対象の配布ディレクトリへ変更・追加したファイルがあると削除を拒否します。手動取得とチェックサム確認には、<strong>同じ</strong><a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>のアーカイブ、<code>.sha256</code>、依存関係メタデータ、notice、SBOM を使ってください。<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/docs/native_distribution.md">ネイティブ配布ガイド</a>に手順があります。</p>
 <h2 id="windows-msi">Windows x86-64 MSI（コンパイラ v0.4.0）</h2>
 <p>v0.4.0 のリリースページに配布物が掲載されたら、<strong>同じリリース</strong>から <code>kakoi-0.4.0+gREVISION-x86_64-pc-windows-msvc.msi</code> と対応する <code>.msi.sha256</code> を空のディレクトリへ保存します。開く前に PowerShell で MSI を検証します。</p>

@@ -2,6 +2,16 @@
 
 Compiler versions follow [Semantic Versioning](https://semver.org/). The [language specification](docs/language-specification.md) has its own version and release history.
 
+## Compiler v0.4.0
+
+- Add checked signed and unsigned fixed-width integers, exact rationals and IEEE 754 binary64 values with explicit cross-category conversions and stable output.
+- Add open and strided ranges, independent underflow and overflow actions, checked `respawn` constants and pure custom corrections.
+- Add arrays, checked indexing, length, ordering and uniqueness constraints, and atomic nested record/array updates that preserve the original value on failure.
+- Ship exact prorated-charge and grouped-booking examples. Exercise accepted and rejected scenarios from every installed archive in the interpreter and native `-O0` through `-O3`.
+- Extend the shared Rust/Coq corpus to 195 inputs: 193 comparable results agree exactly, with one documented unsupported case and one documented resource-limit difference.
+- Qualify all seven native archives, the POSIX installer and Windows MSI with checksums, SPDX SBOMs, dependency and notice inventories, protected provenance, and versioned Pages.
+- Continue targeting language edition v0.3.0. Compiler v0.4.0 does not create a new language edition or silently enable extensions.
+
 ## Compiler v0.3.0
 
 - Type declarations now use `is`. Migrate `type Count = int[0..10];` to `type Count is int[0..10];`.

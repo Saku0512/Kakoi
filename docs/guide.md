@@ -1,6 +1,6 @@
 # From midnight to a guarded bonus
 
-[日本語](guide.ja.md) · [Compiler v0.3.0 candidate compatibility](compatibility.md)
+[日本語](guide.ja.md) · [Compiler v0.4.0 candidate compatibility](compatibility.md)
 
 Use the installed `kakoi` from this build. Start in the repository root or the directory you extracted from the Linux archive. In a POSIX shell, enter each command without the leading `$` prompt. For each session, paste the whole input through the closing `KOI`. Run the two failing checks separately if your shell stops on errors.
 
@@ -108,7 +108,7 @@ The [battle](../examples/battle.koi) combines loops and draws in one `fn main()`
 
 ## 6. Follow a return through a loop
 
-Use a v0.3.0 candidate build for this section. Its workspace version is 0.3.0; use the revision to identify the exact build. In [sum.koi](../examples/sum.koi), `main` prints the result of a call to `sum()`. It adds every integer from 1 through 129 exactly once.
+Use a v0.4.0 candidate build for this section. Its workspace version is 0.4.0; use the revision to identify the exact build. In [sum.koi](../examples/sum.koi), `main` prints the result of a call to `sum()`. It adds every integer from 1 through 129 exactly once.
 
 ```console
 $ kakoi run examples/sum.koi --interpret
@@ -144,3 +144,27 @@ KOI
 ```
 
 The shared Coq comparison checks selected verdicts and primary diagnostic byte ranges. Installed tests compare program output and controlled draws. These tests provide no general proof of the Rust compiler, LLVM lowering, runtime or generated binaries.
+
+## 7. Calculate an exact prorated charge
+
+[prorated-charge.koi](../examples/prorated-charge.koi) uses exact `rational` arithmetic, checked integer conversion and explicit half-up rounding. The interpreter prints normalized fractions and the final cent amounts without binary floating-point drift.
+
+```console
+$ kakoi run examples/prorated-charge.koi --interpret
+rate 2999 cents per 60 minutes
+below 92969/60 1549
+half 2999/2 1500
+above 86971/60 1450
+bounds 0 65535
+```
+
+## 8. Validate and update a booking batch
+
+[booking-batch.koi](../examples/booking-batch.koi) stores reservations in a constrained array, requires sorted distinct room IDs and updates one nested field atomically. The native `-O3` path must produce the same batch as the interpreter.
+
+```console
+$ kakoi run examples/booking-batch.koi -O3
+rooms [101, 205, 410]
+original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]
+updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]
+```

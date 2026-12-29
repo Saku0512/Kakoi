@@ -187,6 +187,31 @@ def verify(root: Path, compiler: Path) -> None:
     if records[0] != records[1]:
         raise ValueError(f"localized reservation diagnostics disagree: {records!r}")
 
+    documented_programs = (
+        (
+            "$ kakoi run examples/prorated-charge.koi --interpret",
+            b"rate 2999 cents per 60 minutes\nbelow 92969/60 1549\n"
+            b"half 2999/2 1500\nabove 86971/60 1450\nbounds 0 65535\n",
+        ),
+        (
+            "$ kakoi run examples/booking-batch.koi --interpret",
+            b"rooms [101, 205, 410]\n"
+            b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n"
+            b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n",
+        ),
+    )
+    for block, (expected_command, expected_output) in zip(
+        blocks[0][2:], documented_programs, strict=True,
+    ):
+        command, _ = block.split("\n", 1)
+        if command != expected_command:
+            raise ValueError(f"unexpected v0.4 command: {command}")
+        result = run(compiler, root, command.removeprefix("$ kakoi ").split())
+        if result.stdout != expected_output or result.stderr:
+            raise ValueError(f"v0.4 tutorial output changed: {result!r}")
+
     language_pages = [(root / name).read_text("utf-8") for name in LANGUAGE_GUIDES]
     examples = [html_code_blocks(page, "kakoi") for page in language_pages]
     if len(examples[0]) != 1 or examples[0] != examples[1]:

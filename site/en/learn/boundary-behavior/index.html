@@ -67,7 +67,7 @@ type Position is int[0..10] =&gt; bounce;
 fn main() {
     print(Level(-2), Position(13));
 }</code></pre>
-<p>A policy block can separate directions in  language v0.3.0. Directional policy blocks are outside the current executable subset.</p>
+<p>A policy block can separate directions in language v0.3.0. Compiler v0.4.0 executes independent underflow and overflow actions and checks every corrected result once.</p>
 <pre class="text"><code>type Mixed is int[0..10] {
     underflow =&gt; clamp;
     overflow =&gt; bounce;

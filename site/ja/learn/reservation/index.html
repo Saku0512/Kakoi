@@ -46,6 +46,20 @@ rejected</code></pre>
 <pre class="console"><code>$ kakoi check examples/rejected/reservation-reversed.koi --diagnostic-format=json
 ConstraintViolation</code></pre>
 <p>値を <code>start: 540, end: 600</code> に変更します。半開区間の滞在時間が正になり、<code>kakoi check</code> は何も表示せず成功します。<code>RoomId(...)</code> と <code>UserId(...)</code> は対応するフィールドに残してください。入れ替えると、区間とは別の <code>WrongType</code> になります。</p>
+<h2 id="exact-charge">日割り料金を正確に計算する</h2>
+<p>配布物に含まれる <code>prorated-charge.koi</code> は、正確な <code>rational</code> 演算、検査付き整数変換、明示した四捨五入を使います。プログラムがセント額を選ぶまで分数を正確に保ちます。</p>
+<pre class="console"><code>$ kakoi run examples/prorated-charge.koi --interpret
+rate 2999 cents per 60 minutes
+below 92969/60 1549
+half 2999/2 1500
+above 86971/60 1450
+bounds 0 65535</code></pre>
+<h2 id="booking-batch">予約バッチを検証して更新する</h2>
+<p>配布物に含まれる <code>booking-batch.koi</code> は、制約付き配列、昇順で重複しない部屋 ID、コピーセマンティクス、ネストしたフィールドのアトミック更新を組み合わせます。候補版の適格性検査では、すべてのネイティブ最適化レベルがこのインタプリタ結果と一致することを別に要求します。</p>
+<pre class="console"><code>$ kakoi run examples/booking-batch.koi --interpret
+rooms [101, 205, 410]
+original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]
+updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]</code></pre>
 <h2 id="common-mistake">よくある間違い</h2>
 <p>逆順区間へポリシーを追加し、業務入力を暗黙に変えることで「修正」しないでください。逆順が不正入力、利用者向け検証、意図した正規化のどれかを決め、その境界を明示的にモデル化します。</p>
 <h2 id="exercise">練習</h2>
@@ -60,7 +74,7 @@ ConstraintViolation</code></pre>
 </article>
 <nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/ja/learn/diagnostics/">前へ: 診断を読む</a><a href="/Kakoi/ja/learn/next-steps/">次へ: 次のステップ</a></nav>
 </main>
-<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#start-from-clock">時計から始める</a></li><li><a href="#model-a-reservation">予約をモデル化する</a></li><li><a href="#correct-an-interval">拒否された区間を修正する</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#verification-boundary">検証する範囲</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#start-from-clock">時計から始める</a></li><li><a href="#model-a-reservation">予約をモデル化する</a></li><li><a href="#correct-an-interval">拒否された区間を修正する</a></li><li><a href="#exact-charge">日割り料金を正確に計算する</a></li><li><a href="#booking-batch">予約バッチを検証して更新する</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#verification-boundary">検証する範囲</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
 </div><footer class="portal-footer"><div class="footer-inner">
 <nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
 <a href="/Kakoi/ja/learn/">ドキュメント</a>
