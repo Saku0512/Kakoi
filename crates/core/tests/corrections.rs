@@ -301,6 +301,38 @@ fn custom_actions_use_the_raw_candidate_once_and_validate_the_result() {
 }
 
 #[test]
+fn custom_actions_resolve_pure_helpers_without_confusing_respawn_with_the_builtin() {
+    run(
+        "type T is int[0..1] { overflow => respawn(0) + 0; };
+         fn respawn(i: int) -> int { return i; }
+         fn main() { print(T(2)); }",
+        "0\n",
+    );
+    run(
+        "type T is int[0..1] { overflow => respawn(1); };
+         fn respawn(i: int) -> int { return i - 1; }
+         fn main() { print(T(2)); }",
+        "1\n",
+    );
+    run(
+        "type T is int[0..1] { overflow => fix(value); };
+         fn fix(i: int) -> int { return i - i; }
+         fn main() { let n: int = ?int[2..3]; print(T(n)); }",
+        "0\n",
+    );
+
+    let impure = "type T is int[0..1] { overflow => fix(value); };
+        fn fix(i: int) -> int { print(i); return 0; }
+        fn main() { print(T(2)); }";
+    assert_eq!(check(impure.as_bytes()).unwrap_err().code, "InvalidEffect");
+
+    let large = "type T is int[0..1] { overflow => fix(value); };
+        fn fix(i: int) -> int { return i - i; }
+        fn main() { let n: int = ?int[2..258]; print(T(n)); }";
+    assert_eq!(check(large.as_bytes()).unwrap_err().code, "ResourceLimit");
+}
+
+#[test]
 fn policy_failures_keep_source_order_and_duplicate_directions_are_rejected() {
     let source = "type T is int[0..10]=>respawn(5);fn main(){let x:T=T(1/0);}";
     let error = check(source.as_bytes()).unwrap_err();

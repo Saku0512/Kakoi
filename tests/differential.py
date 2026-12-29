@@ -275,6 +275,25 @@ class Differential(unittest.TestCase):
                     diagnostics.append(result.stderr)
             self.assertEqual(len(set(diagnostics)), 1)
 
+    def test_pure_helper_in_custom_correction_at_every_level(self):
+        programs = (
+            ("type T is int[0..1] { overflow => respawn(0) + 0; };"
+             "fn respawn(i: int) -> int { return i; }"
+             "fn main() { print(T(2)); }", (None,)),
+            ("type T is int[0..1] { overflow => fix(value); };"
+             "fn fix(i: int) -> int { return i-i; }"
+             "fn main() { let n: int = ?int[2..3]; print(T(n)); }", ("0", "1")),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "helper.koi"
+            for program, ranks in programs:
+                source.write_text(program, encoding="utf-8")
+                for level in LEVELS:
+                    for rank in ranks:
+                        with self.subTest(program=program, level=level, rank=rank):
+                            checked(source, level, ["kakoi", "run", source.name, level],
+                                    (0, b"0\n", b""), ranks=rank)
+
     def test_nested_joins_and_policy_writes(self):
         self.exercise(POLICIES, policy_cases, count=216,
                       kir_draws=(b"int[-5..-5 | -1..-1 | 1..1 | 5..5]", b"bool", b"int[0..255]"))

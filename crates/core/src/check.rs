@@ -965,11 +965,47 @@ impl<'a> Checker<'a> {
                 }),
             },
         );
-        let result = self.expr(expr);
+        let module = self.module;
+        if !self.call_sigs.is_empty()
+            && predicates::calls_closed_function(expr, &self.predicate_functions)
+        {
+            self.module = true;
+        }
+        let mut result = self.expr(expr);
+        self.module = module;
         self.locals.0.pop();
         let action_errors = self.errors.split_off(before);
         if let Some(error) = action_errors.into_iter().next() {
             return Err(error);
+        }
+        // The structural function pass needs the actual value of a pure
+        // closed helper to prove a correction of a known candidate. The KIR
+        // expression above still checks the call's signature and argument
+        // types; only a successfully evaluated pure expression is folded.
+        if value.knowledge == Knowledge::Constant
+            && predicates::calls_closed_function(expr, &self.predicate_functions)
+        {
+            if let Some(candidate) = result {
+                let raw = self.fact(value.id).clone();
+                let functions = Arc::clone(&self.predicate_functions);
+                let evaluated = predicates::evaluate_closed_value(
+                    expr,
+                    &raw,
+                    domain,
+                    &functions,
+                    &mut self.budget,
+                )?;
+                if let Some(closed) = evaluated {
+                    if closed.ty() == self.fact(candidate.id).ty() {
+                        let id = self.constant(expr.span, closed)?;
+                        result = Some(Candidate {
+                            id,
+                            knowledge: Knowledge::Constant,
+                            ..candidate
+                        });
+                    }
+                }
+            }
         }
         result.ok_or_else(|| at.gap("boundary action evaluation"))
     }
