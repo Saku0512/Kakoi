@@ -1,14 +1,18 @@
 //! In-memory compiler for the scalar Kakoi subset.
 #![forbid(unsafe_code)]
+mod binary64;
 mod check;
+pub use binary64::Binary64;
 pub mod integer_set;
 pub mod ir;
 mod lex;
 mod parse;
+mod rational_set;
 pub mod repl;
 pub mod sampling;
 pub use lex::{Kind, Pattern, PatternAtom, PatternLimit, PatternPart, Repetition, Token, scan};
 pub use num_bigint::BigInt;
+pub type Rational = num_rational::Ratio<BigInt>;
 
 /// Both execution paths expose the same program-output failure to the shell.
 pub fn output_failure(error: std::io::Error) -> (u8, String) {
@@ -75,12 +79,12 @@ macro_rules! source_codes {
 
 source_codes! {
     InvalidEncoding => 1, InvalidToken => 1,
-    SyntaxError => 2,
+    SyntaxError => 2, MissingType => 2, ObsoleteSyntax => 2,
     UnsupportedExtension => 3,
     DuplicateBinding => 4, InvalidEntry => 4, UnknownType => 4, UnknownName => 4,
     DependencyCycle => 4, InvalidDeclaration => 4,
     WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5, InvalidEffect => 5,
-    ZeroDivisor => 6, InvalidDomain => 6, ConstraintViolation => 6, MissingEvidence => 6, PredicateError => 6,
+    ZeroDivisor => 6, InvalidDomain => 6, InvalidCorrection => 6, ConstraintViolation => 6, MissingEvidence => 6, PredicateError => 6,
     MissingReturn => 7,
     UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,
 }
@@ -112,6 +116,12 @@ impl Span {
     }
 }
 impl Diagnostic {
+    fn recode(mut self, code: DiagnosticCode) -> Self {
+        self.code = code.name();
+        self.phase = code.phase();
+        self
+    }
+
     fn with_evidence(mut self, destination: &str, expected: String, actual: String) -> Self {
         self.evidence = Some(Box::new(Evidence {
             destination: destination.into(),
@@ -264,13 +274,8 @@ mod tests {
     #[test]
     fn nested_aggregate_constraints_are_checked_without_panicking() {
         let constrained_array = "type R is struct { xs: array<int>[len: 1]; }; fn main() {}";
-        let errors = validate_declarations(constrained_array.as_bytes())
-            .err()
-            .expect("unsupported array constraint must be diagnosed");
-        assert!(
-            errors.iter().any(|e| e.code == "UnsupportedCore"),
-            "{errors:?}"
-        );
+        validate_declarations(constrained_array.as_bytes())
+            .expect("supported nested array constraint must validate");
 
         for source in [
             "type R is struct { x: int['a']; }; fn main() {}",

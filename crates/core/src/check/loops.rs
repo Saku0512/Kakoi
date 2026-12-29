@@ -70,6 +70,14 @@ fn assigned<'a>(body: &[Stmt<'a>], mode: Writes<'_, 'a>) -> BTreeSet<&'a str> {
                 }
                 writes.insert(name.0);
             }
+            Stmt::Update(name, ..) => {
+                if let Writes::Reached(visits, entry) = mode {
+                    if visits.get(&name.1).is_none_or(|rank| *rank >= entry) {
+                        continue;
+                    }
+                }
+                writes.insert(name.0);
+            }
             Stmt::Bind(_, name, ..) => {
                 writes.remove(name.0);
             }
@@ -106,6 +114,7 @@ fn binder<'a>(name: Name<'a>, domain: Option<Domain<'a>>, id: Option<Reg>) -> Lo
         mutable: Some(false),
         value: id.map(|id| Candidate {
             id,
+            width: domain.as_ref().and_then(|d| d.width),
             name: domain.as_ref().and_then(|d| d.name),
             knowledge: Knowledge::Flow,
             pending: false,
@@ -167,7 +176,11 @@ impl<'a> Checker<'a> {
         let mut params = vec![];
         for (&key, input) in slots.iter().zip(inputs) {
             let fact = input.map(|v| self.fact(v.id).clone());
+            let domain = input.and_then(|v| self.aggregate_domains.get(&v.id).cloned());
             let id = self.push(at, Inst::Param, fact)?;
+            if let Some(domain) = domain {
+                self.aggregate_domains.insert(id, domain);
+            }
             if let Some(v) = &mut self.locals.get_mut(key).unwrap().value {
                 v.id = id;
             }
@@ -228,6 +241,13 @@ impl<'a> Checker<'a> {
                 ));
             } else if domain.ty != Type::Int {
                 self.unsupported(at, "non-integer iteration");
+            } else if domain.integer.is_some()
+                && domain
+                    .bounds
+                    .as_deref()
+                    .is_some_and(|set| !set.inverted() && set.minimum().is_some())
+            {
+                self.unsupported(at, "open or strided integer iteration");
             } else if let Some(set) = domain.bounds.as_deref().filter(|s| !s.inverted()) {
                 self.budget.charge_domain(set.cost(), at)?;
                 if set.minimum().is_some() {

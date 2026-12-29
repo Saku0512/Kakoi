@@ -8,16 +8,16 @@ Open Scope nat_scope.
 Set Implicit Arguments.
 Require Import Schema SourceTypes Values Aggregates Models Expressions Declarations Modules Attack ModuleTests.
 Example test_anon_arith : Modules.typeCheck 120
-  "fn main(){var x=2+3;x=8;}" = true.
+  "fn main(){let mut x:int=2+3;x=8;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_array_mix : rejects
-  "fn main(){let low:u8[0..3]=1;let high:u8[4..7]=5;var bytes=[low, high];bytes=[256];}" = true.
+  "fn main(){let low:u8[0..3]=1;let high:u8[4..7]=5;let mut bytes:array<u8>=[low, high];bytes=[256];}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_empty_nested : Modules.typeCheck 120
   "fn main(){let grid:array<array<int>>=[[],[1]];}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_negative_index : rejects
-  "fn main(){let a=[1,2];print(a[-1]);}" = true.
+  "fn main(){let a:array<int>=[1,2];print(a[-1]);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_open : Modules.typeCheck 120
   "type Pos is int[1..];fn main(){let a:Pos=2;}" = true.
@@ -50,10 +50,13 @@ Example test_raw_pred : Modules.typeCheck 120
   "fn positive(x:int)->bool{return x>0;}type T is int where positive(value);fn main(){let p:T=5;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_readonly_odds : rejects
-  "type D is int[1..6];fn main(){var t=1;let p=odds{?D==t};}" = true.
+  "fn main(){let mut t:int=1;let p:rational=odds{?int[1..6]==t};}" = true.
+Proof. vm_compute. reflexivity. Qed.
+Example test_readonly_odds_control : Modules.typeCheck 120
+  "fn main(){let t:int=1;let p:rational=odds{?int[1..6]==t};}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_untyped_let : rejects
-  "fn v(){}fn main(){let p=v();}" = true.
+  "fn v(){}fn main(){let p:int=v();}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_bad_enum : rejects
   "type A is enum{a,b};fn main(){print(A.a<A.b);}" = true.
@@ -71,22 +74,22 @@ Example test_bound_int : Modules.typeCheck 120
   "type T is u8[250..300];fn main(){print(T::size);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_flow_index : rejects
-  "fn main(){let a=[1,2];let v=a[2];}" = true.
+  "fn main(){let a:array<int>=[1,2];let v:int=a[2];}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_empty_draw : rejects
-  "type X is int[2..1];fn main(){let a=0?X;}" = true.
+  "type X is int[2..1];fn main(){let a:int=0?X;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_skip_move : Modules.typeCheck 120
   "type Ticket is bool @uses(1);fn main(){let t:Ticket=true;print(false&&t);print(t);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_family_typed : rejects
-  "type T is int @uses(1);fn main(){let x:T=1;let y=base(x);print(x);}" = true.
+  "type T is int @uses(1);fn main(){let x:T=1;let y:int=base(x);print(x);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_no_recursive_check : rejects
   "fn loop(x:int)->bool{return loop(x);}type T is int where loop(value);fn main(){let x:T=1;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_odds_helper : Modules.typeCheck 120
-  "fn good(x:int)->bool{return x>1;} fn main(){print(odds{let x=?int[1..2];good(x)});}" = true.
+  "fn good(x:int)->bool{return x>1;} fn main(){print(odds{let x:int=?int[1..2];good(x)});}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_requires_remaining : rejects
   "type T is int[0..1] @uses(1);fn main(){let a:T=1;print(a,a);}" = true.
@@ -122,7 +125,7 @@ Example test_optional_braces : Modules.typeCheck 120
   "type T is int[1..4] where value>2;fn main(){print(T::size);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_array_membership : Modules.typeCheck 120
-  "type T is array<int>[len:2];fn main(){let x=[1,2];print(x in T);}" = true.
+  "type T is array<int>[len:2];fn main(){let x:array<int>=[1,2];print(x in T);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_sorted_desc : rejects
   "type T is array<int>[sorted:desc];fn main(){let x:T=[3,1,2];}" = true.
@@ -138,7 +141,7 @@ Example test_blank_program : rejects
 Proof. vm_compute. reflexivity. Qed.
 Example nested_predicate : trace
   "fn found(x:int)->bool{
-     let target=x+1;
+     let target:int=x+1;
      for(i in int[1..6]){if(i==target){return true;}}
      return false;
    }
@@ -146,7 +149,7 @@ Example nested_predicate : trace
    fn main(){print(T::size);}" = Some (Some Unit,[[Int 6]]).
 Proof. vm_compute. reflexivity. Qed.
 Example shared_draw_argument : trace
-  "fn same(x:int)->bool{let y=x;return x==y;}
+  "fn same(x:int)->bool{let y:int=x;return x==y;}
    fn main(){print(odds{same(?int[1..3])});}" =
   Some (Some Unit,[[Ratio 1%Qc]]).
 Proof. vm_compute. do 5 f_equal. apply Qc_is_canon. reflexivity. Qed.
@@ -166,7 +169,7 @@ Example helper_transitive : trace
   Some (Some Unit,[[Ratio (Q2Qc (2#3))]]).
 Proof. vm_compute. reflexivity. Qed.
 Example hidden_draw : rejects
-  "fn random(x:int)->bool{let y=?int[1..2];return y==x;}fn main(){print(odds{random(1)});}" = true.
+  "fn random(x:int)->bool{let y:int=?int[1..2];return y==x;}fn main(){print(odds{random(1)});}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example hidden_unused_failure : rejects
   "fn yes(x:int)->bool{return true;}fn main(){print(odds{yes(1/?int[0..1])});}" = true.
@@ -176,7 +179,7 @@ Example hidden_effect : rejects
 Proof. vm_compute. reflexivity. Qed.
 Definition runtimeFuse :=
   "type Fuse is int[0..1]{underflow=>die;} @writes(1);
-   fn main(){var x:Fuse=0;x-=?int[0..1];print(?int[0..9]);}".
+   fn main(){let mut x:Fuse=0;x-=?int[0..1];print(?int[0..9]);}".
 Example runtime_death : runSource runtimeFuse (fun i => if Nat.eqb i 0 then 1 else 7) 150 =
   Some (Some Unit,[[Int 7]]).
 Proof. vm_compute. reflexivity. Qed.
@@ -184,16 +187,16 @@ Example runtime_store : runSource runtimeFuse (fun i => if Nat.eqb i 0 then 0 el
   Some (Some Unit,[[Int 8]]).
 Proof. vm_compute. reflexivity. Qed.
 Example possible_death_blocks_read : rejects
-  "type F is int[0..1]=>die;fn main(){var x:F=1;x=?int[0..2];print(x);}" = true.
+  "type F is int[0..1]=>die;fn main(){let mut x:F=1;x=?int[0..2];print(x);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example possible_death_blocks_replacement : rejects
-  "type F is int[0..1]=>die;fn main(){var x:F=1;x=?int[0..2];x=1;}" = true.
+  "type F is int[0..1]=>die;fn main(){let mut x:F=1;x=?int[0..2];x=1;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example possible_death_charges_write : rejects
-  "type F is int[0..1]=>die @writes(0);fn main(){var x:F=1;x=?int[0..2];}" = true.
+  "type F is int[0..1]=>die @writes(0);fn main(){let mut x:F=1;x=?int[0..2];}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example possible_death_strict_side : rejects
-  "type F is int[0..1]{underflow=>die;};fn main(){var x:F=1;x=?int[-1..2];}" = true.
+  "type F is int[0..1]{underflow=>die;};fn main(){let mut x:F=1;x=?int[-1..2];}" = true.
 Proof. vm_compute. reflexivity. Qed.
 
 (* Inspect the actual destination before the function returns. *)
@@ -213,11 +216,11 @@ Definition familyPrefix :=
    type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};
    family F is A|B;".
 Example delayed_route : trace (String.append familyPrefix
-  "fn main(){let x:F=A(5);let y=x+30-29;print(base(y),typeof(y),typeof(x+30),base(x+30));}") =
+  "fn main(){let x:F=A(5);let y:F=x+30-29;print(base(y),typeof(y),typeof(x+30),base(x+30));}") =
   Some (Some Unit,[[Int 6;Str (asciiCodes "A");Str (asciiCodes "B");Int 35]]).
 Proof. vm_compute. reflexivity. Qed.
 Example family_order : trace (String.append familyPrefix
-  "fn main(){let x:F=A(3);let y=19-x;let z=x*x;let q=12/x;print(base(y),base(z),base(q));}") =
+  "fn main(){let x:F=A(3);let y:F=19-x;let z:F=x*x;let q:F=12/x;print(base(y),base(z),base(q));}") =
   Some (Some Unit,[[Int 16;Int 9;Int 4]]).
 Proof. vm_compute. reflexivity. Qed.
 Example family_member_route : trace (String.append familyPrefix

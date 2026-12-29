@@ -1,6 +1,6 @@
 type Die is int[1..6];
 
 fn main() {
-    let roll = ?Die;
+    let roll: Die = ?Die;
     print(roll);
 }

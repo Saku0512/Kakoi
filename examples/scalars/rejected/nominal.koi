@@ -2,7 +2,7 @@ type SourceId is int[1..999];
 type TargetId is int[1..99];
 
 fn main() {
-    let source = SourceId(42);
-    let target = TargetId(source);
+    let source: SourceId = SourceId(42);
+    let target: TargetId = TargetId(source);
     print(source, target);
 }

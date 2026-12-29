@@ -63,6 +63,32 @@ class Native(unittest.TestCase):
         path.chmod(0o755)
         return path
 
+    def test_rational_output_and_failed_print(self):
+        self.src.write_text("""
+            type Half is rational[1/2];
+            fn quotient(x:int, y:int)->rational{return rational(x)/rational(y);}
+            fn main(){
+                let third:rational=quotient(2,-6);
+                let big:rational=rational(18446744073709551617);
+                print(quotient(2,4) in Half,third,big*big/big,third+third+third,1/2);
+            }""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 b"true -1/3 18446744073709551617 -1 0\n")
+        self.src.write_text("""
+            fn main(){
+                let d:int=?int[0..1];
+                print("before");
+                print("partial", rational(1)/rational(d));
+            }""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                result = subprocess.run(["kakoi", "run", self.src, mode], capture_output=True,
+                                        cwd=self.root, env={**self.env, "KAKOI_TEST_RANKS": "0"})
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (1, b"before\n", b"Kakoi runtime error: ZeroDivisor\n"))
+
     def test_doctor_installed_and_overrides(self):
         prefix = self.root / "local prefix"
         driver = prefix / "bin/kakoi"
@@ -97,8 +123,8 @@ class Native(unittest.TestCase):
         archive = self.root / "incomplete.a"
         for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
                      "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
-                     "starts_with", "ends_with", "both", "draw", "seed",
-                     "call_enter", "call_leave", "trap"):
+                     "starts_with", "ends_with", "both", "draw", "seed", "to_rational",
+                     "call_enter", "call_leave", "trap", "float"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -273,8 +299,35 @@ esac""")
                           "-o", self.out, status=5, env=env))
             self.assertEqual(self.out.read_bytes(), b"old")
 
+    def test_checked_array_index_evaluation_order(self):
+        prefix = (
+            b"fn mark(i:int)->int{print(i);return i;}"
+            b"fn rows()->array<array<int>>{return [[mark(4),mark(5)]];}"
+        )
+        for index, status, expected in [
+            (0, 0, b"4\n5\n0\n1\n5\n"),
+            (-1, 1, b"4\n5\n-1\n"),
+            (1, 1, b"4\n5\n1\n"),
+        ]:
+            self.src.write_bytes(prefix + f"fn main(){{print(rows()[mark({index})][mark(1)]);}}".encode())
+            for mode in ("--interpret", "-O0", "-O3"):
+                with self.subTest(index=index, mode=mode):
+                    p = subprocess.run(["kakoi", "run", self.src, mode], cwd=self.root,
+                                       env=self.env, capture_output=True, timeout=45)
+                    self.assertEqual(p.returncode, status, p.stderr)
+                    self.assertEqual(p.stdout, expected)
+                    self.assertEqual(p.stderr, b"Kakoi runtime error: IndexOutOfBounds\n" if status else b"")
+
+    def test_anonymous_record_arrays_cross_return_and_parameter_boundaries(self):
+        self.src.write_bytes(b"fn make()->array<struct{z:int;a:bool;}>{return [{a:true,z:9}];}"
+                             b"fn take(xs:array<struct{a:bool;z:int;}>,i:int){print(xs[i].z,xs[i].a);}"
+                             b"fn main(){take(make(),0);}")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"9 true\n")
+
     def test_order_and_failure_at_every_level(self):
-        self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){var h=H(23);
+        self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){let mut h:H=H(23);
             print("a\u{0}b",base(h+1),h+1);h+=1;print(h,-7/3,-7%3,18446744073709551616+1);
             h-=1;print(h);}''')
         expected = b"a\x00b 24 0\n0 -2 -1 18446744073709551617\n23\n"
@@ -314,10 +367,10 @@ esac""")
     def test_seeded_draws_at_every_level(self):
         self.src.write_text("""type Gap is int[-4..-2 | 2..4];
             fn main(){
-                let single=?int[9];
-                let x=?Gap;
-                let unused=?bool;
-                let gate=?bool;
+                let single:int=?int[9];
+                let x:Gap=?Gap;
+                let unused:bool=?bool;
+                let gate:bool=?bool;
                 if(false && ?bool){print(?int[1..6]);}
                 if(true || ?bool){print(single,x,x,gate);}
                 print(?int[0..340282366920938463463374607431768211456],?int[0..255]);
@@ -400,13 +453,13 @@ esac""")
         self.src.write_text("""type Face is int[1..6]=>wrap;
             type Gate is bool;
             fn main(){
-                let singleton=?int[9];
-                let unused=?bool;
-                let x=?Face;
+                let singleton:int=?int[9];
+                let unused:bool=?bool;
+                let x:Face=?Face;
                 print(x,x,x+1,base(x+1));
-                var sum=0;
+                let mut sum:int=0;
                 for(i in int[1..4]){
-                    let gate=?Gate;
+                    let gate:Gate=?Gate;
                     if(gate && ?bool){sum+=?int[10..16];}
                     else if(gate || ?bool){sum+=?int[1..7];}
                     print(i,gate,sum);
@@ -427,13 +480,13 @@ esac""")
     def test_nested_draws_against_reference(self):
         self.src.write_text("""type T is int[0..10]=>clamp;
             fn main(){
-                var hp:T=?int[-5..15];var x=?int[-6..4];var y=?int[2..9];
+                let mut hp:T=?int[-5..15];let mut x:int=?int[-6..4];let mut y:int=?int[2..9];
                 for(i in int[-2|1..2]){
                     for(j in int[3..4]){
-                        let a=x;
+                        let a:int=x;
                         if(?bool && (?bool || x<0)){x=y;y=a;hp+=?int[-4..6];}
                         else if(?bool){hp-=?int[1..5];y+=j;}
-                        else{x+=i;let x=?int[1..2];print(x);}
+                        else{x+=i;let x:int=?int[1..2];print(x);}
                         print(hp,x,y,a);
                     }
                 }
@@ -503,20 +556,20 @@ esac""")
             a, b, c = (bool(n & mask) for mask in (4, 2, 1))
             rows.append(f"""
                 if (true) {{
-                    let a={str(a).lower()}; let b={str(b).lower()}; let c={str(c).lower()};
-                    var result=0;
+                    let a:bool={str(a).lower()}; let b:bool={str(b).lower()}; let c:bool={str(c).lower()};
+                    let mut result:int=0;
                     if(a){{if(b){{result=1;}}else{{result=2;}}}}
                     else if(b){{result=3;}}else if(c){{result=4;}}
-                    let mixed=a||b&&c;
+                    let mixed:bool=a||b&&c;
                     print(result,a&&b,a||b,mixed,(a||b)&&c);
                 }}
             """)
             result = (1 if b else 2) if a else (3 if b else 4 if c else 0)
             expected.append(f"{result} {a and b} {a or b} {a or b and c} {(a or b) and c}".lower())
         rows.append("""
-            var d=0; var x=9;
+            let mut d:int=0; let mut x:int=9;
             if(false && 1/d==0){print(99);}
-            if(true || 1/d==0){let x=x+1;d=x;}else if(1/d==0){print(98);}
+            if(true || 1/d==0){let x:int=x+1;d=x;}else if(1/d==0){print(98);}
             print(x,d,20/d);
         """)
         expected.append("9 10 2")
@@ -544,11 +597,11 @@ esac""")
             with self.subTest(example=total.name, mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", total, mode), b"8385\n")
         self.src.write_text(f"""fn main() {{
-            let tag="あ"; var x=1; var y=2;
+            let tag:string="あ"; let mut x:int=1; let mut y:int=2;
             for (i in int[2..1]) {{ print(0); x=0; }}
             for (i in int[{big}|-5..-3|-4..-1|1]) {{
                 for (j in int[0..2]) {{
-                    if (i<0 && j!=1) {{ let old=x; x=y; y=old; }}
+                    if (i<0 && j!=1) {{ let old:int=x; x=y; y=old; }}
                     else {{ x+=i+j; }}
                     print(i,j,x,y,tag);
                 }}
@@ -572,10 +625,10 @@ esac""")
             type W is int[0..3]=>wrap;
             type Pair is string[len:2];
             fn main(){{
-                let Gap=123;
+                let Gap:int=123;
                 print(Gap,Gap::min,Gap::max,Gap::size,Empty::size);
                 print(Huge::size,Huge::min,Huge::max,Single::min,Single::size);
-                var x=4;
+                let mut x:int=4;
                 print(x in W, W(x), x, W(3)+1 in W, W(3)+1);
                 print("海🌙" in Pair, "é" in Pair, "é" in Pair, "a\u{{0}}" in Pair);
                 if(x in Gap && x in int[4|7]){{x=0;}}
@@ -655,6 +708,53 @@ esac""")
                     else:
                         self.assertEqual(raw, reference)
 
+    def test_v040_charge_and_booking_scenarios_at_every_level(self):
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        accepted = {
+            "prorated-charge.koi": (
+                b"rate 2999 cents per 60 minutes\n"
+                b"below 92969/60 1549\n"
+                b"half 2999/2 1500\n"
+                b"above 86971/60 1450\n"
+                b"bounds 0 65535\n"
+            ),
+            "booking-batch.koi": (
+                b"rooms [101, 205, 410]\n"
+                b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+                b"{780, Alex, 410, 720, 9}]\n"
+                b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+                b"{780, Alex, 410, 720, 9}]\n"
+            ),
+        }
+        for name, expected in accepted.items():
+            source = examples / name
+            for mode in ["--interpret", *LEVELS]:
+                with self.subTest(name=name, mode=mode):
+                    self.assertEqual(self.cli("kakoi", "run", source, mode), expected)
+
+        rejected = {
+            "prorated-charge-zero-divisor.koi": "ZeroDivisor",
+            "prorated-charge-overflow.koi": "ConstraintViolation",
+            "prorated-charge-invalid-correction.koi": "InvalidCorrection",
+            "booking-batch-duplicate.koi": "ConstraintViolation",
+            "booking-batch-unsorted.koi": "ConstraintViolation",
+            "booking-batch-index.koi": "ConstraintViolation",
+            "booking-batch-invariant.koi": "ConstraintViolation",
+        }
+        for name, code in rejected.items():
+            source = examples / "rejected" / name
+            reference = None
+            for mode in ["--interpret", *LEVELS]:
+                with self.subTest(name=name, mode=mode):
+                    raw = self.cli(
+                        "kakoi", "run", source, mode, "--diagnostic-format=json", status=1,
+                    )
+                    self.assertEqual(json.loads(raw)["code"], code)
+                    if reference is None:
+                        reference = raw
+                    else:
+                        self.assertEqual(raw, reference)
+
     def test_characters_and_utf8_at_every_level(self):
         rows = [r"""
             type Edge is char['\u{d7ff}'..'\u{e000}'|'🌙'];
@@ -662,8 +762,8 @@ esac""")
             type File is string[suffix:".koi",len:5..9];
             type Label is File[prefix:"海",bytes:7..10];
             fn main(){
-                var c:Letter='A';
-                var s:Label="海.koi";
+                let mut c:Letter='A';
+                let mut s:Label="海.koi";
                 if(c=='A' && s in Label){c='あ';s="海a.koi";}
                 print(c,base(c)=='あ',s,s in Label[len:6],char('🌙')>'猫');
                 print('\u{0}','\u{10ffff}','\'','\\','\t');
@@ -716,14 +816,32 @@ esac""")
                 n = x + trips * period
                 rows.append(f"print(C{i}({n}),B{i}({n}));")
                 expected.append(f"{min(hi, max(lo, n))} {reflect(x, lo, hi)}")
-        rows.append("var c:C0=9;var b:B0=9;if(b==9){c+=4;b+=4;}print(c,b);"
+        rows.append("let mut c:C0=9;let mut b:B0=9;if(b==9){c+=4;b+=4;}print(c,b);"
                     "c-=4;b-=9;print(c,b,b+10 in B0,base(b+10),b+10);")
         expected.extend(["10 7", "6 2 false 12 8"])
-        self.src.write_text("".join(types)+"fn main(){"+"".join(rows)+"}", encoding="utf-8")
+        types.append("type Reset is int[1..100]{underflow=>respawn(50);overflow=>clamp;};"
+                     "type Even is int[0..10] where value%2==0=>respawn(4);")
+        helpers = ("fn reset(raw:int)->Reset{return Reset(raw);}"
+                   "fn even(raw:int)->Even{return Even(raw);}")
+        rows.append("print(reset(-1),reset(101),even(7));")
+        expected.append("50 100 4")
+        self.src.write_text("".join(types)+helpers+"fn main(){"+"".join(rows)+"}", encoding="utf-8")
         for mode in ["--interpret", *LEVELS]:
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode),
                                  ("\n".join(expected)+"\n").encode())
+
+    def test_custom_corrections_at_every_level(self):
+        self.src.write_text("""type Money is int[0..10000]{
+                underflow=>0;
+                overflow=>value/2;
+            };
+            type Masked is int[0..10]{overflow=>value/(value-5);};
+            fn normalize(raw:int[5..20])->Masked{return Masked(raw);}
+            fn main(){print(Money(-1),Money(15000),normalize(5));}""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"0 7500 5\n")
 
     def test_generated_arithmetic(self):
         seed = int(os.getenv("KAKOI_SEED", "317"))

@@ -377,10 +377,10 @@ impl<'a> Resolver<'a, '_> {
             ));
         } else if !matches!(
             name.0,
-            "" | "print" | "base" | "int" | "bool" | "char" | "string"
+            "" | "print" | "base" | "int" | "rational" | "float" | "bool" | "char" | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
-            && !other_scalar(name.0)
+            && FixedInt::parse(name.0).is_none()
         {
             self.errors.push(name.1.error(
                 DiagnosticCode::UnknownName,
@@ -407,7 +407,7 @@ impl<'a> Resolver<'a, '_> {
                     self.expr(value);
                 }
             }
-            Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
+            Node::Array(args) | Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
                 }
@@ -449,6 +449,26 @@ impl<'a> Resolver<'a, '_> {
                     self.bind(*name, *mutable);
                 }
                 Stmt::Set(name, _, value) => {
+                    self.expr(value);
+                    if let Some((first, false)) = self.local(name.0) {
+                        self.errors.push(
+                            name.1
+                                .error(
+                                    DiagnosticCode::NotMutable,
+                                    format!("'{}' is immutable", name.0),
+                                )
+                                .related(first, "immutable binding"),
+                        );
+                    } else if self.local(name.0).is_none() {
+                        self.missing(*name);
+                    }
+                }
+                Stmt::Update(name, selectors, _, value) => {
+                    for selector in selectors {
+                        if let Selector::Index(index, _) = selector {
+                            self.expr(index);
+                        }
+                    }
                     self.expr(value);
                     if let Some((first, false)) = self.local(name.0) {
                         self.errors.push(
@@ -523,19 +543,7 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn plain(ty: Type) -> Domain<'a> {
-        Domain {
-            ty,
-            name: None,
-            fields: None,
-            variants: None,
-            enum_origin: None,
-            structure: None,
-            stages: Default::default(),
-            post_predicate_constraints: false,
-            bounds: None,
-            text: Default::default(),
-            correction: None,
-        }
+        Domain::plain(ty, None)
     }
 
     fn ty(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
@@ -549,11 +557,78 @@ impl<'a> Returns<'a, '_> {
             .find_map(|frame| frame.get(name).cloned())
     }
 
+    fn update_domain(
+        &mut self,
+        name: Name<'a>,
+        selectors: &[Selector<'a>],
+    ) -> Option<(Domain<'a>, Vec<(Span, Domain<'a>)>)> {
+        let mut domain = self.local(name.0).flatten()?.domain;
+        let mut parents = Vec::with_capacity(selectors.len());
+        for selector in selectors {
+            let parent = domain.clone();
+            domain = match selector {
+                Selector::Field(member, at) => {
+                    let Some(fields) = domain.fields.as_ref() else {
+                        self.errors.push(at.error(
+                            DiagnosticCode::InvalidOperation,
+                            "member update requires a record value",
+                        ));
+                        return None;
+                    };
+                    let Some((index, (_, field))) = fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (field, _))| *field == member.0)
+                    else {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::UnknownName,
+                            format!("unknown field '{}'", member.0),
+                        ));
+                        return None;
+                    };
+                    self.scalar.selections.insert(member.1, index);
+                    field.clone()
+                }
+                Selector::Index(index, at) => {
+                    let actual = self.expr(index);
+                    if actual
+                        .as_ref()
+                        .is_some_and(|d| d.ty != Type::Int || d.name.is_some())
+                    {
+                        self.errors.push(index.span.error(
+                            DiagnosticCode::WrongType,
+                            "an array index must be an unnamed integer",
+                        ));
+                    }
+                    let Some(element) = domain.element.as_ref() else {
+                        self.errors.push(at.error(
+                            DiagnosticCode::InvalidOperation,
+                            "indexed update requires an array value",
+                        ));
+                        return None;
+                    };
+                    self.scalar.index_elements.insert(*at, Arc::clone(element));
+                    element.as_ref().clone()
+                }
+            };
+            let at = match selector {
+                Selector::Field(_, at) | Selector::Index(_, at) => *at,
+            };
+            parents.push((at, parent));
+        }
+        Some((domain, parents))
+    }
+
     fn compatible(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
         let same_outer = expected.ty == actual.ty
             || matches!((expected.ty, actual.ty), (Type::Record(_), Type::Record(_)))
                 && actual.name.is_none();
         same_outer
+            && match (&expected.element, &actual.element) {
+                (Some(a), Some(b)) => a.same_component(b),
+                (None, None) => true,
+                _ => false,
+            }
             && actual.name.is_none_or(|n| expected.name == Some(n))
             && (matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)))
                 .then(|| Self::same_record_components(expected, actual))
@@ -613,6 +688,7 @@ impl<'a> Returns<'a, '_> {
             .names
             .get(name.0)
             .map(|&index| self.signatures[index].parameters.clone());
+        let constructor = self.types.get(name.0).cloned().flatten();
         let values = args
             .iter()
             .enumerate()
@@ -620,7 +696,8 @@ impl<'a> Returns<'a, '_> {
                 let expected = parameters
                     .as_ref()
                     .and_then(|p| p.get(i))
-                    .and_then(Option::as_ref);
+                    .and_then(Option::as_ref)
+                    .or(constructor.as_ref());
                 self.expr_context(arg, expected)
             })
             .collect::<Vec<_>>();
@@ -716,6 +793,14 @@ impl<'a> Returns<'a, '_> {
             return None;
         }
         if let (Some(expected), Some(Some(actual))) = (&target, values.first()) {
+            if name.0 == "rational" && actual.ty == Type::Int && actual.name.is_none() {
+                if let (Some(at), Some(&input)) = (site, self.closed.get(&args[0].span)) {
+                    let converted = self.scalar.apply(at, Op::ToRational, vec![input]);
+                    let id = record(self.errors, converted)?;
+                    self.remember(at, id);
+                }
+                return target;
+            }
             if !Self::compatible(expected, actual) {
                 self.require(args[0].span, expected, actual);
                 return None;
@@ -762,6 +847,7 @@ impl<'a> Returns<'a, '_> {
         };
         let value = Candidate {
             id,
+            width: None,
             name: None, // nominal compatibility was checked by require
             pending: false,
             knowledge: Knowledge::Constant,
@@ -783,6 +869,13 @@ impl<'a> Returns<'a, '_> {
             return None;
         }
         match &expr.node {
+            Node::Lit(value @ Value::Array(..)) if context.is_some_and(|d| d.element.is_some()) => {
+                let domain = context?.clone();
+                let result = self.scalar.restore_aggregate(expr.span, value, &domain);
+                let id = record(self.errors, result)?;
+                self.remember(expr.span, id);
+                Some(domain)
+            }
             Node::Lit(value) => {
                 let id = record(self.errors, self.scalar.constant(expr.span, value.clone()))?;
                 self.remember(expr.span, id);
@@ -797,6 +890,12 @@ impl<'a> Returns<'a, '_> {
             }
             Node::Draw(at, ty) => {
                 let d = self.population(ty)?;
+                if d.integer.is_some()
+                    && d.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
+                {
+                    self.errors.push(at.gap("open or strided integer draw"));
+                    return None;
+                }
                 match d.ty {
                     Type::Bool => Some(d),
                     Type::Int => {
@@ -828,11 +927,20 @@ impl<'a> Returns<'a, '_> {
                     ));
                     return None;
                 }
+                if d.ty == Type::Rational {
+                    let value = self.scalar.metadata(*name, *member, expr.span);
+                    self.errors.append(&mut self.scalar.errors);
+                    let value = value?;
+                    self.remember(expr.span, value.id);
+                    let mut domain = Self::plain(self.scalar.fact(value.id).ty());
+                    domain.name = value.name;
+                    return Some(domain);
+                }
                 if d.ty != Type::Int {
                     self.errors.push(member.1.gap("non-integer metadata"));
                     return None;
                 }
-                let set = d.bounds.as_deref();
+                let set = d.integer.is_none().then_some(d.bounds.as_deref()).flatten();
                 if member.0 == "size" {
                     if let Some(set) = set {
                         record(
@@ -841,12 +949,7 @@ impl<'a> Returns<'a, '_> {
                         )?;
                     }
                 }
-                let value = set.and_then(|set| match member.0 {
-                    "size" => set.cardinality(),
-                    "min" => set.minimum().cloned(),
-                    "max" => set.maximum(),
-                    _ => unreachable!(),
-                });
+                let value = set.and_then(|set| domains::integer_metadata(set, member.0));
                 if value.is_none() {
                     self.errors.push(member.1.error(
                         DiagnosticCode::InvalidDomain,
@@ -857,11 +960,11 @@ impl<'a> Returns<'a, '_> {
                 let constant = self.scalar.constant(expr.span, Value::Int(value?));
                 let id = record(self.errors, constant)?;
                 self.remember(expr.span, id);
-                let mut result = Self::plain(Type::Int);
-                if member.0 != "size" {
-                    result.name = d.name;
+                if member.0 == "size" {
+                    Some(Self::plain(Type::Int))
+                } else {
+                    Some(d)
                 }
-                Some(result)
             }
             Node::Membership(at, value, ty) => {
                 let actual = self.expr(value);
@@ -893,8 +996,86 @@ impl<'a> Returns<'a, '_> {
                 self.errors.push(at.gap(feature));
                 None
             }
+            Node::Array(elements) => {
+                let expected = context.and_then(|d| d.element.as_deref());
+                let mut inferred = None;
+                let mut regs = Vec::with_capacity(elements.len());
+                let mut valid = true;
+                for entry in elements {
+                    let Some(actual) = self.expr_context(entry, expected) else {
+                        valid = false;
+                        continue;
+                    };
+                    if expected.is_none() {
+                        let component = match actual.name {
+                            Some(n) => self.types.get(n)?.clone()?,
+                            None if actual.fields.is_some() || actual.element.is_some() => {
+                                actual.clone()
+                            }
+                            None => Domain::plain(actual.ty, actual.width),
+                        };
+                        if !Domain::infer_element(&mut inferred, component) {
+                            self.errors.push(entry.span.error(
+                                DiagnosticCode::WrongType,
+                                "array elements have different types",
+                            ));
+                            valid = false;
+                            continue;
+                        }
+                    }
+                    let target = expected.or(inferred.as_ref())?;
+                    self.require(entry.span, target, &actual);
+                    if !Self::compatible(target, &actual) {
+                        valid = false;
+                        continue;
+                    }
+                    match self.write(
+                        Name("array element", entry.span),
+                        target,
+                        entry.span,
+                        Some(&actual),
+                    ) {
+                        Some(Some(id)) => regs.push(id),
+                        Some(None) => {}
+                        None => valid = false,
+                    }
+                }
+                if !valid {
+                    return None;
+                }
+                let Some(element) = expected.cloned().or(inferred) else {
+                    self.errors.push(expr.span.error(
+                        DiagnosticCode::WrongType,
+                        "an empty array needs an element type",
+                    ));
+                    return None;
+                };
+                // The context supplies component destinations, while the
+                // completed literal remains an unnamed array until its outer
+                // write validates length, ordering, and uniqueness.
+                let mut domain = Domain::array(element);
+                domain.annotation = Some(expr.span);
+                if regs.len() == elements.len() {
+                    let Type::Array(ty) = domain.ty else {
+                        unreachable!()
+                    };
+                    let fact = Value::Array(
+                        ty,
+                        regs.iter()
+                            .map(|&id| self.scalar.fact(id).clone())
+                            .collect(),
+                    );
+                    let result =
+                        self.scalar
+                            .push(expr.span, Inst::Array { ty, elements: regs }, Some(fact));
+                    let id = record(self.errors, result)?;
+                    self.scalar.aggregate_domains.insert(id, domain.clone());
+                    self.remember(expr.span, id);
+                }
+                Some(domain)
+            }
             Node::Record(entries) => {
-                let fields = entries
+                let mut fields = entries
                     .iter()
                     .map(|(name, value)| {
                         let expected = context
@@ -916,25 +1097,26 @@ impl<'a> Returns<'a, '_> {
                         actual.map(|d| (name.0, d))
                     })
                     .collect::<Option<Vec<_>>>()?;
-                let mut result = Self::plain(Type::Record(expr.span.0));
+                let mut result =
+                    Self::plain(self.scalar.budget.record_layout(expr.span, &mut fields));
                 result.fields = Some(Arc::new(fields));
                 if let Some(expected) = context.filter(|d| matches!(d.ty, Type::Record(_))) {
-                    if let Some(want) = expected.fields.as_ref() {
-                        self.scalar.record_orders.insert(
-                            expr.span,
-                            want.iter()
-                                .map(|(name, _)| {
-                                    entries
-                                        .iter()
-                                        .position(|(entry, _)| entry.0 == *name)
-                                        .unwrap_or(usize::MAX)
-                                })
-                                .collect(),
-                        );
-                    }
                     result.ty = expected.ty;
                     result.name = expected.name;
                     result.fields = expected.fields.clone();
+                }
+                if let Some(want) = result.fields.as_ref() {
+                    self.scalar.record_orders.insert(
+                        expr.span,
+                        want.iter()
+                            .map(|(name, _)| {
+                                entries
+                                    .iter()
+                                    .position(|(entry, _)| entry.0 == *name)
+                                    .unwrap_or(usize::MAX)
+                            })
+                            .collect(),
+                    );
                 }
                 if entries
                     .iter()
@@ -986,12 +1168,89 @@ impl<'a> Returns<'a, '_> {
                 Some(field.clone())
             }
             Node::Call(name, args) => self.call(*name, args, Some(expr.span)),
+            Node::Apply(Op::Index, at, args) => {
+                let receiver = self.expr(&args[0]);
+                let index = self.expr(&args[1]);
+                let (receiver, index) = receiver.zip(index)?;
+                if receiver.ty == Type::String {
+                    self.errors.push(at.gap("string indexing"));
+                    return None;
+                }
+                let Some(element) = receiver.element else {
+                    self.errors.push(at.error(
+                        DiagnosticCode::InvalidOperation,
+                        "indexing requires an array",
+                    ));
+                    return None;
+                };
+                if index.ty != Type::Int || index.name.is_some() {
+                    self.errors.push(args[1].span.error(
+                        DiagnosticCode::WrongType,
+                        "an array index must be an unnamed integer",
+                    ));
+                    return None;
+                }
+                self.scalar
+                    .index_elements
+                    .insert(expr.span, element.clone());
+                if let Some(&i) = self.closed.get(&args[1].span) {
+                    let Value::Int(n) = self.scalar.fact(i) else {
+                        unreachable!()
+                    };
+                    let length = match &args[0].node {
+                        Node::Array(items) => Some(items.len()),
+                        _ => self.closed.get(&args[0].span).and_then(|&id| {
+                            match self.scalar.fact(id) {
+                                Value::Array(_, items) => Some(items.len()),
+                                _ => None,
+                            }
+                        }),
+                    };
+                    if n < &BigInt::ZERO || length.is_some_and(|len| n >= &BigInt::from(len)) {
+                        self.errors.push(at.error(
+                            DiagnosticCode::ConstraintViolation,
+                            "array index is out of bounds",
+                        ));
+                        return None;
+                    }
+                    if let Some(&id) = self.closed.get(&args[0].span) {
+                        let result = self.scalar.apply(*at, Op::Index, vec![id, i]);
+                        let selected = record(self.errors, result)?;
+                        self.scalar
+                            .aggregate_domains
+                            .insert(selected, element.as_ref().clone());
+                        self.remember(expr.span, selected);
+                    }
+                }
+                Some(element.as_ref().clone())
+            }
             Node::Apply(op, at, args) => {
                 let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
                 if values.iter().any(Option::is_none) {
                     return None;
                 }
                 let values = values.into_iter().flatten().collect::<Vec<_>>();
+                if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge)
+                    && values[0].element.is_some()
+                    && !values[0].comparison_compatible(&values[1], !matches!(op, Op::Eq | Op::Ne))
+                {
+                    self.errors.push(at.error(
+                        DiagnosticCode::InvalidOperation,
+                        "incompatible array comparison",
+                    ));
+                    return None;
+                }
+                if matches!(op, Op::Eq | Op::Ne)
+                    || (values[0].element.is_some()
+                        && matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge))
+                {
+                    for domain in &values {
+                        record(
+                            self.errors,
+                            self.scalar.check_comparison_components(*at, domain),
+                        )?;
+                    }
+                }
                 let types = values.iter().map(|v| v.ty).collect::<Vec<_>>();
                 let Some(result) = op.result(&types) else {
                     self.errors.push(at.error(
@@ -1020,9 +1279,10 @@ impl<'a> Returns<'a, '_> {
                     let id = record(self.errors, self.scalar.apply(*at, *op, regs))?;
                     self.remember(expr.span, id);
                 } else if matches!(op, Op::Div | Op::Rem)
-                    && self.closed.get(&args[1].span).is_some_and(
-                        |&id| matches!(self.scalar.fact(id), Value::Int(n) if n == &BigInt::ZERO),
-                    )
+                    && self
+                        .closed
+                        .get(&args[1].span)
+                        .is_some_and(|&id| self.scalar.fact(id).is_zero())
                 {
                     self.errors.push(
                         at.error(DiagnosticCode::ZeroDivisor, "division or remainder by zero"),
@@ -1133,11 +1393,6 @@ impl<'a> Returns<'a, '_> {
                     let actual = self.expr_context(value, annotation_domain.as_ref());
                     let declared = match annotation {
                         Annotation::Scalar(_) => annotation_domain,
-                        Annotation::Inferred => actual.as_ref().and_then(|d| match d.name {
-                            Some(n) => self.types.get(n).cloned().flatten(),
-                            None if *mutable => Some(Self::plain(d.ty)),
-                            None => Some(d.clone()),
-                        }),
                         Annotation::Unsupported => None,
                     };
                     let written = declared
@@ -1200,6 +1455,48 @@ impl<'a> Returns<'a, '_> {
                         }
                     }
                 }
+                Stmt::Update(name, selectors, op, value) => {
+                    let target = self.update_domain(*name, selectors);
+                    let actual = self.expr_context(value, target.as_ref().map(|(d, _)| d));
+                    if let (Some((expected, parents)), Some(actual)) = (target, actual) {
+                        let candidate = if let Some((operator, at)) = op {
+                            if operator.result(&[expected.ty, actual.ty]) != Some(expected.ty) {
+                                self.errors.push(at.error(
+                                    DiagnosticCode::InvalidOperation,
+                                    "invalid compound assignment",
+                                ));
+                                None
+                            } else {
+                                let mut result = Self::plain(expected.ty);
+                                result.name = expected.name.or(actual.name);
+                                Some(result)
+                            }
+                        } else {
+                            Some(actual)
+                        };
+                        if let Some(candidate) = candidate {
+                            self.require(value.span, &expected, &candidate);
+                            if Self::compatible(&expected, &candidate) {
+                                self.write(
+                                    Name(name.0, value.span),
+                                    &expected,
+                                    value.span,
+                                    Some(&candidate),
+                                );
+                                for (at, parent) in parents.into_iter().rev() {
+                                    self.scalar
+                                        .destinations
+                                        .insert(at, (Name(name.0, name.1), parent.clone()));
+                                    if parent.stages.has_predicates()
+                                        || parent.stages.has_array_rules()
+                                    {
+                                        self.scalar.proof_sites.insert(at);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Stmt::Call(name, args) => {
                     self.call(*name, args, None);
                 }
@@ -1235,7 +1532,14 @@ impl<'a> Returns<'a, '_> {
                     let d = ty.as_ref().and_then(|ty| self.population(ty));
                     if let Some(d) = &d {
                         if d.ty == Type::Int {
-                            if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
+                            if d.integer.is_some()
+                                && d.bounds
+                                    .as_deref()
+                                    .is_some_and(|set| !set.inverted() && set.minimum().is_some())
+                            {
+                                self.errors
+                                    .push(at.gap("open or strided integer iteration"));
+                            } else if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
                                 self.errors.push(at.error(
                                     DiagnosticCode::InvalidDomain,
                                     "iteration requires a finite integer domain",
@@ -1252,6 +1556,7 @@ impl<'a> Returns<'a, '_> {
                     }
                     let definitely_nonempty = d.as_ref().is_some_and(|d| {
                         d.ty == Type::Int
+                            && d.integer.is_none()
                             && d.bounds
                                 .as_deref()
                                 .is_some_and(|set| !set.inverted() && set.minimum().is_some())

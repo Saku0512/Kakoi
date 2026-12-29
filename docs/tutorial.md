@@ -50,7 +50,7 @@ kakoi check examples/scalars/rejected/strict.koi
 The expected diagnostic points to `percent` at the write.
 
 ```text
-ConstraintViolation [bytes 51..58]: 'percent' requires int[0..100], got value 101
+ConstraintViolation [bytes 55..62]: 'percent' requires int[0..100], got value 101
 ```
 
 The initializer 99 is valid. Without a wrap policy, adding 2 would store 101. The checker follows the earlier assignment and rejects this write before the program can print anything. Replace `percent += 2` with `percent += 1` to reach the inclusive upper bound.
@@ -71,7 +71,7 @@ Use `--diagnostic-format=json` on the rejected check to see the destination, exp
 
 [Rejected conversion](../examples/scalars/rejected/nominal.koi) · [Runnable conversion](../examples/scalars/nominal.koi)
 
-`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `129..135`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. A source ID of 100 would fail the destination check even with `base`. Here both values fit.
+`SourceId` and `TargetId` are distinct types even when both admit 42. Passing a `SourceId` directly into `TargetId(source)` produces `WrongType` at bytes `149..155`. Replace the expression with `TargetId(base(source))`. The inner call exposes the integer. The outer constructor checks it against `1..99`. A source ID of 100 would fail the destination check even with `base`. Here both values fit.
 
 ```text
 42 42
@@ -81,7 +81,7 @@ Use `--diagnostic-format=json` on the rejected check to see the destination, exp
 
 [Rejected division](../examples/scalars/rejected/big-int.koi) · [Runnable big integers](../examples/scalars/big-int.koi)
 
-The starting integer is 2 raised to the 64th power. The rejected example produces `ZeroDivisor` at bytes `72..73` because the divisor is zero. The size of the dividend is valid. Replace `n / 0` with `n / 2`. Addition, multiplication and division give this exact line.
+The starting integer is 2 raised to the 64th power. The rejected example produces `ZeroDivisor` at bytes `77..78` because the divisor is zero. The size of the dividend is valid. Replace `n / 0` with `n / 2`. Addition, multiplication and division give this exact line.
 
 ```text
 18446744073709551617 36893488147419103232 9223372036854775808
@@ -101,4 +101,4 @@ The compiler has [work limits](compiler.md#results-and-limits) on very large com
 
 ## Scope
 
-These five pairs isolate scalar writes and expressions in language v0.3.0. The v0.3.0 compiler also supports nested conditionals, short-circuit logic, [finite integer loops](compiler.md#finite-integer-loops), [single integer and Boolean draws](compiler.md#single-draws), [functions with explicit returns](../examples/sum.koi), records, simple enums, character domains, bounded string patterns and pure terminating `where` predicates. Counted draws and extensions remain unsupported. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source), [reservation example](../examples/reservation.koi) and [conformance tests](../tests/conformance.py).
+These five pairs isolate scalar writes and expressions in language v0.3.0. The v0.4.0 compiler also supports nested conditionals, short-circuit logic, [finite integer loops](compiler.md#finite-integer-loops), [single integer and Boolean draws](compiler.md#single-draws), [functions with explicit returns](../examples/sum.koi), records, simple enums, arrays, fixed-width integers, exact rationals, binary64, open and strided ranges, directional corrections, character domains, bounded string patterns and pure terminating `where` predicates. Counted draws and extensions remain unsupported. A valid unsupported feature gives status 3. A compiler resource limit gives status 4. See the [supported source](compiler.md#supported-source), [reservation example](../examples/reservation.koi), [prorated charge](../examples/prorated-charge.koi), [booking batch](../examples/booking-batch.koi) and [conformance tests](../tests/conformance.py).

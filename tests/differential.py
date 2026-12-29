@@ -1,5 +1,6 @@
 """Replay the same effect traces through the installed interpreter and LLVM."""
 from itertools import product
+import json
 import os
 from pathlib import Path
 import re
@@ -11,15 +12,37 @@ from unittest.mock import patch
 
 
 LEVELS = ("--interpret", "-O0", "-O1", "-O2", "-O3")
+ROOT = Path(__file__).resolve().parents[1]
+V040_ACCEPTED = {
+    "prorated-charge.koi": (
+        b"rate 2999 cents per 60 minutes\n"
+        b"below 92969/60 1549\n"
+        b"half 2999/2 1500\n"
+        b"above 86971/60 1450\n"
+        b"bounds 0 65535\n"
+    ),
+    "booking-batch.koi": (
+        b"rooms [101, 205, 410]\n"
+        b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+        b"{780, Alex, 410, 720, 9}]\n"
+        b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+        b"{780, Alex, 410, 720, 9}]\n"
+    ),
+}
+V040_REJECTED = {
+    # A leaf value is individually valid, but violates the enclosing record
+    # predicate.  Every engine must reject before emitting or committing it.
+    "booking-batch-invariant.koi": "ConstraintViolation",
+}
 POLICIES = r"""type Limit is int[-2..2]=>clamp;
 type Dial is int[-2..2]=>wrap;
 type Mirror is int[-2..2]=>bounce;
 type Step is int[-5|-1|1|5];
 fn main(){
-    var c:Limit=2; var w:Dial=2; var b:Mirror=2;
-    var tag="海";
+    let mut c:Limit=2; let mut w:Dial=2; let mut b:Mirror=2;
+    let mut tag:string="海";
     for(i in int[-1|1..2]){
-        let d=?Step;
+        let d:Step=?Step;
         print(tag,d);
         if(d<0 || ?bool){
             if(d<0){tag="e\u{301}";}else{tag="🌙";}
@@ -34,10 +57,10 @@ fn main(){
 EFFECTS = """fn main(){
     for(i in int[9..8]){print(?bool);}
     for(i in int[1..2]){
-        let gate=?bool;
+        let gate:bool=?bool;
         print("試",i,gate);
         if(gate && ?bool){
-            let n=?int[0..255];
+            let n:int=?int[0..255];
             print(n,n,12/?int[0..1],?bool);
         }else{print(?int[0..255]);}
     }
@@ -207,6 +230,69 @@ class Differential(unittest.TestCase):
                         # Ranks (1,0,170) then (1,1,184,0) fail on the second iteration.
                         expected = failure("試 1 true\n170\n試 2 true\n".encode(), "ZeroDivisor")
                         checked(src, level, [*run, "--seed", "35"], expected, ranks="bad")
+
+    def test_checked_integer_widths(self):
+        bounds = [(f"{prefix}{bits}", lo, hi)
+                  for bits in (8, 16, 32, 64)
+                  for prefix, lo, hi in (("i", -(1 << (bits - 1)), (1 << (bits - 1)) - 1),
+                                         ("u", 0, (1 << bits) - 1))]
+        body = "".join(f"print({ty}({lo}),{ty}({hi}));" for ty, lo, hi in bounds)
+        expected = "".join(f"{lo} {hi}\n" for _, lo, hi in bounds).encode()
+        # A zero divisor occurs after the completed prints; no result from
+        # the failing expression can be printed or stored.
+        src = "fn main(){" + body + "print(i64(-9223372036854775808)/?i8[-1..0]);}"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "widths.koi"
+            path.write_text(src, encoding="utf-8")
+            for level in LEVELS:
+                with self.subTest(level=level):
+                    run = ["kakoi", "run", path.name, level]
+                    checked(path, level, run, (0, expected + b"9223372036854775808\n", b""), ranks="0")
+                    checked(path, level, run, failure(expected, "ZeroDivisor"), ranks="1")
+
+    def test_v040_release_scenarios_and_failed_composite_write(self):
+        examples = ROOT / "examples"
+        for name, expected in V040_ACCEPTED.items():
+            source = examples / name
+            for level in LEVELS:
+                with self.subTest(name=name, level=level):
+                    checked(source, level, ["kakoi", "run", source.name, level],
+                            (0, expected, b""))
+
+        for name, code in V040_REJECTED.items():
+            source = examples / "rejected" / name
+            diagnostics = []
+            for level in LEVELS:
+                with self.subTest(name=name, level=level):
+                    result = subprocess.run(
+                        ["kakoi", "run", source.name, level, "--diagnostic-format=json"],
+                        cwd=source.parent, capture_output=True, timeout=45,
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (1, b""))
+                    record = json.loads(result.stderr)
+                    self.assertEqual(record["code"], code)
+                    self.assertEqual(record["file"], source.name)
+                    diagnostics.append(result.stderr)
+            self.assertEqual(len(set(diagnostics)), 1)
+
+    def test_pure_helper_in_custom_correction_at_every_level(self):
+        programs = (
+            ("type T is int[0..1] { overflow => respawn(0) + 0; };"
+             "fn respawn(i: int) -> int { return i; }"
+             "fn main() { print(T(2)); }", (None,)),
+            ("type T is int[0..1] { overflow => fix(value); };"
+             "fn fix(i: int) -> int { return i-i; }"
+             "fn main() { let n: int = ?int[2..3]; print(T(n)); }", ("0", "1")),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "helper.koi"
+            for program, ranks in programs:
+                source.write_text(program, encoding="utf-8")
+                for level in LEVELS:
+                    for rank in ranks:
+                        with self.subTest(program=program, level=level, rank=rank):
+                            checked(source, level, ["kakoi", "run", source.name, level],
+                                    (0, b"0\n", b""), ranks=rank)
 
     def test_nested_joins_and_policy_writes(self):
         self.exercise(POLICIES, policy_cases, count=216,

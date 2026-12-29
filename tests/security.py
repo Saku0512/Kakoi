@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import check_workflows as policy
 import cleanup_branch as cleanup
 import package
+import site_publication
 
 
 class SecurityDocs(unittest.TestCase):
@@ -208,7 +209,7 @@ class Workflows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copytree(ROOT / ".github", root / ".github")
-            for file in ("Cargo.toml", "Cargo.lock", "deny.toml"):
+            for file in ("Cargo.toml", "Cargo.lock", "deny.toml", "package-lock.json"):
                 shutil.copy(ROOT / file, root)
             for manifest in (ROOT / "crates").glob("*/Cargo.toml"):
                 dst = root / manifest.relative_to(ROOT)
@@ -228,10 +229,18 @@ class Workflows(unittest.TestCase):
                 new.unlink()
             config = root / ".github/dependabot.yml"
             for old, new in [("cargo", "github-actions"), ("directory: /", "directory: /crates"),
-                             ("weekly", "monthly"), ("release/v0.3.0", "main")]:
+                             ("weekly", "monthly"), ("release/v0.4.0", "main")]:
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)
+            lock = root / "package-lock.json"
+            lock.write_text(
+                (ROOT / "package-lock.json").read_text().replace(
+                    "https://registry.npmjs.org/", "https://mirror.example/", 1,
+                ),
+            )
+            with self.assertRaises(ValueError):
+                policy.audit(root)
 
     def test_required_checks_must_be_enforced(self):
         for file, job, index in [
@@ -268,6 +277,25 @@ class Workflows(unittest.TestCase):
         result = subprocess.run(["bash", "-eo", "pipefail", "-c", command], capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"fmt\ntest\n")
+
+    def test_intel_desktop_skips_redundant_workspace_tests_but_builds_release(self):
+        jobs = policy.read(ROOT / ".github/workflows/portability.yml")["jobs"]
+        build = next(s for s in jobs["apple_windows"]["steps"] if s.get("id") == "build")
+        command = 'cargo() { echo "$1"; }\n' + build["run"]
+        cases = [
+            ("macOS", "X64", b"build\n"),
+            ("macOS", "ARM64", b"fmt\ntest\nbuild\n"),
+            ("Windows", "X64", b"fmt\ntest\nbuild\n"),
+        ]
+        for os_name, arch, expected in cases:
+            result = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", command],
+                env={**os.environ, "RUNNER_OS": os_name, "RUNNER_ARCH": arch},
+                capture_output=True,
+            )
+            with self.subTest(os=os_name, arch=arch):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
 
     def test_install_example_stops_before_running_a_stale_version(self):
         guide = (ROOT / "docs/native-platforms.md").read_text("utf-8").split("## 日本語")[1]
@@ -456,14 +484,21 @@ class Workflows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "documentation build or preview was removed"):
             policy.workflow("docs-site.yml", doc)
 
-    def test_pages_preview_cannot_publish_a_pr_or_skip_its_build(self):
+    def test_pages_publish_only_from_main_after_checked_build(self):
         source = policy.read(ROOT / ".github/workflows/pages-preview.yml")
-        for change in ("pr trigger", "other branch", "skip build", "extra write", "unchecked artifact"):
+        self.assertEqual(source["on"], {"push": {"branches": ["main"]},
+                                        "workflow_dispatch": {}})
+        for change in ("pr trigger", "other branch", "release trigger", "missing manual trigger",
+                       "skip build", "extra write", "unchecked artifact"):
             doc = deepcopy(source)
             if change == "pr trigger":
-                doc["on"]["pull_request"] = {"branches": ["release/v0.3.0"]}
+                doc["on"]["pull_request"] = {"branches": ["main"]}
             elif change == "other branch":
                 doc["on"]["push"]["branches"] = ["release/v*"]
+            elif change == "release trigger":
+                doc["on"]["release"] = {"types": ["published"]}
+            elif change == "missing manual trigger":
+                del doc["on"]["workflow_dispatch"]
             elif change == "skip build":
                 doc["jobs"]["deploy"]["needs"] = []
             elif change == "extra write":
@@ -472,6 +507,29 @@ class Workflows(unittest.TestCase):
                 doc["jobs"]["build"]["steps"][2]["run"] = "exit 0"
             with self.subTest(change=change), self.assertRaises(ValueError):
                 policy.workflow("pages-preview.yml", doc)
+
+    def test_pages_wait_for_a_published_release_at_the_checked_revision(self):
+        revision = "a" * 40
+        release = {"tag_name": "v0.4.0", "draft": False, "prerelease": False,
+                   "published_at": "2026-12-29T00:00:00Z"}
+        tag = {"object": {"type": "commit", "sha": revision}}
+        records = {"releases/tags/v0.4.0": release, "git/ref/tags/v0.4.0": tag}
+        fetch = records.get
+
+        self.assertEqual(site_publication.select_mode(revision, fetch), "release")
+        self.assertEqual(site_publication.select_mode("b" * 40, fetch), "none")
+        records["releases/tags/v0.4.0"] = None
+        self.assertEqual(site_publication.select_mode(revision, fetch), "none")
+        for state in ({"draft": True}, {"prerelease": True}):
+            records["releases/tags/v0.4.0"] = release | state
+            self.assertEqual(site_publication.select_mode(revision, fetch), "none")
+        records["releases/tags/v0.4.0"] = release
+        records["git/ref/tags/v0.4.0"] = {"object": {"type": "tag", "sha": "c" * 40}}
+        records["git/tags/" + "c" * 40] = {"object": {"type": "commit", "sha": revision}}
+        self.assertEqual(site_publication.select_mode(revision, fetch), "release")
+        records["git/tags/" + "c" * 40] = {"object": {"type": "tree", "sha": revision}}
+        with self.assertRaisesRegex(ValueError, "does not name a commit"):
+            site_publication.select_mode(revision, fetch)
 
     def test_confirmation_records_only_the_checked_commit(self):
         security = policy.read(ROOT / ".github/workflows/security.yml")

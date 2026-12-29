@@ -16,7 +16,7 @@ fn examples_forward_lookup_and_precedence() {
         type A is int[1..10];type B is int[5..15];
         type P is A|B\A;type Q is (A|B)\A;type R is A\B&int[3..8];
         type S is A\(B&int[3..8]); type U is int[9|1..3|2..4|6|5|8..7];
-        fn main(){let Either=0;print(Either::size,Both::min,OnlyA::max,Either);
+        fn main(){let Either:int=0;print(Either::size,Both::min,OnlyA::max,Either);
         print(P::size,Q::size,R::size,S::size,U::size,7 in U);}",
         "15 5 4 0\n15 5 2 6 7 false\n",
     );
@@ -28,7 +28,7 @@ fn metadata_and_scalar_membership() {
         r#"type W is int[0..3]=>wrap;type X is int[1..4];type E is X\X;
         type G is int[-999999999999999999999999..0|999999999999999999999999];
         type Text is string[len:2];type N is int\int[1..3];type Z is N&int[-1..4];
-        fn main(){var x=4;let a=X(4);let n:int=G::size;
+        fn main(){let mut x:int=4;let a:X=X(4);let n:int=G::size;
           print(G::min,G::max,n,E::size,Z::size);
           print(x in W,x,W(x),a in W,W(3)+1 in W,true in bool);
           print(1 in E,"海🌙" in Text,"海" in string[len:2],3 in N,4 in N);
@@ -178,7 +178,7 @@ fn huge_gap_and_overlapping_ranges() {
 fn observation_uses_one_raw_candidate_even_for_disjoint_targets() {
     use kakoi_core::ir::{Inst, Op};
     let source = r#"type W is int[0..3]=>wrap;fn main(){
-        var n=3;print(W(n)+1 in int[0|2|4],n);
+        let mut n:int=3;print(W(n)+1 in int[0|2|4],n);
         if(false && 1/(n-3) in int[0..9]){print(1);}
     }"#;
     run(source, "true 3\n");
@@ -201,12 +201,12 @@ fn grouped_names_refinements_and_declared_destinations() {
         r#"type W is int[0..2]=>wrap;type X is int[-2..4|7];
         type R is X[-1..1|4..7];type S is (W|int[3])=>wrap;
         fn main(){let n:(W)=3;let k:R=7;let p:S=4;
-        var x:int[0|2]=0;if(n==0){x=2;}print(n,k,p,x,R::size);}"#,
+        let mut x:int[0|2]=0;if(n==0){x=2;}print(n,k,p,x,R::size);}"#,
         "0 7 0 2 5\n",
     );
     for body in [
         "let bad:W[0..1]=3;",
-        "var bad:int[0|2]=0;if(true){bad=1;}",
+        "let mut bad:int[0|2]=0;if(true){bad=1;}",
         "let bad:int[4..3]=3;",
     ] {
         let src = format!("type W is int[0..2]=>wrap;fn main(){{{body}}}");
@@ -317,7 +317,6 @@ fn domain_gaps_do_not_hide_independent_failures() {
     }
     for src in [
         "fn main(){print(true in bool|bool);}",
-        "fn main(){print(1 in int[1..3 step 2]);}",
         "fn main(){print(bool::size);}",
     ] {
         assert_eq!(
@@ -366,8 +365,6 @@ fn incompatible_alternatives_are_invalid_even_in_empty_sets() {
     for src in [
         "type B is bool[true];fn main(){}",
         r#"type S is string["ok"];fn main(){}"#,
-        "type T is int[1..3 step 2];fn main(){}",
-        "type T is int[..2];fn main(){}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
@@ -375,6 +372,84 @@ fn incompatible_alternatives_are_invalid_even_in_empty_sets() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn open_unbounded_and_strided_integer_membership_is_exact() {
+    run(
+        "type Step is int[-3..3 step 2];
+        type Mixed is int[0..10 step 3]&int(2..8];
+        fn main(){
+          print(0 in int(0..2],1 in int(0..2],2 in int(0..2]);
+          print(0 in int[0..2),1 in int[0..2),2 in int[0..2));
+          print(-4 in int[..-3],-3 in int[..-3],4 in int[4..],3 in int[4..]);
+          print(-3 in Step,-2 in Step,-1 in Step,1 in Step,3 in Step,4 in Step);
+          print(3 in Mixed,6 in Mixed,8 in Mixed,9 in Mixed);
+        }",
+        "false true true\ntrue true false\ntrue true true false\ntrue false true true true false\ntrue true false false\n",
+    );
+}
+
+#[test]
+fn open_and_strided_writes_reject_gaps_and_excluded_endpoints() {
+    for source in [
+        "fn main(){let x:int(0..2]=0;}",
+        "fn main(){let x:int[0..2)=2;}",
+        "fn main(){let x:int[0..6 step 2]=3;}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "ConstraintViolation"
+        );
+    }
+    for source in [
+        "type T is int[0..4 step 0];fn main(){}",
+        "type T is int[0..4 step -2];fn main(){}",
+        "type T is int(0..4 step 2];fn main(){}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "InvalidDeclaration"
+        );
+    }
+}
+
+#[test]
+fn closed_predicate_membership_respects_integer_stride() {
+    let source = "type Even is int[0..10] where value in u8[0..10 step 2];
+        fn main(){let x:Even=3;print(x);}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "ConstraintViolation"
+    );
+    run(
+        "type Even is int[0..10] where value in u8[0..10 step 2];
+         fn main(){let x:Even=4;print(x);}",
+        "4\n",
+    );
+}
+
+#[test]
+fn open_float_constraints_require_dynamic_evidence() {
+    let source = "fn take(x:float(0.0..1.0]){print(x);}fn pass(x:float){take(x);}\
+                  fn main(){pass(0.0);}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "MissingEvidence"
+    );
+
+    run(
+        "fn take(x:float(0.0..1.0]){print(x);}\
+         fn pass(x:float){if(x in float(0.0..1.0]){take(x);}}\
+         fn main(){pass(0.0);pass(0.5);}",
+        "0.5\n",
+    );
+    run(
+        "fn take(x:float(0.0..1.0]){print(x);}\
+         fn pass(x:float(0.0..1.0]){take(x);}\
+         fn main(){pass(0.5);}",
+        "0.5\n",
+    );
 }
 
 #[test]

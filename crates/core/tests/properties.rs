@@ -132,8 +132,8 @@ fn generated_bytes_expressions_and_mutations() {
     let mut valid = Rng(seed.rotate_left(17));
     for i in 0..count {
         let expr = rng.expression(4);
-        let src =
-            format!("type T is int[-8..8]=>wrap;fn main(){{var x=2;print({expr});}}").into_bytes();
+        let src = format!("type T is int[-8..8]=>wrap;fn main(){{let mut x:int=2;print({expr});}}")
+            .into_bytes();
         let mut mutated = src.clone();
         let pos = rng.index(src.len());
         match rng.index(4) {
@@ -149,7 +149,7 @@ fn generated_bytes_expressions_and_mutations() {
         let b = i128::from(valid.next() as i32);
         let n = (a - b) * (a + b);
         let known = format!(
-            "type T is int[-8..8]=>wrap;fn main(){{let x={a};let y={b};let n=(x-y)*(x+y);print(n,T(n),x<y);}}"
+            "type T is int[-8..8]=>wrap;fn main(){{let x:int={a};let y:int={b};let n:int=(x-y)*(x+y);print(n,T(n),x<y);}}"
         );
         let expected = format!("{n} {} {}\n", (n + 8).rem_euclid(17) - 8, a < b);
         for (bytes, output) in [
@@ -174,7 +174,11 @@ fn limits_distinguish_last_valid_input_from_exhaustion() {
     for (atom, n) in [("0", 65536), ("!", 63)] {
         for extra in 0..=1 {
             let suffix = if atom == "!" { "true" } else { "" };
-            let src = format!("fn main(){{let a={}{suffix};}}", atom.repeat(n + extra));
+            let ty = if atom == "!" { "bool" } else { "int" };
+            let src = format!(
+                "fn main(){{let a:{ty}={}{suffix};}}",
+                atom.repeat(n + extra)
+            );
             if extra == 0 {
                 check_all(src.as_bytes()).unwrap();
             } else {
@@ -188,7 +192,7 @@ fn limits_distinguish_last_valid_input_from_exhaustion() {
 fn integer_work_budgets_apply_to_computed_values() {
     // Nineteen squarings leave 2^524288, still inside the per-value limit.
     // Negation leaves its magnitude unchanged but consumes 524289 bits.
-    let prefix = format!("fn main(){{var x=2;{}", "x=x*x;".repeat(19));
+    let prefix = format!("fn main(){{let mut x:int=2;{}", "x=x*x;".repeat(19));
     let valid = format!("{prefix}{}}}", "x=-x;".repeat(125));
     check_all(valid.as_bytes()).unwrap();
     for extra in ["x=x*x;".to_owned(), "x=-x;".repeat(126)] {
@@ -321,7 +325,7 @@ fn corrections_with_huge_signed_endpoints() {
     let inside = &n - 1;
     let src = format!(
         "type B is int[-{n}..{n}]=>bounce;type C is int[-{n}..{n}]=>clamp;
-         fn main(){{let n={n};print(B(n+1),B(-n-1),B(9*n+1),B(-9*n-1),C(n+1),C(-n-1));}}"
+         fn main(){{let n:int={n};print(B(n+1),B(-n-1),B(9*n+1),B(-9*n-1),C(n+1),C(-n-1));}}"
     );
     let want = format!("{inside} -{inside} {inside} -{inside} {n} -{n}\n");
     properties(src.as_bytes(), Some(want.as_bytes()));
@@ -356,7 +360,7 @@ fn generated_guarded_writes() {
         };
         let src = format!(
             "type B is int[{lo}..{hi}]=>bounce;type C is int[{lo}..{hi}]=>clamp;
-            fn main(){{let x=?int[-4..4];var y:B={start};var z:C={start};
+            fn main(){{let x:int=?int[-4..4];let mut y:B={start};let mut z:C={start};
             if({guard}){{
                 let v:int[{a}..{b}]=x;
                 if(v<0){{y+={delta};z+={delta};}}else{{y-={delta};z-={delta};}}
@@ -412,7 +416,7 @@ fn generated_nested_loop_ranks() {
             }
         }
         let src = format!(
-            "fn main(){{var n:int[0..{n}]=0;for(i in int[{outer}]){{for(j in int[{inner}]){{n+=1;print(i,j,n);}}}}}}"
+            "fn main(){{let mut n:int[0..{n}]=0;for(i in int[{outer}]){{for(j in int[{inner}]){{n+=1;print(i,j,n);}}}}}}"
         );
         properties(src.as_bytes(), Some(want.as_bytes()));
         // Lower just the capacity. The first rejected update is rank k.
@@ -488,7 +492,7 @@ fn generated_expression_depth_boundary() {
                 suffix.push(')');
             }
         }
-        let src = format!("fn main(){{let x={prefix}true{suffix};}}");
+        let src = format!("fn main(){{let x:bool={prefix}true{suffix};}}");
         check_all(src.as_bytes()).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         let bad = src.replace("true", "!true");
         let e = rejection(&bad, "ResourceLimit", 0);

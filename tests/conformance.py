@@ -37,6 +37,93 @@ class Conformance(unittest.TestCase):
         for mode in [("--interpret",), ()]:
             self.assertEqual(self.cli("kakoi", "run", self.src, *mode), expected)
 
+    def test_binary64_across_execution_engines(self):
+        subnormal = "0." + "0" * 323 + "5"
+        # Exactly halfway between the largest finite number and overflow.
+        overflow = 2**1024 - 2**970
+        largest_display = "17976931348623157" + "0" * 292 + ".0"
+        halfway = "1.00000000000000011102230246251565404236316680908203125"
+        next_halfway = "1.00000000000000033306690738754696212708950042724609375"
+        self.src.write_text(f"""type Amount is float;
+            fn show(x:float, y:float) {{
+                let n:float=x/y;
+                print(n,n==n,n!=n,n<n,n<=n,n>n,n>=n);
+            }}
+            fn product(a:float,b:float)->float {{return a*b-1.0;}}
+            fn main() {{
+                print({halfway},{next_halfway},1000000000000000.25);
+                print({overflow - 1}.0,{overflow - 1}.0*2.0,9007199254740992.0+1.0);
+                print(0.1+0.2,{subnormal},{subnormal}/2.0,-{subnormal}/2.0);
+                print(float(base(Amount(-0.0))),0.0==-0.0,-0.0<0.0);
+                show(0.0,0.0);show(1.0,-0.0);show(1.0,0.0);
+                print(product(1.000000007450580596923828125,0.999999992549419403076171875));
+            }}""", encoding="utf-8")
+        expected = (f"1.0 1.0000000000000004 1000000000000000.2\n"
+                    f"{largest_display} Infinity 9007199254740992.0\n"
+                    f"0.30000000000000004 {subnormal} 0.0 -0.0\n"
+                    "-0.0 true false\nNaN false true false false false false\n"
+                    "-Infinity true false false true false true\n"
+                    "Infinity true false false true false true\n0.0\n").encode()
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
+    def test_float_guards_preserve_reachable_values(self):
+        self.src.write_text("""type One is float where value == float(1.0);
+            fn inspect(x:float)->int {
+                let nan:float=0.0/0.0;
+                let mut zero:int=0;
+                if(x<nan){return 1/zero;}
+                if(x<x){return 1/zero;}
+                if(1.0<=x){if(x<1.0){return 1/zero;}}
+                if(1.0==x){if(x!=1.0){return 1/zero;}}
+                if(x==0.0){
+                    if(1.0/x==0.0){return 1/zero;}
+                    if(1.0/x<0.0){return -1;}
+                    return 1;
+                }
+                if(x!=x){if(x==1.0){return 1/zero;}return 3;}
+                return 2;
+            }
+            fn main(){
+                print(One(1.0),inspect(1.0),inspect(-0.0),inspect(0.0),inspect(0.0/0.0));
+            }""", encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"1.0 2 -1 1 3\n")
+
+    def test_bounded_float_array_equality_and_order(self):
+        self.src.write_text("""type Unit is float[0.0..1.0];
+            type Row is array<Unit>[unique:true,sorted:asc,len:2];
+            fn main(){let row:Row=[Unit(0.0),Unit(1.0)];print(row);}""", encoding="utf-8")
+        for mode in ("--interpret", "-O0", "-O3"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"[0.0, 1.0]\n")
+
+    def test_respawn_call_inside_expression_is_not_a_boundary_action(self):
+        self.src.write_text("""type T is int[0..10]{overflow=>respawn(1)+2;};
+            fn main(){print(T(11));}""", encoding="utf-8")
+        error = json.loads(self.cli("kakoi", "check", self.src,
+                                    "--diagnostic-format=json", status=1))
+        self.assertEqual(error["code"], "UnknownName")
+        self.assertEqual(error["message"], "unknown callee 'respawn'")
+        self.assertEqual(error["related"], [])
+        self.assertEqual(self.src.read_bytes()[error["span"]["start"]:error["span"]["end"]],
+                         b"respawn")
+
+    def test_binary64_diagnostics_across_execution_engines(self):
+        for expr, code in [("float(1)", "WrongType"), ("int(1.0)", "WrongType"),
+                           ("1.0+1", "InvalidOperation"), ("2.0%1.0", "InvalidOperation"),
+                           (f"{2**1024 - 2**970}.0", "InvalidToken")]:
+            self.src.write_text(f"fn main(){{print({expr});}}", encoding="utf-8")
+            flags = ["--diagnostic-format=json"]
+            expected = self.cli("kakoi", "check", self.src, *flags, status=1)
+            self.assertEqual(json.loads(expected)["code"], code)
+            for mode in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+                with self.subTest(expr=expr, mode=mode):
+                    self.assertEqual(self.cli("kakoi", "run", self.src, mode, *flags, status=1),
+                                     expected)
+
     def assert_rejected(self, src, status, code, token):
         data = src.encode()
         self.src.write_bytes(data)
@@ -51,9 +138,9 @@ class Conformance(unittest.TestCase):
     def test_excerpt_snapshots(self):
         # Source, byte position, header, rendered line and display-cell underline.
         for data, location, header, line, marks in [
-            (b"fn main(){var hour:int[0..23]=24;}", "1:15",
-             "ConstraintViolation [bytes 14..18]: 'hour' requires int[0..23], got value 24",
-             "fn main(){var hour:int[0..23]=24;}", "              ^^^^"),
+            (b"fn main(){let mut hour:int[0..23]=24;}", "1:19",
+             "ConstraintViolation [bytes 18..22]: 'hour' requires int[0..23], got value 24",
+             "fn main(){let mut hour:int[0..23]=24;}", "                  ^^^^"),
             ('fn main(){print("海",bad);}'.encode(), "1:23",
              "UnknownName [bytes 22..25]: unknown value 'bad'",
              'fn main(){print("海",bad);}', "                     ^^^"),
@@ -85,7 +172,7 @@ class Conformance(unittest.TestCase):
             (b"let h:int[1]=7;", 6, "ConstraintViolation", b"h"),
         ]
         for rows in permutations(cases, 4):
-            source = "type T is int;fn main(){var z=0;/*海🐚*/".encode()
+            source = "type T is int;fn main(){let mut z:int=0;/*海🐚*/".encode()
             expected = []
             for stmt, phase, code, token in rows:
                 start = len(source) + stmt.index(token)
@@ -98,7 +185,7 @@ class Conformance(unittest.TestCase):
             self.assertEqual(actual, sorted(expected), source)
 
     def test_draw_check_and_emit_do_not_sample(self):
-        self.src.write_text("fn main(){let x=?int[0..2];if(x>0){let y:int[1..2]=x;print(y);}}")
+        self.src.write_text("fn main(){let x:int=?int[0..2];if(x>0){let y:int[1..2]=x;print(y);}}")
         flag = "--diagnostic-format=json"
         kir = self.src.with_suffix(".kir")
         outputs = []
@@ -116,7 +203,7 @@ class Conformance(unittest.TestCase):
 
         # Even a supplied rank that would make the write succeed cannot
         # discharge the obligation to check the full domain.
-        self.src.write_text("fn main(){let x=?int[0..2];let y:int[1..2]=x;}")
+        self.src.write_text("fn main(){let x:int=?int[0..2];let y:int[1..2]=x;}")
         tools = [("kakoi", "run"), ("kakoi", "run", "--interpret"),
                  ("kakoi", "build"), ("kakoic", "--emit", "kir")]
         for tool in [("kakoi", "check"), *tools]:
@@ -184,7 +271,7 @@ class Conformance(unittest.TestCase):
 
     def test_ordered_json_diagnostics(self):
         flag = "--diagnostic-format=json"
-        self.src.write_bytes(b"fn main(){let x:int[1]=2; let y=x; print(1/0, absent);}")
+        self.src.write_bytes(b"fn main(){let x:int[1]=2; let y:int=x; print(1/0, absent);}")
         expected = None
         for args in [("kakoi", "check"), ("kakoi", "build"), ("kakoi", "run"),
                      ("kakoi", "run", "--interpret"), ("kakoic", "--emit", "kir")]:
@@ -212,7 +299,7 @@ class Conformance(unittest.TestCase):
         for tool in [("kakoi", "check"), ("kakoic",)]:
             for data, status, code in [
                 (b"\xe3\x80", 1, "InvalidEncoding"),
-                (b"fn main(){let x=1;x=2;}", 1, "NotMutable"),
+                (b"fn main(){let x:int=1;x=2;}", 1, "NotMutable"),
                 (b"fn main(){for(i in bool){print(i);}}", 3, "UnsupportedCore"),
                 (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
@@ -488,7 +575,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
     def test_contextual_syntax(self):
         self.assert_rejected("fn main(){ let x: int[bad] = 1; }",
                              1, "SyntaxError", "bad")
-        self.assert_rejected("fn main(){ let x = 1 & 2; }",
+        self.assert_rejected("fn main(){ let x: int = 1 & 2; }",
                              1, "SyntaxError", "&")
         self.compare("type T is int[1..5] & int[3..8]; fn main(){print(T::size);}", b"3\n")
 
@@ -571,7 +658,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         self.assert_rejected("fn main(x:int){if (true) {", 1, "SyntaxError", "")
         self.assert_rejected("fn main(){print(?int[bad]);}",
                              1, "SyntaxError", "bad")
-        self.assert_rejected("fn main(){if(false){let n=odds{true};}}",
+        self.assert_rejected("fn main(){if(false){let n:int=odds{true};}}",
                              3, "UnsupportedExtension", "odds")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/full")
@@ -610,7 +697,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
                 self.assertIn(b"Kakoi output error:", result.stderr)
                 self.assertIn(b"os error 28", result.stderr)
             self.assertEqual(self.cli(*args), b"Saku 0\n")
-        self.assert_rejected("fn main(){let n=;}", 1, "SyntaxError", ";")
+        self.assert_rejected("fn main(){let n:int=;}", 1, "SyntaxError", ";")
 
     def test_closed_output_pipe(self):
         self.src.write_bytes(example())
@@ -659,11 +746,11 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             ("wrap", b"0\n23\n", "int => wrap", "int[0..23] => wrap",
              5, "InvalidPolicy", 20, "wrap"),
             ("strict", b"100\n", "percent += 2", "percent += 1",
-             7, "ConstraintViolation", 51, "percent"),
+             7, "ConstraintViolation", 55, "percent"),
             ("nominal", b"42 42\n", "TargetId(source)", "TargetId(base(source))",
-             5, "WrongType", 129, "source"),
+             5, "WrongType", 149, "source"),
             ("big-int", b"18446744073709551617 36893488147419103232 9223372036854775808\n",
-             "n / 0", "n / 2", 6, "ZeroDivisor", 72, "/"),
+             "n / 0", "n / 2", 6, "ZeroDivisor", 77, "/"),
             ("unicode", "海🐚 e\u0301\n".encode(), "accent: string[len:1]", "accent: string[len:2]",
              6, "ConstraintViolation", 62, "accent"),
         ]
@@ -760,7 +847,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
 
     def test_policies(self):
         self.compare("""type H is int[0..23]=>wrap;
-            fn main(){var h=H(23); print(h+1==24, base(h+1), h+1);
+            fn main(){let mut h:H=H(23); print(h+1==24, base(h+1), h+1);
             h+=1; print(h); h-=1; print(h); h=-49; print(h); }""",
                      b"true 24 0\n0\n23\n23\n")
 
@@ -776,11 +863,14 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             ("type T is char[1..];fn main(){}", 1, "InvalidDeclaration", "[1..]"),
             ("type S is string[bytes:..-1];fn main(){}", 1, "InvalidDeclaration", "[bytes:..-1]"),
             ("type S is string[len:1..4 step 0];fn main(){}", 1, "InvalidDeclaration", "step"),
-            ("type T is char['あ'..];fn main(){}", 3, "UnsupportedCore", "["),
             ("type S is string[bytes:1..4 step 2];fn main(){}", 3, "UnsupportedCore", "bytes"),
         ]:
             with self.subTest(source=source):
                 self.assert_rejected(source, status, code, token)
+        self.compare(
+            "fn main(){print('あ' in char['あ'..], 'あ' in char('あ'..]);}",
+            b"true false\n",
+        )
 
     def test_finite_loop_diagnostics(self):
         self.assert_rejected("fn main(){for(i in int){}}", 1, "InvalidDomain", "for")
@@ -788,12 +878,12 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
                              1, "InvalidDomain", "for")
         self.assert_rejected("fn main(){for(i in bool){print(i+1);}}",
                              1, "InvalidOperation", "+")
-        self.assert_rejected("fn main(){var x:int=?int[0..1];for(i in int[1..3]){let y:int[1..2]=i;}}",
+        self.assert_rejected("fn main(){let mut x:int=?int[0..1];for(i in int[1..3]){let y:int[1..2]=i;}}",
                              1, "ConstraintViolation", "y")
-        self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "[")
-        self.assert_rejected("fn main(){for(i in int[0..65536]){let x=i;}}",
+        self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "for")
+        self.assert_rejected("fn main(){for(i in int[0..65536]){let x:int=i;}}",
                              4, "ResourceLimit", "for")
-        data = 'fn main(){print("貝");var x:int[0..3]=0;for(i in int[1..4]){x+=1;}}'.encode()
+        data = 'fn main(){print("貝");let mut x:int[0..3]=0;for(i in int[1..4]){x+=1;}}'.encode()
         self.src.write_bytes(data)
         pos = data.index(b"x+=")
         for tool in [("kakoi", "check"), ("kakoic",)]:
@@ -808,7 +898,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             (r"fn main(){print('海','\u{12345678}');}", "InvalidToken", 1, r"'\u{1234567"),
             ("fn main(){print('海','猫犬');}", "InvalidToken", 1, "'猫犬'"),
             (r"fn main(){print('海','\u{dfff}');}", "InvalidToken", 1, r"'\u{dfff}"),
-            ("fn main(){var c:char['猫']='猫';c='犬';}", "ConstraintViolation", 6, "c"),
+            ("fn main(){let mut c:char['猫']='猫';c='犬';}", "ConstraintViolation", 6, "c"),
             ('fn main(){let x:string[bytes:1]="猫";}', "ConstraintViolation", 6, "x"),
             ('fn main(){let file:string[suffix:".koi"]="猫.KOI";}', "ConstraintViolation", 6, "file"),
             ('fn main(){print("海" in char);}', "WrongType", 5, "in"),
@@ -853,10 +943,10 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
 
     def test_distinct_failures(self):
         for data, code, status in [
-            (b"fn main(){let x=;}", b"SyntaxError", 1),
+            (b"fn main(){let x:int=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
             (b"fn main(){for(i in bool){print(i);}}", b"UnsupportedCore", 3),
-            (b"fn main(){let x=odds{true};}", b"UnsupportedExtension", 3),
+            (b"fn main(){let x:int=odds{true};}", b"UnsupportedExtension", 3),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:
             self.src.write_bytes(data)

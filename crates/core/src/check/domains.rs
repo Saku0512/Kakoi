@@ -4,8 +4,157 @@ use super::*;
 #[derive(Clone)]
 pub(super) enum ValidationStage<'a> {
     Bounds(Arc<IntegerSet>),
+    Integer(Arc<IntegerPredicate>),
+    Float(Arc<FloatPredicate>),
+    Rational(Arc<RationalSet>),
     Text(text::TextRules),
+    Array(Arc<ArrayRules>),
     Predicate(Span, Rc<Expr<'a>>),
+}
+
+#[derive(Clone)]
+pub(super) enum FloatPredicate {
+    Ranges(Arc<[FloatRange]>),
+    Intersection(Arc<Self>, Arc<Self>),
+}
+
+impl FloatPredicate {
+    pub(super) fn contains(&self, value: crate::Binary64) -> bool {
+        match self {
+            Self::Ranges(ranges) => ranges.iter().any(|range| {
+                let value = value.get();
+                !value.is_nan()
+                    && range.lo.is_none_or(|lo| {
+                        if range.include_lo {
+                            value >= lo.get()
+                        } else {
+                            value > lo.get()
+                        }
+                    })
+                    && range.hi.is_none_or(|hi| {
+                        if range.include_hi {
+                            value <= hi.get()
+                        } else {
+                            value < hi.get()
+                        }
+                    })
+            }),
+            Self::Intersection(left, right) => left.contains(value) && right.contains(value),
+        }
+    }
+
+    pub(super) fn cost(&self) -> usize {
+        match self {
+            Self::Ranges(ranges) => 1 + 2 * ranges.len(),
+            Self::Intersection(left, right) => 1 + left.cost() + right.cost(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum IntegerPredicate {
+    Set(Arc<IntegerSet>),
+    Ranges(Arc<[IntegerRange]>),
+    Combine(SetOp, Arc<Self>, Arc<Self>),
+}
+
+impl IntegerPredicate {
+    pub(super) fn contains(&self, value: &BigInt) -> bool {
+        match self {
+            Self::Set(set) => set.contains(value),
+            Self::Ranges(ranges) => ranges.iter().any(|range| {
+                if let Some(lo) = &range.lo {
+                    if value < lo || value == lo && !range.include_lo {
+                        return false;
+                    }
+                }
+                if let Some(hi) = &range.hi {
+                    if value > hi || value == hi && !range.include_hi {
+                        return false;
+                    }
+                }
+                range.step.as_ref().is_none_or(|step| {
+                    let lo = range.lo.as_ref().expect("strided range lower bound");
+                    (value - lo) % step == BigInt::ZERO
+                })
+            }),
+            Self::Combine(op, left, right) => match op {
+                SetOp::Union => left.contains(value) || right.contains(value),
+                SetOp::Intersection => left.contains(value) && right.contains(value),
+                SetOp::Difference => left.contains(value) && !right.contains(value),
+            },
+        }
+    }
+
+    pub(super) fn cost(&self) -> usize {
+        match self {
+            Self::Set(set) => set.cost(),
+            Self::Ranges(ranges) => {
+                1 + ranges
+                    .iter()
+                    .map(|range| {
+                        range
+                            .lo
+                            .iter()
+                            .chain(&range.hi)
+                            .chain(&range.step)
+                            .map(|n| 1 + n.bits() as usize / 64)
+                            .sum::<usize>()
+                    })
+                    .sum::<usize>()
+            }
+            Self::Combine(_, left, right) => 1 + left.cost() + right.cost(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Eq, PartialEq)]
+pub(super) struct ArrayRules {
+    pub(super) len: Option<(BigInt, BigInt)>,
+    pub(super) unique: bool,
+    pub(super) sorted: Option<ArrayOrder>,
+}
+
+impl ArrayRules {
+    pub(super) fn key(&self) -> String {
+        format!(
+            "len:{:?};sorted:{:?};unique:{}",
+            self.len, self.sorted, self.unique
+        )
+    }
+
+    pub(super) fn violation(&self, values: &[Value]) -> Option<String> {
+        if let Some((lo, hi)) = &self.len {
+            let n = BigInt::from(values.len());
+            if n < *lo || n > *hi {
+                return Some(format!("length {n} is outside {lo}..{hi}"));
+            }
+        }
+        if let Some(order) = self.sorted {
+            let op = if order == ArrayOrder::Asc {
+                Op::Le
+            } else {
+                Op::Ge
+            };
+            if values
+                .windows(2)
+                .any(|pair| op.eval(&[&pair[0], &pair[1]]) != Ok(Value::Bool(true)))
+            {
+                return Some(format!("elements are not sorted {order:?}").to_lowercase());
+            }
+        }
+        if self.unique {
+            for (i, value) in values.iter().enumerate() {
+                if values[..i]
+                    .iter()
+                    .any(|other| Op::Eq.eval(&[value, other]) == Ok(Value::Bool(true)))
+                {
+                    return Some("elements are not unique".into());
+                }
+            }
+        }
+        None
+    }
 }
 
 struct StageNode<'a> {
@@ -46,6 +195,22 @@ impl<'a> ValidationStages<'a> {
 
     pub(super) fn has_predicates(&self) -> bool {
         self.predicate_count != 0
+    }
+
+    pub(super) fn has_array_rules(&self) -> bool {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .any(|node| matches!(node.stage, ValidationStage::Array(_)))
+    }
+
+    pub(super) fn array_rule_keys(&self) -> Vec<String> {
+        let mut keys = std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .filter_map(|node| match &node.stage {
+                ValidationStage::Array(rules) => Some(rules.key()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys
     }
 
     pub(super) fn predicate_ids(&self) -> impl Iterator<Item = Span> + '_ {
@@ -102,7 +267,11 @@ impl<'a> ValidationStages<'a> {
 #[derive(Clone)]
 pub(super) struct Domain<'a> {
     pub(super) ty: Type,
+    pub(super) width: Option<FixedInt>,
     pub(super) name: Option<&'a str>,
+    // Original aggregate annotation for persisting an inferred REPL binding.
+    pub(super) annotation: Option<Span>,
+    pub(super) element: Option<Arc<Domain<'a>>>,
     pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
     pub(super) enum_origin: Option<usize>,
@@ -111,11 +280,119 @@ pub(super) struct Domain<'a> {
     pub(super) post_predicate_constraints: bool,
     pub(super) text: text::TextRules,
     pub(super) bounds: Option<Arc<IntegerSet>>,
+    pub(super) integer: Option<Arc<IntegerPredicate>>,
+    pub(super) float: Option<Arc<FloatPredicate>>,
+    pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
+    pub(super) policy: Option<BoundaryPolicy<'a>>,
 }
-impl Domain<'_> {
+pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
+    match member {
+        "size" => set.cardinality(),
+        "min" => set.minimum().cloned(),
+        "max" => set.maximum(),
+        _ => None,
+    }
+}
+
+impl FixedInt {
+    pub(super) fn bounds(self) -> Arc<IntegerSet> {
+        let (lo, hi) = match self {
+            Self::Signed(bits) => {
+                let half = BigInt::from(1) << (bits - 1);
+                (-&half, half - 1)
+            }
+            Self::Unsigned(bits) => (BigInt::ZERO, (BigInt::from(1) << bits) - 1),
+        };
+        Arc::new(IntegerSet::from_intervals(vec![(lo, hi)]))
+    }
+}
+
+impl<'a> Domain<'a> {
+    pub(super) fn policy_guarantees_all(&self) -> bool {
+        self.policy.as_ref().is_some_and(|policy| {
+            matches!(policy.fallback, Some((BoundaryAction::Respawn(_), _)))
+                || !self.stages.has_predicates()
+                    && self.bounds.as_deref().is_some_and(IntegerSet::contiguous)
+                    && policy.underflow.as_ref().is_some_and(|(action, _)| {
+                        matches!(
+                            action,
+                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                        )
+                    })
+                    && policy.overflow.as_ref().is_some_and(|(action, _)| {
+                        matches!(
+                            action,
+                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                        )
+                    })
+        })
+    }
+
+    pub(super) fn flow_constraints(&self) -> Vec<String> {
+        let mut keys = self.stages.array_rule_keys();
+        if self.integer.is_some() || self.float.is_some() {
+            if let Some(structure) = &self.structure {
+                keys.push(format!("scalar:{structure}"));
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    pub(super) fn array(element: Self) -> Self {
+        let ty = Type::Array(ArrayType::of(element.ty));
+        Self {
+            element: Some(Arc::new(element)),
+            ..Self::plain(ty, None)
+        }
+    }
+
+    pub(super) fn rational_violation(
+        &self,
+        Name(dest, at): Name<'_>,
+        n: &crate::Rational,
+    ) -> Diagnostic {
+        let expected = self.name.unwrap_or("rational constraint");
+        at.error(
+            DiagnosticCode::ConstraintViolation,
+            format!("'{dest}' requires {expected}, got value {n}"),
+        )
+        .with_evidence(dest, expected.to_owned(), n.to_string())
+    }
+
+    pub(super) fn plain(ty: Type, width: Option<FixedInt>) -> Self {
+        let bounds = width.map(FixedInt::bounds);
+        let mut stages = ValidationStages::default();
+        if let Some(set) = &bounds {
+            stages.push(ValidationStage::Bounds(set.clone()));
+        }
+        Self {
+            ty,
+            width,
+            element: None,
+            annotation: None,
+            name: None,
+            fields: None,
+            variants: None,
+            enum_origin: None,
+            structure: None,
+            stages,
+            post_predicate_constraints: false,
+            rational: None,
+            bounds,
+            integer: None,
+            float: None,
+            correction: None,
+            policy: None,
+            text: Default::default(),
+        }
+    }
+
     fn has_pattern(&self) -> bool {
         self.text.has_pattern()
+            || self.element.as_ref().is_some_and(|e| e.has_pattern())
             || self
                 .fields
                 .as_ref()
@@ -127,16 +404,23 @@ impl Domain<'_> {
                 && self.name.is_none()
                 && other.name.is_none();
         if !same_type
+            || self.width != other.width
             || self.name != other.name
             || self.structure != other.structure
             || self.variants != other.variants
             || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
+            || self.rational != other.rational
+            || self.integer.is_some() != other.integer.is_some()
+            || self.float.is_some() != other.float.is_some()
             || self.post_predicate_constraints != other.post_predicate_constraints
             || !self.stages.same_predicates(&other.stages)
             || !self.text.same_structure(&other.text)
         {
             return false;
+        }
+        if let Some((a, b)) = self.element.as_ref().zip(other.element.as_ref()) {
+            return a.same_component(b);
         }
         match (self.fields.as_ref(), other.fields.as_ref()) {
             (None, None) => true,
@@ -174,8 +458,11 @@ impl Domain<'_> {
                 return Ok(false);
             }
         }
-        if self.correction.is_some() {
+        if self.correction.is_some() || self.policy_guarantees_all() {
             return Ok(true);
+        }
+        if (self.integer.is_some() || self.float.is_some()) && self.structure != actual.structure {
+            return Ok(false);
         }
         match self.ty {
             Type::Int | Type::Char => {
@@ -189,8 +476,27 @@ impl Domain<'_> {
                 let outside = source.difference(target);
                 Ok(!outside.inverted() && outside.minimum().is_none())
             }
+            Type::Array(_) => {
+                if self.stages.has_array_rules() && self.structure != actual.structure {
+                    return Ok(false);
+                }
+                Ok(self
+                    .element
+                    .as_ref()
+                    .zip(actual.element.as_ref())
+                    .is_some_and(|(a, b)| a.same_component(b)))
+            }
             Type::String => actual.text.implies(&self.text, at, budget),
-            Type::Bool => Ok(true),
+            Type::Bool | Type::Float => Ok(true),
+            Type::Rational => {
+                let Some(target) = &self.rational else {
+                    return Ok(true);
+                };
+                let all = RationalSet::all();
+                let source = actual.rational.as_deref().unwrap_or(&all);
+                budget.charge_domain(source.points.len() + target.points.len(), at)?;
+                Ok(source.combine(target, SetOp::Difference).empty())
+            }
             Type::Record(_) => {
                 let Some((want, have)) = self.fields.as_ref().zip(actual.fields.as_ref()) else {
                     return Ok(false);
@@ -220,7 +526,9 @@ pub(super) fn resolve<'a>(
     types: &Types<'a>,
     Name(name, span): Name<'a>,
 ) -> Result<Option<Domain<'a>>> {
+    let width = FixedInt::parse(name);
     let ty = match name {
+        _ if width.is_some() => Type::Int,
         "void" => {
             return Err(span.error(
                 DiagnosticCode::InvalidDeclaration,
@@ -228,10 +536,11 @@ pub(super) fn resolve<'a>(
             ));
         }
         "int" => Type::Int,
+        "rational" => Type::Rational,
+        "float" => Type::Float,
         "bool" => Type::Bool,
         "string" => Type::String,
         "char" => Type::Char,
-        _ if other_scalar(name) => return Err(span.gap(name)),
         _ => {
             return types.get(name).cloned().ok_or_else(|| {
                 span.error(
@@ -241,36 +550,51 @@ pub(super) fn resolve<'a>(
             });
         }
     };
-    Ok(Some(Domain {
-        ty,
-        name: None,
-        fields: None,
-        variants: None,
-        enum_origin: None,
-        structure: None,
-        stages: Default::default(),
-        post_predicate_constraints: false,
-        bounds: None,
-        correction: None,
-        text: Default::default(),
-    }))
+    Ok(Some(Domain::plain(ty, width)))
 }
 
 // Account for work over interval boundaries, never over individual values.
 // Aliases share immutable sets, including when scopes fork.
 pub(super) struct Budget {
     remaining: usize,
+    record_layouts: HashMap<Vec<(String, Type)>, usize>,
+    pub(super) record_write_order: HashMap<Span, Vec<usize>>,
     pub(super) exhausted: Option<Span>,
 }
 impl Default for Budget {
     fn default() -> Self {
         Self {
             remaining: 1_048_576,
+            record_layouts: HashMap::new(),
+            record_write_order: HashMap::new(),
             exhausted: None,
         }
     }
 }
 impl Budget {
+    // Anonymous record positions must agree even across independent array
+    // literals and function signatures. Nominal types are checked separately.
+    pub(super) fn record_layout(&mut self, at: Span, fields: &mut [(&str, Domain<'_>)]) -> Type {
+        if !fields.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+            let names: Vec<_> = fields.iter().map(|(name, _)| *name).collect();
+            fields.sort_by(|a, b| a.0.cmp(b.0));
+            self.record_write_order.entry(at).or_insert_with(|| {
+                names
+                    .into_iter()
+                    .map(|name| {
+                        fields
+                            .binary_search_by_key(&name, |(n, _)| *n)
+                            .expect("record field")
+                    })
+                    .collect()
+            });
+        }
+        let layout = fields
+            .iter()
+            .map(|(name, field)| (name.to_string(), field.ty))
+            .collect();
+        Type::Record(*self.record_layouts.entry(layout).or_insert(at.0))
+    }
     pub(super) fn match_pattern(
         &mut self,
         pattern: &crate::Pattern,
@@ -305,9 +629,32 @@ fn atom<'a>(
     if constraint.is_some() && d.stages.has_predicates() {
         d.post_predicate_constraints = true;
     }
+    if d.element.is_some() {
+        if let Some(constraint) = constraint {
+            return array_domain(d, constraint, name.1, budget);
+        }
+    }
+    if d.ty == Type::Rational {
+        let span_set = constraint.and_then(RationalSet::from_constraint);
+        if let Some((at, set)) = span_set {
+            let set = Arc::new(set);
+            d.stages.push(ValidationStage::Rational(set.clone()));
+            d.rational = Some(if let Some(parent) = d.rational {
+                budget.charge_domain(parent.points.len() + set.points.len(), at)?;
+                Arc::new(parent.combine(&set, SetOp::Intersection))
+            } else {
+                set
+            });
+            d.correction = None;
+            d.policy = None;
+            return Ok(Some(d));
+        }
+    }
     if let Some(constraint) = constraint {
         let key = match constraint {
             Constraint::Bounds { base, ranges, .. } => format!("{base:?}:{ranges:?}"),
+            Constraint::Integer(_, base, ranges) => format!("{base:?}:{ranges:?}"),
+            Constraint::Float(_, ranges) => format!("float:{ranges:?}"),
             Constraint::Text(_, rules) => {
                 let mut keys = rules
                     .iter()
@@ -319,6 +666,8 @@ fn atom<'a>(
                         TextRule::CharsExpr(expr) => format!("chars:{}", expr.key()),
                         TextRule::Chars(_, key) => format!("chars:{key}"),
                         TextRule::Pattern(pattern) => format!("pattern:{:?}", pattern.source),
+                        TextRule::Unique(value) => format!("unique:{value}"),
+                        TextRule::Sorted(order) => format!("sorted:{order:?}"),
                     })
                     .collect::<Vec<_>>();
                 keys.sort();
@@ -339,14 +688,81 @@ fn atom<'a>(
         Some(Constraint::Extended { at, base, .. }) if *base == d.ty => {
             return Err(at.gap("extended range"));
         }
-        Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char) => {
+        Some(Constraint::Other(at)) if matches!(d.ty, Type::Int | Type::Char | Type::Rational) => {
             return Err(at.error(
                 DiagnosticCode::InvalidDeclaration,
                 "alternatives must match the base type",
             ));
         }
         Some(Constraint::Other(at)) => return Err(at.gap("other scalar alternatives")),
+        Some(Constraint::Integer(span, base, ranges)) if *base == d.ty => {
+            let predicate = Arc::new(IntegerPredicate::Ranges(ranges.clone().into()));
+            let all = if d.ty == Type::Char {
+                Arc::new(IntegerSet::from_intervals(vec![(
+                    0.into(),
+                    0x10f7ffu32.into(),
+                )]))
+            } else {
+                Arc::new(IntegerSet::all())
+            };
+            let parent = d.integer.clone().unwrap_or_else(|| {
+                Arc::new(IntegerPredicate::Set(
+                    d.bounds.clone().unwrap_or_else(|| all.clone()),
+                ))
+            });
+            d.integer = Some(Arc::new(IntegerPredicate::Combine(
+                SetOp::Intersection,
+                parent,
+                predicate.clone(),
+            )));
+            d.stages.push(ValidationStage::Integer(predicate));
+            let finite = ranges
+                .iter()
+                .map(|range| {
+                    let mut lo = range.lo.clone()?;
+                    let mut hi = range.hi.clone()?;
+                    if !range.include_lo {
+                        lo += 1u8;
+                    }
+                    if !range.include_hi {
+                        hi -= 1u8;
+                    }
+                    Some((lo, hi))
+                })
+                .collect::<Option<Vec<_>>>();
+            let envelope =
+                Arc::new(finite.map_or_else(|| (*all).clone(), IntegerSet::from_intervals));
+            d.bounds = Some(if let Some(parent) = d.bounds {
+                budget.charge_domain(parent.cost() + envelope.cost(), *span)?;
+                Arc::new(parent.intersection(&envelope))
+            } else {
+                envelope
+            });
+            d.correction = None;
+            d.policy = None;
+            return Ok(Some(d));
+        }
+        Some(Constraint::Float(_, ranges)) if d.ty == Type::Float => {
+            let predicate = Arc::new(FloatPredicate::Ranges(ranges.clone().into()));
+            d.float = Some(match d.float {
+                Some(parent) => Arc::new(FloatPredicate::Intersection(parent, predicate.clone())),
+                None => predicate.clone(),
+            });
+            d.stages.push(ValidationStage::Float(predicate));
+            d.correction = None;
+            d.policy = None;
+            return Ok(Some(d));
+        }
         Some(Constraint::Text(span, rules)) if d.ty == Type::String => {
+            if rules
+                .iter()
+                .any(|rule| matches!(rule.as_ref(), TextRule::Unique(_) | TextRule::Sorted(_)))
+            {
+                return Err(span.error(
+                    DiagnosticCode::InvalidDeclaration,
+                    "unique and sorted apply only to arrays",
+                ));
+            }
             let mut resolved = Vec::with_capacity(rules.len());
             for rule in rules {
                 if let TextRule::CharsExpr(expr) = rule.as_ref() {
@@ -368,7 +784,11 @@ fn atom<'a>(
         Some(Constraint::Bounds { span, base, ranges }) if *base == d.ty => (*span, ranges),
         Some(
             Constraint::Bounds { span, .. }
+            | Constraint::Integer(span, ..)
+            | Constraint::Float(span, _)
+            | Constraint::Rational(span, _)
             | Constraint::Text(span, _)
+            | Constraint::Array(span, _)
             | Constraint::Extended { span, .. },
         ) => {
             return Err(span.error(
@@ -386,6 +806,7 @@ fn atom<'a>(
         set
     });
     d.correction = None;
+    d.policy = None;
     Ok(Some(d))
 }
 
@@ -398,10 +819,12 @@ fn char_domain(
     for part in &expr.0 {
         match part {
             CharPart::Atom(name, at, constraint) => {
-                if other_scalar(name) {
-                    return Err(at.gap(name));
-                }
-                if matches!(name.as_str(), "int" | "bool" | "string" | "void") {
+                if FixedInt::parse(name).is_some()
+                    || matches!(
+                        name.as_str(),
+                        "int" | "rational" | "float" | "bool" | "string" | "void"
+                    )
+                {
                     return Err(at.error(
                         DiagnosticCode::WrongType,
                         "chars requires a character domain",
@@ -447,13 +870,39 @@ fn char_domain(
                             budget.charge_domain(set.cost() + refinement.cost(), *span)?;
                             set = Arc::new(set.intersection(&refinement));
                         }
+                        Constraint::Integer(span, Type::Char, ranges) => {
+                            let intervals = ranges
+                                .iter()
+                                .map(|range| {
+                                    let mut lo = range.lo.clone().unwrap_or(BigInt::ZERO);
+                                    let mut hi = range
+                                        .hi
+                                        .clone()
+                                        .unwrap_or_else(|| BigInt::from(0x10f7ffu32));
+                                    if !range.include_lo {
+                                        lo += 1u8;
+                                    }
+                                    if !range.include_hi {
+                                        hi -= 1u8;
+                                    }
+                                    (lo, hi)
+                                })
+                                .collect();
+                            let refinement = IntegerSet::from_intervals(intervals);
+                            budget.charge_domain(set.cost() + refinement.cost(), *span)?;
+                            set = Arc::new(set.intersection(&refinement));
+                        }
                         Constraint::Unsupported(span, name) => return Err(span.gap(name)),
                         Constraint::Invalid(span, reason) => {
                             return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
                         }
                         Constraint::Extended { at, .. } => return Err(at.gap("extended range")),
                         Constraint::Bounds { span, .. }
+                        | Constraint::Integer(span, ..)
+                        | Constraint::Float(span, _)
                         | Constraint::Text(span, _)
+                        | Constraint::Array(span, _)
+                        | Constraint::Rational(span, _)
                         | Constraint::Other(span) => {
                             return Err(span.error(
                                 DiagnosticCode::InvalidDeclaration,
@@ -498,6 +947,17 @@ fn combine<'a>(
     if a.ty != b.ty {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
     }
+    if a.ty == Type::Rational {
+        let all = RationalSet::all();
+        let left = a.rational.as_deref().unwrap_or(&all);
+        let right = b.rational.as_deref().unwrap_or(&all);
+        budget.charge_domain(left.points.len() + right.points.len(), at)?;
+        let set = Arc::new(left.combine(right, op));
+        let mut result = resolve(&HashMap::new(), Name("rational", at))?.unwrap();
+        result.stages.push(ValidationStage::Rational(set.clone()));
+        result.rational = Some(set);
+        return Ok(result);
+    }
     if !matches!(a.ty, Type::Int | Type::Char) {
         return Err(at.gap("non-integer set operation"));
     }
@@ -506,20 +966,40 @@ fn combine<'a>(
     } else {
         IntegerSet::all()
     };
+    let custom = a.integer.is_some() || b.integer.is_some();
+    let left_exact = a.integer.clone().unwrap_or_else(|| {
+        Arc::new(IntegerPredicate::Set(
+            a.bounds.clone().unwrap_or_else(|| Arc::new(all.clone())),
+        ))
+    });
+    let right_exact = b.integer.clone().unwrap_or_else(|| {
+        Arc::new(IntegerPredicate::Set(
+            b.bounds.clone().unwrap_or_else(|| Arc::new(all.clone())),
+        ))
+    });
     let left = a.bounds.as_deref().unwrap_or(&all);
     let right = b.bounds.as_deref().unwrap_or(&all);
     budget.charge_domain(left.cost() + right.cost(), at)?;
     let set = match op {
         SetOp::Union => left.union(right),
         SetOp::Intersection => left.intersection(right),
+        SetOp::Difference if custom => left.clone(),
         SetOp::Difference => left.difference(right),
     };
     let set = Arc::new(set);
     let mut stages = ValidationStages::default();
-    stages.push(ValidationStage::Bounds(set.clone()));
+    let integer = custom.then(|| Arc::new(IntegerPredicate::Combine(op, left_exact, right_exact)));
+    if let Some(predicate) = &integer {
+        stages.push(ValidationStage::Integer(predicate.clone()));
+    } else {
+        stages.push(ValidationStage::Bounds(set.clone()));
+    }
     Ok(Domain {
         ty: a.ty,
+        width: a.width.filter(|_| a.width == b.width),
         name: None,
+        annotation: None,
+        element: None,
         fields: None,
         variants: None,
         enum_origin: None,
@@ -535,41 +1015,171 @@ fn combine<'a>(
         stages,
         post_predicate_constraints: false,
         correction: None,
+        policy: None,
         text: Default::default(),
         bounds: Some(set),
+        integer,
+        float: None,
+        rational: None,
     })
 }
 
-fn references<'a>(
-    types: &Types<'a>,
-    expr: &TypeExpr<'a>,
-    errors: &mut Vec<Diagnostic>,
-    budget: &mut Budget,
-) {
-    if expr
-        .0
+fn excludes_nan(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
+    let nan = Value::Float(crate::Binary64::new(f64::NAN));
+    let functions = predicates::ClosedFunctions::default();
+    let stages = domain.stages.ordered(at, budget)?;
+    // Every explicit float range excludes NaN, regardless of predicate order.
+    if stages
         .iter()
-        .all(|part| matches!(part, TypePart::Atom(..) | TypePart::Combine(..)))
+        .any(|stage| matches!(stage, ValidationStage::Float(_)))
     {
-        domain(types, expr, errors, budget);
-        return;
+        return Ok(true);
     }
-    for part in &expr.0 {
-        match part {
-            TypePart::Atom(name, constraint) => {
-                record(errors, atom(types, *name, constraint.as_ref(), budget));
+    for stage in stages {
+        if let ValidationStage::Predicate(_, predicate) = stage {
+            if predicates::evaluate_closed(predicate, &nan, domain, &functions, budget)?
+                == Some(false)
+            {
+                return Ok(true);
             }
-            TypePart::Record(fields, _) => {
-                for field in fields {
-                    if let Some(ty) = &field.ty {
-                        references(types, ty, errors, budget);
-                    }
-                }
-            }
-            TypePart::Array(element, _) => references(types, element, errors, budget),
-            TypePart::Enum(..) | TypePart::Combine(..) => {}
         }
     }
+    Ok(false)
+}
+
+fn has_equality(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
+    match domain.ty {
+        Type::Float => excludes_nan(domain, at, budget),
+        Type::Record(_) => {
+            let Some(fields) = domain.fields.as_ref() else {
+                return Ok(false);
+            };
+            for (_, field) in fields.iter() {
+                if !has_equality(field, at, budget)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        Type::Array(_) => match domain.element.as_ref() {
+            Some(element) => has_equality(element, at, budget),
+            None => Ok(false),
+        },
+        _ => Ok(true),
+    }
+}
+
+fn has_order(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
+    match domain.ty {
+        Type::Int | Type::Rational | Type::Bool | Type::String | Type::Char => Ok(true),
+        Type::Float => excludes_nan(domain, at, budget),
+        Type::Array(_) => match domain.element.as_ref() {
+            Some(element) => has_order(element, at, budget),
+            None => Ok(false),
+        },
+        Type::Record(_) | Type::Enum(_) => Ok(false),
+    }
+}
+
+fn membership_compatible(expected: &Domain<'_>, actual: &Domain<'_>) -> bool {
+    match (expected.ty, actual.ty) {
+        (Type::Record(_), Type::Record(_)) => {
+            let (Some(want), Some(have)) = (expected.fields.as_ref(), actual.fields.as_ref())
+            else {
+                return false;
+            };
+            want.len() == have.len()
+                && want.iter().all(|(name, target)| {
+                    have.iter()
+                        .find(|(other, _)| other == name)
+                        .is_some_and(|(_, source)| membership_compatible(target, source))
+                })
+        }
+        (Type::Array(_), Type::Array(_)) => expected
+            .element
+            .as_ref()
+            .zip(actual.element.as_ref())
+            .is_some_and(|(want, have)| membership_compatible(want, have)),
+        (Type::Enum(_), Type::Enum(_)) => expected.enum_origin == actual.enum_origin,
+        (want, have) => want == have,
+    }
+}
+
+fn array_domain<'a>(
+    mut domain: Domain<'a>,
+    constraint: &Constraint,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Option<Domain<'a>>> {
+    let (span, parsed) = match constraint {
+        Constraint::Array(span, rules) => (*span, rules),
+        Constraint::Text(span, parsed) => {
+            let rules = parsed
+                .iter()
+                .map(|rule| match rule.as_ref() {
+                    TextRule::Len(lo, hi) => Some(ArrayRule::Len(lo.clone(), hi.clone())),
+                    TextRule::Unique(value) => Some(ArrayRule::Unique(*value)),
+                    TextRule::Sorted(order) => Some(ArrayRule::Sorted(*order)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    span.error(
+                        DiagnosticCode::InvalidDeclaration,
+                        "only len, unique and sorted apply to arrays",
+                    )
+                })?;
+            return array_domain(domain, &Constraint::Array(*span, rules), at, budget);
+        }
+        Constraint::Invalid(span, reason) => {
+            return Err(span.error(DiagnosticCode::InvalidDeclaration, *reason));
+        }
+        Constraint::Unsupported(span, feature) => return Err(span.gap(feature)),
+        Constraint::Bounds { span, .. }
+        | Constraint::Integer(span, ..)
+        | Constraint::Float(span, _)
+        | Constraint::Rational(span, _)
+        | Constraint::Extended { span, .. }
+        | Constraint::Other(span) => {
+            return Err(span.error(
+                DiagnosticCode::InvalidDeclaration,
+                "constraint does not apply to arrays",
+            ));
+        }
+    };
+    let mut rules = ArrayRules::default();
+    for rule in parsed {
+        match rule {
+            ArrayRule::Len(lo, hi) => rules.len = Some((lo.clone(), hi.clone())),
+            ArrayRule::Unique(value) => rules.unique = *value,
+            ArrayRule::Sorted(order) => rules.sorted = Some(*order),
+        }
+    }
+    let element = domain.element.as_deref().expect("array element");
+    if rules.unique && !has_equality(element, span, budget)? {
+        return Err(span.error(
+            DiagnosticCode::InvalidDeclaration,
+            "unique requires Eq on the array element type",
+        ));
+    }
+    if rules.sorted.is_some() && !has_order(element, span, budget)? {
+        return Err(span.error(
+            DiagnosticCode::InvalidDeclaration,
+            "sorted requires Ord on the array element type",
+        ));
+    }
+    domain.annotation.get_or_insert(at);
+    domain.structure = Some(
+        format!(
+            "{};array:{}",
+            domain.structure.as_deref().unwrap_or(""),
+            rules.key()
+        )
+        .into(),
+    );
+    let rules = Arc::new(rules);
+    domain.stages.push(ValidationStage::Array(rules));
+    Ok(Some(domain))
 }
 
 pub(super) fn domain<'a>(
@@ -598,17 +1208,24 @@ pub(super) fn domain<'a>(
                             .map(|d| (field.name.0, d))
                     })
                     .collect::<Option<Vec<_>>>();
-                resolved.map(|fields| Domain {
-                    ty: Type::Record(at.0),
+                resolved.map(|mut fields| Domain {
+                    ty: budget.record_layout(*at, &mut fields),
+                    width: None,
                     name: None,
+                    annotation: Some(*at),
+                    element: None,
                     fields: Some(Arc::new(fields)),
                     variants: None,
                     enum_origin: None,
                     structure: None,
                     stages: Default::default(),
                     post_predicate_constraints: false,
+                    rational: None,
                     bounds: None,
+                    integer: None,
+                    float: None,
                     correction: None,
+                    policy: None,
                     text: Default::default(),
                 })
             }
@@ -629,7 +1246,10 @@ pub(super) fn domain<'a>(
                 }
                 Some(Domain {
                     ty: Type::Enum(at.0),
+                    width: None,
                     name: None,
+                    annotation: None,
+                    element: None,
                     fields: None,
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
                     enum_origin: Some(at.0),
@@ -637,15 +1257,28 @@ pub(super) fn domain<'a>(
                     stages: Default::default(),
                     post_predicate_constraints: false,
                     text: Default::default(),
+                    rational: None,
                     bounds: None,
+                    integer: None,
+                    float: None,
                     correction: None,
+                    policy: None,
                 })
             }
-            TypePart::Array(element, at) => {
-                references(types, element, errors, budget);
-                errors.push(Span(at.0, at.0 + 5).gap("array type execution"));
-                None
-            }
+            TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
+                .and_then(|element| {
+                    let mut array = Domain::array(element);
+                    array.annotation = Some(*at);
+                    if let Some(constraint) = constraint {
+                        record(
+                            errors,
+                            array_domain(array, constraint.as_ref(), *at, budget),
+                        )
+                        .flatten()
+                    } else {
+                        Some(array)
+                    }
+                }),
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
@@ -677,6 +1310,7 @@ fn declared<'a>(
             .push(ValidationStage::Predicate(predicate.0, predicate.1.clone()));
     }
     ty.correction = d.correction.map(|(kind, _)| kind);
+    ty.policy = d.policy.clone();
     if let Some((kind, span)) = d.correction {
         if ty.ty != Type::Int || !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous) {
             let policy = match kind {
@@ -689,6 +1323,29 @@ fn declared<'a>(
                 format!("{policy} requires a nonempty closed integer interval"),
             ));
             return None;
+        }
+    }
+    if let Some(policy) = &d.policy {
+        for (action, span) in policy.underflow.iter().chain(policy.overflow.iter()) {
+            let ordered = ty.ty == Type::Int
+                && ty.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
+                && ty.bounds.as_deref().and_then(IntegerSet::maximum).is_some();
+            if !ordered {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "directional actions require a nonempty bounded integer domain",
+                ));
+                return None;
+            }
+            if matches!(action, BoundaryAction::Builtin(_))
+                && !ty.bounds.as_deref().is_some_and(IntegerSet::contiguous)
+            {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "built-in correction requires a contiguous integer interval",
+                ));
+                return None;
+            }
         }
     }
     Some(ty)
@@ -731,8 +1388,10 @@ pub(super) fn declarations<'a>(
             if let Some(&j) = ids.get(name.0) {
                 edges[i].push(j);
                 reverse[j].push(i);
-            } else if !matches!(name.0, "int" | "bool" | "string" | "char" | "void")
-                && !other_scalar(name.0)
+            } else if !matches!(
+                name.0,
+                "int" | "rational" | "float" | "bool" | "string" | "char" | "void"
+            ) && FixedInt::parse(name.0).is_none()
                 && !index.contains_key(name.0)
                 && !invalid_types.contains(name.0)
                 && !d
@@ -845,6 +1504,160 @@ pub(super) fn declarations<'a>(
 }
 
 impl<'a> Checker<'a> {
+    fn integer_predicate_test(
+        &mut self,
+        at: Span,
+        input: Reg,
+        predicate: &Arc<IntegerPredicate>,
+    ) -> Result<Reg> {
+        let mut pending = vec![(predicate.as_ref(), false)];
+        let mut results = vec![];
+        while let Some((current, visited)) = pending.pop() {
+            match current {
+                IntegerPredicate::Combine(_, left, right) if !visited => {
+                    pending.push((current, true));
+                    pending.push((right, false));
+                    pending.push((left, false));
+                }
+                IntegerPredicate::Combine(op, _, _) => {
+                    let right = results.pop().expect("integer predicate rhs");
+                    let left = results.pop().expect("integer predicate lhs");
+                    results.push(match op {
+                        SetOp::Union => self.apply(at, Op::Either, vec![left, right])?,
+                        SetOp::Intersection => self.apply(at, Op::Both, vec![left, right])?,
+                        SetOp::Difference => {
+                            let not = self.apply(at, Op::Not, vec![right])?;
+                            self.apply(at, Op::Both, vec![left, not])?
+                        }
+                    });
+                }
+                IntegerPredicate::Set(set) => {
+                    let mut combined = None;
+                    for (lo, hi) in set.runs() {
+                        let lower = self.constant(at, Value::Int(lo.clone()))?;
+                        let upper = self.constant(at, Value::Int(hi))?;
+                        let test = self.apply(at, Op::Between, vec![input, lower, upper])?;
+                        combined = Some(match combined {
+                            None => test,
+                            Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                        });
+                    }
+                    let test = match combined {
+                        None => self.constant(at, Value::Bool(set.inverted()))?,
+                        Some(test) if set.inverted() => self.apply(at, Op::Not, vec![test])?,
+                        Some(test) => test,
+                    };
+                    results.push(test);
+                }
+                IntegerPredicate::Ranges(ranges) => {
+                    let mut alternatives = None;
+                    for range in ranges.iter() {
+                        let mut test = None;
+                        if let Some(lo) = &range.lo {
+                            let bound = self.constant(at, Value::Int(lo.clone()))?;
+                            let op = if range.include_lo { Op::Ge } else { Op::Gt };
+                            test = Some(self.apply(at, op, vec![input, bound])?);
+                        }
+                        if let Some(hi) = &range.hi {
+                            let bound = self.constant(at, Value::Int(hi.clone()))?;
+                            let op = if range.include_hi { Op::Le } else { Op::Lt };
+                            let upper = self.apply(at, op, vec![input, bound])?;
+                            test = Some(match test {
+                                Some(lower) => self.apply(at, Op::Both, vec![lower, upper])?,
+                                None => upper,
+                            });
+                        }
+                        if let Some(step) = &range.step {
+                            let lo = self.constant(
+                                at,
+                                Value::Int(range.lo.as_ref().expect("stride lower").clone()),
+                            )?;
+                            let distance = self.apply(at, Op::Sub, vec![input, lo])?;
+                            let step = self.constant(at, Value::Int(step.clone()))?;
+                            let remainder = self.apply(at, Op::Rem, vec![distance, step])?;
+                            let zero = self.constant(at, Value::Int(BigInt::ZERO))?;
+                            let stride = self.apply(at, Op::Eq, vec![remainder, zero])?;
+                            test = Some(match test {
+                                Some(bounds) => self.apply(at, Op::Both, vec![bounds, stride])?,
+                                None => stride,
+                            });
+                        }
+                        let test = match test {
+                            Some(test) => test,
+                            None => self.constant(at, Value::Bool(true))?,
+                        };
+                        alternatives = Some(match alternatives {
+                            Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                            None => test,
+                        });
+                    }
+                    results.push(match alternatives {
+                        Some(test) => test,
+                        None => self.constant(at, Value::Bool(false))?,
+                    });
+                }
+            }
+        }
+        Ok(results.pop().expect("integer predicate result"))
+    }
+
+    fn float_predicate_test(
+        &mut self,
+        at: Span,
+        input: Reg,
+        predicate: &Arc<FloatPredicate>,
+    ) -> Result<Reg> {
+        let mut pending = vec![(predicate.as_ref(), false)];
+        let mut results = vec![];
+        while let Some((current, visited)) = pending.pop() {
+            match current {
+                FloatPredicate::Intersection(left, right) if !visited => {
+                    pending.push((current, true));
+                    pending.push((right, false));
+                    pending.push((left, false));
+                }
+                FloatPredicate::Intersection(_, _) => {
+                    let right = results.pop().expect("float predicate rhs");
+                    let left = results.pop().expect("float predicate lhs");
+                    results.push(self.apply(at, Op::Both, vec![left, right])?);
+                }
+                FloatPredicate::Ranges(ranges) => {
+                    let mut alternatives = None;
+                    for range in ranges.iter() {
+                        let mut test = None;
+                        if let Some(lo) = range.lo {
+                            let bound = self.constant(at, Value::Float(lo))?;
+                            let op = if range.include_lo { Op::Ge } else { Op::Gt };
+                            test = Some(self.apply(at, op, vec![input, bound])?);
+                        }
+                        if let Some(hi) = range.hi {
+                            let bound = self.constant(at, Value::Float(hi))?;
+                            let op = if range.include_hi { Op::Le } else { Op::Lt };
+                            let upper = self.apply(at, op, vec![input, bound])?;
+                            test = Some(match test {
+                                Some(lower) => self.apply(at, Op::Both, vec![lower, upper])?,
+                                None => upper,
+                            });
+                        }
+                        let test = match test {
+                            Some(test) => test,
+                            None => self.apply(at, Op::Eq, vec![input, input])?,
+                        };
+                        alternatives = Some(match alternatives {
+                            Some(old) => self.apply(at, Op::Either, vec![old, test])?,
+                            None => test,
+                        });
+                    }
+                    results.push(match alternatives {
+                        Some(test) => test,
+                        None => self.constant(at, Value::Bool(false))?,
+                    });
+                }
+            }
+        }
+        Ok(results.pop().expect("float predicate result"))
+    }
+
     fn predicate_test(
         &mut self,
         at: Span,
@@ -902,14 +1715,92 @@ impl<'a> Checker<'a> {
                     Some(test) => Ok(test),
                 }
             }
+            ValidationStage::Integer(predicate) => {
+                self.budget.charge_domain(predicate.cost(), at)?;
+                let input = if domain.ty == Type::Char {
+                    self.apply(at, Op::ScalarRank, vec![value.id])?
+                } else {
+                    value.id
+                };
+                self.integer_predicate_test(at, input, predicate)
+            }
+            ValidationStage::Float(predicate) => {
+                self.budget.charge_domain(predicate.cost(), at)?;
+                self.float_predicate_test(at, value.id, predicate)
+            }
+            ValidationStage::Rational(set) => {
+                self.budget.charge_domain(set.points.len(), at)?;
+                let mut included = set.initial;
+                let mut previous = None;
+                let mut tests = vec![];
+                for (p, &(point, after)) in &set.points {
+                    let bound = self.constant(at, Value::Rational(p.clone()))?;
+                    if included {
+                        let upper = self.apply(at, Op::Lt, vec![value.id, bound])?;
+                        tests.push(if let Some(lower) = previous {
+                            let lower = self.apply(at, Op::Gt, vec![value.id, lower])?;
+                            self.apply(at, Op::Both, vec![lower, upper])?
+                        } else {
+                            upper
+                        });
+                    }
+                    if point {
+                        tests.push(self.apply(at, Op::Eq, vec![value.id, bound])?);
+                    }
+                    previous = Some(bound);
+                    included = after;
+                }
+                if included {
+                    let Some(lower) = previous else {
+                        return self.constant(at, Value::Bool(true));
+                    };
+                    tests.push(self.apply(at, Op::Gt, vec![value.id, lower])?);
+                }
+                let mut terms = tests.into_iter();
+                let Some(first) = terms.next() else {
+                    return self.constant(at, Value::Bool(false));
+                };
+                terms.try_fold(first, |result, test| {
+                    self.apply(at, Op::Either, vec![result, test])
+                })
+            }
             ValidationStage::Text(rules) => rules.membership(self, at, value),
+            ValidationStage::Array(rules) => {
+                let mut combined = None;
+                if let Some((lo, hi)) = &rules.len {
+                    let len = self.apply(at, Op::ArrayLen, vec![value.id])?;
+                    let lo = self.constant(at, Value::Int(lo.clone()))?;
+                    let hi = self.constant(at, Value::Int(hi.clone()))?;
+                    combined = Some(self.apply(at, Op::Between, vec![len, lo, hi])?);
+                }
+                if let Some(order) = rules.sorted {
+                    let op = if order == ArrayOrder::Asc {
+                        Op::ArraySortedAsc
+                    } else {
+                        Op::ArraySortedDesc
+                    };
+                    let test = self.apply(at, op, vec![value.id])?;
+                    combined = Some(match combined {
+                        Some(old) => self.apply(at, Op::Both, vec![old, test])?,
+                        None => test,
+                    });
+                }
+                if rules.unique {
+                    let test = self.apply(at, Op::ArrayUnique, vec![value.id])?;
+                    combined = Some(match combined {
+                        Some(old) => self.apply(at, Op::Both, vec![old, test])?,
+                        None => test,
+                    });
+                }
+                combined.map_or_else(|| self.constant(at, Value::Bool(true)), Ok)
+            }
             ValidationStage::Predicate(predicate_at, predicate) => {
                 self.predicate_test(*predicate_at, value, domain, predicate)
             }
         }
     }
 
-    fn validation_stages(
+    pub(super) fn validation_stages(
         &mut self,
         at: Span,
         value: Candidate<'a>,
@@ -995,6 +1886,7 @@ impl<'a> Checker<'a> {
                 let result = self.constant(span, Value::Int(size.into()));
                 return Some(Candidate {
                     id: record(&mut self.errors, result)?,
+                    width: None,
                     name: None,
                     knowledge: Knowledge::Constant,
                     pending: false,
@@ -1006,10 +1898,31 @@ impl<'a> Checker<'a> {
             ));
             return None;
         }
+        if d.ty == Type::Rational {
+            if d.stages.has_predicates() {
+                return self.unsupported(member.1, "metadata with predicates");
+            }
+            let result = d.rational.as_ref().and_then(|set| set.metadata(member.0));
+            let Some(value) = result else {
+                self.errors.push(member.1.error(
+                    DiagnosticCode::InvalidDomain,
+                    format!("{} has no {} for this domain", name.0, member.0),
+                ));
+                return None;
+            };
+            let reg = self.constant(span, value);
+            return Some(Candidate {
+                id: record(&mut self.errors, reg)?,
+                width: None,
+                name: if member.0 == "size" { None } else { d.name },
+                knowledge: Knowledge::Constant,
+                pending: false,
+            });
+        }
         if d.ty != Type::Int {
             return self.unsupported(member.1, "non-integer metadata");
         }
-        let set = d.bounds.as_deref();
+        let set = d.integer.is_none().then_some(d.bounds.as_deref()).flatten();
         if member.0 == "size" {
             if let Some(set) = set {
                 record(
@@ -1018,12 +1931,7 @@ impl<'a> Checker<'a> {
                 )?;
             }
         }
-        let value = set.and_then(|set| match member.0 {
-            "size" => set.cardinality(),
-            "min" => set.minimum().cloned(),
-            "max" => set.maximum(),
-            _ => unreachable!(),
-        });
+        let value = set.and_then(|set| integer_metadata(set, member.0));
         let Some(n) = value else {
             self.errors.push(member.1.error(
                 DiagnosticCode::InvalidDomain,
@@ -1034,10 +1942,101 @@ impl<'a> Checker<'a> {
         let result = self.constant(span, Value::Int(n));
         Some(Candidate {
             id: record(&mut self.errors, result)?,
+            width: d.width.filter(|_| member.0 != "size"),
             name: if member.0 == "size" { None } else { d.name },
             knowledge: Knowledge::Constant,
             pending: false,
         })
+    }
+
+    fn array_membership_loop(
+        &mut self,
+        at: Span,
+        array: Candidate<'a>,
+        source: &Domain<'a>,
+        target: &Domain<'a>,
+    ) -> Result<Reg> {
+        // A parameter or a loop-carried array has no fixed compile-time
+        // length. Check its elements in KIR so the observation is exact for
+        // the value at this site, including empty and nested arrays.
+        let length = self.apply(at, Op::ArrayLen, vec![array.id])?;
+        let zero = self.constant(at, Value::Int(BigInt::ZERO))?;
+        let yes = self.constant(at, Value::Bool(true))?;
+        let header = self.program.0.len() + 1;
+        self.mark(
+            at,
+            Inst::Jump(Edge {
+                target: header,
+                args: vec![array.id, length, zero, yes],
+            }),
+        );
+        self.mark(at, Inst::Block);
+        let array_head = self.push(at, Inst::Param, Some(self.fact(array.id).clone()))?;
+        let length_head = self.push(at, Inst::Param, Some(self.fact(length).clone()))?;
+        let index_head = self.push(at, Inst::Param, Some(Value::Int(BigInt::ZERO)))?;
+        let good_head = self.push(at, Inst::Param, Some(Value::Bool(true)))?;
+        let within = self.apply(at, Op::Lt, vec![index_head, length_head])?;
+        let active = self.apply(at, Op::Both, vec![within, good_head])?;
+        let branch = self.mark(
+            at,
+            Inst::Branch(
+                active,
+                Edge {
+                    target: 0,
+                    args: vec![],
+                },
+                Edge {
+                    target: 0,
+                    args: vec![],
+                },
+            ),
+        );
+        let body = self.mark(at, Inst::Block);
+        let array_body = self.push(at, Inst::Param, Some(self.fact(array.id).clone()))?;
+        let length_body = self.push(at, Inst::Param, Some(self.fact(length).clone()))?;
+        let index_body = self.push(at, Inst::Param, Some(Value::Int(BigInt::ZERO)))?;
+        let item = self.push(
+            at,
+            Inst::Apply(Op::Index, vec![array_body, index_body]),
+            Some(Self::placeholder(source)),
+        )?;
+        if matches!(source.ty, Type::Array(_) | Type::Record(_)) {
+            self.aggregate_domains.insert(item, source.clone());
+        }
+        let tested = self.membership(
+            at,
+            Candidate {
+                id: item,
+                width: source.width,
+                name: source.name,
+                knowledge: Knowledge::TypeOnly,
+                pending: false,
+            },
+            target.clone(),
+        )?;
+        let one = self.constant(at, Value::Int(1.into()))?;
+        let next_index = self.apply(at, Op::Add, vec![index_body, one])?;
+        self.mark(
+            at,
+            Inst::Jump(Edge {
+                target: header,
+                args: vec![array_body, length_body, next_index, tested.id],
+            }),
+        );
+        let exit = self.mark(at, Inst::Block);
+        let result = self.push(at, Inst::Param, Some(Value::Bool(false)))?;
+        self.program.0[branch].inst = Inst::Branch(
+            active,
+            Edge {
+                target: body,
+                args: vec![array_head, length_head, index_head],
+            },
+            Edge {
+                target: exit,
+                args: vec![good_head],
+            },
+        );
+        Ok(result)
     }
 
     pub(super) fn membership(
@@ -1046,9 +2045,150 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
+        if let Type::Array(expected) = d.ty {
+            let target = d.element.as_ref().ok_or_else(|| {
+                at.error(
+                    DiagnosticCode::InternalError,
+                    "array element domain is missing",
+                )
+            })?;
+            let source = self.aggregate_domains.get(&v.id).cloned().or_else(|| {
+                v.name
+                    .and_then(|name| self.types.get(name).cloned().flatten())
+            });
+            let compatible = source
+                .as_ref()
+                .is_some_and(|source| membership_compatible(&d, source));
+            if self.fact(v.id).ty() != Type::Array(expected) && !compatible {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires a compatible array element type",
+                ));
+            }
+            let element = source
+                .as_ref()
+                .and_then(|source| source.element.as_ref())
+                .unwrap_or(target)
+                .as_ref()
+                .clone();
+            let known = v.knowledge == Knowledge::Constant
+                || v.knowledge == Knowledge::Flow
+                    && !self.symbolic
+                    && !self.skipped
+                    && self.loop_site.is_none();
+            let test = if known {
+                let Value::Array(_, items) = self.fact(v.id) else {
+                    unreachable!("array candidate has an array fact")
+                };
+                let items = items.to_vec();
+                let mut combined = None;
+                for (index, fact) in items.into_iter().enumerate() {
+                    self.budget.charge_domain(1, at)?;
+                    let prior_truth = combined
+                        .map(|old| matches!(self.fact(old), Value::Bool(true)))
+                        .unwrap_or(true);
+                    let branch = combined.map(|old| {
+                        self.mark(
+                            at,
+                            Inst::Branch(
+                                old,
+                                Edge {
+                                    target: 0,
+                                    args: vec![],
+                                },
+                                Edge {
+                                    target: 0,
+                                    args: vec![],
+                                },
+                            ),
+                        )
+                    });
+                    let rhs = branch.map(|_| self.mark(at, Inst::Block));
+                    let index = self.constant(at, Value::Int(index.into()))?;
+                    let id =
+                        self.push(at, Inst::Apply(Op::Index, vec![v.id, index]), Some(fact))?;
+                    if matches!(element.ty, Type::Array(_) | Type::Record(_)) {
+                        self.aggregate_domains.insert(id, element.clone());
+                    }
+                    let was_skipped = self.skipped;
+                    self.skipped |= !prior_truth;
+                    let tested = self.membership(
+                        at,
+                        Candidate {
+                            id,
+                            width: element.width,
+                            name: element.name,
+                            knowledge: v.knowledge,
+                            pending: false,
+                        },
+                        target.as_ref().clone(),
+                    );
+                    self.skipped = was_skipped;
+                    let next = tested?.id;
+                    combined = Some(match (combined, branch, rhs) {
+                        (None, _, _) => next,
+                        (Some(old), Some(branch), Some(rhs)) => {
+                            let fact = if prior_truth {
+                                self.fact(next).clone()
+                            } else {
+                                Value::Bool(false)
+                            };
+                            let join = self.program.0.len() + 1;
+                            self.mark(
+                                at,
+                                Inst::Jump(Edge {
+                                    target: join,
+                                    args: vec![next],
+                                }),
+                            );
+                            self.mark(at, Inst::Block);
+                            self.program.0[branch].inst = Inst::Branch(
+                                old,
+                                Edge {
+                                    target: rhs,
+                                    args: vec![],
+                                },
+                                Edge {
+                                    target: join,
+                                    args: vec![old],
+                                },
+                            );
+                            self.push(at, Inst::Param, Some(fact))?
+                        }
+                        _ => unreachable!(),
+                    });
+                }
+                combined.map_or_else(|| self.constant(at, Value::Bool(true)), Ok)?
+            } else {
+                self.array_membership_loop(at, v, &element, target)?
+            };
+            // The loop's compile-time Boolean is only a placeholder. Its
+            // runtime result must not make later array rules look unreachable.
+            let stage_knowledge = if known {
+                v.knowledge
+            } else {
+                Knowledge::TypeOnly
+            };
+            let test = self.validation_stages(
+                at,
+                Candidate {
+                    knowledge: stage_knowledge,
+                    ..v
+                },
+                &d,
+                Some(test),
+            )?;
+            return Ok(Candidate {
+                id: test,
+                width: None,
+                name: None,
+                knowledge: v.knowledge,
+                pending: false,
+            });
+        }
         if let Type::Record(_) = d.ty {
             let source = self
-                .record_domains
+                .aggregate_domains
                 .get(&v.id)
                 .cloned()
                 .or_else(|| v.name.and_then(|n| self.types.get(n).cloned().flatten()));
@@ -1130,8 +2270,8 @@ impl<'a> Checker<'a> {
                     },
                     Some(fact),
                 )?;
-                if matches!(field.ty, Type::Record(_)) {
-                    self.record_domains.insert(id, field.clone());
+                if matches!(field.ty, Type::Record(_) | Type::Array(_)) {
+                    self.aggregate_domains.insert(id, field.clone());
                 }
                 let was_skipped = self.skipped;
                 self.skipped |= !prior_truth && v.knowledge != Knowledge::TypeOnly;
@@ -1139,6 +2279,7 @@ impl<'a> Checker<'a> {
                     at,
                     Candidate {
                         id,
+                        width: field.width,
                         name: field.name,
                         pending: false,
                         knowledge: v.knowledge,
@@ -1187,6 +2328,7 @@ impl<'a> Checker<'a> {
             let id = self.validation_stages(at, v, &d, Some(id))?;
             return Ok(Candidate {
                 id,
+                width: None,
                 name: None,
                 pending: false,
                 knowledge: v.knowledge,
@@ -1205,6 +2347,7 @@ impl<'a> Checker<'a> {
         let id = self.validation_stages(at, v, &d, None)?;
         Ok(Candidate {
             id,
+            width: None,
             name: None,
             knowledge: v.knowledge,
             pending: false,

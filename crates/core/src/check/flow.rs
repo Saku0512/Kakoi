@@ -5,23 +5,27 @@
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 const MAX_PATHS: usize = 4096;
+mod floats;
 mod guards;
 mod numbers;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Fact {
     Int(Arc<IntegerSet>),
+    Rational(Arc<RationalSet>),
     Exact(Value),
     Either,
+    Float(Arc<IntegerSet>),
     // Empty domains have no extrema and must never become unbounded.
     Empty,
     Char(Arc<IntegerSet>),
     // String rules witnessed on this path only.
     Text(TextSites),
+    Array(Arc<[Option<Fact>]>),
     Record(Vec<Option<Fact>>),
     // Predicate stages proven for this exact unchanged payload by a declared
     // domain or a successful explicit membership test.
-    Validated(Box<Fact>, Arc<Vec<(usize, usize)>>),
+    Validated(Box<Fact>, Arc<Vec<(usize, usize)>>, Arc<Vec<String>>),
 }
 // Each site records whether the predicate held for this value.
 type TextSites = Arc<Vec<(usize, bool)>>;
@@ -33,7 +37,15 @@ fn nonempty(set: &IntegerSet) -> bool {
 impl Fact {
     fn exact(v: Value) -> Self {
         match v {
+            Value::Rational(n) => Self::Rational(Arc::new(RationalSet::point(n))),
             Value::Int(n) => Self::Int(Arc::new(numbers::interval(n.clone(), n))),
+            Value::Array(_, items) => Self::Array(
+                items
+                    .iter()
+                    .cloned()
+                    .map(|v| Some(Self::exact(v)))
+                    .collect(),
+            ),
             Value::Record(_, fields) => Self::Record(
                 fields
                     .iter()
@@ -55,45 +67,64 @@ impl Fact {
 
     fn raw(&self) -> &Self {
         match self {
-            Self::Validated(value, _) => value.raw(),
+            Self::Validated(value, ..) => value.raw(),
             value => value,
         }
     }
 
     fn raw_mut(&mut self) -> &mut Self {
         match self {
-            Self::Validated(value, _) => value.raw_mut(),
+            Self::Validated(value, ..) => value.raw_mut(),
             value => value,
         }
     }
 
     fn witnesses(&self) -> &[(usize, usize)] {
         match self {
-            Self::Validated(_, witnesses) => witnesses,
+            Self::Validated(_, witnesses, _) => witnesses,
             _ => &[],
         }
     }
 
-    fn with_witnesses(self, required: &[Span]) -> Self {
-        if required.is_empty() {
+    fn constraint_witnesses(&self) -> &[String] {
+        match self {
+            Self::Validated(_, _, witnesses) => witnesses,
+            _ => &[],
+        }
+    }
+
+    fn with_witnesses(self, required: &[Span], constraints: &[String]) -> Self {
+        if required.is_empty() && constraints.is_empty() {
             return self;
         }
         let mut witnesses = self.witnesses().to_vec();
         witnesses.extend(required.iter().map(|span| (span.0, span.1)));
         witnesses.sort_unstable();
         witnesses.dedup();
+        let mut proven_constraints = self.constraint_witnesses().to_vec();
+        proven_constraints.extend_from_slice(constraints);
+        proven_constraints.sort();
+        proven_constraints.dedup();
         let raw = match self {
-            Self::Validated(value, _) => *value,
+            Self::Validated(value, ..) => *value,
             value => value,
         };
-        Self::Validated(Box::new(raw), Arc::new(witnesses))
+        Self::Validated(
+            Box::new(raw),
+            Arc::new(witnesses),
+            Arc::new(proven_constraints),
+        )
     }
 
-    fn proves(&self, required: &[Span]) -> bool {
+    fn proves(&self, required: &[Span], required_constraints: &[String]) -> bool {
         let witnesses = self.witnesses();
-        required
+        let predicates = required
             .iter()
-            .all(|stage| witnesses.contains(&(stage.0, stage.1)))
+            .all(|stage| witnesses.contains(&(stage.0, stage.1)));
+        predicates
+            && required_constraints
+                .iter()
+                .all(|rule| self.constraint_witnesses().binary_search(rule).is_ok())
     }
 }
 
@@ -263,7 +294,9 @@ impl Pending<'_, '_> {
                 .map(|(_, value)| self.expr(value))
                 .min()
                 .unwrap_or(usize::MAX),
-            Node::Call(_, args) | Node::Unsupported(_, _, args) => self.args(args),
+            Node::Array(args) | Node::Call(_, args) | Node::Unsupported(_, _, args) => {
+                self.args(args)
+            }
             _ => usize::MAX,
         };
         here.min(children)
@@ -282,6 +315,15 @@ impl Pending<'_, '_> {
                 Stmt::Bind(_, name, _, rhs) | Stmt::Set(name, _, rhs) => {
                     self.site(name.1).min(self.expr(rhs))
                 }
+                Stmt::Update(name, selectors, _, rhs) => selectors
+                    .iter()
+                    .filter_map(|selector| match selector {
+                        Selector::Index(index, _) => Some(self.expr(index)),
+                        Selector::Field(..) => None,
+                    })
+                    .chain([self.site(name.1), self.expr(rhs)])
+                    .min()
+                    .unwrap_or(usize::MAX),
                 Stmt::Call(_, args) => self.args(args),
                 Stmt::Return(_, result) => {
                     return result.as_ref().map_or(usize::MAX, |e| self.expr(e));
@@ -332,6 +374,7 @@ impl<'a> Flow<'_, 'a> {
         }
         let fact = match domain.ty {
             Type::Bool => Fact::Either,
+            Type::Float => floats::unrestricted(),
             Type::String => {
                 self.remember_text(at, domain);
                 Fact::Text(Arc::new(vec![(at.0, true)]))
@@ -357,10 +400,17 @@ impl<'a> Flow<'_, 'a> {
                     })
                     .unwrap_or_default(),
             ),
-            Type::Enum(_) => Fact::Either,
+            Type::Rational => Fact::Rational(
+                domain
+                    .rational
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(RationalSet::all())),
+            ),
+            Type::Enum(_) | Type::Array(_) => Fact::Either,
         };
         let predicates = domain.stages.predicate_ids().collect::<Vec<_>>();
-        fact.with_witnesses(&predicates)
+        let constraints = domain.flow_constraints();
+        fact.with_witnesses(&predicates, &constraints)
     }
 
     // The first pass checks nominal identity. Keep only the payload rules.
@@ -379,6 +429,218 @@ impl<'a> Flow<'_, 'a> {
             }
         }
         Ok(rules)
+    }
+
+    fn custom_action_image(
+        &mut self,
+        at: Span,
+        expr: &Expr<'a>,
+        input: &IntegerSet,
+        domain: &Domain<'a>,
+        path: &Path<'a>,
+    ) -> Result<(IntegerSet, bool)> {
+        // Evaluate a finite image exactly when the action calls a pure
+        // helper. The ordinary interval evaluator cannot infer the helper's
+        // body from its signature alone. Keep the budget small; an
+        // unevaluated helper cannot prove a valid correction image.
+        if predicates::calls_closed_function(expr, &self.c.predicate_functions) {
+            let size = input
+                .cardinality()
+                .and_then(|count| usize::try_from(count).ok())
+                .filter(|size| *size <= 256)
+                .ok_or_else(|| {
+                    at.error(
+                        DiagnosticCode::ResourceLimit,
+                        "custom correction image exceeds 256 candidates",
+                    )
+                })?;
+            let functions = Arc::clone(&self.c.predicate_functions);
+            let mut image = Vec::with_capacity(size);
+            let mut complete = true;
+            for rank in 0..size {
+                self.cost(at, 1)?;
+                let raw = Value::Int(input.select(&BigInt::from(rank)).unwrap());
+                let evaluated = predicates::evaluate_closed_value(
+                    expr,
+                    &raw,
+                    domain,
+                    &functions,
+                    &mut self.c.budget,
+                );
+                match evaluated {
+                    Ok(Some(Value::Int(value))) => image.push((value.clone(), value)),
+                    Ok(_) => {
+                        complete = false;
+                        break;
+                    }
+                    Err(error) if error.code == "ResourceLimit" => return Err(error),
+                    Err(error) => {
+                        self.report(
+                            at.error(
+                                DiagnosticCode::InvalidCorrection,
+                                "correction evaluation failed",
+                            )
+                            .related(error.span, &error.message)
+                            .in_flow(true),
+                        );
+                        return Ok((input.clone(), true));
+                    }
+                }
+            }
+            if complete {
+                return Ok((IntegerSet::from_intervals(image), false));
+            }
+            return Err(at.error(
+                DiagnosticCode::ResourceLimit,
+                "custom correction helper is outside the closed evaluation subset",
+            ));
+        }
+        let mut paths = vec![path.clone()];
+        paths[0].frames.push(BTreeMap::new());
+        paths[0].bind("value", Some(Fact::Int(Arc::new(input.clone()))));
+        let pending = self.pending;
+        let enclosing = self.enclosing;
+        let before = self.c.errors.len();
+        let result = self.expr(expr, &mut paths);
+        self.pending = pending;
+        self.enclosing = enclosing;
+        let values = result?;
+        let mut failed = false;
+        for error in self.c.errors.split_off(before) {
+            if error.code == "ResourceLimit" {
+                self.c.errors.push(error);
+            } else if !failed {
+                self.report(
+                    at.error(
+                        DiagnosticCode::InvalidCorrection,
+                        "correction evaluation failed",
+                    )
+                    .related(error.span, &error.message)
+                    .in_flow(true),
+                );
+                failed = true;
+            }
+        }
+        let mut image = IntegerSet::from_intervals(vec![]);
+        for value in values.into_iter().flatten() {
+            let Fact::Int(set) = value.raw() else {
+                return Ok((input.clone(), failed));
+            };
+            image = image.union(set);
+        }
+        Ok((image, failed))
+    }
+
+    fn directional_action_image(
+        &mut self,
+        at: Span,
+        input: IntegerSet,
+        action: Option<&(BoundaryAction<'a>, Span)>,
+        fallback: BigInt,
+        target: &IntegerSet,
+        domain: &Domain<'a>,
+        path: &Path<'a>,
+    ) -> Result<IntegerSet> {
+        Ok(match action.map(|(action, _)| action) {
+            Some(BoundaryAction::Builtin(kind)) if input.minimum().is_some() => {
+                numbers::image(*kind, &input, target)
+            }
+            Some(BoundaryAction::Respawn(expr)) if input.minimum().is_some() => match &expr.node {
+                Node::Lit(Value::Int(value)) => {
+                    IntegerSet::from_intervals(vec![(value.clone(), value.clone())])
+                }
+                _ => input,
+            },
+            Some(BoundaryAction::Custom(expr)) => {
+                let fallback = IntegerSet::from_intervals(vec![(fallback.clone(), fallback)]);
+                if !input.contains(fallback.minimum().unwrap()) {
+                    self.custom_action_image(at, expr, &fallback, domain, path)?;
+                }
+                if input.minimum().is_none() {
+                    return Ok(input);
+                }
+                let (image, correction_failed) =
+                    self.custom_action_image(at, expr, &input, domain, path)?;
+                if image.minimum().is_none() && !correction_failed {
+                    self.report(
+                        at.error(
+                            DiagnosticCode::InvalidCorrection,
+                            "correction has no successful result",
+                        )
+                        .in_flow(true),
+                    );
+                }
+                let outside = image.difference(target);
+                if nonempty(&outside) {
+                    self.report(
+                        at.error(
+                            DiagnosticCode::InvalidCorrection,
+                            "correction may produce a value outside its destination",
+                        )
+                        .in_flow(true),
+                    );
+                    image.intersection(target)
+                } else {
+                    image
+                }
+            }
+            _ => input,
+        })
+    }
+
+    fn directional_image(
+        &mut self,
+        at: Span,
+        input: &IntegerSet,
+        target: &IntegerSet,
+        policy: &BoundaryPolicy<'a>,
+        domain: &Domain<'a>,
+        path: &Path<'a>,
+    ) -> Result<Option<IntegerSet>> {
+        if input.inverted() || !target.contiguous() {
+            return Ok(None);
+        }
+        let (Some(lo), Some(hi)) = (target.minimum().cloned(), target.maximum()) else {
+            return Ok(None);
+        };
+        let mut under = Vec::new();
+        let mut inside = Vec::new();
+        let mut over = Vec::new();
+        for (start, end) in input.runs() {
+            if start < &lo {
+                under.push((start.clone(), end.clone().min(&lo - 1u8)));
+            }
+            let middle_lo = start.clone().max(lo.clone());
+            let middle_hi = end.clone().min(hi.clone());
+            if middle_lo <= middle_hi {
+                inside.push((middle_lo, middle_hi));
+            }
+            if end > hi {
+                over.push((start.clone().max(&hi + 1u8), end));
+            }
+        }
+        let inside = IntegerSet::from_intervals(inside);
+        Ok(Some(
+            inside
+                .union(&self.directional_action_image(
+                    at,
+                    IntegerSet::from_intervals(under),
+                    policy.underflow.as_ref(),
+                    &lo - 1u8,
+                    target,
+                    domain,
+                    path,
+                )?)
+                .union(&self.directional_action_image(
+                    at,
+                    IntegerSet::from_intervals(over),
+                    policy.overflow.as_ref(),
+                    hi + 1u8,
+                    target,
+                    domain,
+                    path,
+                )?),
+        ))
     }
 
     // An operation can precede its unfinished operand in source order.
@@ -488,6 +750,72 @@ impl<'a> Flow<'_, 'a> {
                         self.join(name.1, &mut paths)?;
                     }
                 }
+                Stmt::Update(name, selectors, op, rhs) => {
+                    let outer = self.enter_site(name.1);
+                    let rejected = self.c.failed_writes.contains(&name.1);
+                    let mut selected: Values = paths.iter().map(|path| path.get(name.0)).collect();
+                    for selector in selectors {
+                        selected = match selector {
+                            Selector::Field(member, _) => {
+                                let index = self.c.selections.get(&member.1).copied();
+                                selected
+                                    .into_iter()
+                                    .map(|value| match (value.as_ref().map(Fact::raw), index) {
+                                        (Some(Fact::Record(parts)), Some(index)) => {
+                                            parts.get(index).cloned().flatten()
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect()
+                            }
+                            Selector::Index(index, at) => {
+                                for (path, value) in paths.iter_mut().zip(selected) {
+                                    path.saved.push(value);
+                                }
+                                let indices = self.expr(index, &mut paths)?;
+                                let arrays = paths
+                                    .iter_mut()
+                                    .map(|path| path.saved.pop().unwrap())
+                                    .collect();
+                                self.index(*at, *at, arrays, indices, &mut paths)?
+                            }
+                        };
+                    }
+                    if op.is_some() {
+                        for (path, value) in paths.iter_mut().zip(selected) {
+                            path.saved.push(value);
+                        }
+                    }
+                    let mut values = self.expr(rhs, &mut paths)?;
+                    if let Some((operator, at)) = op {
+                        selected = paths
+                            .iter_mut()
+                            .map(|path| path.saved.pop().unwrap())
+                            .collect();
+                        values = self.calculate(*at, *operator, selected, values, &mut paths)?;
+                    }
+                    if self.c.destinations.contains_key(&rhs.span) {
+                        self.write(rhs.span, &mut values, &mut paths)?;
+                    }
+                    values.fill(None);
+                    for selector in selectors.iter().rev() {
+                        let at = match selector {
+                            Selector::Field(_, at) | Selector::Index(_, at) => *at,
+                        };
+                        if self.c.destinations.contains_key(&at) {
+                            self.write(at, &mut values, &mut paths)?;
+                        }
+                    }
+                    if !rejected {
+                        for path in &mut paths {
+                            path.assign(name.0, None);
+                        }
+                    }
+                    self.enclosing = outer;
+                    if paths.len() > incoming {
+                        self.join(name.1, &mut paths)?;
+                    }
+                }
                 Stmt::Call(name, args) => {
                     self.pending = name.1.0;
                     self.cost(name.1, paths.len())?;
@@ -564,7 +892,7 @@ impl<'a> Flow<'_, 'a> {
                     let Some(set) = ty
                         .as_ref()
                         .and_then(|t| self.c.domain(t))
-                        .filter(|d| d.ty == Type::Int)
+                        .filter(|d| d.ty == Type::Int && d.integer.is_none())
                         .and_then(|d| d.bounds)
                         .filter(|s| !s.inverted())
                     else {
@@ -717,6 +1045,11 @@ impl<'a> Flow<'_, 'a> {
                 if let Some(cached) = self.metadata.get(&e.span) {
                     return Ok(same(cached.clone()));
                 }
+                if let Ok(Some(d)) = resolve(&self.c.types, *name) {
+                    if let Some(set) = d.rational {
+                        return Ok(same(set.metadata(member.0).map(Fact::exact)));
+                    }
+                }
                 let value = resolve(&self.c.types, *name)
                     .ok()
                     .flatten()
@@ -737,7 +1070,17 @@ impl<'a> Flow<'_, 'a> {
                 for arg in args {
                     let outer = self.enter_site(arg.span);
                     let mut v = self.expr(arg, paths)?;
-                    if (name.0 == "base" && args.len() == 1 && !self.invalid.contains(&name.1))
+                    if name.0 == "rational" && args.len() == 1 {
+                        for fact in v.iter_mut().flatten() {
+                            if let Fact::Int(input) = fact.raw() {
+                                let set = self.rational_conversion(arg.span, input)?;
+                                *fact = Fact::Rational(Arc::new(set));
+                            }
+                        }
+                        out = Some(v);
+                    } else if (name.0 == "base"
+                        && args.len() == 1
+                        && !self.invalid.contains(&name.1))
                         || self.c.destinations.contains_key(&arg.span)
                     {
                         self.write(arg.span, &mut v, paths)?;
@@ -763,8 +1106,13 @@ impl<'a> Flow<'_, 'a> {
                 }
                 vec![None; paths.len()]
             }
-            Node::Record(entries) => {
-                for (_, value) in entries {
+            Node::Array(_) | Node::Record(_) => {
+                let entries = match &e.node {
+                    Node::Array(items) => items.iter().collect::<Vec<_>>(),
+                    Node::Record(fields) => fields.iter().map(|(_, field)| field).collect(),
+                    _ => unreachable!(),
+                };
+                for &value in &entries {
                     let outer = self.enter_site(value.span);
                     let mut values = self.expr(value, paths)?;
                     if self.c.destinations.contains_key(&value.span) {
@@ -785,6 +1133,8 @@ impl<'a> Flow<'_, 'a> {
                         parts.reverse();
                         if path.stopped || parts.iter().any(Option::is_none) {
                             None
+                        } else if matches!(e.node, Node::Array(_)) {
+                            Some(Fact::Array(parts.into()))
                         } else if let Some(order) = order {
                             Some(Fact::Record(
                                 order
@@ -811,6 +1161,10 @@ impl<'a> Flow<'_, 'a> {
                     })
                     .collect()
             }
+            Node::Apply(Op::Index, at, args) => {
+                let (arrays, indices) = self.operands(args, paths)?;
+                self.index(e.span, *at, arrays, indices, paths)?
+            }
             Node::Apply(op, at, args)
                 if matches!(
                     op,
@@ -829,6 +1183,156 @@ impl<'a> Flow<'_, 'a> {
         })
     }
 
+    fn index(
+        &mut self,
+        site: Span,
+        at: Span,
+        arrays: Values,
+        indices: Values,
+        paths: &mut Paths<'a>,
+    ) -> Result<Values> {
+        let element = self.c.index_elements.get(&site).cloned();
+        let declared = element.map(|d| self.declared(at, &d));
+        let mut out = Vec::with_capacity(paths.len());
+        let mut alternatives = Vec::new();
+        let mut invalid = Vec::new();
+        let mut possible = false;
+        for ((array, index), path) in arrays.iter().zip(&indices).zip(paths.iter()) {
+            if path.stopped || path.failed {
+                out.push(None);
+                continue;
+            }
+            let index = index.as_ref().map(Fact::raw);
+            if array.is_some()
+                && matches!(index, Some(Fact::Int(set)) if set.maximum().is_some_and(|n| n < BigInt::ZERO))
+            {
+                invalid.push(out.len());
+                out.push(None);
+                continue;
+            }
+            let (Some(Fact::Array(parts)), Some(Fact::Int(set))) =
+                (array.as_ref().map(Fact::raw), index)
+            else {
+                out.push(declared.clone());
+                possible = true;
+                continue;
+            };
+            self.cost(at, parts.len() + set.cost())?;
+            let mut candidates = parts
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| set.contains(&BigInt::from(*i)))
+                .map(|(_, v)| v.as_ref());
+            let Some(first) = candidates.next() else {
+                invalid.push(out.len());
+                out.push(None);
+                continue;
+            };
+            possible = true;
+            let mut merged = first.cloned();
+            let mut distinct = std::collections::BTreeSet::new();
+            for other in candidates {
+                match (merged.as_ref(), other) {
+                    (Some(Fact::Int(a)), Some(Fact::Int(b))) => {
+                        self.cost(at, a.cost() + b.cost())?;
+                        merged = Some(Fact::Int(Arc::new(a.union(b))));
+                    }
+                    (a, b) if a == b => {}
+                    (_, b) if distinct.insert(b) => {
+                        // Keep structural and scalar alternatives intact so
+                        // subsequent selectors can use their component facts.
+                        if paths.len() + alternatives.len() >= MAX_PATHS {
+                            return Err(at.limit());
+                        }
+                        self.cost(at, path.cost())?;
+                        alternatives.push((path.clone(), b.cloned()));
+                    }
+                    _ => {}
+                }
+            }
+            out.push(merged);
+        }
+        if !invalid.is_empty() && !possible {
+            self.report(
+                at.error(
+                    DiagnosticCode::ConstraintViolation,
+                    "array index is out of bounds",
+                )
+                .in_flow(true),
+            );
+        }
+        for i in invalid {
+            if possible {
+                paths[i].stopped = true;
+            } else {
+                paths[i].failed = true;
+            }
+        }
+        for (path, value) in alternatives {
+            paths.push(path);
+            out.push(value);
+        }
+        self.retire_failed(paths);
+        Ok(out)
+    }
+
+    fn rational_conversion(&mut self, at: Span, input: &IntegerSet) -> Result<RationalSet> {
+        let Some(count) = input.cardinality() else {
+            return Ok(RationalSet::all());
+        };
+        self.cost(at, usize::try_from(count).map_err(|_| at.limit())?)?;
+        let mut image = RationalSet::default();
+        for (lo, hi) in input.runs() {
+            let mut n = lo.clone();
+            while n <= hi {
+                self.c.charge_integer(at, &n)?;
+                image.points.insert(n.clone().into(), (true, false));
+                n += 1;
+            }
+        }
+        Ok(image)
+    }
+
+    fn rational_arithmetic(
+        &mut self,
+        at: Span,
+        op: Op,
+        a: &RationalSet,
+        b: &RationalSet,
+    ) -> Result<RationalSet> {
+        if !a.finite() || !b.finite() {
+            return Ok(RationalSet::all());
+        }
+        let right_len = if op == Op::Neg { 1 } else { b.points.len() };
+        self.cost(at, a.points.len().saturating_mul(right_len))?;
+        let mut image = RationalSet::default();
+        for x in a.points.keys() {
+            if op == Op::Neg {
+                let n = -x;
+                self.c.charge_integer(at, n.numer())?;
+                self.c.charge_integer(at, n.denom())?;
+                image.points.insert(n, (true, false));
+                continue;
+            }
+            let x = Value::Rational(x.clone());
+            for y in b.points.keys() {
+                let y = Value::Rational(y.clone());
+                let args = [&x, &y];
+                let result = match op.eval(&args) {
+                    Ok(value) => value,
+                    Err("ZeroDivisor") => continue,
+                    Err(_) => unreachable!("checked rational operator"),
+                };
+                self.c.charge_fact(at, Some(&result))?;
+                let Value::Rational(n) = result else {
+                    unreachable!("rational arithmetic result")
+                };
+                image.points.insert(n, (true, false));
+            }
+        }
+        Ok(image)
+    }
+
     fn calculate(
         &mut self,
         at: Span,
@@ -843,9 +1347,35 @@ impl<'a> Flow<'_, 'a> {
         let mut out = vec![];
         let mut zero = vec![];
         for (l, r) in left.into_iter().zip(right) {
-            let (Some(Fact::Int(a)), Some(Fact::Int(b))) =
-                (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw))
-            else {
+            let operands = (l.as_ref().map(Fact::raw), r.as_ref().map(Fact::raw));
+            if let (Some(Fact::Rational(a)), Some(Fact::Rational(b))) = operands {
+                if op == Op::Div && b.singleton().is_some_and(|v| v.numer() == &BigInt::ZERO) {
+                    zero.push(out.len());
+                    out.push(None);
+                } else {
+                    let image = self.rational_arithmetic(at, op, a, b)?;
+                    out.push(Some(Fact::Rational(Arc::new(image))));
+                }
+                continue;
+            }
+            if let (
+                Some(Fact::Exact(a @ Value::Float(_))),
+                Some(Fact::Exact(b @ Value::Float(_))),
+            ) = operands
+            {
+                let args = [a, b];
+                let value = op.eval(if op == Op::Neg { &args[..1] } else { &args });
+                out.push(value.ok().map(Fact::exact));
+                continue;
+            }
+            if let (Some(left), Some(right)) = operands {
+                if let (Some(a), Some(b)) = (floats::domain(left), floats::domain(right)) {
+                    self.cost(at, a.cost() + b.cost())?;
+                    out.push(Some(floats::calculate(op, &a, &b)));
+                    continue;
+                }
+            }
+            let (Some(Fact::Int(a)), Some(Fact::Int(b))) = operands else {
                 out.push(None);
                 continue;
             };
@@ -891,18 +1421,34 @@ impl<'a> Flow<'_, 'a> {
 
     // Union the evidence at this occurrence across *all* incoming paths.
     // A strict write with partial overlap cannot publish even its good half.
-    fn write(&mut self, at: Span, values: &mut Values, paths: &mut [Path]) -> Result<()> {
+    fn write(&mut self, at: Span, values: &mut Values, paths: &mut [Path<'a>]) -> Result<()> {
         if self.c.failed_writes.contains(&at) {
             return Ok(());
         }
         let Some((name, d)) = self.c.destinations.get(&at).cloned() else {
             return Ok(());
         };
+        if d.policy_guarantees_all() {
+            let predicates = d.stages.predicate_ids().collect::<Vec<_>>();
+            let constraints = d.flow_constraints();
+            for (slot, path) in values.iter_mut().zip(paths.iter()) {
+                if path.stopped || path.failed || slot.is_none() {
+                    continue;
+                }
+                let corrected = match (d.ty, d.bounds.as_ref()) {
+                    (Type::Int, Some(bounds)) => Fact::Int(Arc::clone(bounds)),
+                    _ => slot.as_ref().unwrap().clone(),
+                };
+                *slot = Some(corrected.with_witnesses(&predicates, &constraints));
+            }
+            return Ok(());
+        }
         if d.stages.has_predicates() && d.correction.is_some() {
             return Ok(());
         }
         let needs_proof = self.c.proof_sites.contains(&at);
         let required_predicates = d.stages.predicate_ids().collect::<Vec<_>>();
+        let required_constraints = d.flow_constraints();
         let mut unknown = needs_proof
             && values
                 .iter()
@@ -912,14 +1458,31 @@ impl<'a> Flow<'_, 'a> {
         let mut failure = None;
         for (slot, path) in values.iter_mut().zip(paths.iter_mut()) {
             let Some(fact) = slot else { continue };
-            let predicates_proven = !needs_proof || fact.proves(&required_predicates);
+            let predicates_proven =
+                !needs_proof || fact.proves(&required_predicates, &required_constraints);
             let (inside, outside) = match fact.raw_mut() {
                 Fact::Int(_) if d.ty == Type::Int && d.bounds.is_none() => (true, false),
+                Fact::Float(_) if d.ty == Type::Float => (true, false),
                 Fact::Int(input) if d.ty == Type::Int => {
                     let Some(target) = &d.bounds else {
                         continue;
                     };
                     self.cost(at, input.cost() + target.cost())?;
+                    if !d.stages.has_predicates() {
+                        if let Some(image) = match d.policy.as_ref() {
+                            Some(policy) => {
+                                self.directional_image(at, input, target, policy, &d, path)?
+                            }
+                            None => None,
+                        } {
+                            *input = Arc::new(image);
+                        }
+                        if !input.inverted() && input.minimum().is_none() {
+                            path.failed = true;
+                            *slot = None;
+                            continue;
+                        }
+                    }
                     if let Some(kind) = d.correction {
                         *input = if input.inverted() && matches!(kind, Correction::Clamp) {
                             // Both tails reach an endpoint. Interior holes survive.
@@ -957,6 +1520,30 @@ impl<'a> Flow<'_, 'a> {
                     }
                     (inside, outside)
                 }
+                Fact::Rational(input) if d.ty == Type::Rational => {
+                    let Some(target) = &d.rational else {
+                        good |= predicates_proven;
+                        unknown |= !predicates_proven;
+                        continue;
+                    };
+                    self.cost(at, input.points.len() + target.points.len())?;
+                    let inside = !input.combine(target, SetOp::Intersection).empty();
+                    let outside = !input.combine(target, SetOp::Difference).empty();
+                    if outside && failure.is_none() {
+                        failure = Some(if let Some(n) = input.singleton() {
+                            d.rational_violation(name, n)
+                        } else {
+                            at.error(
+                                DiagnosticCode::ConstraintViolation,
+                                format!("'{}' may fall outside its rational bounds", name.0),
+                            )
+                        });
+                    }
+                    if !inside && !outside {
+                        continue;
+                    }
+                    (inside, outside)
+                }
                 Fact::Char(_) if d.ty == Type::Char && d.bounds.is_none() => (true, false),
                 Fact::Char(input) if d.ty == Type::Char => {
                     let Some(target) = &d.bounds else {
@@ -986,6 +1573,12 @@ impl<'a> Flow<'_, 'a> {
                     } else {
                         unknown = true;
                     }
+                    continue;
+                }
+                Fact::Array(_) if matches!(d.ty, Type::Array(_)) => (true, false),
+                Fact::Either if matches!(d.ty, Type::Array(_)) => {
+                    unknown |= !predicates_proven;
+                    good |= predicates_proven;
                     continue;
                 }
                 Fact::Record(_) if matches!(d.ty, Type::Record(_)) => (true, false),

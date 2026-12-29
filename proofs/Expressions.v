@@ -163,10 +163,10 @@ Fixpoint oddsBlock fuel ds (parse:scopes -> reportReader expr) outer frame next 
     match ts with
     | Name "let"::Name x::rest =>
       let! (dst,r) := match rest with Mark ":"::more =>
-        let! (d,tail) := demand UnknownType (readType ds more) in Accepted (Some d,tail)
-      | _ => Accepted (None,rest) end in
+        demand UnknownType (readType ds more)
+      | _ => refusal BadOdds end in
       let! rhs := requireMark "=" r in let! (a,more) := withinSite (LocalSite x) (readAt rhs) in let! tail := requireMark ";" more in
-      let! v := withinSite (LocalSite x) (match dst with Some d => checkWrite false d a | None => demand BadOdds (inferItem a) end) in
+      let! v := withinSite (LocalSite x) (checkWrite false dst a) in
       if absent frame x && pureTerm allowed true (tree v) && nonTimed (limits (info (label v))) then
         oddsBlock k ds parse outer ((x,Local next (label v) false None)::frame)
           (S next) ((next,v)::bs) tail else refusal BadOdds
@@ -303,7 +303,8 @@ Fixpoint readExpression fuel ds fs env minP ts : diagnosed (expr*tokens)%type :=
       match n,xs with
       | S m,Mark "."::Name f::more => let! b := demand InvalidAggregate (fieldOf a f) in loop m b more
       | S m,Mark "["::more => let! (i,r) := parse env 1 more in let! tail := requireMark "]" r in
-        let! v := demand InvalidIndex (selectAt a i) in loop m v tail
+        let! v := withinSite (OperatorSite "[" (untilSemicolon more) false)
+          (demand InvalidIndex (selectAt a i)) in loop m v tail
       | S m,Name "in"::more => if minP <=? 3 then
         let! (t,suffix) := demand UnknownType (readType ds more) in
         let! b := demand WrongType (membership a t) in loop m b suffix else Accepted (a,xs)

@@ -35,6 +35,17 @@ RESERVATION_FILES = {
     "examples/rejected/reservation-name.koi": b"name",
     "examples/rejected/reservation-swapped-ids.koi": b"swapped",
 }
+V040_FILES = {
+    "examples/prorated-charge.koi": b"charge",
+    "examples/booking-batch.koi": b"batch",
+    "examples/rejected/prorated-charge-zero-divisor.koi": b"zero divisor",
+    "examples/rejected/prorated-charge-overflow.koi": b"overflow",
+    "examples/rejected/prorated-charge-invalid-correction.koi": b"correction",
+    "examples/rejected/booking-batch-duplicate.koi": b"duplicate",
+    "examples/rejected/booking-batch-unsorted.koi": b"unsorted",
+    "examples/rejected/booking-batch-index.koi": b"index",
+    "examples/rejected/booking-batch-invariant.koi": b"invariant",
+}
 
 
 def digest(data):
@@ -184,21 +195,23 @@ class PublicInstaller(unittest.TestCase):
         self.run_install("install", "v0.2.1", ok=False)
         self.assert_prior_intact(first, launcher)
 
-    def test_legacy_current_and_mixed_payload_inventories(self):
+    def test_legacy_current_v040_and_mixed_payload_inventories(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             assets = root / "releases"
             release(assets, "v0.2.0")
             release(assets, "v0.2.1", files={**FILES, **RESERVATION_FILES})
+            release(assets, "v0.2.2", files={**FILES, **RESERVATION_FILES, **V040_FILES})
             mixed = dict(FILES)
             mixed.pop("examples/clock.koi")
             mixed["examples/reservation.koi"] = RESERVATION_FILES["examples/reservation.koi"]
-            release(assets, "v0.2.2", files=mixed)
+            release(assets, "v0.2.3", files=mixed)
             common = {"MOCK_RELEASES": str(assets)}
             self.run_install("install", "v0.2.0", **common)
             self.run_install("install", "v0.2.1", **common)
+            self.run_install("install", "v0.2.2", **common)
             selected = self.active()
-            self.run_install("install", "v0.2.2", ok=False, **common)
+            self.run_install("install", "v0.2.3", ok=False, **common)
             self.assertEqual(self.active(), selected)
 
     def test_interrupted_download_and_stale_metadata_preserve_prior_version(self):

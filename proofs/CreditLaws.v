@@ -57,7 +57,8 @@ Proof.
 Qed.
 Fixpoint returnsFunded hs fs b : Prop :=
   match b with
-  | StoreIn i e k => (forall id args, e = Invoke id args -> outgoing hs fs id i k) /\ returnsFunded hs fs k
+  | StoreIn i e k => (match directResultCall e with
+      | Some id => outgoing hs fs id i k | None => True end) /\ returnsFunded hs fs k
   | PassOwner _ id i k => outgoing hs fs id i k /\ returnsFunded hs fs k
   | MayEnd _ _ _ k | Relocate _ _ k | EndLife _ k | Discard _ k | OutputLine _ _ k => returnsFunded hs fs k
   | Cond _ y n | Iterate _ _ _ y n => returnsFunded hs fs y /\ returnsFunded hs fs n
@@ -66,10 +67,8 @@ Theorem returns_exact hs fs b : contractOK hs fs b = true <-> returnsFunded hs f
 Proof.
   induction b;cbn [contractOK returnsFunded];try assumption;try tauto;
     try solve [rewrite andb_true_iff,IHb1,IHb2;tauto|rewrite andb_true_iff,outgoing_exact,IHb;tauto].
-  destruct e;try solve [rewrite IHb;split;[intro H;split;[intros;discriminate|assumption]|tauto]].
-  rewrite andb_true_iff,outgoing_exact,IHb. split.
-  - intros [A B]. split;[intros i' a' E;inversion E;subst;auto|assumption].
-  - intros [A B]. split;[eapply A;reflexivity|assumption].
+  destruct (directResultCall e) as [id|];cbn;
+    [rewrite andb_true_iff,outgoing_exact,IHb|rewrite IHb];tauto.
 Qed.
 Theorem contracts_exact hs fs :
   contracts hs fs = true <-> forall f, In f fs -> returnsFunded hs fs (code f).

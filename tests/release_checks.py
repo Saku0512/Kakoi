@@ -15,6 +15,7 @@ from unittest.mock import patch
 import sys
 
 import compare
+import differential
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import benchmark
@@ -27,18 +28,18 @@ import windows_msi
 
 
 class ReleaseIdentity(unittest.TestCase):
-    def test_workspace_reports_the_v030_compiler_release(self):
-        self.assertEqual(package.compiler_version(), "0.3.0")
+    def test_workspace_reports_the_v040_compiler_release(self):
+        self.assertEqual(package.compiler_version(), "0.4.0")
 
     def test_release_evidence_documents_the_generated_proof_count(self):
         guide = (package.ROOT / "docs/release.md").read_text("utf-8")
         self.assertIn(f"compiles {len(compare.EXPANDED_NAMES)} Coq examples", guide)
 
     def test_readmes_link_published_and_candidate_distribution_guides(self):
-        for name, candidate in (("README.md", "v0.3.0 candidate installation guide"),
-                                ("README.ja.md", "v0.3.0 候補版の導入手順（英語）")):
+        for name, candidate in (("README.md", "v0.4.0 candidate installation guide"),
+                                ("README.ja.md", "v0.4.0 候補版の導入手順（英語）")):
             page = (package.ROOT / name).read_text("utf-8")
-            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/native_distribution.md",
+            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md",
                           page)
             self.assertIn(f"[{candidate}](docs/native_distribution.md)", page)
 
@@ -137,6 +138,28 @@ class SBOMGraph(unittest.TestCase):
 
 
 class Comparison(unittest.TestCase):
+    def test_v040_shared_judgments_cover_every_completed_workstream(self):
+        expected = {
+            "v040-width-boundary", "v040-width-overflow",
+            "v040-rational-arithmetic", "v040-rational-zero-divisor",
+            "v040-float-arithmetic", "v040-float-invalid-conversion",
+            "v040-open-stride", "v040-stride-gap",
+            "v040-directional-policy", "v040-invalid-correction",
+            "v040-array-access", "v040-array-bounds",
+            "v040-array-constraints", "v040-array-duplicate",
+            "v040-composite-update", "v040-composite-atomic-rejection",
+        }
+        self.assertEqual(set(compare.V040_NAMES), expected)
+        self.assertLessEqual(expected, {row.name for row in compare.expanded_inventory()})
+
+    def test_v040_differential_inventory_keeps_release_and_atomic_failure_cases(self):
+        self.assertEqual(set(differential.V040_ACCEPTED), {
+            "prorated-charge.koi", "booking-batch.koi",
+        })
+        self.assertIn("booking-batch-invariant.koi", differential.V040_REJECTED)
+        self.assertEqual(differential.V040_REJECTED["booking-batch-invariant.koi"],
+                         "ConstraintViolation")
+
     def test_byte_transport_and_result_framing(self):
         rows = compare.inventory()
         self.assertTrue({"clock", "strict-write", "nominal", "scalar-length", "depth-limit",
@@ -269,13 +292,22 @@ class Comparison(unittest.TestCase):
 
 
 class Packaging(unittest.TestCase):
-    def test_reservation_examples_ship_in_every_distribution(self):
+    def test_release_scenarios_ship_in_every_distribution(self):
         examples = {
             "examples/reservation.koi",
+            "examples/prorated-charge.koi",
+            "examples/booking-batch.koi",
             "examples/rejected/reservation-reversed.koi",
             "examples/rejected/reservation-empty.koi",
             "examples/rejected/reservation-name.koi",
             "examples/rejected/reservation-swapped-ids.koi",
+            "examples/rejected/prorated-charge-zero-divisor.koi",
+            "examples/rejected/prorated-charge-overflow.koi",
+            "examples/rejected/prorated-charge-invalid-correction.koi",
+            "examples/rejected/booking-batch-duplicate.koi",
+            "examples/rejected/booking-batch-unsorted.koi",
+            "examples/rejected/booking-batch-index.koi",
+            "examples/rejected/booking-batch-invariant.koi",
         }
         self.assertLessEqual(examples, set(package.GUIDE_FILES))
         self.assertLessEqual(examples, set(native_install.EXAMPLES))
@@ -330,6 +362,9 @@ class Packaging(unittest.TestCase):
         package.verify_cargo_notices(text)
         with self.assertRaisesRegex(ValueError, "review Cargo notices"):
             package.verify_cargo_notices(text.replace("| `autocfg`", "| `other`"))
+
+    def test_packagers_use_the_same_workspace_inventory(self):
+        self.assertEqual(package.WORKSPACE, dist.WORKSPACE)
 
     def test_reviewed_notices_survive_packaging(self):
         with tempfile.TemporaryDirectory() as tmp:

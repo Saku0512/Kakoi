@@ -30,7 +30,7 @@ Example mutual_recursion :
   Some (Some Unit,[[Truth true;Truth false]]).
 Proof. vm_compute. reflexivity. Qed.
 Example shadows :
-  trace "fn main(){var a=5; if(true){let a=a+2; if(a>6){let a=a*3;print(a);}
+  trace "fn main(){let mut a:int=5; if(true){let a:int=a+2; if(a>6){let a:int=a*3;print(a);}
          print(a);} print(a); if(true){a+=4;} print(a);}" =
   Some (Some Unit,[[Int 21];[Int 7];[Int 5];[Int 9]]).
 Proof. vm_compute. reflexivity. Qed.
@@ -52,7 +52,7 @@ Example argument_order :
 Proof. vm_compute. reflexivity. Qed.
 Example pending_result :
   trace "type H is int[0..23]=>wrap;fn next(x:H)->H{return x+1;}
-         fn main(){var h:H=23; print(base(h+1), next(h), h+1 in H, h+1==24);}" =
+         fn main(){let mut h:H=23; print(base(h+1), next(h), h+1 in H, h+1==24);}" =
   Some (Some Unit,[[Int 24;Int 0;Truth false;Truth true]]).
 Proof. vm_compute. reflexivity. Qed.
 Example literal_text :
@@ -67,16 +67,16 @@ Example mismatched_return : rejects
   "fn bad()->int{return false;}fn main(){}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example shadowed_call : rejects
-  "fn f()->int{return 1;}fn main(){let f=3;print(f());}" = true.
+  "fn f()->int{return 1;}fn main(){let f:int=3;print(f());}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example param_redeclared : rejects
-  "fn f(x:int){var x=4;}fn main(){}" = true.
+  "fn f(x:int){let mut x:int=4;}fn main(){}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example outer_assignment : rejects
-  "fn main(){let a=3;if(true){a=1;}}" = true.
+  "fn main(){let a:int=3;if(true){a=1;}}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example out_of_scope : rejects
-  "fn main(){if(true){let a=1;}print(a);}" = true.
+  "fn main(){if(true){let a:int=1;}print(a);}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example loop_leak : rejects
   "fn main(){for(i in int[1..2]){print(i);}print(i);}" = true.

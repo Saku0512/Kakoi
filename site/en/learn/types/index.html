@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Type map · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/types/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/types/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/en/playground/">Playground</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/types/">日本語</a></nav></header><p class="preview" role="status">Development preview · compiler v0.4.0 is not released</p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/en/learn/types/" aria-current="page">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="type-map">Type map</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Recognize every language-edition v0.3.0 value category, choose the right primitive base, and know which aggregate chapters to read next.</p>
+<h2 id="complete-type-table">Complete type table</h2>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Admitted values</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>int</code></td>
+<td>Arbitrary-precision integers</td>
+</tr>
+<tr>
+<td><code>i8</code>, <code>i16</code>, <code>i32</code>, <code>i64</code></td>
+<td>Signed integers of the stated width</td>
+</tr>
+<tr>
+<td><code>u8</code>, <code>u16</code>, <code>u32</code>, <code>u64</code></td>
+<td>Unsigned integers of the stated width</td>
+</tr>
+<tr>
+<td><code>float</code></td>
+<td>IEEE 754 binary64 values</td>
+</tr>
+<tr>
+<td><code>rational</code></td>
+<td>Exact normalized ratios with a nonzero denominator</td>
+</tr>
+<tr>
+<td><code>bool</code></td>
+<td><code>true</code> and <code>false</code></td>
+</tr>
+<tr>
+<td><code>char</code></td>
+<td>One Unicode scalar value</td>
+</tr>
+<tr>
+<td><code>string</code></td>
+<td>A finite sequence of Unicode scalar values</td>
+</tr>
+<tr>
+<td><code>array&lt;T&gt;</code></td>
+<td>A finite ordered sequence whose elements have type <code>T</code></td>
+</tr>
+<tr>
+<td><code>struct</code></td>
+<td>A record with a fixed set of named fields</td>
+</tr>
+<tr>
+<td><code>enum</code></td>
+<td>One variant from a declared set</td>
+</tr>
+<tr>
+<td><code>void</code></td>
+<td>No value; only the absence of a function result</td>
+</tr>
+</tbody>
+</table>
+<p>In this book, <code>void</code> represents only the absence of a function result—it is never a value, constructor, type operand, or metadata receiver. A function with no explicit <code>-&gt;</code> result returns <code>void</code>.</p>
+<h2 id="scalars-and-aggregates">Scalars and aggregates</h2>
+<p>Numbers, <code>bool</code>, <code>char</code>, and <code>string</code> are scalar categories. <code>array&lt;T&gt;</code>, <code>struct</code>, and <code>enum</code> describe aggregate or declared domains. Aggregate components keep their own types; an outer conversion does not silently rebuild every element or field.</p>
+<pre class="kakoi"><code>fn main() {
+    let ready: bool = true;
+    let marker: char = &#39;K&#39;;
+    let name: string = &quot;Kakoi&quot;;
+    print(ready, marker, name);
+}</code></pre>
+<h2 id="names-refine-meaning">Names refine meaning</h2>
+<p>Constraints can narrow a primitive or aggregate domain. A <code>type</code> declaration adds nominal identity to that domain. The choice between an inline constraint and a name is therefore also a choice about whether values should remain distinguishable in APIs.</p>
+<p>The language edition specifies every row above. The v0.4.0 compiler branch executes a subset: consult the compiler reference before relying on <code>float</code>, <code>rational</code>, arrays, or extension features in a runnable example.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not use <code>void</code> as a unit value or placeholder field. It describes only a missing function result and cannot appear where an expression value is required.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Classify each table row as numeric scalar, nonnumeric scalar, aggregate, or result-only. Then choose whether a user identifier should stay <code>int[1..]</code> or receive a nominal <code>UserId</code> declaration.</p>
+<h2 id="reference">Reference</h2>
+<p>The normative type grammar and value rules are in <a href="/Kakoi/en/reference/language/#types-and-constraints">Types and constraints</a>.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/en/learn/numbers/">Numbers</a> for integer widths, binary64 behavior, and exact ratios.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/bindings-and-values/">Previous: Bindings and values</a><a href="/Kakoi/en/learn/numbers/">Next: Numbers</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#complete-type-table">Complete type table</a></li><li><a href="#scalars-and-aggregates">Scalars and aggregates</a></li><li><a href="#names-refine-meaning">Names refine meaning</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/types/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/types/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

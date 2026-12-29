@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 336 336" width="336" height="336" role="img" aria-labelledby="title">
+  <title id="title">Kakoi</title>
+  <defs>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="112" y1="200.5" x2="164" y2="288.5">
+      <stop stop-color="#800010"/>
+      <stop offset=".55" stop-color="#ac001c"/>
+      <stop offset="1" stop-color="#b70020"/>
+    </linearGradient>
+  </defs>
+  <path fill="#ef2107" d="M20 23h93v290H20z"/>
+  <path fill="url(#fold)" d="M57 233v-50l90-35 169 165H183z"/>
+  <path fill="#ff604b" d="M57 233v-73L194 23h122L167 168z"/>
+</svg>

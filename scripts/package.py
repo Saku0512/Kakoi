@@ -22,7 +22,7 @@ RUNTIME = "lib/kakoi/libkakoi_runtime.a"
 # Update with the upstream notice review described in CONTRIBUTING.md.
 NOTICE_SHA256 = {
     "LICENSE": "71980f6cec6e7f50b58d79944f414f4d0d96cb8756dfb12fac88e01deb619443",
-    "THIRD_PARTY_NOTICES.md": "2c65e3baa02f9fec17f1f0f4b2deb368a650d5476c41639bcf239f1cd336d528",
+    "THIRD_PARTY_NOTICES.md": "89cd3bb02534e803d7ea2fddbea1c5efc6f25e0c7f17ab71cfce97c9cda84d78",
 }
 NOTICES = set(NOTICE_SHA256)
 GUIDE_FILES = {
@@ -34,6 +34,15 @@ GUIDE_FILES = {
         "examples/rejected/reservation-empty.koi",
         "examples/rejected/reservation-name.koi",
         "examples/rejected/reservation-swapped-ids.koi",
+        "examples/prorated-charge.koi",
+        "examples/booking-batch.koi",
+        "examples/rejected/prorated-charge-zero-divisor.koi",
+        "examples/rejected/prorated-charge-overflow.koi",
+        "examples/rejected/prorated-charge-invalid-correction.koi",
+        "examples/rejected/booking-batch-duplicate.koi",
+        "examples/rejected/booking-batch-unsorted.koi",
+        "examples/rejected/booking-batch-index.koi",
+        "examples/rejected/booking-batch-invariant.koi",
     )},
 }
 BATTLE_OUTPUT = (
@@ -50,8 +59,29 @@ RESERVATION_OUTPUT = (
     b"rejected\n"
     b"rejected\n"
 )
+PRORATED_CHARGE_OUTPUT = (
+    b"rate 2999 cents per 60 minutes\n"
+    b"below 92969/60 1549\n"
+    b"half 2999/2 1500\n"
+    b"above 86971/60 1450\n"
+    b"bounds 0 65535\n"
+)
+BOOKING_BATCH_OUTPUT = (
+    b"rooms [101, 205, 410]\n"
+    b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+    b"{780, Alex, 410, 720, 9}]\n"
+    b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+    b"{780, Alex, 410, 720, 9}]\n"
+)
 REQUIRED = BIN | NOTICES | {RUNTIME} | set(GUIDE_FILES)
-WORKSPACE = {"kakoi-cli", "kakoi-core", "kakoi-runtime", "kakoi-llvm", "kakoi-platform"}
+WORKSPACE = {
+    "kakoi-cli",
+    "kakoi-core",
+    "kakoi-llvm",
+    "kakoi-platform",
+    "kakoi-playground",
+    "kakoi-runtime",
+}
 
 
 def compiler_version():
@@ -218,6 +248,36 @@ def smoke(path, version):
             if (result.returncode != 1 or result.stdout or not result.stderr.endswith(b"\n")
                     or json.loads(result.stderr)["code"] != code):
                 raise RuntimeError(f"invalid reservation diagnostic: {result!r}")
+        for name, expected in (
+            ("prorated-charge.koi", PRORATED_CHARGE_OUTPUT),
+            ("booking-batch.koi", BOOKING_BATCH_OUTPUT),
+        ):
+            scenario = prefix / "examples" / name
+            run("kakoi", "fmt", "--check", scenario)
+            for flag in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+                run("kakoi", "run", scenario, flag, expected=expected)
+        for name, code in (
+            ("prorated-charge-zero-divisor.koi", "ZeroDivisor"),
+            ("prorated-charge-overflow.koi", "ConstraintViolation"),
+            ("prorated-charge-invalid-correction.koi", "InvalidCorrection"),
+            ("booking-batch-duplicate.koi", "ConstraintViolation"),
+            ("booking-batch-unsorted.koi", "ConstraintViolation"),
+            ("booking-batch-index.koi", "ConstraintViolation"),
+            ("booking-batch-invariant.koi", "ConstraintViolation"),
+        ):
+            rejected = prefix / "examples/rejected" / name
+            diagnostics = []
+            for flag in ("--interpret", "-O0", "-O1", "-O2", "-O3"):
+                result = subprocess.run(
+                    ["kakoi", "run", rejected, flag, "--diagnostic-format=json"],
+                    cwd=root, capture_output=True, timeout=60, env=env,
+                )
+                if (result.returncode != 1 or result.stdout or not result.stderr.endswith(b"\n")
+                        or json.loads(result.stderr)["code"] != code):
+                    raise RuntimeError(f"invalid v0.4 diagnostic: {result!r}")
+                diagnostics.append(result.stderr)
+            if len(set(diagnostics)) != 1:
+                raise RuntimeError(f"v0.4 diagnostic differs by execution mode: {name}")
         for kind, marker in [("kir", b"Wrap"), ("llvm-ir", b"@main("), ("asm", b"main:"), ("obj", b"\x7fELF")]:
             out = root / kind
             run("kakoic", source, "--emit", kind, "-o", out)

@@ -1,6 +1,6 @@
 # Installing a native Kakoi archive
 
-Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. The v0.3.0 candidate reports compiler version 0.3.0; the revision suffix identifies the exact tested build. Publication requires the approved main commit and the protected release workflow.
+Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. The v0.4.0 candidate reports compiler version 0.4.0; the revision suffix identifies the exact tested build. Publication requires the approved main commit and the protected release workflow.
 
 Choose the archive matching the machine. The manual archive installer requires Python 3.11+; the public Linux/macOS installer and Kakoi itself do not. The package includes `bin/kakoi`, `bin/kakoic`, the matching static runtime under `lib/kakoi`, examples, license/notice, and a manifest. Extract and install in a new, versioned directory outside the source checkout. Do not mix files from different triples or versions.
 
@@ -30,10 +30,10 @@ For a reproducible installation, save the same script first and pin a release ta
 
 ```sh
 curl -fsSL https://saku0512.github.io/Kakoi/install.sh -o install.sh
-sh install.sh install v0.2.0
+sh install.sh install v0.3.0
 ```
 
-To activate an already installed version, run `sh install.sh rollback v0.2.0`. To remove an installed version, run `sh install.sh uninstall v0.2.0`; omitting the version removes the active one. Removal checks the package manifest and refuses modified files. Set `KAKOI_INSTALL_PREFIX` to an absolute directory to use an alternate user-owned prefix. A failed download or checksum does not replace the active version. Running the same install again keeps the same version active.
+To activate an already installed version, run `sh install.sh rollback v0.3.0`. To remove an installed version, run `sh install.sh uninstall v0.3.0`; omitting the version removes the active one. Removal checks the package manifest and refuses modified files. Set `KAKOI_INSTALL_PREFIX` to an absolute directory to use an alternate user-owned prefix. A failed download or checksum does not replace the active version. Running the same install again keeps the same version active.
 
 ## Manual Linux and macOS archive installation
 
@@ -65,9 +65,9 @@ The uninstall command refuses a directory containing added or modified files. A 
 
 ## Windows PowerShell
 
-For the v0.3.0 candidate, download the `kakoi-VERSION+gREVISION-x86_64-pc-windows-msvc.msi` and its `.msi.sha256` sidecar from the **same published release**. Compare `(Get-FileHash -Algorithm SHA256 .\kakoi-VERSION+gREVISION-x86_64-pc-windows-msvc.msi).Hash.ToLowerInvariant()` with the digest in the sidecar before double-clicking the MSI. The installer needs no Python. It installs per user under `%LOCALAPPDATA%\Saku0512\Kakoi` by default; the feature customization dialog offers a directory choice and optional user PATH feature. Windows Apps lists Kakoi and can remove it. A newer compiler version upgrades the installed version; MSI removal deletes its own files and leaves unrelated files alone. External LLVM 19, MSVC tools and Windows SDK remain prerequisites for native compilation.
+For the v0.4.0 candidate, download the `kakoi-VERSION+gREVISION-x86_64-pc-windows-msvc.msi` and its `.msi.sha256` sidecar from the **same published release**. Compare `(Get-FileHash -Algorithm SHA256 .\kakoi-VERSION+gREVISION-x86_64-pc-windows-msvc.msi).Hash.ToLowerInvariant()` with the digest in the sidecar before double-clicking the MSI. The installer needs no Python. It installs per user under `%LOCALAPPDATA%\Saku0512\Kakoi` by default; the feature customization dialog offers a directory choice and optional user PATH feature. Windows Apps lists Kakoi and can remove it. A newer compiler version upgrades the installed version; MSI removal deletes its own files and leaves unrelated files alone. External LLVM 19, MSVC tools and Windows SDK remain prerequisites for native compilation.
 
-The MSI metadata explicitly records `code_signing: unsigned`. Windows may show an unknown-publisher or Microsoft Defender SmartScreen warning for an unsigned downloaded MSI; inspect the checksum and source release before deciding whether to run it. Do not treat a release attestation as an Authenticode signature. These MSI instructions apply only after the v0.3.0 release publishes the asset; the currently published v0.2.0 release uses the archive instructions below.
+The MSI metadata explicitly records `code_signing: unsigned`. Windows may show an unknown-publisher or Microsoft Defender SmartScreen warning for an unsigned downloaded MSI; inspect the checksum and source release before deciding whether to run it. Do not treat a release attestation as an Authenticode signature. These MSI instructions apply only after the v0.4.0 release publishes the asset; the currently published v0.3.0 release uses the archive instructions below.
 
 Run this in the directory containing the `.zip` and four matching metadata files. Set `$name` to the exact `x86_64-pc-windows-msvc` archive stem. Python 3.11+ is only needed for installation and removal. `Expand-Archive` creates the named subdirectory. The installer rejects other host targets, existing destinations and changed package bytes.
 

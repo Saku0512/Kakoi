@@ -20,9 +20,9 @@ fn nested_selection_and_outer_writes() {
         run(
             &format!(
                 r#"fn main(){{
-            var i={i}; var result=i; var keep=1;
+            let mut i:int={i}; let mut result:int=i; let mut keep:int=1;
             if(i==0){{print("a");result=10;}}
-            else if(i==1){{let i=i+10;print("b");result=i;}}
+            else if(i==1){{let i:int=i+10;print("b");result=i;}}
             else{{if(i==2){{print("c");result+=20;}}else{{print("d");result+=30;}}}}
             if(i!=0){{keep+=i;}}
             print(result,keep);
@@ -32,11 +32,11 @@ fn nested_selection_and_outer_writes() {
         );
     }
     run(
-        "fn main(){var x=1;var y=x;if(true){x=2;let x=x+1;if(x==3){y=x;}}print(x,y);}",
+        "fn main(){let mut x:int=1;let mut y:int=x;if(true){x=2;let x:int=x+1;if(x==3){y=x;}}print(x,y);}",
         "2 3\n",
     );
     run(
-        "type N is int[0..3]=>wrap;fn main(){var x:N=2;if(true){x+=3;}print(x);}",
+        "type N is int[0..3]=>wrap;fn main(){let mut x:N=2;if(true){x+=3;}print(x);}",
         "1\n",
     );
     run(
@@ -52,7 +52,7 @@ fn precedence_truth_tables_and_temporary_values_across_edges() {
             for c in [false, true] {
                 run(
                     &format!(
-                        "fn main(){{let a={a};let b={b};let c={c};let x=a||b&&c;
+                        "fn main(){{let a:bool={a};let b:bool={b};let c:bool={c};let x:bool=a||b&&c;
                      print(a&&b,a||b,x,(a||b)&&c,a&&b||c,!(a||b),x==c);}}"
                     ),
                     &format!(
@@ -70,11 +70,11 @@ fn precedence_truth_tables_and_temporary_values_across_edges() {
         }
     }
     run(
-        "fn main(){let s=\"海\";print(s,1+2,true||false,(false||true)==(true&&true),s);}",
+        "fn main(){let s:string=\"海\";print(s,1+2,true||false,(false||true)==(true&&true),s);}",
         "海 3 true true 海\n",
     );
     run(
-        "type E is bool;fn main(){let e:E=true;let x=false||e;if(x&&e){print(x);}}",
+        "type E is bool;fn main(){let e:E=true;let x:E=false||e;if(x&&e){print(x);}}",
         "true\n",
     );
 }
@@ -85,17 +85,21 @@ fn skipped_paths_keep_structural_and_constant_checks() {
         ("if(1){}", "WrongType", 5),
         ("if(true){}else if(1){}", "WrongType", 5),
         ("if(false){let x:bool=1;}", "WrongType", 5),
-        ("if(false){let x=1+true;}", "InvalidOperation", 5),
+        ("if(false){let x:int=1+true;}", "InvalidOperation", 5),
         ("if(false){print(1/0);}", "ZeroDivisor", 6),
         ("if(true){}else if(1/0==0){}", "ZeroDivisor", 6),
         ("print(false&&1);", "InvalidOperation", 5),
         ("print(true||missing);", "UnknownName", 4),
         ("print(true||1/0==0);", "ZeroDivisor", 6),
         ("print(false&&1%0==1);", "ZeroDivisor", 6),
-        ("var d=0;print(true && 1/d==0);", "ZeroDivisor", 7),
-        ("var d=1;if(true){d=0;}print(1/d);", "ZeroDivisor", 7),
+        ("let mut d:int=0;print(true && 1/d==0);", "ZeroDivisor", 7),
         (
-            "var x:int[0..2]=2;if(false){x=0;}x+=1;",
+            "let mut d:int=1;if(true){d=0;}print(1/d);",
+            "ZeroDivisor",
+            7,
+        ),
+        (
+            "let mut x:int[0..2]=2;if(false){x=0;}x+=1;",
             "ConstraintViolation",
             7,
         ),
@@ -117,7 +121,7 @@ fn skipped_paths_keep_structural_and_constant_checks() {
 #[test]
 fn skipped_flow_dependent_failures_are_never_executed() {
     let source =
-        "fn main(){var d=0; if(true||1/d==1){print(false&&1/d==1);}else if(1/d==1){print(9);}
+        "fn main(){let mut d:int=0; if(true||1/d==1){print(false&&1/d==1);}else if(1/d==1){print(9);}
         if(false){print(2/d);} if(d==0){d=2;} print(6/d);}";
     run(source, "false\n3\n");
     let ir = check(source.as_bytes()).unwrap();
@@ -147,17 +151,18 @@ fn long_flat_chains_remain_iterative() {
 #[test]
 fn selected_arms_use_real_scope_lowering_and_unsupported_bodies_stay_gated() {
     run(
-        "type X is int; fn main(){var x=3;var y=1;
-        if(true){let x=x+1;let X:X=7;y+=x;print(x,X);}print(x,y);}",
+        "type X is int; fn main(){let mut x:int=3;let mut y:int=1;
+        if(true){let x:int=x+1;let X:X=7;y+=x;print(x,X);}print(x,y);}",
         "4 7\n3 5\n",
     );
-    let source = "fn main(){var x=3;if(true){let x=x;let inner=x;x=4;}x+=1;print(inner);}";
+    let source =
+        "fn main(){let mut x:int=3;if(true){let x:int=x;let inner:int=x;x=4;}x+=1;print(inner);}";
     let errors = check_all(source.as_bytes()).unwrap_err();
     assert_eq!(errors.len(), 2);
     assert_eq!(errors[0].code, "UnknownName");
     assert_eq!(errors[0].span.0, source.rfind("inner").unwrap());
     assert_eq!(errors[1].code, "NotMutable");
-    assert_eq!(errors[1].related[0].span.0, source.find("x=x").unwrap());
+    assert_eq!(errors[1].related[0].span.0, source.find("x:int=x").unwrap());
     for body in ["for(i in bool){print(i);}"] {
         let src = format!("fn main(){{if(true){{if(false){{print(1);}}else{{print(2);}}{body}}}}}");
         assert_eq!(check(src.as_bytes()).unwrap_err().code, "UnsupportedCore");
@@ -176,7 +181,7 @@ fn malformed_chains_and_unreachable_errors_never_produce_a_program() {
         "if(true)print(1);",
         "if(true){}else{}else{}",
         "if(1<2<3){}",
-        "let x=true||;",
+        "let x:bool=true||;",
         "if(true&&||false){}",
     ] {
         let src = format!("fn main(){{{body}}}");
@@ -198,7 +203,7 @@ fn lowering_budgets_report_incomplete_checks() {
     use std::fmt::Write;
     let mut locals = String::new();
     for i in 0..1025 {
-        write!(locals, "let v{i}={i};").unwrap();
+        write!(locals, "let v{i}:int={i};").unwrap();
     }
     let src = format!(
         "fn main(){{{locals}if(false){{}}{}}}",
@@ -213,7 +218,11 @@ fn lowering_budgets_report_incomplete_checks() {
 fn independent_errors_survive_unsupported_control_flow_features() {
     for (body, code, token) in [
         ("if(1){print([2]);}", "WrongType", "1"),
-        ("if(true){}else if(42){let x=?bool;}", "WrongType", "42"),
+        (
+            "if(true){}else if(42){let x:bool=?bool;}",
+            "WrongType",
+            "42",
+        ),
         (
             "if(false){print(true||1);}else{print(?int[1]);}",
             "InvalidOperation",
@@ -238,7 +247,7 @@ fn independent_errors_survive_unsupported_control_flow_features() {
         ),
         ("if(false){print([1/0]);}", "ZeroDivisor", "/"),
         (
-            "var x=0;if(true){return;}print(1/x,1/0);",
+            "let mut x:int=0;if(true){return;}print(1/x,1/0);",
             "ZeroDivisor",
             "/",
         ),
@@ -253,10 +262,8 @@ fn independent_errors_survive_unsupported_control_flow_features() {
         );
     }
     for body in [
-        "if(true){let x:i8=1;print(x);}",
-        "if(false){print([1,2]);}else{print(3);}",
+        "if(false){print(2?bool);}else{print(3);}",
         "print(true||2?bool);",
-        "if(false){var x:i8=1;x=2;}",
     ] {
         let src = format!("fn main(){{{body}}}");
         assert_eq!(
@@ -271,10 +278,10 @@ fn independent_errors_survive_unsupported_control_flow_features() {
 #[test]
 fn failed_guards_do_not_select_fallback_paths_or_reuse_stale_writes() {
     for body in [
-        "var d=1;if(missing){d=2;}else{d=0;}print(1/d);",
-        "var d=0;if(missing){d=2;}print(1/d);",
-        "var d=0;if(false){}else if(missing){d=2;}else if(1/d==0){}else{print(1/d);}print(1/d);",
-        "var d=0;if(missing){if(true){d=2;}}else{print(1/d);}print(1/d);",
+        "let mut d:int=1;if(missing){d=2;}else{d=0;}print(1/d);",
+        "let mut d:int=0;if(missing){d=2;}print(1/d);",
+        "let mut d:int=0;if(false){}else if(missing){d=2;}else if(1/d==0){}else{print(1/d);}print(1/d);",
+        "let mut d:int=0;if(missing){if(true){d=2;}}else{print(1/d);}print(1/d);",
     ] {
         let src = format!("fn main(){{{body}}}");
         let errors = check_all(src.as_bytes()).unwrap_err();
@@ -287,10 +294,10 @@ fn failed_guards_do_not_select_fallback_paths_or_reuse_stale_writes() {
     // An earlier selection, an unrelated binding and a later replacement
     // remain independent of a bad guard. Closed errors still rank normally.
     for body in [
-        "var d=1;if(true){d=0;}else if(missing){d=1;}print(1/d);",
-        "var d=0;if(missing){let d=1;}print(1/d);",
-        "var d=0;if(missing){d=2;}d=0;print(1/d);",
-        "var d=0;if(missing){d=2;}else{print(1/0);}",
+        "let mut d:int=1;if(true){d=0;}else if(missing){d=1;}print(1/d);",
+        "let mut d:int=0;if(missing){let d:int=1;}print(1/d);",
+        "let mut d:int=0;if(missing){d=2;}d=0;print(1/d);",
+        "let mut d:int=0;if(missing){d=2;}else{print(1/0);}",
     ] {
         let src = format!("fn main(){{{body}}}");
         let errors = check_all(src.as_bytes()).unwrap_err();
@@ -305,9 +312,9 @@ fn failed_guards_do_not_select_fallback_paths_or_reuse_stale_writes() {
 #[test]
 fn uncertain_joins_keep_declared_types_but_never_supply_payloads() {
     for body in [
-        "var x=0;if(?bool){x=1;}print(1/x);",
-        "var x=0;if(?bool){if(true){x=1;}}print(1/x);",
-        "var x=0;if(?bool){x=1;}let y=x+1;print(1/(y-1));",
+        "let mut x:int=0;if(?bool){x=1;}print(1/x);",
+        "let mut x:int=0;if(?bool){if(true){x=1;}}print(1/x);",
+        "let mut x:int=0;if(?bool){x=1;}let y:int=x+1;print(1/(y-1));",
     ] {
         let src = format!("fn main(){{{body}}}");
         let ir = check(src.as_bytes()).unwrap();
@@ -326,36 +333,42 @@ fn uncertain_joins_keep_declared_types_but_never_supply_payloads() {
         }
     }
     for (body, code) in [
-        ("var x=0;if(?bool){x=1;}if(x){}", "WrongType"),
+        ("let mut x:int=0;if(?bool){x=1;}if(x){}", "WrongType"),
         (
-            "var x=0;if(?bool){x=1;}print(false&&x);",
+            "let mut x:int=0;if(?bool){x=1;}print(false&&x);",
             "InvalidOperation",
         ),
         (
-            "var x=0;if(?bool){x=1;}let y=x+1;print(y||true);",
+            "let mut x:int=0;if(?bool){x=1;}let y:int=x+1;print(y||true);",
             "InvalidOperation",
         ),
-        ("var x=0;if(true){if(?bool){x=1;}}if(x){}", "WrongType"),
-        ("var x=0;for(i in int[1]){x=1;}if(x){}", "WrongType"),
         (
-            "var x=0;if(?bool){if(false){x=1;}}print(1/x);",
+            "let mut x:int=0;if(true){if(?bool){x=1;}}if(x){}",
+            "WrongType",
+        ),
+        ("let mut x:int=0;for(i in int[1]){x=1;}if(x){}", "WrongType"),
+        (
+            "let mut x:int=0;if(?bool){if(false){x=1;}}print(1/x);",
             "ZeroDivisor",
         ),
         (
-            "var x=0;if(?bool){}else if(true){}else{x=1;}print(1/x);",
-            "ZeroDivisor",
-        ),
-        ("var x=0;if(?bool){}else{x=x;}print(1/x);", "ZeroDivisor"),
-        (
-            "var x=0;for(i in int[1]){if(false){x=1;}}print(1/x);",
+            "let mut x:int=0;if(?bool){}else if(true){}else{x=1;}print(1/x);",
             "ZeroDivisor",
         ),
         (
-            "var x=0;if(?bool){x=1;}if(x==0){print(1/x);}",
+            "let mut x:int=0;if(?bool){}else{x=x;}print(1/x);",
             "ZeroDivisor",
         ),
         (
-            "var x=0;if(false){x=1;}else if(?bool){}print(1/x);",
+            "let mut x:int=0;for(i in int[1]){if(false){x=1;}}print(1/x);",
+            "ZeroDivisor",
+        ),
+        (
+            "let mut x:int=0;if(?bool){x=1;}if(x==0){print(1/x);}",
+            "ZeroDivisor",
+        ),
+        (
+            "let mut x:int=0;if(false){x=1;}else if(?bool){}print(1/x);",
             "ZeroDivisor",
         ),
     ] {

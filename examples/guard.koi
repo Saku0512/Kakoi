@@ -4,10 +4,10 @@ type Position is int[0..10] => bounce;
 
 fn main() {
     print(Bonus::min, Bonus::max, Bonus::size);
-    let roll = ?int[1..6];
+    let roll: int[1..6] = ?int[1..6];
     if (roll in Bonus) {
         let bonus: Bonus = roll;
-        let total = 9 + base(bonus);
+        let total: int = 9 + base(bonus);
         print("bonus", roll, Health(total), Position(total));
     } else {
         print("ordinary", roll);

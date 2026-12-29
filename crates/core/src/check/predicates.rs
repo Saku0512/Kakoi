@@ -1,4 +1,5 @@
 //! Check effects and validation dependencies reachable from predicates.
+use super::domains::ValidationStage;
 use super::*;
 
 struct NodeInfo<'a> {
@@ -38,12 +39,26 @@ fn known_bool(expr: &Expr<'_>) -> Option<bool> {
     }
 }
 
-fn certainly_empty(ty: &TypeExpr<'_>) -> bool {
-    matches!(ty.0.as_slice(), [TypePart::Atom(Name("int" | "char", _), Some(Constraint::Bounds { ranges, .. }))] if ranges.iter().all(|(lo, hi)| lo > hi))
-}
-
-fn certainly_nonempty(ty: &TypeExpr<'_>) -> bool {
-    matches!(ty.0.as_slice(), [TypePart::Atom(Name("int" | "char", _), Some(Constraint::Bounds { ranges, .. }))] if ranges.iter().any(|(lo, hi)| lo <= hi))
+fn loop_nonempty(ty: &TypeExpr<'_>) -> Option<bool> {
+    let [TypePart::Atom(Name(name, _), constraint)] = ty.0.as_slice() else {
+        return None;
+    };
+    match (FixedInt::parse(name), constraint) {
+        (Some(_), None) => Some(true),
+        (Some(width), Some(Constraint::Bounds { ranges, .. })) => {
+            let set = width.bounds();
+            let (min, max) = (set.minimum()?, set.maximum()?);
+            Some(
+                ranges
+                    .iter()
+                    .any(|(lo, hi)| lo <= hi && lo <= &max && hi >= min),
+            )
+        }
+        (None, Some(Constraint::Bounds { ranges, .. })) if matches!(*name, "int" | "char") => {
+            Some(ranges.iter().any(|(lo, hi)| lo <= hi))
+        }
+        _ => None,
+    }
 }
 
 fn may_have_candidate(domain: &Domain<'_>) -> bool {
@@ -52,7 +67,7 @@ fn may_have_candidate(domain: &Domain<'_>) -> bool {
             .bounds
             .as_deref()
             .is_none_or(|set| set.inverted() || set.minimum().is_some()),
-        Type::Bool | Type::String => true,
+        Type::Rational | Type::Float | Type::Bool | Type::String | Type::Array(_) => true,
         Type::Record(_) => domain
             .fields
             .as_ref()
@@ -68,7 +83,10 @@ fn integer_bounds(types: &Types<'_>, ty: &TypeExpr<'_>) -> Option<(BigInt, BigIn
     let [TypePart::Atom(Name(name, _), constraint)] = ty.0.as_slice() else {
         return None;
     };
-    let inherited = if *name == "int" {
+    let width = FixedInt::parse(name).map(FixedInt::bounds);
+    let inherited = if let Some(set) = width.as_deref() {
+        Some(set)
+    } else if *name == "int" {
         None
     } else {
         let domain = types.get(name)?.as_ref()?;
@@ -123,7 +141,7 @@ fn definitely_fails(expr: &Expr<'_>) -> bool {
             }
             false
         }
-        Node::Apply(_, _, args) => args.iter().any(definitely_fails),
+        Node::Array(args) | Node::Apply(_, _, args) => args.iter().any(definitely_fails),
         Node::Record(entries) => entries.iter().any(|(_, value)| definitely_fails(value)),
         Node::Select(value, _, _) => definitely_fails(value),
         Node::Call(..)
@@ -148,10 +166,12 @@ impl<'a> Scanner<'a, '_> {
         match &expr.node {
             Node::Lit(Value::Int(value)) => Some((value.clone(), value.clone())),
             Node::Read(name) => self
-                .integer_bounds
+                .scopes
                 .iter()
+                .zip(&self.integer_bounds)
                 .rev()
-                .find_map(|scope| scope.get(name.0).cloned()),
+                .find(|(scope, _)| scope.contains(name.0))
+                .and_then(|(_, bounds)| bounds.get(name.0).cloned()),
             _ => None,
         }
     }
@@ -239,7 +259,12 @@ impl<'a> Scanner<'a, '_> {
                         }
                     }
                 }
-                TypePart::Array(element, _) => self.ty(element),
+                TypePart::Array(element, _, constraint) => {
+                    self.ty(element);
+                    if let Some(constraint) = constraint {
+                        self.constraint(constraint);
+                    }
+                }
                 TypePart::Enum(..) | TypePart::Combine(..) => {}
             }
         }
@@ -285,7 +310,7 @@ impl<'a> Scanner<'a, '_> {
                     self.effects.push((*at, "draw"));
                 }
             }
-            Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
+            Node::Array(args) | Node::Apply(_, _, args) | Node::Unsupported(_, _, args) => {
                 for arg in args {
                     self.expr(arg);
                 }
@@ -329,13 +354,34 @@ impl<'a> Scanner<'a, '_> {
                 }
                 Stmt::Set(name, _, value) => {
                     self.expr(value);
-                    if let Some(scope) = self
-                        .integer_bounds
-                        .iter_mut()
+                    if let Some((_, bounds)) = self
+                        .scopes
+                        .iter()
+                        .zip(&mut self.integer_bounds)
                         .rev()
-                        .find(|scope| scope.contains_key(name.0))
+                        .find(|(scope, _)| scope.contains(name.0))
                     {
-                        scope.remove(name.0);
+                        bounds.remove(name.0);
+                    }
+                    if self.certain {
+                        self.effects.push((name.1, "mutation"));
+                    }
+                }
+                Stmt::Update(name, selectors, _, value) => {
+                    for selector in selectors {
+                        if let Selector::Index(index, _) = selector {
+                            self.expr(index);
+                        }
+                    }
+                    self.expr(value);
+                    if let Some((_, bounds)) = self
+                        .scopes
+                        .iter()
+                        .zip(&mut self.integer_bounds)
+                        .rev()
+                        .find(|(scope, _)| scope.contains(name.0))
+                    {
+                        bounds.remove(name.0);
                     }
                     if self.certain {
                         self.effects.push((name.1, "mutation"));
@@ -359,7 +405,8 @@ impl<'a> Scanner<'a, '_> {
                     if let Some(ty) = ty {
                         self.ty(ty);
                     }
-                    if !ty.as_ref().is_some_and(certainly_empty) {
+                    let nonempty = ty.as_ref().and_then(loop_nonempty);
+                    if nonempty != Some(false) {
                         let before = self.certain;
                         self.certain = before;
                         self.scopes.push(HashSet::from([name.0]));
@@ -368,7 +415,7 @@ impl<'a> Scanner<'a, '_> {
                         self.integer_bounds.pop();
                         self.scopes.pop();
                         let body_falls_through = self.certain;
-                        let may_skip = !ty.as_ref().is_some_and(certainly_nonempty);
+                        let may_skip = nonempty != Some(true);
                         self.certain = body_falls_through || (before && may_skip);
                     }
                 }
@@ -413,7 +460,11 @@ pub(super) fn validate<'a>(
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
 ) {
-    if file.decls.iter().all(|decl| decl.predicate.is_none()) {
+    if file
+        .decls
+        .iter()
+        .all(|decl| decl.predicate.is_none() && decl.policy.is_none())
+    {
         return;
     }
     let mut names = HashMap::new();
@@ -464,6 +515,18 @@ pub(super) fn validate<'a>(
         if let Some((_, predicate)) = &decl.predicate {
             scan.expr(predicate);
         }
+        if let Some(policy) = &decl.policy {
+            for (action, _) in policy
+                .underflow
+                .iter()
+                .chain(policy.overflow.iter())
+                .chain(policy.fallback.iter())
+            {
+                if let BoundaryAction::Respawn(expr) | BoundaryAction::Custom(expr) = action {
+                    scan.expr(expr);
+                }
+            }
+        }
         nodes[id].edges = scan.edges;
         nodes[id].effects = scan.effects;
     }
@@ -510,74 +573,160 @@ pub(super) fn validate<'a>(
     let mut marks = vec![(0usize, 0u8); nodes.len()];
     let mut epoch = 0usize;
     for decl in &file.decls {
-        let Some((at, _)) = &decl.predicate else {
-            continue;
-        };
-        if !types
-            .get(decl.name.0)
-            .and_then(Option::as_ref)
-            .is_some_and(may_have_candidate)
-        {
-            continue;
+        let mut sites = Vec::new();
+        if let Some((at, predicate)) = &decl.predicate {
+            sites.push((*at, predicate.as_ref(), "predicate"));
         }
-        let Some(&root) = names.get(decl.name.0) else {
+        if let Some(policy) = &decl.policy {
+            for (action, at) in policy
+                .underflow
+                .iter()
+                .chain(policy.overflow.iter())
+                .chain(policy.fallback.iter())
+            {
+                if let BoundaryAction::Respawn(expr) | BoundaryAction::Custom(expr) = action {
+                    sites.push((*at, expr.as_ref(), "boundary action"));
+                }
+            }
+        }
+        for (at, expr, subject) in sites {
+            if !types
+                .get(decl.name.0)
+                .and_then(Option::as_ref)
+                .is_some_and(may_have_candidate)
+            {
+                continue;
+            }
+            let Some(&root) = names.get(decl.name.0) else {
+                continue;
+            };
+            // A referenced type can reach any of its validation expressions,
+            // so its graph node above intentionally combines them. The
+            // expression currently being checked is a narrower entry point:
+            // keep it separate to avoid attributing a sibling action's effect
+            // or cycle to this site.
+            let mut scan = Scanner {
+                names: &names,
+                scopes: vec![HashSet::from(["value"])],
+                integer_bounds: vec![
+                    integer_bounds(types, &decl.ty)
+                        .map(|bounds| HashMap::from([("value", bounds)]))
+                        .unwrap_or_default(),
+                ],
+                certain: true,
+                edges: vec![],
+                effects: vec![],
+            };
+            for dependency in &decl.dependencies {
+                scan.name(*dependency);
+            }
+            scan.expr(expr);
+            let entry = nodes.len();
+            nodes.push(NodeInfo {
+                name: decl.name.0,
+                at,
+                edges: scan.edges,
+                effects: scan.effects,
+            });
+            marks.push((0, 0));
+            epoch += 1;
+            let mut path = vec![entry];
+            let mut stack = vec![(entry, 0usize)];
+            marks[entry] = (epoch, 1);
+            while let Some((node, edge)) = stack.pop() {
+                if let Err(error) = budget.charge_domain(1, at) {
+                    errors.push(error);
+                    return;
+                }
+                if edge == 0 {
+                    if let Some((site, kind)) = nodes[node].effects.first() {
+                        let mut error = at.error(
+                            DiagnosticCode::InvalidEffect,
+                            format!("{subject} may perform {kind}"),
+                        );
+                        for &member in &path[1..] {
+                            error = error.related(nodes[member].at, "validation dependency");
+                        }
+                        errors.push(error.related(*site, "prohibited effect"));
+                        break;
+                    }
+                }
+                if let Some(&(next, site)) = nodes[node].edges.get(edge) {
+                    stack.push((node, edge + 1));
+                    let color = if marks[next].0 == epoch {
+                        marks[next].1
+                    } else {
+                        0
+                    };
+                    if color == 1 {
+                        let first = path.iter().position(|&member| member == next).unwrap_or(0);
+                        let cycle = path[first..]
+                            .iter()
+                            .map(|&member| nodes[member].name)
+                            .chain(std::iter::once(nodes[next].name))
+                            .collect::<Vec<_>>()
+                            .join(" -> ");
+                        let mut error = at.error(
+                            DiagnosticCode::InvalidEffect,
+                            format!("validation dependency cycle: {cycle}"),
+                        );
+                        for &member in &path[first..] {
+                            error = error.related(nodes[member].at, "cycle member");
+                        }
+                        errors.push(error.related(site, "cycle closes here"));
+                        break;
+                    }
+                    if color == 0 {
+                        marks[next] = (epoch, 1);
+                        path.push(next);
+                        stack.push((next, 0));
+                    }
+                } else {
+                    marks[node] = (epoch, 2);
+                    path.pop();
+                }
+            }
+            nodes.pop();
+            marks.pop();
+            debug_assert_eq!(names.get(decl.name.0), Some(&root));
+        }
+    }
+
+    let functions = closed_functions(file);
+    for decl in &file.decls {
+        let Some(domain) = types.get(decl.name.0).and_then(Option::as_ref) else {
             continue;
         };
-        epoch += 1;
-        let mut path = vec![root];
-        let mut stack = vec![(root, 0usize)];
-        marks[root] = (epoch, 1);
-        while let Some((node, edge)) = stack.pop() {
-            if let Err(error) = budget.charge_domain(1, *at) {
-                errors.push(error);
-                return;
-            }
-            if edge == 0 {
-                if let Some((site, kind)) = nodes[node].effects.first() {
-                    let mut error = at.error(
-                        DiagnosticCode::InvalidEffect,
-                        format!("predicate may perform {kind}"),
-                    );
-                    for &member in &path[1..] {
-                        error = error.related(nodes[member].at, "validation dependency");
-                    }
-                    errors.push(error.related(*site, "prohibited effect"));
-                    break;
-                }
-            }
-            if let Some(&(next, site)) = nodes[node].edges.get(edge) {
-                stack.push((node, edge + 1));
-                let color = if marks[next].0 == epoch {
-                    marks[next].1
-                } else {
-                    0
-                };
-                if color == 1 {
-                    let first = path.iter().position(|&member| member == next).unwrap_or(0);
-                    let cycle = path[first..]
-                        .iter()
-                        .map(|&member| nodes[member].name)
-                        .chain(std::iter::once(nodes[next].name))
-                        .collect::<Vec<_>>()
-                        .join(" -> ");
-                    let mut error = at.error(
-                        DiagnosticCode::InvalidEffect,
-                        format!("validation dependency cycle: {cycle}"),
-                    );
-                    for &member in &path[first..] {
-                        error = error.related(nodes[member].at, "cycle member");
-                    }
-                    errors.push(error.related(site, "cycle closes here"));
-                    break;
-                }
-                if color == 0 {
-                    marks[next] = (epoch, 1);
-                    path.push(next);
-                    stack.push((next, 0));
-                }
-            } else {
-                marks[node] = (epoch, 2);
-                path.pop();
+        let Some(policy) = &decl.policy else {
+            continue;
+        };
+        for (action, at) in policy
+            .underflow
+            .iter()
+            .chain(policy.overflow.iter())
+            .chain(policy.fallback.iter())
+        {
+            let BoundaryAction::Respawn(expr) = action else {
+                continue;
+            };
+            let valid =
+                evaluate_closed_value(expr, &placeholder(domain), domain, &functions, budget)
+                    .ok()
+                    .flatten()
+                    .map(|value| match (domain.ty, value) {
+                        (Type::Rational, Value::Int(value)) => {
+                            Value::Rational(crate::Rational::from_integer(value))
+                        }
+                        (_, value) => value,
+                    })
+                    .is_some_and(|value| {
+                        replacement_satisfies(&value, domain, &functions, budget).unwrap_or(false)
+                    });
+            if !valid {
+                errors.push(at.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "respawn requires a constant inside the complete destination domain",
+                ));
             }
         }
     }
@@ -596,6 +745,7 @@ enum ClosedExpr<'a> {
     Apply(Span, Op, Vec<ClosedExpr<'a>>),
     Logic(Span, bool, Vec<ClosedExpr<'a>>),
     Call(Span, &'a str, Vec<ClosedExpr<'a>>),
+    IntMembership(Span, Box<ClosedExpr<'a>>, Rc<TypeExpr<'a>>),
     Unsupported(Span),
 }
 
@@ -613,6 +763,20 @@ impl<'a> ClosedExpr<'a> {
             Node::Logic { and, terms, .. } => {
                 Self::Logic(expr.span, *and, terms.iter().map(Self::from_expr).collect())
             }
+            Node::Metadata(name, member) => FixedInt::parse(name.0)
+                .and_then(|width| domains::integer_metadata(&width.bounds(), member.0))
+                .map_or(Self::Unsupported(expr.span), |n| {
+                    Self::Lit(expr.span, Value::Int(n))
+                }),
+            Node::Membership(_, arg, ty)
+                if ty.0.iter().all(|part| match part {
+                    TypePart::Atom(name, _) => FixedInt::parse(name.0).is_some(),
+                    TypePart::Combine(..) => true,
+                    _ => false,
+                }) =>
+            {
+                Self::IntMembership(expr.span, Box::new(Self::from_expr(arg)), Rc::clone(ty))
+            }
             Node::Call(name, args) => Self::Call(
                 expr.span,
                 name.0,
@@ -629,6 +793,7 @@ impl<'a> ClosedExpr<'a> {
             | Self::Select(span, _, _)
             | Self::Apply(span, _, _)
             | Self::Logic(span, _, _)
+            | Self::IntMembership(span, _, _)
             | Self::Call(span, _, _)
             | Self::Unsupported(span) => *span,
         }
@@ -650,6 +815,28 @@ pub(super) struct ClosedFunction<'a> {
 }
 
 pub(super) type ClosedFunctions<'a> = HashMap<&'a str, ClosedFunction<'a>>;
+
+pub(super) fn calls_closed_function(expr: &Expr<'_>, functions: &ClosedFunctions<'_>) -> bool {
+    match &expr.node {
+        Node::Call(name, args) => {
+            functions.contains_key(name.0)
+                || args.iter().any(|arg| calls_closed_function(arg, functions))
+        }
+        Node::Apply(_, _, args) | Node::Array(args) | Node::Unsupported(_, _, args) => {
+            args.iter().any(|arg| calls_closed_function(arg, functions))
+        }
+        Node::Logic { terms, .. } => terms
+            .iter()
+            .any(|term| calls_closed_function(term, functions)),
+        Node::Select(parent, _, _) | Node::Membership(_, parent, _) => {
+            calls_closed_function(parent, functions)
+        }
+        Node::Record(fields) => fields
+            .iter()
+            .any(|(_, value)| calls_closed_function(value, functions)),
+        _ => false,
+    }
+}
 
 enum ClosedControl<T> {
     Continue,
@@ -708,12 +895,13 @@ fn charge_value(value: &Value, at: Span, budget: &mut Budget) -> Result<()> {
     while let Some(value) = pending.pop() {
         let cost = match value {
             Value::Int(n) => 1 + (n.bits() / 64) as usize,
+            Value::Rational(r) => 1 + ((r.numer().bits() + r.denom().bits()) / 64) as usize,
             Value::String(s) | Value::Enum(_, s) => 1 + s.len() / 8,
-            Value::Record(_, fields) => {
+            Value::Array(_, fields) | Value::Record(_, fields) => {
                 pending.extend(fields.iter());
                 1 + fields.len()
             }
-            Value::Bool(_) | Value::Char(_) => 1,
+            Value::Bool(_) | Value::Float(_) | Value::Char(_) => 1,
         };
         budget.charge_domain(cost, at)?;
     }
@@ -827,7 +1015,68 @@ fn evaluate<'d, 'a>(
             }
             Ok(plain(Value::Bool(*and)))
         }
+        ClosedExpr::Call(_, "rational", args) if args.len() == 1 => {
+            let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            match arg.value {
+                Value::Int(n) => Ok(plain(Value::Rational(n.into()))),
+                v @ Value::Rational(_) => Ok(plain(v)),
+                _ => Ok(None),
+            }
+        }
+        ClosedExpr::Call(_, "float", args) if args.len() == 1 => {
+            let Some(arg) = evaluate(&args[0], candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            match arg.value {
+                value @ Value::Float(_) => Ok(plain(value)),
+                _ => Ok(None),
+            }
+        }
+        ClosedExpr::IntMembership(_, arg, ty) => {
+            let Some(view) = evaluate(arg, candidate, functions, locals, depth, budget)? else {
+                return Ok(None);
+            };
+            let Value::Int(n) = view.value else {
+                return Ok(None);
+            };
+            let mut errors = Vec::new();
+            let target = domain(&Types::new(), ty, &mut errors, budget);
+            if let Some(error) = errors.into_iter().next() {
+                return Err(error);
+            }
+            let Some(target) = target else {
+                return Ok(None);
+            };
+            if let Some(predicate) = target.integer {
+                budget.charge_domain(predicate.cost(), at)?;
+                Ok(plain(Value::Bool(predicate.contains(&n))))
+            } else if let Some(set) = target.bounds {
+                budget.charge_domain(set.cost(), at)?;
+                Ok(plain(Value::Bool(set.contains(&n))))
+            } else {
+                Ok(plain(Value::Bool(true)))
+            }
+        }
         ClosedExpr::Call(_, name, args) => {
+            if let (Some(width), [arg]) = (FixedInt::parse(name), args.as_slice()) {
+                let Some(view) = evaluate(arg, candidate, functions, locals, depth, budget)? else {
+                    return Ok(None);
+                };
+                let Value::Int(n) = view.value else {
+                    return Ok(None);
+                };
+                let bounds = width.bounds();
+                budget.charge_domain(bounds.cost(), at)?;
+                if !bounds.contains(&n) {
+                    return Err(at.error(
+                        DiagnosticCode::ConstraintViolation,
+                        format!("{n} is outside {name}"),
+                    ));
+                }
+                return Ok(plain(Value::Int(n)));
+            }
             if depth >= 256 {
                 return Ok(None);
             }
@@ -950,6 +1199,104 @@ pub(super) fn evaluate_closed<'a>(
         Value::Bool(result) => Some(result),
         _ => None,
     }))
+}
+
+pub(super) fn evaluate_closed_value<'a>(
+    expr: &Expr<'a>,
+    value: &Value,
+    domain: &Domain<'a>,
+    functions: &ClosedFunctions<'a>,
+    budget: &mut Budget,
+) -> Result<Option<Value>> {
+    let candidate = View {
+        value: value.clone(),
+        domain: Some(domain),
+    };
+    Ok(evaluate(
+        &ClosedExpr::from_expr(expr),
+        &candidate,
+        functions,
+        &HashMap::new(),
+        0,
+        budget,
+    )?
+    .map(|view| view.value))
+}
+
+fn placeholder(domain: &Domain<'_>) -> Value {
+    match domain.ty {
+        Type::Int => Value::Int(BigInt::ZERO),
+        Type::Rational => Value::Rational(BigInt::ZERO.into()),
+        Type::Float => Value::Float(crate::Binary64::new(0.0)),
+        Type::Bool => Value::Bool(false),
+        Type::String => Value::String(String::new().into()),
+        Type::Char => Value::Char('\0'),
+        Type::Array(ty) => Value::Array(ty, Vec::new().into()),
+        Type::Record(owner) => Value::Record(
+            owner,
+            domain
+                .fields
+                .as_ref()
+                .map(|fields| fields.iter().map(|(_, field)| placeholder(field)).collect())
+                .unwrap_or_default(),
+        ),
+        Type::Enum(owner) => Value::Enum(
+            owner,
+            domain
+                .variants
+                .as_ref()
+                .and_then(|variants| variants.first().copied())
+                .unwrap_or("")
+                .into(),
+        ),
+    }
+}
+
+fn replacement_satisfies<'a>(
+    value: &Value,
+    domain: &Domain<'a>,
+    functions: &ClosedFunctions<'a>,
+    budget: &mut Budget,
+) -> Result<bool> {
+    if value.ty() != domain.ty {
+        return Ok(false);
+    }
+    for stage in domain.stages.ordered(Span(0, 0), budget)? {
+        let valid = match stage {
+            ValidationStage::Bounds(set) => match value {
+                Value::Int(n) => set.contains(n),
+                Value::Char(c) => set.contains(&scalar_rank(*c)),
+                _ => false,
+            },
+            ValidationStage::Integer(predicate) => match value {
+                Value::Int(n) => predicate.contains(n),
+                Value::Char(c) => predicate.contains(&scalar_rank(*c)),
+                _ => false,
+            },
+            ValidationStage::Float(predicate) => {
+                matches!(value, Value::Float(n) if predicate.contains(*n))
+            }
+            ValidationStage::Rational(set) => {
+                matches!(value, Value::Rational(n) if set.contains(n))
+            }
+            ValidationStage::Text(rules) => match value {
+                Value::String(text) => rules
+                    .check(text, domain.name, "respawn", Span(0, 0), budget)
+                    .is_ok(),
+                _ => false,
+            },
+            ValidationStage::Array(rules) => {
+                matches!(value, Value::Array(_, values) if rules.violation(values).is_none())
+            }
+            ValidationStage::Predicate(_, predicate) => {
+                evaluate_closed(predicate, value, domain, functions, budget)? == Some(true)
+            }
+        };
+        if !valid {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

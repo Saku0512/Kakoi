@@ -1,6 +1,6 @@
 # Rust and native ABI safety boundaries
 
-This inventory covers first-party Rust code for the compiler v0.3.0 candidate. The language
+This inventory covers first-party Rust code for the compiler v0.4.0 candidate. The language
 proof does not prove the Rust compiler, generated LLVM code or private runtime
 ABI memory-safe. Review this inventory again whenever a new native symbol,
 pointer conversion, Rust `unsafe` operation or external interface is added.
@@ -8,7 +8,7 @@ pointer conversion, Rust `unsafe` operation or external interface is added.
 | Boundary | Responsible code | Preconditions and result |
 | --- | --- | --- |
 | Native exports | `crates/runtime/src/lib.rs`, `koi_v1_*` | `#[unsafe(no_mangle)]` exports the private C ABI. The compiler structurally checks KIR before generated `main` passes handles, scalar values and calls in the declared order. A foreign object with invalid handles or types is outside this contract and can abort on a Rust panic. No Rust reference is passed across the ABI. |
-| Literal global | `koi_v1_literal` and `with_global` in the runtime; `global_bytes` and `lower_with_seed` in `crates/llvm/src/lib.rs` | The backend emits a read-only global of `len + 1` bytes, including a trailing byte for empty input, and passes its address with its exact payload length. The pointer is non-null, readable, immutable and valid during the call; `len <= isize::MAX`. `with_global` borrows the bytes only within its decoder callback. The arena stores an owned integer, Boolean or string. |
+| Literal global | `koi_v1_literal` and `with_global` in the runtime; `global_bytes` and `lower_with_seed` in `crates/llvm/src/lib.rs` | The backend emits a read-only global of `len + 1` bytes, including a trailing byte for empty input, and passes its address with its exact payload length. The pointer is non-null, readable, immutable and valid during the call; `len <= isize::MAX`. `with_global` borrows the bytes only within its decoder callback. The arena stores an owned integer, rational, Boolean or string. |
 | Draw global | `koi_v1_draw` and `with_global` in the runtime; `global_bytes` and `lower_with_seed` in the backend | The same pointer and length conditions apply. The global stays live until `koi_v1_finish`. The cache key is its address and length: it assumes the address is not reused for different contents before reset. `Population::decode` owns its result and retains no byte slice. The choice stream is per execution; `koi_v1_init` and `koi_v1_finish` clear the cache and arenas. |
 | Process signal disposition | `ignore_sigpipe` in the runtime on Unix | Generated `main` calls `koi_v1_init` before output and without worker threads. On Unix, `libc::signal(SIGPIPE, SIG_IGN)` installs no Rust callback or borrowed data. A failed call becomes an I/O error and terminates the process. The disposition lasts for the standalone executable. Windows has no signal call. |
 | Windows file identity | `crates/platform/src/lib.rs`, `snapshot` | A live `File` owns the handle while `GetFileInformationByHandle` and `GetFileInformationByHandleEx(FileIdInfo)` write into correctly laid out structures. The volume and 128-bit ID identify hard links; failure is returned rather than accepting a file with unknown identity. Unix uses safe `MetadataExt` calls. |

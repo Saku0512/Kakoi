@@ -1,6 +1,6 @@
 type Gap is int[-4..-2 | 2..4];
 
 fn main() {
-    let value = ?Gap;
+    let value: Gap = ?Gap;
     print(value);
 }

@@ -20,7 +20,7 @@ fn execute(body: &str, ranks: &[i64]) -> (Vec<u8>, Option<String>) {
 
 #[test]
 fn draw_is_a_typed_effect_even_when_its_result_is_dead() {
-    let src = "fn main(){print('海');let unused=?int[1];let x=?bool;print(x,x);}";
+    let src = "fn main(){print('海');let unused:int=?int[1];let x:bool=?bool;print(x,x);}";
     let ir = check(src.as_bytes()).unwrap();
     let sites: Vec<_> =
         ir.0.iter()
@@ -39,7 +39,7 @@ fn draw_is_a_typed_effect_even_when_its_result_is_dead() {
 
 #[test]
 fn draws_across_joins_correct_at_writes_and_preserve_effect_order() {
-    let body = "var x=0;if(?Flag){x=base(?Die);}else if(?bool){x=7;}else{x=9;}print(x,?int[1..3]);";
+    let body = "let mut x:int=0;if(?Flag){x=base(?Die);}else if(?bool){x=7;}else{x=9;}print(x,?int[1..3]);";
     for (ranks, expected) in [
         (&[1, 3, 1][..], "4 2\n"),
         (&[0, 1, 0], "7 1\n"),
@@ -47,7 +47,7 @@ fn draws_across_joins_correct_at_writes_and_preserve_effect_order() {
     ] {
         assert_eq!(execute(body, ranks), (expected.as_bytes().to_vec(), None));
     }
-    let src=b"type T is int[1..3]=>wrap;fn main(){var n:T=?int[-1..4];for(i in int[1..2]){if(?bool){n+=?int[1..3];}print(n);}print(T(?int[0]));}";
+    let src = b"type T is int[1..3]=>wrap;fn main(){let mut n:T=?int[-1..4];for(i in int[1..2]){if(?bool){n+=?int[1..3];}print(n);}print(T(?int[0]));}";
     let ir = check(src).unwrap();
     let mut out = vec![];
     ir.interpret_with(
@@ -133,7 +133,7 @@ fn invalid_domains_and_counted_draws_are_not_executable() {
 
 #[test]
 fn valid_draw_initializes_a_loop_carried_register() {
-    let body = "var x:int=?int[0..1];for(i in int[1..3]){print(x);x=i;}print(x);";
+    let body = "let mut x:int=?int[0..1];for(i in int[1..3]){print(x);x=i;}print(x);";
     assert_eq!(execute(body, &[0]), (b"0\n1\n2\n3\n".to_vec(), None));
 }
 
@@ -194,7 +194,7 @@ fn unbounded_draws_preserve_domain_and_type_diagnostics() {
 #[test]
 fn check_and_build_enforce_the_same_block_budget_with_draws() {
     let src = format!(
-        "fn main(){{let unused=?bool;print({}true);}}",
+        "fn main(){{let unused:bool=?bool;print({}true);}}",
         "true&&false,".repeat(1100)
     );
     let build = check(src.as_bytes()).unwrap_err();

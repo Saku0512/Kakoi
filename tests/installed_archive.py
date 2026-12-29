@@ -102,6 +102,54 @@ def reservations(driver, run, prefix):
             recovered)
 
 
+def v040_scenarios(driver, run, prefix):
+    examples = prefix / "examples"
+    accepted = {
+        "prorated-charge.koi": (
+            b"rate 2999 cents per 60 minutes\n"
+            b"below 92969/60 1549\n"
+            b"half 2999/2 1500\n"
+            b"above 86971/60 1450\n"
+            b"bounds 0 65535\n"
+        ),
+        "booking-batch.koi": (
+            b"rooms [101, 205, 410]\n"
+            b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n"
+            b"updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, "
+            b"{780, Alex, 410, 720, 9}]\n"
+        ),
+    }
+    modes = ("--interpret", "-O0", "-O1", "-O2", "-O3")
+    for name, expected in accepted.items():
+        source = examples / name
+        run(driver, "fmt", "--check", source)
+        for mode in modes:
+            result = run(driver, "run", source, mode)
+            require(result.stdout == expected and not result.stderr, result)
+
+    rejected = {
+        "prorated-charge-zero-divisor.koi": "ZeroDivisor",
+        "prorated-charge-overflow.koi": "ConstraintViolation",
+        "prorated-charge-invalid-correction.koi": "InvalidCorrection",
+        "booking-batch-duplicate.koi": "ConstraintViolation",
+        "booking-batch-unsorted.koi": "ConstraintViolation",
+        "booking-batch-index.koi": "ConstraintViolation",
+        "booking-batch-invariant.koi": "ConstraintViolation",
+    }
+    for name, code in rejected.items():
+        source = examples / "rejected" / name
+        diagnostics = []
+        for mode in modes:
+            result = run(
+                driver, "run", source, mode, "--diagnostic-format=json", status=1,
+            )
+            record = check_diagnostic(result, source, code)
+            require(record.get("phase") in (6, 7), result)
+            diagnostics.append(result.stderr)
+        require(len(set(diagnostics)) == 1, diagnostics)
+
+
 def function_tools(driver, run):
     # Write only to the external work directory. Keep the installed tree intact.
     source = Path.cwd() / "関数 fragment.koi"
@@ -168,8 +216,8 @@ def call_frames(driver, run):
     # main + n + 1 frames, including the base case. Read saved only after
     # returning from the other function, then reuse the full depth twice.
     mutual = (
-        "fn left(n:int,x:int)->int{if(n==0){return x;}let saved=n;return right(n-1,x)+saved;}\n"
-        "fn right(n:int,x:int)->int{if(n==0){return x;}let saved=n;return left(n-1,x)+saved;}\n"
+        "fn left(n:int,x:int)->int{if(n==0){return x;}let saved:int=n;return right(n-1,x)+saved;}\n"
+        "fn right(n:int,x:int)->int{if(n==0){return x;}let saved:int=n;return left(n-1,x)+saved;}\n"
     )
     success = Path.cwd() / "frames-256.koi"
     failure = Path.cwd() / "frames-257.koi"
@@ -281,7 +329,7 @@ def recursive_choices(driver, run):
     source.write_bytes((
         "type Digit is int[0..9]=>wrap;\n"
         "fn pick(n:int)->Digit{if(n==0){return ?int[0..9];}"
-        "let saved=n;let x=pick(n-1);return x+saved;}\n"
+        "let saved:int=n;let x:Digit=pick(n-1);return x+saved;}\n"
         "fn echo(n:int,s:string)->string{if(n==0){return s;}return echo(n-1,s);}\n"
         'fn main(){if(false){print(?bool);}print("start");'
         'print(echo(4,"海\\u{0}x"),pick(3),pick(2),?bool);}\n'
@@ -310,7 +358,7 @@ def records(driver, run):
         "fn select(p:Dash, b:bool)->Dash{if(b){return p;}"
         "return {ready:p.ready,clock:{label:p.clock.label,hour:p.clock.hour+24}};}"
         "fn main(){let p:Dash={ready:true,clock:{label:\"海\",hour:24}};"
-        "let q=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
+        "let q:Dash=select(p,false);print(q.clock.hour,q.clock.label,q.ready);}",
         encoding="utf-8",
     )
     run(driver, "check", source)
@@ -396,6 +444,7 @@ def exercise(prefix, target):
     string_constraints(driver, run)
     closed_predicates(driver, run)
     reservations(driver, run, prefix)
+    v040_scenarios(driver, run, prefix)
 
     clock = prefix / "examples/clock.koi"
     battle = prefix / "examples/battle.koi"

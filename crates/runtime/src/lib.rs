@@ -3,7 +3,7 @@
 //! pointers escape a call. Edges stage live values before the arena is recycled.
 #![deny(unsafe_op_in_unsafe_fn)]
 use kakoi_core::{
-    ir::{MAX_CALL_FRAMES, Op, Value},
+    ir::{ArrayType, Leaf, MAX_CALL_FRAMES, Op, Value},
     sampling::{Choices, Population},
 };
 use std::{
@@ -66,6 +66,29 @@ pub extern "C" fn koi_v1_condition(id: u64) -> u8 {
 pub extern "C" fn koi_v1_stage(id: u64) {
     let value = ARENA.with_borrow(|a| a[id as usize].clone());
     INCOMING.with_borrow_mut(|next| next.push(value));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_array(kind: u64, owner: u64, depth: u64) -> u64 {
+    let leaf = match kind {
+        0 => Leaf::Int,
+        1 => Leaf::Bool,
+        2 => Leaf::Char,
+        3 => Leaf::String,
+        4 => Leaf::Record(owner as usize),
+        5 => Leaf::Enum(owner as usize),
+        6 => Leaf::Float,
+        7 => Leaf::Rational,
+        _ => unreachable!("verified array element type"),
+    };
+    let items = INCOMING.with_borrow_mut(std::mem::take);
+    store(Value::Array(
+        ArrayType {
+            leaf,
+            depth: depth as usize,
+        },
+        items.into(),
+    ))
 }
 
 /// Transfer a staged ordered field list into a new owned record value.
@@ -164,6 +187,7 @@ pub unsafe extern "C" fn koi_v1_literal(ptr: *const u8, len: usize, kind: u8) ->
                 0 => Value::Int(s.parse().expect("bad integer")),
                 1 => Value::Bool(s.parse().expect("bad boolean")),
                 2 => Value::String(s.into()),
+                3 => Value::Rational(s.parse().expect("bad rational")),
                 _ => unreachable!("bad literal type"),
             }
         })
@@ -176,6 +200,13 @@ pub extern "C" fn koi_v1_char(scalar: u32) -> u64 {
     store(Value::Char(
         char::from_u32(scalar).expect("verified character literal"),
     ))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_float(bits: u64) -> u64 {
+    store(Value::Float(kakoi_core::Binary64::new(f64::from_bits(
+        bits,
+    ))))
 }
 
 fn runtime_error(code: &str) -> ! {
@@ -222,6 +253,13 @@ macro_rules! export {
         }
     };
 }
+export!(koi_v1_index, Index, array, index);
+export!(koi_v1_array_set, ArraySet, array, index, value);
+export!(koi_v1_array_len, ArrayLen, array);
+export!(koi_v1_array_unique, ArrayUnique, array);
+export!(koi_v1_array_sorted_asc, ArraySortedAsc, array);
+export!(koi_v1_array_sorted_desc, ArraySortedDesc, array);
+export!(koi_v1_to_rational, ToRational, x);
 export!(koi_v1_neg, Neg, x);
 export!(koi_v1_not, Not, x);
 export!(koi_v1_add, Add, x, y);
@@ -238,6 +276,7 @@ export!(koi_v1_ge, Ge, x, y);
 export!(koi_v1_wrap, Wrap, x, lo, hi);
 export!(koi_v1_clamp, Clamp, x, lo, hi);
 export!(koi_v1_bounce, Bounce, x, lo, hi);
+export!(koi_v1_choose, Choose, condition, yes, no);
 export!(koi_v1_scalar_rank, ScalarRank, x);
 export!(koi_v1_byte_count, ByteCount, x);
 export!(koi_v1_starts_with, StartsWith, x, p);

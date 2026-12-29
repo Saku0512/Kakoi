@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Boundary behavior · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/boundary-behavior/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/boundary-behavior/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/en/playground/">Playground</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/boundary-behavior/">日本語</a></nav></header><p class="preview" role="status">Development preview · compiler v0.4.0 is not released</p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/en/learn/types/">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/" aria-current="page">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="boundary-behavior">Boundary behavior</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Choose a safe response for an out-of-domain candidate and distinguish strict checks, directional correction, whole-domain replacement, and extension-only actions.</p>
+<h2 id="domain-invariant">The stored domain is invariant</h2>
+<p>A boundary policy never enlarges the stored domain. It runs at a completed destination write or explicit construction and must produce a value that belongs to the declared type. It cannot repair a base-type mismatch, change an incompatible nominal identity, or rebuild aggregate components.</p>
+<p>Membership remains observational: <code>x in T</code> tests <code>x</code> and never applies <code>T</code>'s policy.</p>
+<h2 id="built-in-actions">Built-in actions</h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Meaning and eligibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>strict</code></td>
+<td>Reject any candidate outside the domain; this is the default.</td>
+</tr>
+<tr>
+<td><code>clamp</code></td>
+<td>Move underflow/overflow to the nearest included endpoint of an eligible interval.</td>
+</tr>
+<tr>
+<td><code>wrap</code></td>
+<td>Continue cyclically across an eligible integer or character interval.</td>
+</tr>
+<tr>
+<td><code>bounce</code></td>
+<td>Reflect repeatedly at the ends of an eligible integer or character interval.</td>
+</tr>
+<tr>
+<td><code>random</code></td>
+<td>Replace a failed candidate by a draw from an eligible finite domain.</td>
+</tr>
+<tr>
+<td><code>respawn(c)</code></td>
+<td>Replace failure with the valid constant <code>c</code>.</td>
+</tr>
+<tr>
+<td><code>die</code></td>
+<td>Mark a failed value dead; this belongs to the lifetime extension.</td>
+</tr>
+</tbody>
+</table>
+<p>The short form applies one built-in to every failure, for example <code>type Hour is int[0..23] =&gt; wrap;</code>. The following release-supported example prints <code>0 7</code>.</p>
+<pre class="kakoi"><code>type Level is int[0..10] =&gt; clamp;
+type Position is int[0..10] =&gt; bounce;
+
+fn main() {
+    print(Level(-2), Position(13));
+}</code></pre>
+<p>A policy block can separate directions in language v0.3.0. Compiler v0.4.0 executes independent underflow and overflow actions and checks every corrected result once.</p>
+<pre class="text"><code>type Mixed is int[0..10] {
+    underflow =&gt; clamp;
+    overflow =&gt; bounce;
+};</code></pre>
+<p>Directional actions require an ordered domain with usable bounds and no unsupported gaps. <code>random</code> requires evidence that a population can be sampled. <code>respawn</code> must itself be a valid destination constant. <code>die</code>, lifetimes, and custom evolution are extension material and may be disabled.</p>
+<h2 id="custom-branches">Custom branches and one final check</h2>
+<p>Explicit <code>underflow</code> and <code>overflow</code> branches can use a built-in, <code>evolve(Target)</code> in the transition extension, or an eligible custom expression. The implicit <code>value</code> is the candidate without the destination's outer name. The action result is checked once against the destination; its policy is not recursively replayed.</p>
+<p>Failures in an interior gap or final <code>where</code> predicate have no direction. A whole-type <code>strict</code>, <code>random</code>, or valid <code>respawn</code> can cover applicable nondirectional failures; a directional-only block cannot pretend they are underflow or overflow.</p>
+<h2 id="float-and-nan">Float, NaN, and exact limits</h2>
+<p>Directional <code>float</code> correction has additional requirements. NaN is unordered, fails bounded interval membership, and cannot select underflow or overflow. Infinite endpoints and excluded endpoints also affect whether a nearest bound or cycle exists. Do not reduce these rules to “all numeric ranges support clamp.” Follow the exact <a href="/Kakoi/en/reference/language/#boundary-behavior">Boundary behavior reference</a> whenever <code>float</code>, NaN, open bounds, gaps, or predicates are involved.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not attach a directional action to a disconnected domain and assume every failure has a direction. Interior holes need a whole-domain action or a strict rejection.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Model an audio level from 0 through 100 that clamps, and an angle from 0 through 359 that wraps. For each type, state what construction from −1 and 361 produces and why membership answers remain unchanged.</p>
+<h2 id="reference">Reference</h2>
+<p>The complete eligibility, direction, and finalization rules are in <a href="/Kakoi/en/reference/language/#boundary-behavior">Boundary behavior</a>.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a> and use constrained values while building programs.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/constraints/">Previous: Constraints</a><a href="/Kakoi/en/learn/control-flow/">Next: Control flow and functions</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#domain-invariant">The stored domain is invariant</a></li><li><a href="#built-in-actions">Built-in actions</a></li><li><a href="#custom-branches">Custom branches and one final check</a></li><li><a href="#float-and-nan">Float, NaN, and exact limits</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/boundary-behavior/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/boundary-behavior/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

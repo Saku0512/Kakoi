@@ -1,7 +1,9 @@
 """Validate the repository's Actions and Dependabot policy with Python 3.11+ and PyYAML."""
 from pathlib import Path
+import json
 import re
 import tomllib
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -14,11 +16,8 @@ ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
-PAGES_PREVIEW = "github.event_name == 'push' && github.ref == 'refs/heads/release/v0.3.0'"
-PAGES_RELEASE = ("github.event_name == 'release' && github.event.release.tag_name == 'v0.3.0' "
-                 "&& github.event.release.prerelease == false")
-PAGES_DISPATCH = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
-PAGES_TRIGGER = f"({PAGES_PREVIEW}) || ({PAGES_RELEASE}) || ({PAGES_DISPATCH})"
+PAGES_TRIGGER = ("(github.event_name == 'push' || github.event_name == 'workflow_dispatch') "
+                 "&& github.ref == 'refs/heads/main'")
 PAGES_BUILD = "needs.publication.outputs.mode != 'none'"
 PAGES_DEPLOY = "needs.publication.outputs.mode != 'none' && needs.build.result == 'success'"
 PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
@@ -182,7 +181,7 @@ def candidate(doc):
     require(preflight.get("id") == "preflight" and preflight["run"].splitlines() == [
                 "python3 -B scripts/release_policy.py",
                 "curl -fsSL --proto '=https' --tlsv1.2 --retry 3 https://saku0512.github.io/Kakoi/install.sh -o \"$RUNNER_TEMP/public-install.sh\"",
-                'cmp site/install.sh "$RUNNER_TEMP/public-install.sh"',
+                'cmp site/v0.3.0/install.sh "$RUNNER_TEMP/public-install.sh"',
                 'python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"']
             and steps[-1].get("run") == 'python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"',
             "publication must validate before attestation and verify before release")
@@ -231,39 +230,41 @@ def documentation_site(doc):
     checkout(first)
     require("if" not in install and "if" not in build
             and install.get("run", "").splitlines() == [
-                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+                "npm ci --ignore-scripts",
+                "rustup target add wasm32-unknown-unknown",
+                "cargo install wasm-bindgen-cli --version 0.2.131 --locked"]
             and build.get("run", "").splitlines() == [
+                "npm run build:site",
                 "cargo build --locked -p kakoi-cli",
-                'python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
                 "python3 -B tests/public_install.py -v"]
             and preview.get("if") == "github.event_name == 'pull_request'"
             and preview.get("uses", "").startswith("actions/upload-artifact@")
-            and preview.get("with", {}).get("path") == "${{ runner.temp }}/kakoi-site/"
+            and preview.get("with", {}).get("path") == "site/"
             and preview["with"].get("if-no-files-found") == "error",
             "documentation build or preview was removed")
 
 
 def pages_preview(doc):
-    require(doc["on"] == {"push": {"branches": ["release/v0.3.0"]},
-                          "release": {"types": ["published"]}, "workflow_dispatch": {}}
+    require(doc["on"] == {"push": {"branches": ["main"]}, "workflow_dispatch": {}}
             and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
             and set(doc["jobs"]) == {"publication", "build", "deploy"},
-            "Pages must publish only the reviewed branch or stable release event")
+            "Pages must publish only from main")
     publication, build, deploy = (doc["jobs"][name] for name in ("publication", "build", "deploy"))
     require(publication.get("if") == PAGES_TRIGGER
             and publication.get("outputs") == {"mode": "${{ steps.mode.outputs.mode }}"}
-            and "permissions" not in publication and len(publication.get("steps", [])) == 1,
+            and "permissions" not in publication and len(publication.get("steps", [])) == 2,
             "Pages publication state must gate preview deployment")
-    mode = publication["steps"][0]
+    source, mode = publication["steps"]
+    checkout(source)
+    require(source.get("with") == {
+                "ref": "${{ github.sha }}",
+                "persist-credentials": "false"},
+            "Pages gate must check the main revision")
     require(mode.get("id") == "mode"
             and mode.get("env") == {"GH_TOKEN": "${{ github.token }}"}
-            and 'https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.3.0' in
-            mode.get("run", "")
-            and 'echo "mode=release" >> "$GITHUB_OUTPUT"' in mode["run"]
-            and 'echo "mode=preview" >> "$GITHUB_OUTPUT"' in mode["run"]
-            and 'echo "mode=none" >> "$GITHUB_OUTPUT"' in mode["run"],
-            "Pages publication gate must distinguish preview, release and published state")
+            and mode.get("run") == "python3 -B scripts/site_publication.py",
+            "Pages publication gate must verify the published main revision")
     require(build.get("needs") == "publication" and build.get("if") == PAGES_BUILD
             and "permissions" not in build
             and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
@@ -271,23 +272,23 @@ def pages_preview(doc):
     first, install, render, upload = build["steps"]
     checkout(first)
     require(first.get("with") == {
-                "ref": "${{ needs.publication.outputs.mode == 'release' && 'refs/tags/v0.3.0' || github.sha }}",
+                "ref": "${{ github.sha }}",
                 "persist-credentials": "false"}
             and "if" not in install and "if" not in render and "if" not in upload
             and install.get("run", "").splitlines() == [
-                "sudo apt-get update", "sudo apt-get install -y --no-install-recommends pandoc"]
+                "npm ci --ignore-scripts",
+                "rustup target add wasm32-unknown-unknown",
+                "cargo install wasm-bindgen-cli --version 0.2.131 --locked"]
             and render.get("env") == {
-                "PUBLISHED_VERSION": "${{ needs.publication.outputs.mode == 'release' && 'v0.3.0' || '' }}"}
+                "PUBLICATION_MODE": "${{ needs.publication.outputs.mode }}"}
             and render.get("run", "").splitlines() == [
+                "npm run build:site",
                 "cargo build --locked -p kakoi-cli",
-                'if [ -n "$PUBLISHED_VERSION" ]; then',
-                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site" --published-version "$PUBLISHED_VERSION" --compiler "$PWD/target/debug/kakoi"',
-                "else",
-                '  python3 -B site/build.py --output "$RUNNER_TEMP/kakoi-site"',
-                "fi",
                 'PATH="$PWD/target/debug:$PATH" python3 -B tests/docs_site.py -v',
-                "python3 -B tests/public_install.py -v"]
-            and upload.get("uses") == "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"
+                "python3 -B tests/public_install.py -v",
+                ('python3 -B scripts/prepare_site.py --source site '
+                 '--output "$RUNNER_TEMP/kakoi-site" --mode "$PUBLICATION_MODE"')]
+            and upload.get("uses") == "actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf"
             and upload.get("with") == {"path": "${{ runner.temp }}/kakoi-site/"},
             "Pages artifact must contain the checked site")
     require(deploy.get("needs") == ["publication", "build"] and deploy.get("if") == PAGES_DEPLOY
@@ -296,7 +297,7 @@ def pages_preview(doc):
             and deploy.get("permissions") == PAGES_PERMISSIONS
             and deploy.get("steps") == [{
                 "id": "deployment",
-                "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"}],
+                "uses": "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346"}],
             "Pages write access must be isolated to the checked release deployment")
 
 
@@ -394,9 +395,19 @@ def workflow(name, doc):
             smoke = steps.get("smoke", archive)
             condition = ("success() && steps.build.outcome == 'success' && steps.smoke.outcome == 'success'"
                          if key == "apple_windows" else None)
+            workspace_checks = (
+                build["run"].splitlines() == [
+                    'if [ "${RUNNER_OS:-}" != macOS ] || [ "${RUNNER_ARCH:-}" != X64 ]; then',
+                    "  cargo fmt --all -- --check",
+                    "  cargo test --locked --workspace",
+                    "fi",
+                    "cargo build --locked --workspace --release",
+                ] if key == "apple_windows" else
+                "cargo test --locked --workspace" in build["run"].splitlines()
+            )
             require("if" not in jobs[key] and "if" not in build and "if" not in smoke
                     and archive.get("if") == condition
-                    and "cargo test --locked --workspace" in build["run"].splitlines()
+                    and workspace_checks
                     and "tests/platform_smoke.py target/release" in smoke["run"]
                     and "tests/native_distribution.py target/release" in archive["run"]
                     and archive["env"]["KAKOI_EXPECT_TARGET"] == "${{ matrix.target }}",
@@ -452,7 +463,7 @@ def dependencies(config):
     require(config["advisories"].get("yanked") == "deny"
             and config["advisories"].get("unmaintained") == "all"
             and not config["advisories"].get("ignore"), "unexpected advisory exception")
-    require(set(config["licenses"]["allow"]) == {"MIT", "Apache-2.0"}
+    require(set(config["licenses"]["allow"]) == {"MIT", "Apache-2.0", "Unicode-3.0"}
             and not config["licenses"].get("exceptions"), "unexpected license policy")
     require(all(config["bans"].get(k) == "deny" for k in ("multiple-versions", "wildcards")),
             "unexpected dependency bans")
@@ -466,11 +477,12 @@ def dependencies(config):
 def dependabot(root):
     config = read(root / ".github/dependabot.yml")
     updates = config["updates"]
-    require(config["version"] == "2" and len(updates) == 2
-            and {u["package-ecosystem"] for u in updates} == {"cargo", "github-actions"},
-            "both dependency ecosystems must be covered")
+    require(config["version"] == "2" and len(updates) == 3
+            and {u["package-ecosystem"] for u in updates} ==
+            {"cargo", "github-actions", "npm"},
+            "all dependency ecosystems must be covered")
     for update in updates:
-        require(update["directory"] == "/" and update["target-branch"] == "release/v0.3.0"
+        require(update["directory"] == "/" and update["target-branch"] == "release/v0.4.0"
                 and update["schedule"]["interval"] == "weekly"
                 and update.get("open-pull-requests-limit") != "0", "invalid update scope")
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
@@ -479,6 +491,13 @@ def dependabot(root):
     manifests = {d / "Cargo.toml" for pattern in members for d in root.glob(pattern) if d.is_dir()}
     require((root / "Cargo.lock").is_file() and manifests
             and manifests == set((root / "crates").rglob("Cargo.toml")), "workspace coverage changed")
+    lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))
+    resolved = [entry["resolved"] for entry in lock.get("packages", {}).values()
+                if "resolved" in entry]
+    require(lock.get("lockfileVersion") == 3 and resolved
+            and all(urlsplit(url).scheme == "https"
+                    and urlsplit(url).netloc == "registry.npmjs.org" for url in resolved),
+            "npm lockfile must use only the official registry")
 
 
 def audit(root=ROOT):

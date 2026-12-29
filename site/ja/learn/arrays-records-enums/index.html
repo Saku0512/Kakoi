@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>配列・レコード・列挙 · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/arrays-records-enums/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/arrays-records-enums/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/ja/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/ja/setup/">インストール</a></li><li><a href="/Kakoi/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/ja/playground/">Playground</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/learn/arrays-records-enums/">English</a></nav></header><p class="preview" role="status">開発プレビュー · コンパイラ v0.4.0 は未リリースです</p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/ja/learn/">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/ja/learn/arrays-records-enums/" aria-current="page">配列・レコード・列挙</a></li><li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/ja/learn/boundary-behavior/">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="配列レコード列挙">配列・レコード・列挙</h1>
+<h2 id="learning-objective">学習目標</h2>
+<p>各部品の正確な型を保ちながら、順序付きコレクション、固定レコード、閉じた選択肢をモデル化します。</p>
+<h2 id="arrays">配列とリテラル推論</h2>
+<p><code>array&lt;T&gt;</code> は <code>T</code> の有限な順序付き列です。配列リテラルは <code>[a, b]</code>、添字は0始まりです。<code>array&lt;int&gt;</code> のような代入先は要素型を与え、<code>[]</code> にも文脈を与えます。代入先がなければ、リテラル推論は各要素を確定する前に共通要素型を1つ選びます。そのため空のリテラルには文脈が必要です。</p>
+<p>配列の制約には、スカラー数の <code>len</code>、要素の <code>unique</code>、<code>sorted: asc|desc</code>、外側の集合・述語規則があります。長さは要素数です。下の検証済み例は基本的な配列を実行します。高度な制約と操作の正確な境界はコンパイラリファレンスで確認してください。</p>
+<pre class="text"><code>let values: array&lt;int&gt; = [1, 2, 3];
+let empty: array&lt;int&gt; = [];
+type Pair is array&lt;int&gt;[len: 2];
+type OrderedNames is array&lt;string&gt;[len: 1..8, unique: true, sorted: asc];</code></pre>
+<p>次の完全な例はドキュメント検証器が対応するコンパイラで検査し、<code>[1, 2]</code> を表示します。</p>
+<pre class="kakoi"><code>type Pair is array&lt;int&gt;[len: 2];
+
+fn main() {
+    let pair: Pair = [1, 2];
+    print(pair);
+}</code></pre>
+<h2 id="component-invariance">部品型の不変性</h2>
+<p>部品型の不変性とは、完成した配列が別の代入先へ入るには要素型が構造的に同一でなければならないという規則です。現在の値についてのフロー上の事実は、その型を変えません。全整数が範囲内でも <code>array&lt;int&gt;</code> は <code>array&lt;Hour&gt;</code> にはなりません。<code>Hour</code> の代入先で再構築し、各要素を実際に書き込みます。</p>
+<p>リテラル推論は、全要素に共通する名前上の同一性を保てます。期待する要素型がないまま名前付き要素と名前なし要素を混ぜると、名前を暗黙に捨てず拒否します。</p>
+<h2 id="records">レコードとフィールドの同一性</h2>
+<p><code>struct { field: Type; }</code> は固定されたレコード形状を定義します。レコードリテラルは <code>{ field: value }</code> です。フィールド順は形状を変えませんが、完成したレコードの書き込みではフィールド名とフィールド型が正確に一致する必要があります。この struct フィールドの同一性により、単なる <code>int</code> フィールドのレコードを <code>Hour</code> フィールドのレコードとして扱うことはできません。</p>
+<pre class="text"><code>type Window is struct {
+    title: string[len: 1..80];
+    width: u16[1..];
+    height: u16[1..];
+} where value.width &lt;= 7680 &amp;&amp; value.height &lt;= 4320;
+
+let window: Window = { title: &quot;Kakoi&quot;, width: 1280, height: 720 };</code></pre>
+<p>レコード述語は、部品ごとの制約では表せないフィールド間の関係を表せます。候補は <code>value</code> として見え、検証は純粋かつ停止可能でなければなりません。</p>
+<h2 id="enums">列挙バリアントと重み</h2>
+<p><code>enum { idle, running, failed }</code> は異なるバリアントの閉じた集合を定義します。<code>State.running</code> のように名前付き enum を通して指定します。各 enum 定義はそれぞれ独自のバリアント領域を持ちます。</p>
+<pre class="text"><code>type State is enum { idle, running, failed };
+type Weather is enum {
+    clear @weight(6),
+    rain @weight(3),
+    storm @weight(1),
+};</code></pre>
+<p><code>@weight</code> 注釈は enum のバリアントに正の整数の抽選重みを与えます。重み付き抽選は言語規則に含まれますが、現在の実行可能範囲外です。単純な重みなし enum は対応済みです。</p>
+<h2 id="common-mistake">よくある間違い</h2>
+<p>外側のコンストラクタや <code>base</code> が部品型を作り直すとは考えないでください。変更するのは外側の同一性だけで、配列要素とレコードフィールドは不変です。</p>
+<h2 id="exercise">練習</h2>
+<p><code>u8</code> 要素3個の RGB 配列を定義し、その配列と整数座標を持つ <code>Pixel</code> レコードを作ります。どの書き込みが部品を構築し、どれが完成した集約を移すか分類してください。</p>
+<h2 id="reference">リファレンス</h2>
+<p>規範的な<a href="/Kakoi/ja/reference/language/#types-and-constraints">型と制約</a>の文法と集約の要約を参照してください。</p>
+<h2 id="next">次の章</h2>
+<p><a href="/Kakoi/ja/learn/named-types/">名前付き型</a>へ進み、領域に同一性を加えたり既存領域を絞り込んだりします。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/ja/learn/bool-char-string/">前へ: bool・char・string</a><a href="/Kakoi/ja/learn/named-types/">次へ: 名前付き型</a></nav>
+</main>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#arrays">配列とリテラル推論</a></li><li><a href="#component-invariance">部品型の不変性</a></li><li><a href="#records">レコードとフィールドの同一性</a></li><li><a href="#enums">列挙バリアントと重み</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/ja/tools/">ツール</a>
+<a href="/Kakoi/ja/reference/">リファレンス</a>
+<a href="/Kakoi/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/en/learn/arrays-records-enums/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/ja/learn/arrays-records-enums/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

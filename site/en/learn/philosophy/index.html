@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Design philosophy · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/philosophy/">
+<link rel="alternate" hreflang="en" href="/Kakoi/en/learn/philosophy/">
+<script src="/Kakoi/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/en/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/en/setup/">Install</a></li><li><a href="/Kakoi/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/en/playground/">Playground</a></li><li><a href="/Kakoi/en/language/">Language</a></li><li><a href="/Kakoi/en/tools/">Tools</a></li><li><a href="/Kakoi/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/philosophy/">日本語</a></nav></header><p class="preview" role="status">Development preview · compiler v0.4.0 is not released</p>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/en/learn/philosophy/" aria-current="page">Design philosophy</a></li><li><a href="/Kakoi/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/en/learn/types/">Type map</a></li><li><a href="/Kakoi/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="design-philosophy">Design philosophy</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Understand the question Kakoi asks first: which values are valid, and what must happen when a computation leaves that set?</p>
+<h2 id="invalid-states">Put invalid states outside the type</h2>
+<p>A Kakoi type denotes a set of admissible values. <code>int[0..23]</code> is not documentation attached to an integer; it is the integer domain from 0 through 23. A named declaration adds a distinct identity, so <code>Hour</code> can carry meaning that a plain integer does not.</p>
+<p>This moves a rule close to every boundary that must preserve it. Initializers, assignments, arguments, returns, fields, and elements all check their destination. A rejected program does not begin execution.</p>
+<pre class="kakoi"><code>type Hour is int[0..23] =&gt; wrap;
+
+fn main() {
+    let mut hour: Hour = 23;
+    hour += 1;
+    print(hour);
+}</code></pre>
+<h2 id="constraints-and-policies">Constraints describe; policies respond</h2>
+<p>A constraint narrows a domain. A boundary policy says what a completed write or explicit construction does with an out-of-domain candidate. <code>strict</code> rejects, while an eligible interval can use actions such as <code>clamp</code>, <code>wrap</code>, or <code>bounce</code>. A policy never makes an invalid value valid; it produces another value that must belong to the declared domain.</p>
+<p>Membership is deliberately different. <code>24 in Hour</code> is <code>false</code> because it examines 24 itself. <code>Hour(24)</code> is 0 because construction applies <code>Hour</code>'s policy.</p>
+<h2 id="proof-boundaries">Prefer conservative proof boundaries</h2>
+<p>Kakoi accepts a strict write when the checker can prove every reachable candidate fits, or when an unchanged runtime membership guard supplies that evidence. It does not guess from programmer intent. When evidence is missing, make the destination, conversion, or guard explicit.</p>
+<p>This philosophy keeps the language specification separate from the current compiler subset. The book teaches language edition v0.3.0 and marks features that the v0.4.0 compiler does not yet execute.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not expect <code>in</code> to repair a value or run a policy. Use membership to ask a question; use a constructor or destination write when correction is intended.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Change <code>wrap</code> to <code>clamp</code> in the example and predict the result before running it. Then test <code>24 in Hour</code> and explain why the answer does not change with the policy.</p>
+<h2 id="reference">Reference</h2>
+<p>The normative rules are in <a href="/Kakoi/en/reference/language/#types-and-constraints">Types and constraints</a> and <a href="/Kakoi/en/reference/language/#boundary-behavior">Boundary behavior</a>.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/en/learn/getting-started/">Getting started</a> and run a complete program through the checker and both execution paths.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/">Previous: Learn</a><a href="/Kakoi/en/learn/getting-started/">Next: Getting started</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#invalid-states">Put invalid states outside the type</a></li><li><a href="#constraints-and-policies">Constraints describe; policies respond</a></li><li><a href="#proof-boundaries">Prefer conservative proof boundaries</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/en/learn/">Documentation</a>
+<a href="/Kakoi/en/tools/">Tools</a>
+<a href="/Kakoi/en/reference/">Reference</a>
+<a href="/Kakoi/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/ja/learn/philosophy/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/philosophy/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

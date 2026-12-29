@@ -1,5 +1,5 @@
 fn sum() -> int {
-    var total = 0;
+    let mut total: int = 0;
     for (i in int[1..129]) {
         total += i;
     }
