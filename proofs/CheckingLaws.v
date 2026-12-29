@@ -14,6 +14,14 @@ Example invalid_correction_argument_span :
   end = (84,89).
 Proof. vm_compute. reflexivity. Qed.
 
+Example array_index_public_diagnostic :
+  match check03 Executable core None
+    ("fn main(){let a:array<int>=[1,2];print(a[2]);}"%string) with
+  | Refused d span => (cause d,span)
+  | _ => (InvalidOperation,(0,0))
+  end = (ConstraintViolation,(40,41)).
+Proof. vm_compute. reflexivity. Qed.
+
 Definition admittedInput s cfg limit ts :=
   tokensOf s ts /\ grammarAt (inputBudget s) ts /\ firstDisabled cfg None ts = None /\
   overBudget (inputBudget s) ts limit = None.

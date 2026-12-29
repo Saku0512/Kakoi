@@ -309,6 +309,7 @@ Definition issueSpan s ts d :=
   match rev (sourcePath d),cause d with
   | ClauseSite _ _ n::_,_ => spanOf s atSite n
   | PrintSite i::_,_ => argumentSpan s atSite i
+  | OperatorSite "[" _ _::_,InvalidIndex => coordinatesOf s atSite
   | (CallSite _ | CallAt _ _)::_,
       (ConstraintViolation | MissingEvidence | WrongType | InvalidCorrection) =>
       argumentSpan s atSite 1
@@ -321,6 +322,7 @@ Inductive outcome :=
 Definition publicCode r :=
   match r with
   | InvalidExpression | InvalidStatement | InvalidAggregate | BindingConflict => InvalidOperation
+  | InvalidIndex => ConstraintViolation
   | InvalidFlow => InvalidState
   | _ => r end.
 Definition codeIndex (r:reason) (p:nat) :=

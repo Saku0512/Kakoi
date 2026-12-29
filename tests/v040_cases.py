@@ -46,8 +46,8 @@ CASES = (
          b"print(grid[0][0]>=1);}",
          "accept", stdout=b"true\n", exit_status=0),
     Case("v040-array-bounds", "Array values and checked access",
-         b"fn main(){let a:array<int>=[1,2];print(a[1]);}", "accept",
-         stdout=b"2\n", exit_status=0),
+         b"fn main(){let a:array<int>=[1,2];print(a[2]);}", "reject",
+         ((6, "ConstraintViolation", 40, 41),)),
     Case("v040-array-constraints", "Array constraints",
          b"type Row is array<int>[unique:true,sorted:asc,len:2];"
          b"fn main(){let a:Row=[1,2];print(a[1]);}",
