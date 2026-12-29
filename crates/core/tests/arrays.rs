@@ -468,6 +468,15 @@ fn dynamic_array_membership_checks_elements_and_outer_rules() {
         fn inspect(raw:array<string>){print(raw in Words);}
         fn main(){inspect([\"OK\"]);inspect([\"no\"]);inspect([]);}";
     assert_eq!(run(pattern), b"true\nfalse\ntrue\n");
+
+    let flow = "type Small is int[0..1];type Row is array<Small>[len:1];
+        fn inspect(raw:array<int>){
+            let mut value:array<int>=raw;
+            print(value in Row);
+            value=[0];print(value in Row);
+        }
+        fn main(){inspect([2]);}";
+    assert_eq!(run(flow), b"false\ntrue\n");
 }
 
 #[test]

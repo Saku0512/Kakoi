@@ -2157,12 +2157,19 @@ impl<'a> Checker<'a> {
             } else {
                 self.array_membership_loop(at, v, &element, target)?
             };
-            let test = self.validation_stages(at, v, &d, Some(test))?;
+            // The loop's compile-time Boolean is only a placeholder. Its
+            // runtime result must not make later array rules look unreachable.
+            let knowledge = if v.knowledge == Knowledge::Constant {
+                Knowledge::Constant
+            } else {
+                Knowledge::TypeOnly
+            };
+            let test = self.validation_stages(at, Candidate { knowledge, ..v }, &d, Some(test))?;
             return Ok(Candidate {
                 id: test,
                 width: None,
                 name: None,
-                knowledge: v.knowledge,
+                knowledge,
                 pending: false,
             });
         }
