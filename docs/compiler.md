@@ -368,7 +368,7 @@ A single-quoted literal must decode to one Unicode scalar. For example, `'\u{0}'
 
 Both `len` and `bytes` accept a nonnegative count or a closed interval with nonnegative integer endpoints. `chars` accepts a character-domain expression and checks each Unicode scalar in order. `pattern` matches the entire sequence using the specified regular subset, including newline for `.`. The compiler checks inherited constraints before local ones. Within each list, each name may appear once. Checks follow ASCII order (`bytes`, `chars`, `len`, `pattern`, `prefix`, `suffix`). Every condition must hold. Prefixes and suffixes match exact stored sequences, including embedded NULs, without normalization or case folding. The empty prefix and suffix match every string. Membership uses the saved operand, and writes report the first failing condition.
 
-The compiler distinguishes invalid declarations from features outside this subset. A character range with `step`, a character endpoint in a byte count, or a negative count endpoint produces `InvalidDeclaration` (exit 1), including in an unused declaration. A well-formed open character range or a valid strided integer count produces `UnsupportedCore` (exit 3).
+The compiler distinguishes invalid declarations from features outside this subset. A character range with `step`, a character endpoint in a byte count, or a negative count endpoint produces `InvalidDeclaration` (exit 1), including in an unused declaration. Open character ranges are supported. A valid strided integer count produces `UnsupportedCore` (exit 3).
 
 ### Integer boundary policies
 
@@ -376,7 +376,7 @@ The short forms `=> clamp`, `=> bounce` and `=> wrap` apply in both directions. 
 
 The checker normalizes the integer set first. A single finite closed interval qualifies for the three built-ins, including a singleton. A new named type defaults to strict checking, even when its base has a policy. Strict checking allows gaps and empty sets. Duplicate directions, invalid reset constants and custom results outside the destination produce an error without committing the write.
 
-For these three corrections, a supported type that fails the interval requirement produces `InvalidPolicy` at the policy name, even for an unused declaration. Examples include `int`, `int[1|4]`, `int[1..0]`, `bool` and `string`. Types and range forms outside the compiler subset, such as `float[0.0..1.0]` and `int[0..]`, still produce `UnsupportedCore`.
+For these three corrections, a supported type that fails the interval requirement produces `InvalidPolicy` at the policy name, even for an unused declaration. Examples include `int`, `int[1|4]`, `int[1..0]`, `bool`, `string`, `float[0.0..1.0]` and `int[0..]`.
 
 ```kakoi
 type Level is int[0..10] => clamp;
@@ -595,7 +595,7 @@ The interpreter and each native level from `-O0` through `-O3` must match the sa
 
 The [expanded cases](../tests/expanded_cases.py) add a positive, negative and boundary case for each of 20 feature groups. Inputs include exact ranks or a seed where execution needs draws. Other cases receive an empty test stream so an unexpected draw fails. Nested diagnostic cases also pin the primary loop rank. The installed inventory has its own digest over the sources, configuration, outcomes and untested entries. Review any change to this inventory before updating `INVENTORY_SHA256`. The [Rust and Coq comparison](release.md#shared-checker-evidence) has a separate inventory and digest.
 
-The original `if` and pattern probes now execute, and `odds` still needs a disabled extension. Counted draws, strided loops and open character ranges are additional unsupported probes. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
+The original `if` and pattern probes now execute, and `odds` still needs a disabled extension. Counted draws and strided loops are additional unsupported probes; open character ranges are supported. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
 
 [The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 128 passing judgments, four unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
 

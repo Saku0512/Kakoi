@@ -1610,11 +1610,11 @@ fn main() {
     let a: Pass = identity(Pass(7));
     print(a);                      // 7, the return moved the allowance
     let b: Pass = derive(Pass(8));
-    print(b);                      // 8, the declared Pass destination starts its own allowance
+    print(b);                      // error, derive spent the inherited read
     let c: Pass = select({ item: 9 });
-    print(c);                      // 9, the declared Pass destination starts its own allowance
+    print(c);                      // error, selection spent the inherited read
 }</code></pre>
-<p>Each declared destination applies its own type and policy to the initializer. It does not inherit a depleted read allowance from the expression that produced the candidate.</p>
+<p>Consider the two failing reads independently. A declared destination applies its type and policy to the initializer, but retains any depleted allowance inherited from the candidate. Neither binding restores the read already spent in the function.</p>
 <h4 id="ownership-and-observation-of-aggregates">Ownership and observation of aggregates</h4>
 <p>Placing a whole owned binding with lifetime restrictions into a record field or array element moves it, including its nested limits. The source becomes unavailable as soon as that component is moved. Evaluate components in source order. When used as a source, a selected component such as <code>e.ticket</code> still follows the path read rule. A literal that is tested directly by <code>in</code> performs no such moves because it constructs no aggregate. Evaluate its stored components as reads, once per occurrence. Explicit operations within those expressions, including <code>base</code> and calls, still have their ordinary ownership effects. Only the target constraint checks may short-circuit after the <a href="#membership-and-narrowing">complete observation</a>.</p>
 <p>Keep each component's counters on that component. An aggregate's own counters apply to every path through it. Selecting a component charges the selected path without charging its siblings. The <a href="#deadlines-on-derived-values">earliest deadline rule</a> still applies to the aggregate. Replacing the entire value checks <a href="#atomic-replacement">all outgoing paths</a>.</p>
@@ -2847,12 +2847,12 @@ print(typeof(s));                  // error, exhausted</code></pre>
 <tr class="odd">
 <td>Computed return</td>
 <td>Bind the result of <code>derive(Pass(8))</code> to a declared <code>Pass</code>, then print it</td>
-<td>One successful read from the declared destination</td>
+<td>Reject the read; the addition spent the inherited allowance</td>
 </tr>
 <tr class="even">
 <td>Selected return</td>
 <td>Bind the result of <code>select({ item: 9 })</code> to a declared <code>Pass</code>, then print it</td>
-<td>One successful read from the declared destination</td>
+<td>Reject the read; selection spent the inherited allowance</td>
 </tr>
 <tr class="odd">
 <td>Indexed return</td>

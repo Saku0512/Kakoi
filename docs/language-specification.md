@@ -1540,13 +1540,13 @@ fn main() {
     let a: Pass = identity(Pass(7));
     print(a);                      // 7, the return moved the allowance
     let b: Pass = derive(Pass(8));
-    print(b);                      // 8, the declared Pass destination starts its own allowance
+    print(b);                      // error, derive spent the inherited read
     let c: Pass = select({ item: 9 });
-    print(c);                      // 9, the declared Pass destination starts its own allowance
+    print(c);                      // error, selection spent the inherited read
 }
 ```
 
-Each declared destination applies its own type and policy to the initializer. It does not inherit a depleted read allowance from the expression that produced the candidate.
+Consider the two failing reads independently. A declared destination applies its type and policy to the initializer, but retains any depleted allowance inherited from the candidate. Neither binding restores the read already spent in the function.
 
 #### Ownership and observation of aggregates
 
@@ -2066,8 +2066,8 @@ Check each row independently. Use fresh values and the declarations in the linke
 | Stable operands | Inspect `Same::size` and `Same::min` | 1 and positive zero |
 | Standalone predicate | Test negative zero and positive zero separately against `Neg` | True and false, respectively |
 | [Return transfer](#returning-values) | Bind the result of `identity(Pass(7))`, then print it | One successful read |
-| Computed return | Bind the result of `derive(Pass(8))` to a declared `Pass`, then print it | One successful read from the declared destination |
-| Selected return | Bind the result of `select({ item: 9 })` to a declared `Pass`, then print it | One successful read from the declared destination |
+| Computed return | Bind the result of `derive(Pass(8))` to a declared `Pass`, then print it | Reject the read; the addition spent the inherited allowance |
+| Selected return | Bind the result of `select({ item: 9 })` to a declared `Pass`, then print it | Reject the read; selection spent the inherited allowance |
 | Indexed return | Return `xs[0]` from a parameter of type `array<Pass>[len: 1]` | The selection consumes a fresh element's only read |
 | [Moved component](#ownership-and-observation-of-aggregates) | After initializing `x` and `y` in the temporary example, print `[x]` or bind `a = [x]` and print `a` | Either consumes the last shared read, a subsequent read of `y` fails |
 | Temporary computation | With the same setup, print `[x + 0]` directly | Succeeds with one remaining read, leaves zero |

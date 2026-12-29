@@ -415,6 +415,21 @@ fn open_and_strided_writes_reject_gaps_and_excluded_endpoints() {
 }
 
 #[test]
+fn closed_predicate_membership_respects_integer_stride() {
+    let source = "type Even is int[0..10] where value in u8[0..10 step 2];
+        fn main(){let x:Even=3;print(x);}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "ConstraintViolation"
+    );
+    run(
+        "type Even is int[0..10] where value in u8[0..10 step 2];
+         fn main(){let x:Even=4;print(x);}",
+        "4\n",
+    );
+}
+
+#[test]
 fn open_float_constraints_require_dynamic_evidence() {
     let source = "fn take(x:float(0.0..1.0]){print(x);}fn pass(x:float){take(x);}\
                   fn main(){pass(0.0);}";

@@ -1027,7 +1027,15 @@ fn combine<'a>(
 fn excludes_nan(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
     let nan = Value::Float(crate::Binary64::new(f64::NAN));
     let functions = predicates::ClosedFunctions::default();
-    for stage in domain.stages.ordered(at, budget)? {
+    let stages = domain.stages.ordered(at, budget)?;
+    // Every explicit float range excludes NaN, regardless of predicate order.
+    if stages
+        .iter()
+        .any(|stage| matches!(stage, ValidationStage::Float(_)))
+    {
+        return Ok(true);
+    }
+    for stage in stages {
         if let ValidationStage::Predicate(_, predicate) = stage {
             if predicates::evaluate_closed(predicate, &nan, domain, &functions, budget)?
                 == Some(false)

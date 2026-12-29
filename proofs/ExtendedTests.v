@@ -184,7 +184,7 @@ Example derive_unread : Modules.typeCheck 120
   "type Pass is int @uses(1);fn derive(x:Pass)->Pass{return x+0;}
    fn main(){let b:Pass=derive(Pass(8));}" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example derive_declared_budget : Modules.typeCheck 120
+Example derive_declared_budget : rejects
   "type Pass is int @uses(1);fn derive(x:Pass)->Pass{return x+0;}
    fn main(){let b:Pass=derive(Pass(8));print(b);}" = true.
 Proof. vm_compute. reflexivity. Qed.
@@ -193,7 +193,7 @@ Example select_unread : Modules.typeCheck 120
    fn select(box:BoxedPass)->Pass{return box.item;}
    fn main(){let c:Pass=select({item:9});}" = true.
 Proof. vm_compute. reflexivity. Qed.
-Example select_declared_budget : Modules.typeCheck 120
+Example select_declared_budget : rejects
   "type Pass is int @uses(1);type BoxedPass is struct{item:Pass;};
    fn select(box:BoxedPass)->Pass{return box.item;}
    fn main(){let c:Pass=select({item:9});print(c);}" = true.
