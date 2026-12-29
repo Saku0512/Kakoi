@@ -235,7 +235,8 @@ Add signed and unsigned fixed-width integers, exact rationals, binary64, open an
 
 - [x] Compute a prorated room charge with exact arithmetic and an explicit rounding rule. Compare boundary values, invalid corrections, zero divisors and numeric conversions in both execution modes.
 - [x] Validate a batch of bookings and a sorted list of distinct room IDs. Reject a duplicate, an out-of-range index and a nested update that would break a record invariant.
-- [x] Retain v0.3.0 regressions, qualify both documented scenarios in all seven installed archives, preserve both installer paths, and publish compiler v0.4.0 Pages separately from language edition v0.3.0.
+- [x] Retain v0.3.0 regressions, qualify both documented scenarios in all seven installed archives, and preserve both installer paths.
+- [ ] After release, confirm the published v0.4.0 tag, latest stable installer, and compiler v0.4.0 Pages remain separate from language edition v0.3.0.
 
 ## v0.5.0
 
