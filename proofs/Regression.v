@@ -50,7 +50,10 @@ Example test_raw_pred : Modules.typeCheck 120
   "fn positive(x:int)->bool{return x>0;}type T is int where positive(value);fn main(){let p:T=5;}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_readonly_odds : rejects
-  "type D is int[1..6];fn main(){let mut t:int=1;let p:int=odds{?D==t};}" = true.
+  "fn main(){let mut t:int=1;let p:rational=odds{?int[1..6]==t};}" = true.
+Proof. vm_compute. reflexivity. Qed.
+Example test_readonly_odds_control : Modules.typeCheck 120
+  "fn main(){let t:int=1;let p:rational=odds{?int[1..6]==t};}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example test_untyped_let : rejects
   "fn v(){}fn main(){let p:int=v();}" = true.
