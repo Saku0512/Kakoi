@@ -439,6 +439,67 @@ fn array_constraints_validate_length_order_and_uniqueness() {
 }
 
 #[test]
+fn array_membership_checks_every_element_without_correcting_it() {
+    let source = "type Small is int[0..1]=>clamp;
+        type Row is array<Small>;
+        fn main(){
+            let empty:array<int>=[];
+            print([2] in Row,[0,1] in Row,empty in Row);
+            print([[0],[2]] in array<Row>,[[0],[1]] in array<Row>);
+        }";
+    assert_eq!(run(source), b"false true true\nfalse true\n");
+}
+
+#[test]
+fn dynamic_array_membership_checks_elements_and_outer_rules() {
+    let source = "type Small is int[0..1];
+        type Row is array<Small>[len:1..2,unique:true];
+        fn inspect(raw:array<int>){print(raw in Row);}
+        fn main(){inspect([2]);inspect([0,1]);inspect([1,1]);inspect([]);}";
+    assert_eq!(run(source), b"false\ntrue\nfalse\nfalse\n");
+
+    let nested = "type Small is int[0..1];type Row is array<Small>;
+        fn inspect(raw:array<array<int>>){print(raw in array<Row>);}
+        fn main(){inspect([[0],[2]]);inspect([[0],[1]]);inspect([]);}";
+    assert_eq!(run(nested), b"false\ntrue\ntrue\n");
+
+    let pattern = "type Word is string[pattern:/^[A-Z]+$/];
+        type Words is array<Word>;
+        fn inspect(raw:array<string>){print(raw in Words);}
+        fn main(){inspect([\"OK\"]);inspect([\"no\"]);inspect([]);}";
+    assert_eq!(run(pattern), b"true\nfalse\ntrue\n");
+
+    let flow = "type Small is int[0..1];type Row is array<Small>[len:1];
+        fn inspect(raw:array<int>){
+            let mut value:array<int>=raw;
+            print(value in Row);
+            value=[0];print(value in Row);
+        }
+        fn main(){inspect([2]);}";
+    assert_eq!(run(flow), b"false\ntrue\n");
+
+    let branching = "type Small is int[0..1];type Row is array<Small>;
+        fn main(){let mut raw:array<int>=[2];
+            if(raw in Row){print(1);}else{print(0);}
+            raw=[1];if(raw in Row){print(1);}
+        }";
+    assert_eq!(run(branching), b"0\n1\n");
+
+    let symbolic = "type Small is int[0..1];type Row is array<Small>;
+        fn inspect(flag:bool){let mut raw:array<int>=[2];
+            if(flag){raw=[0,1];}print(raw in Row);}
+        fn main(){inspect(false);inspect(true);}";
+    assert_eq!(run(symbolic), b"false\ntrue\n");
+
+    let carried = "type Small is int[0..1];type Row is array<Small>;
+        fn main(){let mut raw:array<int>=[0];
+            for(i in int[0..1]){if(i==1){raw=[0,2];}
+                if(raw in Row){print(1);}else{print(0);}}
+        }";
+    assert_eq!(run(carried), b"1\n0\n");
+}
+
+#[test]
 fn array_constraints_apply_after_element_correction() {
     let source = "type Hour is int[0..23]=>wrap;
         type Schedule is array<Hour>[len:2,sorted:asc,unique:true];
