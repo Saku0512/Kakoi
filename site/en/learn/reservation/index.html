@@ -55,8 +55,8 @@ half 2999/2 1500
 above 86971/60 1450
 bounds 0 65535</code></pre>
 <h2 id="booking-batch">Validate and update a booking batch</h2>
-<p>The packaged <code>booking-batch.koi</code> example combines constrained arrays, sorted unique room IDs, copy semantics, and an atomic nested-field update. The native optimized path must agree with the interpreter.</p>
-<pre class="console"><code>$ kakoi run examples/booking-batch.koi -O3
+<p>The packaged <code>booking-batch.koi</code> example combines constrained arrays, sorted unique room IDs, copy semantics, and an atomic nested-field update. Candidate qualification separately requires every native optimization level to agree with this interpreter result.</p>
+<pre class="console"><code>$ kakoi run examples/booking-batch.koi --interpret
 rooms [101, 205, 410]
 original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]
 updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]</code></pre>

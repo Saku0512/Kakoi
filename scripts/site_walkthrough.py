@@ -194,7 +194,7 @@ def verify(root: Path, compiler: Path) -> None:
             b"half 2999/2 1500\nabove 86971/60 1450\nbounds 0 65535\n",
         ),
         (
-            "$ kakoi run examples/booking-batch.koi -O3",
+            "$ kakoi run examples/booking-batch.koi --interpret",
             b"rooms [101, 205, 410]\n"
             b"original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, "
             b"{780, Alex, 410, 720, 9}]\n"

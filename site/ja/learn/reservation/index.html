@@ -55,8 +55,8 @@ half 2999/2 1500
 above 86971/60 1450
 bounds 0 65535</code></pre>
 <h2 id="booking-batch">予約バッチを検証して更新する</h2>
-<p>配布物に含まれる <code>booking-batch.koi</code> は、制約付き配列、昇順で重複しない部屋 ID、コピーセマンティクス、ネストしたフィールドのアトミック更新を組み合わせます。最適化したネイティブ実行はインタプリタと一致する必要があります。</p>
-<pre class="console"><code>$ kakoi run examples/booking-batch.koi -O3
+<p>配布物に含まれる <code>booking-batch.koi</code> は、制約付き配列、昇順で重複しない部屋 ID、コピーセマンティクス、ネストしたフィールドのアトミック更新を組み合わせます。候補版の適格性検査では、すべてのネイティブ最適化レベルがこのインタプリタ結果と一致することを別に要求します。</p>
+<pre class="console"><code>$ kakoi run examples/booking-batch.koi --interpret
 rooms [101, 205, 410]
 original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]
 updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]</code></pre>
