@@ -326,6 +326,11 @@ fn custom_actions_resolve_pure_helpers_without_confusing_respawn_with_the_builti
         fn main() { print(T(2)); }";
     assert_eq!(check(impure.as_bytes()).unwrap_err().code, "InvalidEffect");
 
+    let outside = "type T is int[0..1] { overflow => fix(value); };
+        fn fix(i: int) -> int { return i; }
+        fn main() { print(T(2)); }";
+    assert_eq!(check(outside.as_bytes()).unwrap_err().code, "InvalidCorrection");
+
     let large = "type T is int[0..1] { overflow => fix(value); };
         fn fix(i: int) -> int { return i - i; }
         fn main() { let n: int = ?int[2..258]; print(T(n)); }";
