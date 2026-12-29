@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler [v0.2.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.2.0) is published for seven Linux, macOS and Windows targets with reusable functions, recursion and early returns. Compiler v0.3.0 is in final qualification under [tracker #147](https://github.com/Saku0512/Kakoi/issues/147), adding reservation records and predicates, public installers and the first release-qualified documentation site. See the [native distribution guide](docs/native_distribution.md), [release verification](docs/release.md) and [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.3.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.3.0) is published for seven Linux, macOS and Windows targets with reservation records, predicates, public installers and versioned documentation. Compiler v0.4.0 is in final qualification under [tracker #195](https://github.com/Saku0512/Kakoi/issues/195), adding exact charges, booking batches, numeric categories, arrays and atomic nested updates. See the [native distribution guide](docs/native_distribution.md), [release verification](docs/release.md) and [compiler changelog](CHANGELOG.md).
 
 ## What v1.0.0 must deliver
 
@@ -235,6 +235,7 @@ Add signed and unsigned fixed-width integers, exact rationals, binary64, open an
 
 - [x] Compute a prorated room charge with exact arithmetic and an explicit rounding rule. Compare boundary values, invalid corrections, zero divisors and numeric conversions in both execution modes.
 - [x] Validate a batch of bookings and a sorted list of distinct room IDs. Reject a duplicate, an out-of-range index and a nested update that would break a record invariant.
+- [x] Retain v0.3.0 regressions, qualify both documented scenarios in all seven installed archives, preserve both installer paths, and publish compiler v0.4.0 Pages separately from language edition v0.3.0.
 
 ## v0.5.0
 

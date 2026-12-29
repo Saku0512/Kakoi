@@ -46,6 +46,20 @@ rejected</code></pre>
 <pre class="console"><code>$ kakoi check examples/rejected/reservation-reversed.koi --diagnostic-format=json
 ConstraintViolation</code></pre>
 <p>Change the entries to <code>start: 540, end: 600</code>. The half-open stay now has positive duration and <code>kakoi check</code> succeeds silently. Keep <code>RoomId(...)</code> and <code>UserId(...)</code> on their matching fields: swapping them is a separate <code>WrongType</code>, not another interval failure.</p>
+<h2 id="exact-charge">Calculate an exact prorated charge</h2>
+<p>The packaged <code>prorated-charge.koi</code> example uses exact <code>rational</code> arithmetic, checked integer conversion, and explicit half-up rounding. Fractions remain exact until the program chooses a cent amount.</p>
+<pre class="console"><code>$ kakoi run examples/prorated-charge.koi --interpret
+rate 2999 cents per 60 minutes
+below 92969/60 1549
+half 2999/2 1500
+above 86971/60 1450
+bounds 0 65535</code></pre>
+<h2 id="booking-batch">Validate and update a booking batch</h2>
+<p>The packaged <code>booking-batch.koi</code> example combines constrained arrays, sorted unique room IDs, copy semantics, and an atomic nested-field update. The native optimized path must agree with the interpreter.</p>
+<pre class="console"><code>$ kakoi run examples/booking-batch.koi -O3
+rooms [101, 205, 410]
+original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]
+updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]</code></pre>
 <h2 id="common-mistake">Common mistake</h2>
 <p>Do not “fix” the reversed interval by adding a policy that silently changes business input. Decide whether reversal is invalid input, a user-facing validation case, or a deliberate normalization rule, and model that boundary explicitly.</p>
 <h2 id="exercise">Exercise</h2>
@@ -60,7 +74,7 @@ ConstraintViolation</code></pre>
 </article>
 <nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/en/learn/diagnostics/">Previous: Reading diagnostics</a><a href="/Kakoi/en/learn/next-steps/">Next: Next steps</a></nav>
 </main>
-<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#start-from-clock">Start from the clock</a></li><li><a href="#model-a-reservation">Model a reservation</a></li><li><a href="#correct-an-interval">Correct a rejected interval</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#verification-boundary">What is verified</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#start-from-clock">Start from the clock</a></li><li><a href="#model-a-reservation">Model a reservation</a></li><li><a href="#correct-an-interval">Correct a rejected interval</a></li><li><a href="#exact-charge">Calculate an exact prorated charge</a></li><li><a href="#booking-batch">Validate and update a booking batch</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#verification-boundary">What is verified</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
 </div><footer class="portal-footer"><div class="footer-inner">
 <nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
 <a href="/Kakoi/en/learn/">Documentation</a>

@@ -30,7 +30,7 @@ Kakoi では、制約違反をできる限りコンパイル時に検出する�
 
 ## Linux で時計を動かす
 
-glibc を使う Linux x86-64 でソースからビルドするには、[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意してください。v0.3.0 候補版には[7種類のネイティブ配布物（英語）](docs/native_distribution.md)もあります。ここではソースビルドとして、リポジトリのルートで次のコマンドを実行します。
+glibc を使う Linux x86-64 でソースからビルドするには、[導入手順（英語）](docs/compiler.md#install-from-source)に沿って Rust 1.85 以降、LLVM 19.1.7、C コンパイラのリンク用ドライバを用意してください。v0.4.0 候補版には[7種類のネイティブ配布物（英語）](docs/native_distribution.md)もあります。ここではソースビルドとして、リポジトリのルートで次のコマンドを実行します。
 
 ```sh
 sh scripts/install.sh
@@ -48,7 +48,7 @@ kakoi run examples/clock.koi
 
 ## サイコロの出目をボーナスに使う
 
-[日本語の入門ガイド](docs/guide.ja.md)と[英語版](docs/guide.md)では、出目の再現、識別子の UTF-8 バイト数超過の診断、名前付き ID・レコード・パターン・`where` 条件を使う予約の検証を試せます。[対応表（英語）](docs/compatibility.md)は言語仕様 v0.3.0 を対象とするコンパイラ v0.3.0 候補版のものです。拡張機能は無効です。候補版の7種類の[対応環境](docs/native-platforms.md)を確認できます。この候補版が承認されるまでは v0.2.0 が最新の公開版です。
+[日本語の入門ガイド](docs/guide.ja.md)と[英語版](docs/guide.md)では、出目の再現、識別子の UTF-8 バイト数超過の診断、正確な料金計算、予約バッチの検証を試せます。[対応表（英語）](docs/compatibility.md)は言語仕様 v0.3.0 を対象とするコンパイラ v0.4.0 候補版のものです。拡張機能は無効です。候補版の7種類の[対応環境](docs/native-platforms.md)を確認できます。この候補版が承認されるまでは v0.3.0 が最新の公開版です。
 
 ## 値の制約を試す
 
@@ -101,7 +101,7 @@ Coq 8.20.1 と Python 3.9 以降で `sh proofs/check.sh` を実行すると、�
 
 ## 開発状況
 
-[Kakoi 言語仕様 v0.3.0](docs/language-specification.md) を正式版として公開しました。コンパイラは言語仕様と別にバージョンを管理しています。[リリース一覧](https://github.com/Saku0512/Kakoi/releases)、[公開済み v0.2.0 のネイティブ配布手順（英語）](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/native_distribution.md)、[v0.3.0 候補版の導入手順（英語）](docs/native_distribution.md)を参照してください。
+[Kakoi 言語仕様 v0.3.0](docs/language-specification.md) を正式版として公開しました。コンパイラは言語仕様と別にバージョンを管理しています。[リリース一覧](https://github.com/Saku0512/Kakoi/releases)、[公開済み v0.3.0 のネイティブ配布手順（英語）](https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md)、[v0.4.0 候補版の導入手順（英語）](docs/native_distribution.md)を参照してください。
 
 [コンパイラ 0.1.0](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) で上の時計と `main` だけを使う戦闘デモをネイティブ実行できます。[Rust + LLVM による開発計画](ROADMAP.md)では、v0.5.0 で別の `attack` 関数を使う仕様書の5ターンの例に対応する予定です。安定版の目標は v1.0.0 です。
 

@@ -28,12 +28,12 @@
 }</code></pre>
 <p>このプログラムは 256 を表示します。<code>mathematical</code> を strict な <code>u8</code> へ戻すと、上位ビットを切り捨てず失敗します。</p>
 <h2 id="float">Binary64 の <code>float</code></h2>
-<p><code>float</code> は IEEE 754 binary64 です。10進リテラルは最近接・偶数丸めで一度丸めます。各演算は個別に丸め、無限大、符号付きゼロ、Kakoi から観測できる単一の NaN を生成することがあります。有界区間は NaN を除外し、無制約の型は受理します。v0.3.0 言語規則は float を定めていますが、現在のv0.4.0 コンパイラではまだ実行できません。</p>
+<p><code>float</code> は IEEE 754 binary64 です。10進リテラルは最近接・偶数丸めで一度丸めます。各演算は個別に丸め、無限大、符号付きゼロ、Kakoi から観測できる単一の NaN を生成することがあります。有界区間は NaN を除外し、無制約の型は受理します。コンパイラ v0.4.0 はこの v0.3.0 言語カテゴリをインタプリタとネイティブバックエンドで実行します。</p>
 <h2 id="rational">正確な <code>rational</code></h2>
 <p><code>rational</code> は分母が0でない正確な整数比を保持します。最大公約数で正規化し、分母を正に保ちます。整数比は明示的に構築し、<code>int</code> から暗黙には昇格しません。</p>
 <pre class="text"><code>let half: rational = rational(1) / rational(2);  // 正確な 1/2
 type Chance is rational[0..1];</code></pre>
-<p><code>1/2</code> のような分数構文は rational の制約定数で使えます。式の中の <code>/</code> は除算なので、正確な分数には rational オペランドを使います。現在のv0.4.0 コンパイラではこのカテゴリもまだ実行できません。</p>
+<p><code>1/2</code> のような分数構文は rational の制約定数で使えます。式の中の <code>/</code> は除算なので、正確な分数には rational オペランドを使います。コンパイラ v0.4.0 は正確な rational 値と検査付き変換を実行します。</p>
 <h2 id="numeric-categories">暗黙の数値昇格はない</h2>
 <p>算術演算の両辺は同じ数値カテゴリでなければなりません。整数演算は <code>int</code> で計算するため整数幅は混在できますが、<code>float</code> や <code>rational</code> が整数式と暗黙に混ざることはありません。対応する変換はコンストラクタで明示します。</p>
 <h2 id="common-mistake">よくある間違い</h2>

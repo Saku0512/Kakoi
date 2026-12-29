@@ -28,7 +28,7 @@ fn main() {
 
 ## Run the clock on Linux
 
-To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.3.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
+To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.4.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
 
 ```sh
 sh scripts/install.sh
@@ -46,7 +46,7 @@ Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi
 
 ## From a die to a guarded bonus
 
-Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit and validate a reservation with nominal IDs, records, patterns and a `where` predicate. The [compatibility matrix](docs/compatibility.md) covers the compiler v0.3.0 candidate targeting language v0.3.0 with extensions disabled. The [native targets](docs/native-platforms.md) list seven builds; compiler v0.2.0 remains the latest published release until this candidate is approved.
+Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit, calculate an exact charge and validate a batch of reservations. The [compatibility matrix](docs/compatibility.md) covers the compiler v0.4.0 candidate targeting language v0.3.0 with extensions disabled. The [native targets](docs/native-platforms.md) list seven builds; compiler v0.3.0 remains the latest published release until this candidate is approved.
 
 ## Try the constraints
 
@@ -97,7 +97,7 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 ## Project status
 
-[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published v0.2.0 native distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/native_distribution.md), and the [v0.3.0 candidate installation guide](docs/native_distribution.md).
+[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published v0.3.0 native distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md), and the [v0.4.0 candidate installation guide](docs/native_distribution.md).
 
 The [0.1.0 compiler](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the specification's five-turn example with a separate `attack` function in v0.5.0 and a stable toolchain in v1.0.0.
 

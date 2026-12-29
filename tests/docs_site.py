@@ -165,10 +165,36 @@ class DocumentationSite(unittest.TestCase):
                 document = parse(page)
                 self.assertEqual(document.body.get("data-publication"), "release", page)
                 self.assertNotIn('class="preview"', source, page)
+                self.assertIn('class="version-switcher"', source, page)
+                self.assertIn('href="/Kakoi/v0.3.0/"', source, page)
+                self.assertIn('aria-current="page">v0.4.0</span>', source, page)
             archive = output / "v0.3.0/en/index.html"
             self.assertEqual(
                 archive.read_bytes(), (SITE / "v0.3.0/en/index.html").read_bytes(),
             )
+
+            current_archive = output / "v0.4.0"
+            pages = sorted(current_archive.rglob("*.html"))
+            self.assertEqual(len(pages), len(html_pages()))
+            for asset in ("style.css", "install.sh", "favicon.svg",
+                          "search-index.en.json", "search-index.ja.json",
+                          "assets/site.js", "assets/playground.js",
+                          "assets/playground-worker.js",
+                          "assets/wasm/kakoi_playground.js",
+                          "assets/wasm/kakoi_playground_bg.wasm"):
+                self.assertTrue((current_archive / asset).is_file(), asset)
+            for page in pages:
+                document = parse(page)
+                self.assertEqual(document.body.get("data-publication"), "release", page)
+                self.assertEqual(document.body.get("data-compiler-version"), "v0.4.0", page)
+                self.assertEqual(document.icons, ["/Kakoi/v0.4.0/favicon.svg"], page)
+                for href in document.hrefs:
+                    split = urlsplit(href)
+                    if split.scheme or split.netloc or href.startswith(("mailto:", "tel:", "#")):
+                        continue
+                    if split.path == "/Kakoi/v0.3.0/":
+                        continue
+                    self.assertTrue(split.path.startswith("/Kakoi/v0.4.0/"), (page, href))
 
     def test_published_v030_routes_remain_self_contained(self):
         archive = SITE / "v0.3.0"
@@ -266,6 +292,7 @@ class DocumentationSite(unittest.TestCase):
         prefixes = (
             "https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/",
             "https://github.com/Saku0512/Kakoi/blob/v0.2.0/",
+            "https://github.com/Saku0512/Kakoi/blob/v0.3.0/",
             "https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/",
         )
         for page in html_pages():

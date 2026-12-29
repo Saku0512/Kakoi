@@ -67,7 +67,7 @@ type Position is int[0..10] =&gt; bounce;
 fn main() {
     print(Level(-2), Position(13));
 }</code></pre>
-<p>言語 v0.3.0 のポリシーブロックでは方向を分けられます。方向付きポリシーブロックは現在の実行可能範囲外です。</p>
+<p>言語 v0.3.0 のポリシーブロックでは方向を分けられます。コンパイラ v0.4.0 は下限超過と上限超過のアクションを独立に実行し、修正結果を一度だけ検査します。</p>
 <pre class="text"><code>type Mixed is int[0..10] {
     underflow =&gt; clamp;
     overflow =&gt; bounce;

@@ -1,16 +1,16 @@
 # Kakoi native compiler
 
-The published **0.2.0** compiler implements functions and a scalar subset of [Kakoi language v0.3.0](language-specification.md) on seven native targets. The **compiler v0.3.0 candidate** adds records, simple enums, character domains, bounded string patterns and pure terminating `where` predicates while continuing to target language edition v0.3.0. The [roadmap](../ROADMAP.md#v030) tracks its release checks.
+The published **0.3.0** compiler implements reservation records and a scalar subset of [Kakoi language v0.3.0](language-specification.md) on seven native targets. The **compiler v0.4.0 candidate** adds checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates while continuing to target language edition v0.3.0. The [roadmap](../ROADMAP.md#v040) tracks its release checks.
 
 Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
 
-See the [tutorial](tutorial.md), [published v0.2.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/native_distribution.md), [v0.3.0 candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
+See the [tutorial](tutorial.md), [published v0.3.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md), [v0.4.0 candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 
 The installer below builds the compiler version in the current checkout. On
-the release branch, that is the v0.3.0 candidate for GNU/Linux x86-64 with glibc. To build
-v0.2.0 from source, check out the `v0.2.0` tag first. Start at the repository
+the release branch, that is the v0.4.0 candidate for GNU/Linux x86-64 with glibc. To build
+v0.3.0 from source, check out the `v0.3.0` tag first. Start at the repository
 root. On Debian 13, install the following packages as an administrator.
 
 ```sh
@@ -195,11 +195,11 @@ Without `-o`, output goes next to the input with the extension replaced by `.kir
 
 - Executable mode requires one parameterless, void `fn main()`, optionally written with `-> void`. Additional scalar functions support typed parameters and results, forward calls, recursion and explicit returns. `check --declarations` accepts declaration fragments without `main`.
 - Initialized typed `let` and `let mut` bindings, assignment, `+=`, `-=`, atomic nested array and record updates, constructor calls, record literals and field reads, `base` and `print`.
-- `int`, `bool`, `char`, `string`, records and simple enums. Integer and character constraints accept points and closed intervals. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, character domains, bounded patterns, prefixes and suffixes.
+- `int`, signed and unsigned fixed-width integers, `rational`, binary64 `float`, `bool`, `char`, `string`, arrays, records and simple enums. Numeric constraints include the supported open, closed and strided ranges. [String conditions](#characters-and-strings) can combine scalar counts, byte counts, character domains, bounded patterns, prefixes and suffixes.
 - Pure terminating `where` predicates on scalar and record types. Base and record-field checks precede cross-field predicates. Successful membership can establish evidence for the same saved value.
 - Distinct nominal types, strict writes, direct refinements, [`=> wrap`, `=> clamp` and `=> bounce`](#integer-boundary-policies), independent integer directions, checked `respawn` constants and pure custom corrections. Pending named arithmetic stays raw through further computation, comparison and `base`.
 - [Single draws](#single-draws) from finite nonempty integer sets and Boolean types.
-- Integer arithmetic with truncation toward zero, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
+- Integer, rational and binary64 arithmetic, explicit numeric conversions, unary negation, Boolean `!`, equality and ordering. Strings compare by Unicode scalar order.
 
 The [scope checker](../crates/core/src/check.rs) resolves names inside parsed `if` arms and `for` bodies. Each arm gets its own frame. The immutable loop variable shares its body frame. An initializer sees the previous binding, and a second declaration in the same frame is an error. The nearest value binding wins on reads and writes. Type annotations, membership domains, draws and metadata such as `T::size` use the module type namespace. On scope exit, inner bindings disappear and writes through unshadowed outer bindings remain in their original slots.
 
@@ -222,7 +222,7 @@ This prints `2 true`. Tests run once in source order until an arm is selected. A
 
 [Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. For deterministic scalar programs the checker determines the exact outgoing values. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments.
 
-Arrays, payload enums, counted draws, additional policies, lifetime features and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. A malformed declaration or function body takes precedence over entry-point validation. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+Payload enums, counted draws, random replacement, lifetime features and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. A malformed declaration or function body takes precedence over entry-point validation. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
 Pattern scanning stops with `ResourceLimit` when the opening slash and interior exceed 1,048,576 UTF-8 bytes. Repetition counts are retained as decimal values instead of requiring a machine-sized integer. Matching uses a bounded NFA: the compiled representation is limited to 16,384 states and the matcher to 4,194,304 work units per check. An exceeded limit reports `ResourceLimit` rather than a mismatch; execution returns status 4 in either backend. Earlier failing conditions prevent later pattern evaluation.
 

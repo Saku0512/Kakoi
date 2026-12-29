@@ -30,9 +30,11 @@ the development server reloads the regenerated WebAssembly automatically.
 The TypeScript compiler writes browser modules under `site/assets/`, and
 `wasm-bindgen` writes the playground module under `site/assets/wasm/`. GitHub
 Pages builds these assets and stages `site/` through `scripts/prepare_site.py`.
-Release-branch pushes retain the development-preview banner; publication from
-the `v0.4.0` release removes that banner in the staged artifact. The checked
-source is never rewritten by publication staging.
+Release-branch pushes retain the development-preview banner. Publication from
+the `v0.4.0` release removes that banner, adds a static version selector to the
+current pages, and snapshots all current routes and assets under `site/v0.4.0/`
+in the staged artifact. The checked source is never rewritten by publication
+staging, and the published `site/v0.3.0/` archive remains byte-for-byte intact.
 
 `scripts/build_search_index.py` rebuilds the English and Japanese search data
 from the checked HTML as part of `npm run build:site`. The `site/v0.3.0/`
@@ -52,4 +54,4 @@ Open `http://localhost:8000/Kakoi/`. Run `npm run check:site` to type-check
 without writing output. Build `kakoi-cli` before running `tests/docs_site.py`;
 the documentation test executes the bilingual examples against the local
 compiler and validates the checked-in HTML links, structure, independent
-compiler/language versions, preview/release staging, and the v0.3.0 archive.
+compiler/language versions, preview/release staging, and both versioned archives.

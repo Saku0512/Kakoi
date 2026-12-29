@@ -28,18 +28,18 @@ import windows_msi
 
 
 class ReleaseIdentity(unittest.TestCase):
-    def test_workspace_reports_the_v030_compiler_release(self):
-        self.assertEqual(package.compiler_version(), "0.3.0")
+    def test_workspace_reports_the_v040_compiler_release(self):
+        self.assertEqual(package.compiler_version(), "0.4.0")
 
     def test_release_evidence_documents_the_generated_proof_count(self):
         guide = (package.ROOT / "docs/release.md").read_text("utf-8")
         self.assertIn(f"compiles {len(compare.EXPANDED_NAMES)} Coq examples", guide)
 
     def test_readmes_link_published_and_candidate_distribution_guides(self):
-        for name, candidate in (("README.md", "v0.3.0 candidate installation guide"),
-                                ("README.ja.md", "v0.3.0 候補版の導入手順（英語）")):
+        for name, candidate in (("README.md", "v0.4.0 candidate installation guide"),
+                                ("README.ja.md", "v0.4.0 候補版の導入手順（英語）")):
             page = (package.ROOT / name).read_text("utf-8")
-            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.2.0/docs/native_distribution.md",
+            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md",
                           page)
             self.assertIn(f"[{candidate}](docs/native_distribution.md)", page)
 

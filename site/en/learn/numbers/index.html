@@ -28,12 +28,12 @@
 }</code></pre>
 <p>The program prints 256. Writing <code>mathematical</code> back to a strict <code>u8</code> would fail rather than truncate high bits.</p>
 <h2 id="float">Binary64 <code>float</code></h2>
-<p><code>float</code> uses IEEE 754 binary64. Decimal literals round once to nearest, ties to even. Operations round separately and may produce infinities, signed zeros, or Kakoi's single observable NaN. A bounded interval excludes NaN; the unconstrained type accepts it. v0.3.0 language rules specify floats, but the current v0.4.0 compiler does not execute them.</p>
+<p><code>float</code> uses IEEE 754 binary64. Decimal literals round once to nearest, ties to even. Operations round separately and may produce infinities, signed zeros, or Kakoi's single observable NaN. A bounded interval excludes NaN; the unconstrained type accepts it. Compiler v0.4.0 executes this v0.3.0 language category in the interpreter and native backend.</p>
 <h2 id="rational">Exact <code>rational</code></h2>
 <p><code>rational</code> stores exact integer ratios with a nonzero denominator. Values normalize by greatest common divisor and keep a positive denominator. Construct integer ratios explicitly; there is no implicit promotion from <code>int</code>.</p>
 <pre class="text"><code>let half: rational = rational(1) / rational(2);  // exact 1/2
 type Chance is rational[0..1];</code></pre>
-<p>Fraction syntax such as <code>1/2</code> is available for rational constraint constants. In an expression, <code>/</code> remains division, so use rational operands for an exact fraction. The current v0.4.0 compiler does not yet execute this category.</p>
+<p>Fraction syntax such as <code>1/2</code> is available for rational constraint constants. In an expression, <code>/</code> remains division, so use rational operands for an exact fraction. Compiler v0.4.0 executes exact rational values and checked conversions.</p>
 <h2 id="numeric-categories">No implicit numeric promotion</h2>
 <p>Arithmetic requires one numeric category on both sides. Integer widths may mix because integer operators compute in <code>int</code>; <code>float</code> and <code>rational</code> never join an integer expression implicitly. Constructors make a supported conversion explicit.</p>
 <h2 id="common-mistake">Common mistake</h2>
