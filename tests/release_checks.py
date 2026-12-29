@@ -86,7 +86,8 @@ def fixture_graph():
     rows = {(name, "0.1.0"): "MIT" for name in package.WORKSPACE}
     rows.update(sbom.notices("Cargo dependencies"))
     selected = {f"{name}@{version}": {"name": name, "version": version,
-                "license": license, "checksum": None, "source": None}
+                "license": license, "checksum": None if name in package.WORKSPACE else "a" * 64,
+                "source": None if name in package.WORKSPACE else "registry+fixture"}
                 for (name, version), license in rows.items()}
     return selected, set(), set(selected)
 
@@ -835,6 +836,12 @@ class Release(unittest.TestCase):
         for change in [
             lambda d: d["packages"].remove(next(p for p in d["packages"] if p["name"] == "itoa")),
             lambda d: d["files"].pop(0),
+            lambda d: d["files"][0]["checksums"].pop(0),
+            lambda d: d["files"][0]["checksums"].append(d["files"][0]["checksums"][0].copy()),
+            lambda d: d["files"][0]["checksums"][0].update(checksumValue="0" * 40),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa").pop("externalRefs"),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa")["externalRefs"][0].update(
+                referenceLocator="pkg:cargo/itoa@0.0.0"),
             lambda d: d["packages"][0]["checksums"][0].update(checksumValue="0" * 64),
             lambda d: next(p for p in d["packages"] if p["name"] == "rust-std").update(
                 versionInfo="1.99.0"),
