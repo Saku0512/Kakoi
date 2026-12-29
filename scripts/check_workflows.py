@@ -16,7 +16,8 @@ ATTEST = {"contents": "write", "id-token": "write", "attestations": "write",
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 PUBLISH = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
            "&& inputs.publish_tag != ''")
-PAGES_TRIGGER = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+PAGES_TRIGGER = ("(github.event_name == 'push' || github.event_name == 'workflow_dispatch') "
+                 "&& github.ref == 'refs/heads/main'")
 PAGES_BUILD = "needs.publication.outputs.mode != 'none'"
 PAGES_DEPLOY = "needs.publication.outputs.mode != 'none' && needs.build.result == 'success'"
 PAGES_PERMISSIONS = {"pages": "write", "id-token": "write"}
@@ -245,21 +246,25 @@ def documentation_site(doc):
 
 
 def pages_preview(doc):
-    require(doc["on"] == {"push": {"branches": ["main"]}}
+    require(doc["on"] == {"push": {"branches": ["main"]}, "workflow_dispatch": {}}
             and doc.get("concurrency") == {"group": "kakoi-pages", "cancel-in-progress": "false"}
             and set(doc["jobs"]) == {"publication", "build", "deploy"},
             "Pages must publish only from main")
     publication, build, deploy = (doc["jobs"][name] for name in ("publication", "build", "deploy"))
     require(publication.get("if") == PAGES_TRIGGER
             and publication.get("outputs") == {"mode": "${{ steps.mode.outputs.mode }}"}
-            and "permissions" not in publication and len(publication.get("steps", [])) == 1,
+            and "permissions" not in publication and len(publication.get("steps", [])) == 2,
             "Pages publication state must gate preview deployment")
-    mode = publication["steps"][0]
+    source, mode = publication["steps"]
+    checkout(source)
+    require(source.get("with") == {
+                "ref": "${{ github.sha }}",
+                "persist-credentials": "false"},
+            "Pages gate must check the main revision")
     require(mode.get("id") == "mode"
-            and "env" not in mode
-            and mode.get("run", "").splitlines() == [
-                "set -eu", 'echo "mode=release" >> "$GITHUB_OUTPUT"'],
-            "Pages publication gate must select the checked main revision")
+            and mode.get("env") == {"GH_TOKEN": "${{ github.token }}"}
+            and mode.get("run") == "python3 -B scripts/site_publication.py",
+            "Pages publication gate must verify the published main revision")
     require(build.get("needs") == "publication" and build.get("if") == PAGES_BUILD
             and "permissions" not in build
             and build.get("timeout-minutes") == "30" and len(build["steps"]) == 4,
