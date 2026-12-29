@@ -77,6 +77,7 @@ class WindowsInstallerAuthoring(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "three-part"):
                 windows_msi.wxs(payload, {"version": "0.3.0-dev"})
 import sbom
+from spdx_inventory import CRATES_IO_SOURCE
 import provenance
 import release_policy as policy
 import walkthrough
@@ -87,7 +88,7 @@ def fixture_graph():
     rows.update(sbom.notices("Cargo dependencies"))
     selected = {f"{name}@{version}": {"name": name, "version": version,
                 "license": license, "checksum": None if name in package.WORKSPACE else "a" * 64,
-                "source": None if name in package.WORKSPACE else "registry+fixture"}
+                "source": None if name in package.WORKSPACE else CRATES_IO_SOURCE}
                 for (name, version), license in rows.items()}
     return selected, set(), set(selected)
 

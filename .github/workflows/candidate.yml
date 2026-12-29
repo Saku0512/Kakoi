@@ -35,7 +35,7 @@ jobs:
           python3 -B scripts/ci_scope.py
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || {
             [ "$GITHUB_EVENT_NAME" = pull_request ] &&
-            ! git diff --quiet "$DIFF_BASE" HEAD -- .github/workflows/{candidate,portability}.yml scripts/{release,native_release,native_dist,sbom,spdx_inventory,spdx_upstream,windows_msi,provenance}.py
+            ! git diff --quiet "$DIFF_BASE" HEAD -- Cargo.toml Cargo.lock THIRD_PARTY_NOTICES.md docs/native_distribution.md .github/workflows/{candidate,portability}.yml scripts/{release,native_release,native_dist,native_install,package,sbom,spdx_inventory,spdx_upstream,windows_msi,provenance}.py scripts/native_candidate.sh
           }; then
             echo "transfer=true" >> "$GITHUB_OUTPUT"
           fi
@@ -86,8 +86,16 @@ jobs:
       - name: Install native build tools
         if: steps.scope.outputs.mode != 'docs'
         run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19 python3-jsonschema
+      - name: Install upstream SPDX validator
+        if: steps.scope.outputs.mode != 'docs'
+        run: |
+          apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv "$RUNNER_TEMP/spdx-venv"
+          "$RUNNER_TEMP/spdx-venv/bin/python" -m pip install 'spdx-tools==0.8.5'
       - name: Test shared Rust diagnostics and the distribution
         if: steps.scope.outputs.mode == 'native'
+        env:
+          KAKOI_SPDX_PYTHON: ${{ runner.temp }}/spdx-venv/bin/python
         run: sh scripts/native_candidate.sh
       - name: Install proof tools
         if: steps.scope.outputs.mode == 'full'
@@ -104,9 +112,6 @@ jobs:
       - name: Validate the sealed Debian SPDX document with upstream tools
         if: steps.scope.outputs.mode == 'full' && steps.candidate.outcome == 'success'
         run: |
-          apt-get install -y --no-install-recommends python3-venv
-          python3 -m venv "$RUNNER_TEMP/spdx-venv"
-          "$RUNNER_TEMP/spdx-venv/bin/python" -m pip install 'spdx-tools==0.8.5'
           "$RUNNER_TEMP/spdx-venv/bin/python" -B scripts/spdx_upstream.py "$RUNNER_TEMP/candidate" 1
       - name: Stage candidate evidence
         if: always() && steps.scope.outputs.mode == 'full'

@@ -15,7 +15,8 @@ import native_dist
 import package
 import sbom
 from spdx_upstream import validate_documents
-from spdx_inventory import cargo_external_refs, check_cargo_purls, check_file_checksums, file_checksums
+from spdx_inventory import (CRATES_IO_SOURCE, cargo_external_refs, check_cargo_purls,
+                            check_file_checksums, file_checksums)
 
 
 class Compatibility(unittest.TestCase):
@@ -84,7 +85,7 @@ class Compatibility(unittest.TestCase):
             rows = {(name, version): "MIT" for name in package.WORKSPACE}
             rows.update(sbom.notices("Cargo dependencies"))
             selected = {f"{name}@{ver}": {"name": name, "version": ver, "license": license,
-                        "source": None if name in package.WORKSPACE else "registry+fixture",
+                        "source": None if name in package.WORKSPACE else CRATES_IO_SOURCE,
                         "checksum": None if name in package.WORKSPACE else "a" * 64}
                         for (name, ver), license in rows.items()}
 
