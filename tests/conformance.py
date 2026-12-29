@@ -105,10 +105,10 @@ class Conformance(unittest.TestCase):
             fn main(){print(T(11));}""", encoding="utf-8")
         error = json.loads(self.cli("kakoi", "check", self.src,
                                     "--diagnostic-format=json", status=1))
-        self.assertEqual(error["code"], "InvalidCorrection")
-        related, = error["related"]
-        self.assertEqual(related["message"], "unknown callee 'respawn'")
-        self.assertEqual(self.src.read_bytes()[related["span"]["start"]:related["span"]["end"]],
+        self.assertEqual(error["code"], "UnknownName")
+        self.assertEqual(error["message"], "unknown callee 'respawn'")
+        self.assertEqual(error["related"], [])
+        self.assertEqual(self.src.read_bytes()[error["span"]["start"]:error["span"]["end"]],
                          b"respawn")
 
     def test_binary64_diagnostics_across_execution_engines(self):
