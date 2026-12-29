@@ -54,7 +54,7 @@ Use Coq 8.20.1 with its standard library, Python 3.9 or later, a POSIX shell and
 sh proofs/check.sh
 ```
 
-The audit reads every complete program in the specification. [source_input.py](../proofs/source_input.py) emits the original UTF-8 bytes as decimal numbers in a temporary Coq module. Coq proves safety for the [opening example](language-specification.md#source-and-execution), the [enum and shadowing example](language-specification.md#names-and-scope) and the [attack example](language-specification.md#statements). It checks that the [return and consumption example](language-specification.md#returning-values) parses and is accepted by the formal model. For the opening and attack examples, Coq also checks equality with the maintained source strings including comments, whitespace and the final LF.
+The audit reads every complete program in the specification. [source_input.py](../proofs/source_input.py) emits the original UTF-8 bytes as decimal numbers in a temporary Coq module. Coq proves safety for the [opening example](language-specification.md#source-and-execution), the [enum and shadowing example](language-specification.md#names-and-scope) and the [attack example](language-specification.md#statements). It checks that the [return and consumption example](language-specification.md#returning-values) parses and is rejected. Independent tests isolate its two exhausted reads. For the opening and attack examples, Coq also checks equality with the maintained source strings including comments, whitespace and the final LF.
 
 To check another UTF-8 file, pass its path as the only argument.
 
