@@ -126,7 +126,7 @@ kakoic examples/clock.koi -O1 --emit llvm-ir -o clock.ll
 
 | Output | Stage |
 | --- | --- |
-| `kir` | Verified scalar IR before LLVM lowering. All levels give the same dump and require no native tools. |
+| `kir` | Verified KIR before LLVM lowering. All levels give the same dump and require no native tools. |
 | `llvm-ir` | Text after LLVM 19's `default<O0>` through `default<O3>` pipeline. The driver verifies before and after the pipeline, uses `-verify-each` and verifies the serialized module again. |
 | `asm`, `obj` | Position-independent assembly or object from that module, with the same level passed to `llc`. |
 | `exe`, native `run` | Linked native executable using that object and the selected runtime. |
@@ -143,7 +143,7 @@ The [booking batch](../examples/booking-batch.koi) combines a fixed-length array
 
 ## Scalar IR contract
 
-Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a register number. Operands must refer to earlier steps with results. Reuse is legal. No instruction can refer to itself, a later step or a print result. A program may be empty. Each instruction has a nonempty half-open byte span with endpoints representable as offsets in a Rust slice. Spans may overlap, repeat or occur out of order. While the original source is available, `verify_source` also checks its bounds and UTF-8 boundaries. A detached program carries no source text.
+Each [KIR step](../crates/core/src/ir.rs) has its instruction index as a register number. Operands must refer to earlier steps with results. Reuse is legal. No instruction can refer to itself, a later step or a print result. A program may be empty. Each instruction has a nonempty half-open byte span with endpoints representable as offsets in a Rust slice. Spans may overlap, repeat or occur out of order. While the original source is available, `verify_source` also checks its bounds and UTF-8 boundaries. A detached program carries no source text. The table below describes the original scalar operations; v0.4.0 also verifies rational and binary64 arithmetic, record and array construction, indexing and array updates. See the linked KIR definitions for their complete operand and result rules.
 
 | Instruction | Inputs and declared result |
 | --- | --- |
@@ -597,6 +597,6 @@ The [expanded cases](../tests/expanded_cases.py) add a positive, negative and bo
 
 The original `if` and pattern probes now execute, and `odds` still needs a disabled extension. Counted draws and strided loops are additional unsupported probes; open character ranges are supported. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
 
-[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 128 passing judgments, four unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
+[The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 130 passing judgments, three unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
 
 On disagreement, keep the minimal source and original expectation in the map. The report identifies the failing boundary and prints the input bytes. Check the cited clause before classifying the cause as a compiler, runtime, test or specification defect. A change to a versioned expectation requires a reviewed rule change or a documented test correction.
