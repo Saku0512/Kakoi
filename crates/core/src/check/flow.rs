@@ -441,8 +441,8 @@ impl<'a> Flow<'_, 'a> {
     ) -> Result<(IntegerSet, bool)> {
         // Evaluate a finite image exactly when the action calls a pure
         // helper. The ordinary interval evaluator cannot infer the helper's
-        // body from its signature alone. Keep the budget small and fall back
-        // to symbolic analysis when this closed evaluation is unavailable.
+        // body from its signature alone. Keep the budget small; an
+        // unevaluated helper cannot prove a valid correction image.
         if predicates::calls_closed_function(expr, &self.c.predicate_functions) {
             let size = input
                 .cardinality()
@@ -490,6 +490,10 @@ impl<'a> Flow<'_, 'a> {
             if complete {
                 return Ok((IntegerSet::from_intervals(image), false));
             }
+            return Err(at.error(
+                DiagnosticCode::ResourceLimit,
+                "custom correction helper is outside the closed evaluation subset",
+            ));
         }
         let mut paths = vec![path.clone()];
         paths[0].frames.push(BTreeMap::new());

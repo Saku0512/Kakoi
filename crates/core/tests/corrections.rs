@@ -324,7 +324,9 @@ fn custom_actions_resolve_pure_helpers_without_confusing_respawn_with_the_builti
     let impure = "type T is int[0..1] { overflow => fix(value); };
         fn fix(i: int) -> int { print(i); return 0; }
         fn main() { print(T(2)); }";
-    assert_eq!(check(impure.as_bytes()).unwrap_err().code, "InvalidEffect");
+    let impure_errors = kakoi_core::check_all(impure.as_bytes()).unwrap_err();
+    assert_eq!(impure_errors.len(), 1, "{impure_errors:?}");
+    assert_eq!(impure_errors[0].code, "InvalidEffect");
 
     let outside = "type T is int[0..1] { overflow => fix(value); };
         fn fix(i: int) -> int { return i; }
@@ -338,6 +340,17 @@ fn custom_actions_resolve_pure_helpers_without_confusing_respawn_with_the_builti
         fn fix(i: int) -> int { return i - i; }
         fn main() { let n: int = ?int[2..258]; print(T(n)); }";
     assert_eq!(check(large.as_bytes()).unwrap_err().code, "ResourceLimit");
+
+    for candidate in ["2", "?int[2..3]"] {
+        let source = format!(
+            "type T is int[0..1] {{ overflow => fix(value); }};
+             fn fix(i: int) -> int {{ for (j in int[1..1]) {{ return 0; }} return 0; }}
+             fn main() {{ print(T({candidate})); }}"
+        );
+        let errors = kakoi_core::check_all(source.as_bytes()).unwrap_err();
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert_eq!(errors[0].code, "ResourceLimit", "{source}");
+    }
 }
 
 #[test]

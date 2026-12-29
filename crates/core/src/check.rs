@@ -1004,6 +1004,11 @@ impl<'a> Checker<'a> {
                             ..candidate
                         });
                     }
+                } else {
+                    return Err(at.error(
+                        DiagnosticCode::ResourceLimit,
+                        "custom correction helper is outside the closed evaluation subset",
+                    ));
                 }
             }
         }
@@ -1091,13 +1096,16 @@ impl<'a> Checker<'a> {
                 match self.boundary_expression(*at, expr, candidate, domain) {
                     Ok(value) => value,
                     Err(error) => {
-                        return Some(Err(name
-                            .1
-                            .error(
-                                DiagnosticCode::InvalidCorrection,
-                                "correction evaluation failed",
-                            )
-                            .related(error.span, &error.message)));
+                        return Some(Err(if error.code == "ResourceLimit" {
+                            error
+                        } else {
+                            name.1
+                                .error(
+                                    DiagnosticCode::InvalidCorrection,
+                                    "correction evaluation failed",
+                                )
+                                .related(error.span, &error.message)
+                        }));
                     }
                 }
             }
@@ -1189,12 +1197,16 @@ impl<'a> Checker<'a> {
                             .map(|id| Candidate { id, ..candidate })?;
                         self.boundary_expression(*at, expr, masked, domain)
                             .map_err(|error| {
-                                name.1
-                                    .error(
-                                        DiagnosticCode::InvalidCorrection,
-                                        "correction evaluation failed",
-                                    )
-                                    .related(error.span, &error.message)
+                                if error.code == "ResourceLimit" {
+                                    error
+                                } else {
+                                    name.1
+                                        .error(
+                                            DiagnosticCode::InvalidCorrection,
+                                            "correction evaluation failed",
+                                        )
+                                        .related(error.span, &error.message)
+                                }
                             })
                     }
                 };
@@ -2529,6 +2541,31 @@ pub(crate) fn lower_with_exports(
     if budget.exhausted.is_some() {
         errors.sort_by(|a, b| a.order().cmp(&b.order()));
         return Err(errors);
+    }
+    // Effect validation gives a definite error for the same action. An
+    // incomplete closed evaluation of that impure action is not the cause.
+    let invalid_effects = errors
+        .iter()
+        .filter(|error| error.code == "InvalidEffect")
+        .map(|error| error.span)
+        .collect::<HashSet<_>>();
+    errors.retain(|error| error.code != "ResourceLimit" || !invalid_effects.contains(&error.span));
+    if !invalid_effects.is_empty() && function_gap.is_some() {
+        return Err(ordered_diagnostics(errors));
+    }
+    // An unsupported closed helper leaves its correction image unproved.
+    // Do not retry the entry in the non-module checker without call
+    // signatures: that recovery path would mislabel it InvalidCorrection.
+    if let Some(index) = errors
+        .iter()
+        .position(|error| error.code == "ResourceLimit")
+    {
+        let limit = errors.remove(index);
+        errors.retain(|error| error.phase == 4 && error.span.0 < limit.span.0);
+        if errors.is_empty() {
+            errors.push(limit);
+        }
+        return Err(ordered_diagnostics(errors));
     }
     if session {
         if !errors.is_empty() {
