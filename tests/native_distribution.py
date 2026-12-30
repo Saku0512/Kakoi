@@ -230,7 +230,8 @@ class DistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             products = Path(tmp) / "products"
             products.mkdir()
-            for filename in ("kakoi", "kakoic", "libkakoi_runtime.a"):
+            for filename in ("kakoi", "kakoic", "libkakoi_runtime.a",
+                             "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
                 (products / filename).write_bytes(b"fixture-" + filename.encode())
             def rustc(args, **_kwargs):
                 if "rev-parse" in args:
