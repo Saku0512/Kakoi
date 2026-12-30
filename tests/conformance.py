@@ -300,7 +300,7 @@ class Conformance(unittest.TestCase):
             for data, status, code in [
                 (b"\xe3\x80", 1, "InvalidEncoding"),
                 (b"fn main(){let x:int=1;x=2;}", 1, "NotMutable"),
-                (b"fn main(){for(i in bool){print(i);}}", 3, "UnsupportedCore"),
+                (b"fn main(){print(2?bool);}", 3, "UnsupportedCore"),
                 (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
             ]:
@@ -880,7 +880,8 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
                              1, "InvalidOperation", "+")
         self.assert_rejected("fn main(){let mut x:int=?int[0..1];for(i in int[1..3]){let y:int[1..2]=i;}}",
                              1, "ConstraintViolation", "y")
-        self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "for")
+        self.compare("fn main(){for(i in int[1..9 step 2]){print(i);}}",
+                     b"1\n3\n5\n7\n9\n")
         self.assert_rejected("fn main(){for(i in int[0..65536]){let x:int=i;}}",
                              4, "ResourceLimit", "for")
         data = 'fn main(){print("貝");let mut x:int[0..3]=0;for(i in int[1..4]){x+=1;}}'.encode()
@@ -945,7 +946,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         for data, code, status in [
             (b"fn main(){let x:int=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
-            (b"fn main(){for(i in bool){print(i);}}", b"UnsupportedCore", 3),
+            (b"fn main(){print(2?bool);}", b"UnsupportedCore", 3),
             (b"fn main(){let x:int=odds{true};}", b"UnsupportedExtension", 3),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:

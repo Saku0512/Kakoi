@@ -102,6 +102,7 @@ struct Checker<'a> {
     recover_gaps: bool,
     gap: Option<Diagnostic>,
     skipped: bool,
+    speculative_set_rhs: bool,
     scope_budget: usize,
     ranks: usize,
     // Remaining rank budget at the last visit to each assignment.
@@ -384,6 +385,7 @@ impl<'a> Checker<'a> {
             recover_gaps: false,
             gap: None,
             skipped: false,
+            speculative_set_rhs: false,
             scope_budget: 1_048_576,
             ranks: 65536,
             reached_writes: HashMap::new(),
@@ -461,22 +463,28 @@ impl<'a> Checker<'a> {
     fn apply(&mut self, span: Span, op: Op, args: Vec<Reg>) -> Result<Reg> {
         let values = args.iter().map(|&id| self.fact(id)).collect::<Vec<_>>();
         let types = values.iter().map(|v| v.ty()).collect::<Vec<_>>();
-        if op.result(&types).is_none() {
+        let Some(result_type) = op.result(&types) else {
             return Err(span.error(
                 DiagnosticCode::InvalidOperation,
                 format!("cannot apply {op:?} to {types:?}"),
             ));
-        }
-        let value = op.eval(&values).map_err(|code| {
-            span.error(
-                DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
-                if code == "ResourceLimit" {
-                    "compiler work budget exceeded"
-                } else {
-                    "division or remainder by zero"
-                },
-            )
-        })?;
+        };
+        let value = match op.eval(&values) {
+            Ok(value) => value,
+            Err("ZeroDivisor") if self.speculative_set_rhs => {
+                Self::placeholder(&Domain::plain(result_type, None))
+            }
+            Err(code) => {
+                return Err(span.error(
+                    DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
+                    if code == "ResourceLimit" {
+                        "compiler work budget exceeded"
+                    } else {
+                        "division or remainder by zero"
+                    },
+                ));
+            }
+        };
         self.push(span, Inst::Apply(op, args), Some(value))
     }
     fn check_comparison_components(&mut self, span: Span, domain: &Domain<'a>) -> Result<()> {
@@ -895,6 +903,33 @@ impl<'a> Checker<'a> {
                                 format!("'{dest}' requires {expected}: {reason}"),
                             )
                             .with_evidence(dest, expected.to_owned(), reason));
+                    }
+                }
+                ValidationStage::Set(op, left, right) => {
+                    let admitted = |checker: &mut Self, domain: &Domain<'a>| -> Result<bool> {
+                        match checker.check_predicate_stages(
+                            Name(dest, span),
+                            domain,
+                            candidate.clone(),
+                        ) {
+                            Ok(()) => Ok(true),
+                            Err(error) if error.code == "ConstraintViolation" => Ok(false),
+                            Err(error) => Err(error),
+                        }
+                    };
+                    let lhs = admitted(self, left)?;
+                    let valid = match op {
+                        SetOp::Union if lhs => true,
+                        SetOp::Intersection | SetOp::Difference if !lhs => false,
+                        SetOp::Union | SetOp::Intersection => admitted(self, right)?,
+                        SetOp::Difference => !admitted(self, right)?,
+                    };
+                    if !valid {
+                        let expected = d.name.unwrap_or("set constraint");
+                        return Err(span.error(
+                            DiagnosticCode::ConstraintViolation,
+                            format!("'{dest}' requires {expected}"),
+                        ));
                     }
                 }
                 ValidationStage::Predicate(predicate_at, predicate) => {
@@ -1732,19 +1767,37 @@ impl<'a> Checker<'a> {
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
         if self.loop_site.is_none() && !self.symbolic {
-            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
+            return domains::domain_with_functions(
+                &self.types,
+                ty,
+                &mut self.errors,
+                &mut self.budget,
+                &self.predicate_functions,
+            );
         }
         // A type expression starts at a unique source atom. Its domain
         // depends only on module types, never on the current rank. Reuse
         // normalized inline sets rather than sorting them on each visit.
         let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
-            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
+            return domains::domain_with_functions(
+                &self.types,
+                ty,
+                &mut self.errors,
+                &mut self.budget,
+                &self.predicate_functions,
+            );
         };
         if let Some(d) = self.loop_domains.get(start) {
             return d.clone();
         }
         let before = self.errors.len();
-        let d = domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        let d = domains::domain_with_functions(
+            &self.types,
+            ty,
+            &mut self.errors,
+            &mut self.budget,
+            &self.predicate_functions,
+        );
         // A feature gap cannot end the trace before an independent source
         // error at a later rank. Keep other diagnostics at their normal phase.
         if self.errors[before..]
@@ -2287,6 +2340,7 @@ fn lower_module<'a>(
     mut exports: Option<(&str, &mut Vec<Option<String>>)>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
+    let predicate_functions = Arc::new(predicates::closed_functions(file));
     let signatures = file
         .functions
         .iter()
@@ -2299,12 +2353,26 @@ fn lower_module<'a>(
                     param
                         .ty
                         .as_ref()
-                        .and_then(|ty| domain(&types, ty, &mut errors, &mut budget))
+                        .and_then(|ty| {
+                            domains::domain_with_functions(
+                                &types,
+                                ty,
+                                &mut errors,
+                                &mut budget,
+                                &predicate_functions,
+                            )
+                        })
                         .map(|d| (param.name, d))
                 })
                 .collect::<Vec<_>>();
             let result = match &fun.result {
-                ReturnType::Scalar(ty) => domain(&types, ty, &mut errors, &mut budget),
+                ReturnType::Scalar(ty) => domains::domain_with_functions(
+                    &types,
+                    ty,
+                    &mut errors,
+                    &mut budget,
+                    &predicate_functions,
+                ),
                 _ => None,
             };
             (
@@ -2321,7 +2389,6 @@ fn lower_module<'a>(
         return Err(ordered_diagnostics(errors));
     }
     let mut program = Program::default();
-    let predicate_functions = Arc::new(predicates::closed_functions(file));
     for fun in &file.functions {
         let signature = &signatures[fun.name.0];
         let mut c = Checker::new(
@@ -2701,7 +2768,7 @@ fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
     }
     types
         .values()
-        .all(|domain| domain.as_ref().is_some_and(complete))
+        .all(|domain| domain.as_ref().is_none_or(complete))
 }
 
 // Both modes retain distinct evidence for later ranks at the same site.

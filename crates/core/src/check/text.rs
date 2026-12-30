@@ -30,6 +30,27 @@ impl TextRule {
     }
 }
 impl TextRules {
+    pub(super) fn finite_evidence(&self) -> (Option<BigInt>, Option<Arc<IntegerSet>>) {
+        let mut length = None;
+        let mut alphabet: Option<Arc<IntegerSet>> = None;
+        for rule in self.0.iter() {
+            match rule.as_ref() {
+                TextRule::Len(_, hi) | TextRule::Bytes(_, hi) => {
+                    length =
+                        Some(length.map_or_else(|| hi.clone(), |old: BigInt| old.min(hi.clone())));
+                }
+                TextRule::Chars(chars, _) => {
+                    alphabet = Some(Arc::new(
+                        alphabet
+                            .map_or_else(|| chars.as_ref().clone(), |old| old.intersection(chars)),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        (length, alphabet)
+    }
+
     pub(super) fn from_rules(rules: &[Rc<TextRule>]) -> Self {
         Self(Rc::new(rules.to_vec()))
     }

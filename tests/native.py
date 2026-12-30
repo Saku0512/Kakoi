@@ -57,6 +57,74 @@ class Native(unittest.TestCase):
         directory = os.getenv("KAKOI_LLVM_BIN")
         return (Path(directory) / tool if directory else Path(shutil.which(tool + "-19"))).absolute()
 
+    def test_finite_domain_metadata_and_iteration_match_interpreter(self):
+        self.src.write_text(r"""
+            type Small is int[0..1];
+            type Choice is int[0..3 step 2]|int[1..2];
+            type Word is string[len:0..1,chars:char['a'..'b']];
+            type Row is array<Small>[len:0..1];
+            type Pair is struct{x:Small;y:bool;};
+            type Zero is float[-0.0..0.0];
+            type ZeroPair is array<Zero>[len:2];
+            type Difference is Choice\int[1];
+            fn main(){
+                print(Choice::size,Word::size,Row::size,Pair::size,Zero::size,
+                      ZeroPair::size,Difference::size,Zero::min);
+                for(c in Choice){print(c);}
+                for(w in Word){print(w);}
+                for(row in Row){print(row);}
+                for(pair in Pair){print(pair.x,pair.y);}
+                for(z in Zero){print(z);}
+                for(p in ZeroPair){print(1.0/p[0]>0.0,1.0/p[1]>0.0);}
+                for(d in Difference){print(d);}
+            }
+        """, encoding="utf-8")
+        expected = (b"3 3 3 4 1 1 2 0.0\n0\n1\n2\n\na\nb\n"
+                    b"[]\n[0]\n[1]\n0 false\n0 true\n1 false\n1 true\n"
+                    b"0.0\ntrue true\n0\n2\n")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
+    def test_refined_empty_set_and_array_match_interpreter(self):
+        self.src.write_text(r"""
+            type Text is string|string;
+            type EmptyText is Text[len:0];
+            type Rows is array<int>|array<int>;
+            type EmptyRows is Rows[len:0];
+            type Big is int[0..10000000];
+            type EmptyBig is array<Big>[len:0];
+            type Positive is int where 1/value>0;
+            type One is Positive[1];
+            type OneSet is One|One;
+            type RefinedOne is OneSet[0..1];
+            type Even is int[0.. step 2];
+            type Odd is int[1.. step 2];
+            type FarOdd is int[1000000000001.. step 2];
+            type NoEven is Even\Even;
+            type NoParity is Even&Odd;
+            type NoGap is Even&FarOdd;
+            type Prefix is Even&int[..5];
+            type First is Even\int[2..];
+            fn main(){
+                print(EmptyText::size,EmptyRows::size,EmptyBig::size,RefinedOne::size,
+                      NoEven::size,NoParity::size,NoGap::size,Prefix::size,First::size);
+                for(s in EmptyText){print(s);}
+                for(a in EmptyRows){print(a);}
+                for(a in EmptyBig){print(a);}
+                for(x in RefinedOne){print(x);}
+                for(x in NoEven){print(x);}
+                for(x in NoParity){print(x);}
+                for(x in NoGap){print(x);}
+                for(x in Prefix){print(x);}
+                for(x in First){print(x);}
+            }
+        """, encoding="utf-8")
+        expected = b"1 1 1 1 0 0 0 3 1\n\n[]\n[]\n1\n0\n2\n4\n0\n"
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
     def wrapper(self, tool, body):
         path = self.tools / tool
         path.write_text("#!/bin/sh\nset -eu\n" + body + "\n", encoding="utf-8")
