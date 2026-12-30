@@ -3,6 +3,7 @@ mod diagnostics;
 mod explain;
 mod format;
 mod ja;
+mod release_update;
 mod repl;
 use diagnostics::Language;
 use kakoi_core::sampling::Choices;
@@ -45,7 +46,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE [--declarations] [--lang en|ja] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi check FILE [--declarations] [--lang en|ja] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | upgrade | --version\nOptional for file commands: --diagnostic-format=json";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -302,6 +303,9 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
     let usage = if tool == "kakoi" { DRIVER } else { COMPILER };
     if tool == "kakoi" && args == ["doctor"] {
         return doctor();
+    }
+    if tool == "kakoi" && args == ["upgrade"] {
+        return release_update::upgrade().map_err(failed);
     }
     if args == ["--version"] || args == ["--help"] {
         let mut out = io::stdout().lock();
