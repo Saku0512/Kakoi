@@ -147,7 +147,7 @@ def main():
                 raise AssertionError(f"tampered MSI was accepted: {failed!r}; "
                                      f"Apps={apps_registration()!r}; "
                                      f"registry={registry_probe!r}; "
-                                     f"manifest={json.loads((root / 'manifest.json').read_bytes())!r}")
+                                     f"manifest_version={json.loads((root / 'manifest.json').read_bytes())['version']!r}")
             if command_output(str(binary), "--version").find(original_version(package).encode()) < 0:
                 raise AssertionError("failed upgrade changed the active compiler")
             success = upgrade()

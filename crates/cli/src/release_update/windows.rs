@@ -96,32 +96,29 @@ fn read_json(path: &Path) -> Result<Value, String> {
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
-    // Windows PowerShell and Get-FileHash ship with every supported MSI host.
-    // Passing the path through an environment variable avoids script injection.
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "(Get-FileHash -LiteralPath $env:KAKOI_HASH_FILE -Algorithm SHA256).Hash.ToLowerInvariant()",
-        ])
-        .env("KAKOI_HASH_FILE", path)
+    let system = env::var_os("SystemRoot").ok_or("Windows system directory unavailable")?;
+    let output = Command::new(PathBuf::from(system).join("System32/certutil.exe"))
+        .arg("-hashfile")
+        .arg(path)
+        .arg("SHA256")
         .stderr(Stdio::null())
         .output()
         .map_err(|e| format!("SHA-256 verification unavailable: {e}"))?;
-    let digest = String::from_utf8(output.stdout)
-        .map_err(|_| "invalid SHA-256 output".to_owned())?
-        .trim()
-        .to_owned();
-    if !output.status.success()
-        || digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
+    let digests: Vec<_> = output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .map(|line| {
+            line.iter()
+                .copied()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .collect::<Vec<_>>()
+        })
+        .filter(|line| line.len() == 64 && line.iter().all(u8::is_ascii_hexdigit))
+        .collect();
+    if !output.status.success() || digests.len() != 1 {
         return Err("SHA-256 verification failed".into());
     }
-    Ok(digest)
+    Ok(String::from_utf8_lossy(&digests[0]).to_ascii_lowercase())
 }
 
 fn expected_sum(sums: &str, name: &str) -> Result<String, String> {
