@@ -263,8 +263,9 @@ pub(super) fn upgrade() -> Result<u8, String> {
     let index = read_json(&temp.0.join("candidate.json"))?;
     verify_index(&index, &release, &msi, &metadata, &hashes[1..])?;
     let msi_hash = &hashes[1].1;
-    if fs::read_to_string(temp.0.join(&sidecar)).map_err(|e| e.to_string())?
-        != format!("{msi_hash}  {msi}\n")
+    let sidecar_text = fs::read_to_string(temp.0.join(&sidecar)).map_err(|e| e.to_string())?;
+    if sidecar_text != format!("{msi_hash}  {msi}\n")
+        && sidecar_text != format!("{msi_hash}  {msi}\r\n")
     {
         return Err("Windows MSI checksum sidecar differs".into());
     }
