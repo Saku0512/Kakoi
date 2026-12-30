@@ -6,11 +6,87 @@ use crate::{
     sampling::{Choices, Population},
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
     io::{self, Write},
     sync::Arc,
 };
+
+thread_local! {
+    // Bound retained descriptors and their keys independently of input size.
+    static PATTERNS: RefCell<VecDeque<(Arc<str>, Arc<crate::lex::matcher::CompiledPattern>)>> = const { RefCell::new(VecDeque::new()) };
+    static CHAR_SETS: RefCell<VecDeque<(Arc<str>, Arc<CharSet>)>> = const { RefCell::new(VecDeque::new()) };
+}
+
+struct CharSet {
+    inverse: bool,
+    ranges: Vec<(u32, u32)>,
+}
+
+fn char_set(source: &str) -> Result<Arc<CharSet>, &'static str> {
+    if let Some(found) = CHAR_SETS.with_borrow(|cache| {
+        cache
+            .iter()
+            .find(|(key, _)| key.as_ref() == source)
+            .map(|(_, value)| Arc::clone(value))
+    }) {
+        return Ok(found);
+    }
+    let mut pieces = source.split(';');
+    let inverse = match pieces.next() {
+        Some("0") => false,
+        Some("1") => true,
+        _ => return Err("InvalidOperation"),
+    };
+    let mut ranges = Vec::new();
+    for part in pieces {
+        let (lo, hi) = part.split_once(',').ok_or("InvalidOperation")?;
+        let lo: u32 = lo.parse().map_err(|_| "InvalidOperation")?;
+        let hi: u32 = hi.parse().map_err(|_| "InvalidOperation")?;
+        if lo > hi || hi > 0x10f7ff || ranges.last().is_some_and(|(_, prev)| *prev >= lo) {
+            return Err("InvalidOperation");
+        }
+        ranges.push((lo, hi));
+    }
+    let set = Arc::new(CharSet { inverse, ranges });
+    if source.len() <= 4096 {
+        CHAR_SETS.with_borrow_mut(|cache| {
+            if cache.len() == 8 {
+                cache.pop_front();
+            }
+            cache.push_back((Arc::from(source), Arc::clone(&set)));
+        });
+    }
+    Ok(set)
+}
+
+fn compiled_pattern(
+    source: &str,
+) -> Result<Arc<crate::lex::matcher::CompiledPattern>, &'static str> {
+    if source.len() >= 1_048_576 {
+        return Err("ResourceLimit");
+    }
+    if let Some(found) = PATTERNS.with_borrow(|cache| {
+        cache
+            .iter()
+            .find(|(key, _)| key.as_ref() == source)
+            .map(|(_, value)| Arc::clone(value))
+    }) {
+        return Ok(found);
+    }
+    let parsed = crate::lex::pattern::parse(source).ok_or("InvalidOperation")?;
+    let compiled = Arc::new(parsed.compile_for_runtime().map_err(|_| "ResourceLimit")?);
+    if source.len() <= 4096 {
+        PATTERNS.with_borrow_mut(|cache| {
+            if cache.len() == 8 {
+                cache.pop_front();
+            }
+            cache.push_back((Arc::from(source), Arc::clone(&compiled)));
+        });
+    }
+    Ok(compiled)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -263,7 +339,32 @@ impl Op {
                 Ok(Array(*ty, updated.into()))
             }
             (ArrayLen, [Array(_, items)]) => Ok(Int(items.len().into())),
-            (ArrayUnique, [Array(_, items)]) => {
+            (ArrayUnique, [Array(ty, items)]) => {
+                // Values with no floating-point or record leaves have the
+                // same equality as their derived ordering, including nested
+                // arrays and nominal enum identities.
+                if !matches!(ty.leaf, Leaf::Float | Leaf::Record(_)) {
+                    let mut seen = BTreeSet::new();
+                    return Ok(Bool(items.iter().all(|value| seen.insert(value))));
+                }
+                // IEEE NaNs are unequal to every value, even themselves;
+                // signed zeros compare equal. Do not use Binary64's
+                // representation-identity ordering for source comparisons.
+                if ty.leaf == Leaf::Float && ty.depth == 1 {
+                    let mut seen = HashSet::new();
+                    for value in items.iter() {
+                        let Float(value) = value else {
+                            return Err("InvalidOperation");
+                        };
+                        let value = value.get();
+                        if !value.is_nan()
+                            && !seen.insert(if value == 0.0 { 0 } else { value.to_bits() })
+                        {
+                            return Ok(Bool(false));
+                        }
+                    }
+                    return Ok(Bool(true));
+                }
                 for (i, value) in items.iter().enumerate() {
                     for other in &items[..i] {
                         if Op::Eq.eval(&[value, other])? == Bool(true) {
@@ -317,37 +418,16 @@ impl Op {
             (StartsWith, [String(s), String(p)]) => Ok(Bool(s.starts_with(p.as_ref()))),
             (EndsWith, [String(s), String(p)]) => Ok(Bool(s.ends_with(p.as_ref()))),
             (PatternMatches, [String(s), String(pattern)]) => {
-                if pattern.len() >= 1_048_576 {
-                    return Err("ResourceLimit");
-                }
-                let pattern = crate::lex::pattern::parse(pattern).ok_or("InvalidOperation")?;
+                let pattern = compiled_pattern(pattern)?;
                 pattern.is_match(s).map(Bool).map_err(|_| "ResourceLimit")
             }
             (CharsIn, [String(s), String(encoded)]) => {
-                let mut pieces = encoded.split(';');
-                let inverse = match pieces.next() {
-                    Some("0") => false,
-                    Some("1") => true,
-                    _ => return Err("InvalidOperation"),
-                };
-                let mut ranges = Vec::new();
-                for part in pieces {
-                    let (lo, hi) = part.split_once(',').ok_or("InvalidOperation")?;
-                    let lo: u32 = lo.parse().map_err(|_| "InvalidOperation")?;
-                    let hi: u32 = hi.parse().map_err(|_| "InvalidOperation")?;
-                    if lo > hi
-                        || hi > 0x10f7ff
-                        || ranges.last().is_some_and(|(_, prev)| *prev >= lo)
-                    {
-                        return Err("InvalidOperation");
-                    }
-                    ranges.push((lo, hi));
-                }
+                let set = char_set(encoded)?;
                 Ok(Bool(s.chars().all(|ch| {
                     let n = u32::from(ch);
                     let rank = if n >= 0xe000 { n - 0x800 } else { n };
-                    let i = ranges.partition_point(|(lo, _)| *lo <= rank);
-                    inverse ^ (i > 0 && rank <= ranges[i - 1].1)
+                    let i = set.ranges.partition_point(|(lo, _)| *lo <= rank);
+                    set.inverse ^ (i > 0 && rank <= set.ranges[i - 1].1)
                 })))
             }
             (Both, [Bool(a), Bool(b)]) => Ok(Bool(*a && *b)),

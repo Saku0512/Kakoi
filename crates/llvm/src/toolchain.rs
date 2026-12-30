@@ -165,7 +165,7 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
             let chars:array<char>=['a'];
             let floats:array<float>=[1.0];
             if (1 in int[0|2]) { x=1; }
-            print(N(3),C(3),B(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
+            print(N(18446744073709551616),C(18446744073709551616),B(18446744073709551616),-1,!true,1+2,1-2,1*2,1/2,1%2,
                   1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k",chars:char['a'..'z'],pattern:/o./],
                   'a' in char['a'..'z'],x,?int[1..6],?bool,probe(true),rational(1),1.0,
                   native_float(1.0),native_char('a'),chars[0]<'z',floats[0]+1.0,

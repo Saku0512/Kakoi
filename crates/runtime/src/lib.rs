@@ -7,10 +7,40 @@ use kakoi_core::{
     sampling::{Choices, Population},
 };
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::BTreeMap,
     io::{self, Write},
 };
+
+#[derive(Clone, Debug)]
+enum Slot {
+    Small(i64),
+    Other(Value),
+}
+
+impl Slot {
+    fn from_value(value: Value) -> Self {
+        if let Value::Int(n) = &value {
+            if let Ok(n) = i64::try_from(n) {
+                return Self::Small(n);
+            }
+        }
+        Self::Other(value)
+    }
+    fn value(&self) -> Cow<'_, Value> {
+        match self {
+            Self::Small(n) => Cow::Owned(Value::Int((*n).into())),
+            Self::Other(value) => Cow::Borrowed(value),
+        }
+    }
+    fn into_value(self) -> Value {
+        match self {
+            Self::Small(n) => Value::Int(n.into()),
+            Self::Other(value) => value,
+        }
+    }
+}
 
 // This state survives block transfers. Cache decoded populations by immutable
 // global address and length, never the results of individual draws.
@@ -20,14 +50,17 @@ struct Draws {
 }
 
 thread_local! {
-    static ARENA:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
-    static INCOMING:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
-    static FRAMES:RefCell<Vec<Vec<Value>>>=const {RefCell::new(Vec::new())};
+    static ARENA:RefCell<Vec<Slot>>=const {RefCell::new(Vec::new())};
+    static INCOMING:RefCell<Vec<Slot>>=const {RefCell::new(Vec::new())};
+    static FRAMES:RefCell<Vec<Vec<Slot>>>=const {RefCell::new(Vec::new())};
     static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
     static DRAWS: RefCell<Option<Draws>> = const { RefCell::new(None) };
 }
 
 fn store(value: Value) -> u64 {
+    store_slot(Slot::from_value(value))
+}
+fn store_slot(value: Slot) -> u64 {
     ARENA.with_borrow_mut(|a| {
         let id = a.len();
         a.push(value);
@@ -55,8 +88,8 @@ unsafe fn with_global<T>(
 /// Branch on the Boolean payload, never the numeric handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_condition(id: u64) -> u8 {
-    ARENA.with_borrow(|arena| match arena[id as usize] {
-        Value::Bool(value) => u8::from(value),
+    ARENA.with_borrow(|arena| match &arena[id as usize] {
+        Slot::Other(Value::Bool(value)) => u8::from(*value),
         _ => unreachable!("verified Boolean condition"),
     })
 }
@@ -88,7 +121,11 @@ pub extern "C" fn koi_v1_array(kind: u64, owner: u64, depth: u64) -> u64 {
             leaf,
             depth: depth as usize,
         },
-        items.into(),
+        items
+            .into_iter()
+            .map(Slot::into_value)
+            .collect::<Vec<_>>()
+            .into(),
     ))
 }
 
@@ -99,13 +136,20 @@ pub extern "C" fn koi_v1_record(owner: u64, count: u64) -> u64 {
     if fields.len() != count as usize {
         runtime_error("InternalError");
     }
-    store(Value::Record(owner as usize, fields.into()))
+    store(Value::Record(
+        owner as usize,
+        fields
+            .into_iter()
+            .map(Slot::into_value)
+            .collect::<Vec<_>>()
+            .into(),
+    ))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_field(id: u64, index: u64) -> u64 {
     let field = ARENA.with_borrow(|arena| {
-        let Value::Record(_, fields) = &arena[id as usize] else {
+        let Slot::Other(Value::Record(_, fields)) = &arena[id as usize] else {
             unreachable!("verified record selection")
         };
         fields[index as usize].clone()
@@ -162,7 +206,7 @@ pub extern "C" fn koi_v1_call_leave(id: u64, has_value: u8) -> u64 {
         *arena = FRAMES.with_borrow_mut(|frames| frames.pop().expect("call frame"));
     });
     koi_v1_depth_leave();
-    result.map_or(0, store)
+    result.map_or(0, store_slot)
 }
 
 /// Native-only calls still count toward the interpreter's shared recursion
@@ -204,16 +248,21 @@ pub unsafe extern "C" fn koi_v1_literal(ptr: *const u8, len: usize, kind: u8) ->
     let value = unsafe {
         with_global(ptr, len, |bytes| {
             let s = std::str::from_utf8(bytes).expect("bad literal encoding");
+            if kind == 0 {
+                if let Ok(n) = s.parse::<i64>() {
+                    return Slot::Small(n);
+                }
+            }
             match kind {
-                0 => Value::Int(s.parse().expect("bad integer")),
-                1 => Value::Bool(s.parse().expect("bad boolean")),
-                2 => Value::String(s.into()),
-                3 => Value::Rational(s.parse().expect("bad rational")),
+                0 => Slot::from_value(Value::Int(s.parse().expect("bad integer"))),
+                1 => Slot::Other(Value::Bool(s.parse().expect("bad boolean"))),
+                2 => Slot::Other(Value::String(s.into())),
+                3 => Slot::Other(Value::Rational(s.parse().expect("bad rational"))),
                 _ => unreachable!("bad literal type"),
             }
         })
     };
-    store(value)
+    store_slot(value)
 }
 
 #[unsafe(no_mangle)]
@@ -225,8 +274,8 @@ pub extern "C" fn koi_v1_char(scalar: u32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_char_scalar(id: u64) -> u32 {
-    ARENA.with_borrow(|arena| match arena[id as usize] {
-        Value::Char(value) => u32::from(value),
+    ARENA.with_borrow(|arena| match &arena[id as usize] {
+        Slot::Other(Value::Char(value)) => u32::from(*value),
         _ => unreachable!("verified character representation"),
     })
 }
@@ -241,12 +290,15 @@ pub extern "C" fn koi_v1_bool(value: u8) -> u64 {
 /// representation plan before this conversion is emitted.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_i64(value: i64) -> u64 {
-    store(Value::Int(value.into()))
+    store_slot(Slot::Small(value))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_u64(value: u64) -> u64 {
-    store(Value::Int(value.into()))
+    match i64::try_from(value) {
+        Ok(value) => store_slot(Slot::Small(value)),
+        Err(_) => store_slot(Slot::Other(Value::Int(value.into()))),
+    }
 }
 
 /// These conversions are emitted only when the verified incoming block fact
@@ -254,7 +306,8 @@ pub extern "C" fn koi_v1_u64(value: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_int_i64(id: u64) -> i64 {
     ARENA.with_borrow(|arena| match &arena[id as usize] {
-        Value::Int(value) => {
+        Slot::Small(value) => *value,
+        Slot::Other(Value::Int(value)) => {
             i64::try_from(value).unwrap_or_else(|_| runtime_error("InternalError"))
         }
         _ => runtime_error("InternalError"),
@@ -264,7 +317,10 @@ pub extern "C" fn koi_v1_int_i64(id: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_int_u64(id: u64) -> u64 {
     ARENA.with_borrow(|arena| match &arena[id as usize] {
-        Value::Int(value) => {
+        Slot::Small(value) => {
+            u64::try_from(*value).unwrap_or_else(|_| runtime_error("InternalError"))
+        }
+        Slot::Other(Value::Int(value)) => {
             u64::try_from(value).unwrap_or_else(|_| runtime_error("InternalError"))
         }
         _ => runtime_error("InternalError"),
@@ -280,8 +336,8 @@ pub extern "C" fn koi_v1_float(bits: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_float_bits(id: u64) -> u64 {
-    ARENA.with_borrow(|arena| match arena[id as usize] {
-        Value::Float(value) => value.get().to_bits(),
+    ARENA.with_borrow(|arena| match &arena[id as usize] {
+        Slot::Other(Value::Float(value)) => value.get().to_bits(),
         _ => unreachable!("verified binary64 representation"),
     })
 }
@@ -321,12 +377,61 @@ pub unsafe extern "C" fn koi_v1_draw(ptr: *const u8, len: usize) -> u64 {
     store(value.unwrap_or_else(|code| runtime_error(code)))
 }
 
+fn small_operation(op: Op, args: &[&Slot]) -> Option<Result<Slot, &'static str>> {
+    use Op::*;
+    // Keep mixed-width operations in BigInt directly: materializing a second
+    // BigInt for the machine operand adds an allocation at each transition.
+    let mixed = match (op, args) {
+        (Add, [Slot::Other(Value::Int(a)), Slot::Small(b)]) => Some(a + *b),
+        (Add, [Slot::Small(a), Slot::Other(Value::Int(b))]) => Some(b + *a),
+        (Sub, [Slot::Other(Value::Int(a)), Slot::Small(b)]) => Some(a - *b),
+        (Sub, [Slot::Small(a), Slot::Other(Value::Int(b))]) => Some(*a - b),
+        (Mul, [Slot::Other(Value::Int(a)), Slot::Small(b)]) => Some(a * *b),
+        (Mul, [Slot::Small(a), Slot::Other(Value::Int(b))]) => Some(b * *a),
+        (Div | Rem, [Slot::Other(Value::Int(_)), Slot::Small(0)]) => {
+            return Some(Err("ZeroDivisor"));
+        }
+        (Div, [Slot::Other(Value::Int(a)), Slot::Small(b)]) => Some(a / *b),
+        (Rem, [Slot::Other(Value::Int(a)), Slot::Small(b)]) => Some(a % *b),
+        _ => None,
+    };
+    if let Some(value) = mixed {
+        return Some(Ok(Slot::from_value(Value::Int(value))));
+    }
+    let result = match (op, args) {
+        (Neg, [Slot::Small(a)]) => a.checked_neg().map(Slot::Small),
+        (op, [Slot::Small(a), Slot::Small(b)]) => match op {
+            Add => a.checked_add(*b).map(Slot::Small),
+            Sub => a.checked_sub(*b).map(Slot::Small),
+            Mul => a.checked_mul(*b).map(Slot::Small),
+            Div | Rem if *b == 0 => return Some(Err("ZeroDivisor")),
+            Div => a.checked_div(*b).map(Slot::Small),
+            Rem => a.checked_rem(*b).map(Slot::Small),
+            Eq => Some(Slot::Other(Value::Bool(a == b))),
+            Ne => Some(Slot::Other(Value::Bool(a != b))),
+            Lt => Some(Slot::Other(Value::Bool(a < b))),
+            Le => Some(Slot::Other(Value::Bool(a <= b))),
+            Gt => Some(Slot::Other(Value::Bool(a > b))),
+            Ge => Some(Slot::Other(Value::Bool(a >= b))),
+            _ => None,
+        },
+        _ => None,
+    };
+    result.map(Ok)
+}
+
 macro_rules! export {
     ($symbol:ident,$op:ident,$($arg:ident),+) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol($($arg:u64),+)->u64{
-            let value=ARENA.with_borrow(|a|Op::$op.eval(&[$(&a[$arg as usize]),+]));
-            store(value.unwrap_or_else(|code| runtime_error(code)))
+            let value=ARENA.with_borrow(|a| {
+                let args = [$(&a[$arg as usize]),+];
+                if let Some(result) = small_operation(Op::$op, &args) { return result; }
+                let values = args.map(|arg| arg.value());
+                let refs = values.each_ref().map(|value| value.as_ref());
+                Op::$op.eval(&refs).map(Slot::from_value)
+            });
+            store_slot(value.unwrap_or_else(|code| runtime_error(code)))
         }
     };
 }
@@ -425,7 +530,10 @@ pub extern "C" fn koi_v1_seed(seed: u64) {
 pub extern "C" fn koi_v1_print(id: u64, space: u8) {
     ARENA.with_borrow(|a| {
         let prefix = if space == 0 { "" } else { " " };
-        output(write!(io::stdout().lock(), "{prefix}{}", a[id as usize]));
+        match &a[id as usize] {
+            Slot::Small(n) => output(write!(io::stdout().lock(), "{prefix}{n}")),
+            Slot::Other(value) => output(write!(io::stdout().lock(), "{prefix}{value}")),
+        }
     });
 }
 #[unsafe(no_mangle)]
@@ -479,14 +587,14 @@ fn literal_owns_utf8_and_accepts_an_empty_global() {
     let id = unsafe { koi_v1_literal(source.as_ptr(), source.len(), 2) };
     source.fill(0);
     assert_eq!(
-        ARENA.with_borrow(|a| a[id as usize].clone()),
+        ARENA.with_borrow(|a| a[id as usize].value().into_owned()),
         Value::String("海🐚".into())
     );
 
     // SAFETY: the trailing byte gives the zero-length global a valid address.
     let empty = unsafe { koi_v1_literal(b"\0".as_ptr(), 0, 2) };
     assert_eq!(
-        ARENA.with_borrow(|a| a[empty as usize].clone()),
+        ARENA.with_borrow(|a| a[empty as usize].value().into_owned()),
         Value::String("".into())
     );
     koi_v1_finish();
@@ -616,20 +724,60 @@ fn calls_preserve_caller_values_through_nested_returns_and_block_transfers() {
     store(Value::Bool(false));
     let child = koi_v1_call_leave(0, 1);
     assert_eq!(
-        ARENA.with_borrow(|a| a[child as usize].clone()),
+        ARENA.with_borrow(|a| a[child as usize].value().into_owned()),
         Value::String("海🐚".into())
     );
     let parent = koi_v1_call_leave(child, 1);
     assert_eq!(
-        ARENA.with_borrow(|a| a[large as usize].clone()),
+        ARENA.with_borrow(|a| a[large as usize].value().into_owned()),
         Value::Int("340282366920938463463374607431768211457".parse().unwrap())
     );
     assert_eq!(
-        ARENA.with_borrow(|a| a[parent as usize].clone()),
+        ARENA.with_borrow(|a| a[parent as usize].value().into_owned()),
         Value::String("海🐚".into())
     );
     koi_v1_call_enter();
     assert_eq!(koi_v1_call_leave(0, 0), 0);
     assert_eq!(ARENA.with_borrow(Vec::len), 3);
+    reset();
+}
+
+#[test]
+fn small_integer_operations_promote_and_demote_exactly() {
+    reset();
+    let max = koi_v1_i64(i64::MAX);
+    let one = koi_v1_i64(1);
+    let large = koi_v1_add(max, one);
+    ARENA.with_borrow(|a| assert!(matches!(&a[large as usize], Slot::Other(Value::Int(_)))));
+    let back = koi_v1_sub(large, one);
+    ARENA.with_borrow(|a| assert!(matches!(a[back as usize], Slot::Small(i64::MAX))));
+    let min = koi_v1_i64(i64::MIN);
+    let minus_one = koi_v1_i64(-1);
+    let quotient = koi_v1_div(min, minus_one);
+    let remainder = koi_v1_rem(min, minus_one);
+    ARENA.with_borrow(|a| {
+        assert_eq!(
+            a[quotient as usize].value().to_string(),
+            "9223372036854775808"
+        );
+        assert_eq!(a[remainder as usize].value().to_string(), "0");
+    });
+    assert_eq!(koi_v1_condition(koi_v1_lt(min, one)), 1);
+    for large in ["-9223372036854775809", "9223372036854775808"] {
+        let left = Slot::from_value(Value::Int(large.parse().unwrap()));
+        for small in [-3, -1, 0, 1, 3] {
+            let right = Slot::Small(small);
+            for op in [Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem] {
+                if let Some(actual) = small_operation(op, &[&left, &right]) {
+                    let expected = op.eval(&[left.value().as_ref(), right.value().as_ref()]);
+                    assert_eq!(
+                        actual.map(|slot| slot.into_value()),
+                        expected,
+                        "{op:?} {large} {small}"
+                    );
+                }
+            }
+        }
+    }
     reset();
 }
