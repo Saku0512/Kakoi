@@ -127,7 +127,6 @@ kakoic examples/clock.koi -O1 --emit llvm-ir -o clock.ll
 | Output | Stage |
 | --- | --- |
 | `kir` | Verified KIR before LLVM lowering. All levels give the same dump and require no native tools. |
-| `lowered` | Verified [native representation plan](native-lowering.md) with value facts, conversions, effects and failure obligations. All levels give the same dump and require no LLVM tools. |
 | `llvm-ir` | Text after LLVM 19's `default<O0>` through `default<O3>` pipeline. The driver verifies before and after the pipeline, uses `-verify-each` and verifies the serialized module again. |
 | `asm`, `obj` | Position-independent assembly or object from that module, with the same level passed to `llc`. |
 | `exe`, native `run` | Linked native executable using that object and the selected runtime. |
@@ -178,7 +177,6 @@ The [core tests](../crates/core/tests/blocks.rs) cover malformed graphs and byte
 ```sh
 kakoi run examples/clock.koi --interpret
 kakoic examples/clock.koi --emit kir -o clock.kir
-kakoic examples/clock.koi --emit lowered -o clock.lowered
 kakoic examples/clock.koi --emit llvm-ir -o clock.ll
 kakoic examples/clock.koi --emit asm -o clock.s
 kakoic examples/clock.koi --emit obj -o clock.o
@@ -188,10 +186,10 @@ kakoic examples/clock.koi --emit exe -o clock
 1. [The scanner](../crates/core/src/lex.rs) validates UTF-8 and retains the original byte spans and separators. [The parser](../crates/core/src/parse.rs) builds expressions using the language precedence rules.
 2. [The checker](../crates/core/src/check.rs) resolves declarations, tracks nominal identity and computes exact payloads for this deterministic subset. In `hour += 1` the addition yields 24. Writing that value to `Hour` applies `wrap` on the inclusive interval from 0 to 23. Remove `=> wrap` to see `ConstraintViolation` on the destination `hour`.
 3. [Typed Kakoi IR](../crates/core/src/ir.rs) uses immutable register definitions. Look for `Add` followed by `Wrap` and finally `print`. The verifier checks register order, operand and result types, arity and integer correction bounds. `--interpret` executes this IR directly.
-4. [Native lowering](native-lowering.md) verifies value representations and effects before [the LLVM backend](../crates/llvm/src/lib.rs) emits code. The clock's integer addition and wrap still call `koi_v1_add` and `koi_v1_wrap`. The `i64` arguments for these calls are handles into a runtime arena; integer arithmetic remains arbitrary precision. Eligible Boolean, character, binary64 and enum operations use native LLVM scalars. `opt` verifies the module before `llc` emits position-independent assembly or an object.
+4. [The LLVM backend](../crates/llvm/src/lib.rs) emits calls to `koi_v1_add` and `koi_v1_wrap`. The `i64` arguments for these calls are handles into a runtime arena. The integers themselves use arbitrary precision. `opt` verifies the module before `llc` emits position-independent assembly or an object.
 5. The linker driver combines the object with [the Rust runtime](../crates/runtime/src/lib.rs) and the system startup files. On Linux it also passes `-ldl -lpthread -lm`. Each generated program owns one arena on its main thread. A block transfer keeps its arguments and releases other values. Completion clears the arena. Literal data is length-delimited UTF-8, including embedded zero bytes.
 
-Without `-o`, output goes next to the input with the extension replaced by `.kir`, `.lowered`, `.ll`, `.s`, the native object suffix (`.o` or `.obj`) or the native executable suffix (none or `.exe`). `build` and `kakoic` replace the destination by rename only after success. A failed build can leave an earlier output intact. `run` always builds in a fresh private directory and executes only that build.
+Without `-o`, output goes next to the input with the extension replaced by `.kir`, `.ll`, `.s`, the native object suffix (`.o` or `.obj`) or the native executable suffix (none or `.exe`). `build` and `kakoic` replace the destination by rename only after success. A failed build can leave an earlier output intact. `run` always builds in a fresh private directory and executes only that build.
 
 ## Supported source
 
