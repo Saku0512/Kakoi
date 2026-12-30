@@ -867,7 +867,7 @@ impl<'a> Returns<'a, '_> {
             knowledge: Knowledge::Constant,
         };
         let result = self.scalar.write(name, domain, value);
-        record(self.errors, result).map(|v| Some(v.id))
+        record(self.errors, result).map(|v| (v.knowledge == Knowledge::Constant).then_some(v.id))
     }
 
     fn expr(&mut self, expr: &Expr<'a>) -> Option<Domain<'a>> {
@@ -902,31 +902,26 @@ impl<'a> Returns<'a, '_> {
                 }
                 Some(local.domain)
             }
-            Node::Draw(at, ty) => {
-                let d = self.population(ty)?;
-                if d.integer.is_some()
-                    && d.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
-                {
-                    self.errors.push(at.gap("open or strided integer draw"));
+            Node::Draw(at, ty, count) => {
+                let domain = self.population(ty)?;
+                let eligible = self.scalar.draw_plan(*at, &domain).is_some();
+                self.errors.append(&mut self.scalar.errors);
+                if !eligible {
                     return None;
                 }
-                match d.ty {
-                    Type::Bool => Some(d),
-                    Type::Int => {
-                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_some() {
-                            Some(d)
-                        } else {
-                            self.errors.push(at.error(
-                                DiagnosticCode::InvalidDomain,
-                                "a draw requires a finite nonempty integer domain",
-                            ));
-                            None
+                if let Some(count) = count {
+                    let count = match usize::try_from(count) {
+                        Ok(count) => count,
+                        Err(_) => {
+                            self.errors.push(at.limit());
+                            return None;
                         }
-                    }
-                    _ => {
-                        self.errors.push(at.gap("non-integer or non-Boolean draw"));
-                        None
-                    }
+                    };
+                    let charged = self.scalar.budget.charge_domain(count, *at);
+                    record(self.errors, charged)?;
+                    Some(Domain::array(domain))
+                } else {
+                    Some(domain)
                 }
             }
             Node::Metadata(name, member) => {
@@ -1148,6 +1143,28 @@ impl<'a> Returns<'a, '_> {
                         if let Some(Some(domain)) = self.types.get(type_name.0) {
                             if let Some(variants) = &domain.variants {
                                 if variants.iter().any(|variant| *variant == member.0) {
+                                    let Type::Enum(owner) = domain.ty else {
+                                        unreachable!()
+                                    };
+                                    let value = Value::Enum(owner, member.0.into());
+                                    let id = self.scalar.constant(expr.span, value);
+                                    let id = record(self.errors, id)?;
+                                    let candidate = Candidate {
+                                        id,
+                                        width: None,
+                                        name: domain.name,
+                                        pending: false,
+                                        knowledge: Knowledge::Constant,
+                                    };
+                                    let checked = self.scalar.write(
+                                        Name(type_name.0, expr.span),
+                                        domain,
+                                        candidate,
+                                    );
+                                    let checked = record(self.errors, checked)?;
+                                    if checked.knowledge == Knowledge::Constant {
+                                        self.remember(expr.span, checked.id);
+                                    }
                                     return Some(domain.clone());
                                 }
                                 self.errors.push(member.1.error(

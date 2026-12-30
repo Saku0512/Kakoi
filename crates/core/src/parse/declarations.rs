@@ -84,8 +84,14 @@ impl<'a> Parser<'a> {
                 None
             }
             "random" => {
-                self.defer(action.span.gap("boundary policy"));
-                None
+                self.pos += 1;
+                return Ok((
+                    None,
+                    Some(BoundaryPolicy {
+                        fallback: Some((BoundaryAction::Random, action.span)),
+                        ..BoundaryPolicy::default()
+                    }),
+                ));
             }
             "respawn" => {
                 self.pos += 1;

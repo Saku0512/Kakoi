@@ -9,6 +9,55 @@ use std::{env, fs, io::ErrorKind, path::PathBuf};
 
 struct TestDir(PathBuf);
 
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn native_composite_weighted_and_random_draws_match_interpreter() {
+    use kakoi_core::{BigInt, sampling::Choices};
+    let source = br#"type Letter is char['a'|'b'];
+        type Word is string[len:1..2,chars:Letter];
+        type Rarity is enum{Normal @weight(70),Rare @weight(25),Legendary @weight(5)};
+        type Die is int[1..3]=>random;
+        fn main(){let n:int=?int[1..4];let d:Die=n;print(?Word,?Rarity,d,2?Rarity);}"#;
+    let ir = kakoi_core::check(source).unwrap();
+    let cases: [(&[i32], &[u8]); 2] = [
+        (&[0, 5, 95, 0, 99], b"bb Legendary 1 [Normal, Legendary]\n"),
+        (
+            &[3, 2, 5, 95, 0, 99],
+            b"bb Legendary 3 [Normal, Legendary]\n",
+        ),
+    ];
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("native-composite-draws");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        for (ranks, expected) in cases {
+            let mut interpreted = Vec::new();
+            ir.interpret_with(
+                &mut interpreted,
+                &mut Choices::from_ranks(ranks.iter().copied().map(BigInt::from)),
+            )
+            .unwrap();
+            assert_eq!(interpreted, expected, "{level:?}");
+            let choices = ranks
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let actual = std::process::Command::new(&exe)
+                .env("KAKOI_TEST_RANKS", choices)
+                .output()
+                .unwrap();
+            assert!(actual.status.success(), "{level:?}: {actual:?}");
+            assert_eq!(actual.stdout, expected, "{level:?}");
+            assert!(actual.stderr.is_empty());
+        }
+    }
+}
+
 impl TestDir {
     fn new(label: &str) -> Self {
         // PIDs can be reused after an interrupted run. Only clean up a

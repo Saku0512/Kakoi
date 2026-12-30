@@ -130,7 +130,7 @@ def expanded():
 
 PROBES = [
     Case("counted-draw", "Drawing values", b"fn main(){print(2?bool);}",
-         "unsupported", ((None, "UnsupportedCore", 16, 17),)),
+         "accept", stdout=b"[false, true]\n", exit_status=0, ranks="0,1"),
     Case("strided-loop", "Supported operations", b"fn main(){for(i in int[1..9 step 2]){}}",
          "accept", stdout=b"", exit_status=0),
     Case("char-open", "Characters and strings", b"type C is char['a'..];fn main(){}",

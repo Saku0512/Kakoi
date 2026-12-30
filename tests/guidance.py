@@ -37,7 +37,7 @@ SOURCES = {
     "ConstraintViolation": b"fn main(){let mut hour:int[0..23]=24;}",
     "InvalidDomain": b"fn main(){print(?int);}",
     "MissingEvidence": b"fn main(){for(i in int[0..2]){let z:int[2]=?int[0..2]+i;}}",
-    "UnsupportedCore": b"fn main(){print(2?bool);}",
+    "UnsupportedCore": b"type T is int[1..3]{overflow=>random;};fn main(){}",
     "ResourceLimit": b"fn main(){print(" + b"!" * 100 + b"true);}",
 }
 OTHER_CODES = ("InternalError", "UsageError", "DriverError",
@@ -170,11 +170,11 @@ class Guidance(unittest.TestCase):
     def test_unsupported_core_does_not_report_an_old_compiler_version(self):
         self.src.write_bytes(SOURCES["UnsupportedCore"])
         translated = self.cli("check", self.src, "--lang", "ja", status=3)
-        self.assertIn("「回数を指定する抽選」はこのコンパイラでは未対応です。", translated)
+        self.assertIn("「この補正規則」はこのコンパイラでは未対応です。", translated)
         self.assertNotIn("v0.1", translated)
         record = json.loads(self.cli("check", self.src, JSON, status=3))
         self.assertEqual(record["message"],
-                         "counted draw is outside the supported compiler subset")
+                         "boundary policy is outside the supported compiler subset")
 
     def test_help_io_and_json_precedence(self):
         help_text = self.cli("--help")

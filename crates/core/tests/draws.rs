@@ -117,18 +117,225 @@ fn invalid_kir_is_rejected_before_consuming_a_choice() {
 }
 
 #[test]
-fn invalid_domains_and_counted_draws_are_not_executable() {
+fn invalid_draw_domains_are_not_executable() {
     for (expr, code) in [
         ("?int", "InvalidDomain"),
         ("?int[1..0]", "InvalidDomain"),
-        ("2?int[1..6]", "UnsupportedCore"),
-        ("?char", "UnsupportedCore"),
+        ("0?int", "InvalidDomain"),
+        ("0?int[1..0]", "InvalidDomain"),
+        ("?char", "ResourceLimit"),
     ] {
         let src = format!("fn main(){{if(false){{print({expr});}}}}");
         assert_eq!(check(src.as_bytes()).unwrap_err().code, code, "{expr}");
     }
     let src = b"type Red is int[0];type Blue is int[0];fn main(){let r:Red=?Blue;}";
     assert_eq!(check(src).unwrap_err().code, "WrongType");
+}
+
+#[test]
+fn counted_draws_are_independent_and_zero_still_checks_the_domain() {
+    assert_eq!(
+        execute("print(3?Die,0?Die,?bool);", &[0, 5, 1, 1]),
+        (b"[1, 6, 2] [] true\n".to_vec(), None)
+    );
+    assert_eq!(
+        execute("print(0?Die);print(?bool);", &[0]),
+        (b"[]\nfalse\n".to_vec(), None)
+    );
+}
+
+#[test]
+fn weighted_enum_draws_use_only_admitted_weights() {
+    let src = br#"type Rarity is enum{Normal @weight(70),Rare @weight(25),Legendary @weight(5)};
+        type Pick is Rarity where value != Rarity.Normal;
+        fn main(){print(?Rarity,?Rarity,?Pick,?Pick,3?Rarity);}"#;
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(
+        &mut out,
+        &mut Choices::from_ranks([0, 99, 24, 29, 69, 70, 95].map(BigInt::from)),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        b"Normal Legendary Rare Legendary [Normal, Rare, Legendary]\n"
+    );
+    let bad = b"type Bad is enum{No @weight(0)};fn main(){}";
+    assert_eq!(check(bad).unwrap_err().code, "InvalidDeclaration");
+}
+
+#[test]
+fn random_correction_draws_only_for_invalid_values() {
+    let src = b"type Die is int[1..3]=>random;fn main(){let a:Die=2;let b:Die=9;print(a,b,?bool);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([2.into(), 1.into()]))
+        .unwrap();
+    assert_eq!(out, b"2 3 true\n");
+}
+
+#[test]
+fn random_correction_branches_before_consuming_choices() {
+    let src = b"type Die is int[1..3]=>random;fn main(){let x:int=?int[1..4];let d:Die=x;print(d,?bool);}";
+    let ir = check(src).unwrap();
+    for (ranks, expected) in [(&[0, 1][..], "1 true\n"), (&[3, 2, 1][..], "3 true\n")] {
+        let mut out = Vec::new();
+        ir.interpret_with(
+            &mut out,
+            &mut Choices::from_ranks(ranks.iter().copied().map(BigInt::from)),
+        )
+        .unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn aggregate_enum_weights_do_not_change_uniformity() {
+    let src = b"type E is enum{A @weight(70),B @weight(25),C @weight(5)};type One is array<E>[len:1];fn main(){print(?One,?One,?One);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(
+        &mut out,
+        &mut Choices::from_ranks([0, 1, 2].map(BigInt::from)),
+    )
+    .unwrap();
+    assert_eq!(out, b"[A] [B] [C]\n");
+}
+
+#[test]
+fn draws_apply_boolean_predicates() {
+    let src = b"type Yes is bool where value;fn main(){print(?Yes,0?Yes,?Yes);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([0, 0].map(BigInt::from)))
+        .unwrap();
+    assert_eq!(out, b"true [] true\n");
+}
+
+#[test]
+fn random_corrections_are_not_pure_predicate_helpers() {
+    let src = b"type D is int[0..1]=>random;fn helper(n:int)->int{return base(D(n));}type T is int where helper(value)>=0;fn main(){}";
+    let errors = kakoi_core::validate(src).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.code == "InvalidEffect"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn composite_corrections_use_the_complete_admissible_domain() {
+    let src = b"type Pair is array<int[1..3]>[len:2,unique:true]=>random;fn main(){let a:Pair=[1,2];let b:Pair=[1,1];print(a,b,?bool);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([3, 1].map(BigInt::from)))
+        .unwrap();
+    assert_eq!(out, b"[1, 2] [2, 3] true\n");
+}
+
+#[test]
+fn finite_record_draws_can_be_selected() {
+    let src = b"type R is struct{x:int[1..2];y:bool;};fn main(){let r:R=?R;print(r.x,r.y);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([3.into()]))
+        .unwrap();
+    assert_eq!(out, b"2 true\n");
+}
+
+#[test]
+fn random_enum_correction_uses_filtered_weights() {
+    let src = b"type R is enum{A @weight(70),B @weight(25),C @weight(5)};type Pick is R where value!=R.A=>random;fn main(){print(Pick(base(R.A)),Pick(base(R.B)));}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([29.into()]))
+        .unwrap();
+    assert_eq!(out, b"C B\n");
+}
+
+#[test]
+fn enum_variant_construction_applies_its_declared_policy() {
+    let src = b"type R is enum{A @weight(70),B @weight(25),C @weight(5)};type Pick is R where value!=R.A=>random;fn main(){print(Pick.A,Pick.B,?bool);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(
+        &mut out,
+        &mut Choices::from_ranks([29, 1].map(BigInt::from)),
+    )
+    .unwrap();
+    assert_eq!(out, b"C B true\n");
+}
+
+#[test]
+fn weighted_refinement_can_reference_a_sibling_enum_alias() {
+    let src = b"type R is enum{A @weight(2),B @weight(1)};type Alias is R;type Pick is R where value!=base(Alias.A);fn main(){print(?Pick);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(out, b"B\n");
+}
+
+#[test]
+fn random_policy_accepts_a_forward_enum_alias_in_a_predicate() {
+    let src = b"type R is enum{A @weight(2),B @weight(1)};type Pick is R where value!=base(Alias.A)=>random;type Alias is R;fn main(){print(Pick.A);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(out, b"B\n");
+}
+
+#[test]
+fn random_correction_is_not_a_compile_time_constant_in_functions() {
+    let src = b"type D is int[1..2]=>random;fn f()->int{let x:D=0;let y:int[1]=base(x);return y;}fn main(){print(f());}";
+    let errors = kakoi_core::validate(src).unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.code == "MissingEvidence"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn pure_refinement_of_a_random_corrected_type_is_allowed() {
+    let src = b"type D is int[1..2]=>random;type P is D where value>1;fn main(){print(?P);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(out, b"2\n");
+}
+
+#[test]
+fn known_valid_random_policy_does_not_make_a_helper_impure() {
+    let src = b"type D is int[1..2]=>random;fn helper()->int{let x:D=1;return base(x);}type P is int where helper()>0;fn main(){print(1 in P);}";
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(out, b"true\n");
+}
+
+#[test]
+fn unrelated_enum_definitions_remain_incompatible() {
+    let src = b"type A is enum{X};type B is enum{X};fn main(){let value:B=base(A.X);}";
+    let errors = kakoi_core::validate(src).unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.code == "WrongType"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn finite_composite_draws_use_one_uniform_rank() {
+    let src = br#"type Letter is char['a'|'b'];
+        type Word is string[len:1..2,chars:Letter];
+        type Pair is array<int[1..2]>[len:2,unique:true];
+        fn main(){print(?Word,?Pair);}"#;
+    let ir = check(src).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([5.into(), 1.into()]))
+        .unwrap();
+    assert_eq!(out, b"bb [2, 1]\n");
 }
 
 #[test]
@@ -171,8 +378,6 @@ fn unbounded_draws_preserve_domain_and_type_diagnostics() {
         ("int[..0]", "InvalidDomain"),
         ("All[1.. step 2]", "InvalidDomain"),
         ("Sparse[..5]", "InvalidDomain"),
-        ("Finite[1..]", "UnsupportedCore"),
-        ("int[1..4 step 2]", "UnsupportedCore"),
         ("All['a'..]", "InvalidDeclaration"),
         ("Missing[1..]", "UnknownType"),
     ] {

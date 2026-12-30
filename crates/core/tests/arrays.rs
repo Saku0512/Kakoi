@@ -380,7 +380,7 @@ fn rejects_invalid_elements_positions_and_ambiguous_empty_literals() {
             "ConstraintViolation",
         ),
     ] {
-        let errors = check_all(source.as_bytes()).unwrap_err();
+        let errors = check_all(source.as_bytes()).expect_err(source);
         assert!(
             errors.iter().any(|e| e.code == code),
             "{source}: {errors:?}"

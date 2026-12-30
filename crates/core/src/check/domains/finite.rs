@@ -1012,7 +1012,7 @@ pub(super) fn extremum(values: &[Value], domain: &Domain<'_>, min: bool) -> Opti
     }
 }
 
-pub(super) fn contains_nan(value: &Value) -> bool {
+pub(crate) fn contains_nan(value: &Value) -> bool {
     match value {
         Value::Float(n) => n.get().is_nan(),
         Value::Array(_, values) | Value::Record(_, values) => values.iter().any(contains_nan),

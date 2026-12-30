@@ -199,7 +199,7 @@ impl<'a> ValidationStages<'a> {
         self.predicate_count != 0
     }
 
-    fn has_sets(&self) -> bool {
+    pub(super) fn has_sets(&self) -> bool {
         std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
             .any(|node| matches!(node.stage, ValidationStage::Set(..)))
     }
@@ -307,6 +307,8 @@ pub(super) struct Domain<'a> {
     pub(super) element: Option<Rc<Domain<'a>>>,
     pub(super) fields: Option<Rc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
+    pub(super) enum_weights: Option<Arc<Vec<BigInt>>>,
+    pub(super) enum_names: Arc<Vec<&'a str>>,
     pub(super) enum_origin: Option<usize>,
     pub(super) structure: Option<Arc<str>>,
     pub(super) stages: ValidationStages<'a>,
@@ -318,6 +320,21 @@ pub(super) struct Domain<'a> {
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
     pub(super) policy: Option<BoundaryPolicy<'a>>,
+}
+pub(super) fn add_enum_aliases<'a>(domain: &mut Domain<'a>, types: &Types<'a>) {
+    if let Some(origin) = domain.enum_origin {
+        for alias in types
+            .values()
+            .flatten()
+            .filter(|alias| alias.enum_origin == Some(origin))
+        {
+            if let Some(name) = alias.name {
+                if !domain.enum_names.contains(&name) {
+                    Arc::make_mut(&mut domain.enum_names).push(name);
+                }
+            }
+        }
+    }
 }
 pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
     match member {
@@ -344,21 +361,23 @@ impl FixedInt {
 impl Domain<'_> {
     pub(super) fn policy_guarantees_all(&self) -> bool {
         self.policy.as_ref().is_some_and(|policy| {
-            matches!(policy.fallback, Some((BoundaryAction::Respawn(_), _)))
-                || !self.stages.has_predicates()
-                    && self.bounds.as_deref().is_some_and(IntegerSet::contiguous)
-                    && policy.underflow.as_ref().is_some_and(|(action, _)| {
-                        matches!(
-                            action,
-                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
-                        )
-                    })
-                    && policy.overflow.as_ref().is_some_and(|(action, _)| {
-                        matches!(
-                            action,
-                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
-                        )
-                    })
+            matches!(
+                policy.fallback,
+                Some((BoundaryAction::Respawn(_) | BoundaryAction::Random, _))
+            ) || !self.stages.has_predicates()
+                && self.bounds.as_deref().is_some_and(IntegerSet::contiguous)
+                && policy.underflow.as_ref().is_some_and(|(action, _)| {
+                    matches!(
+                        action,
+                        BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                    )
+                })
+                && policy.overflow.as_ref().is_some_and(|(action, _)| {
+                    matches!(
+                        action,
+                        BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                    )
+                })
         })
     }
 
@@ -409,6 +428,8 @@ impl Domain<'_> {
             name: None,
             fields: None,
             variants: None,
+            enum_weights: None,
+            enum_names: Arc::new(vec![]),
             enum_origin: None,
             structure: None,
             stages,
@@ -441,6 +462,7 @@ impl Domain<'_> {
             || self.name != other.name
             || self.structure != other.structure
             || self.variants != other.variants
+            || self.enum_weights != other.enum_weights
             || self.enum_origin != other.enum_origin
             || self.bounds != other.bounds
             || self.rational != other.rational
@@ -1016,6 +1038,8 @@ fn combine<'a>(
         result.element = a.element.clone();
         result.fields = a.fields.clone();
         result.variants = a.variants.clone();
+        result.enum_weights = a.enum_weights.clone();
+        result.enum_names = a.enum_names.clone();
         result.enum_origin = a.enum_origin;
         result.annotation = a.annotation;
         result.stages = ValidationStages::default();
@@ -1079,6 +1103,8 @@ fn combine<'a>(
         element: None,
         fields: None,
         variants: None,
+        enum_weights: None,
+        enum_names: Arc::new(vec![]),
         enum_origin: None,
         structure: Some(
             format!(
@@ -1314,6 +1340,8 @@ pub(super) fn domain_with_functions<'a>(
                     element: None,
                     fields: Some(Rc::new(fields)),
                     variants: None,
+                    enum_weights: None,
+                    enum_names: Arc::new(vec![]),
                     enum_origin: None,
                     structure: None,
                     stages: Default::default(),
@@ -1327,7 +1355,7 @@ pub(super) fn domain_with_functions<'a>(
                     text: Default::default(),
                 })
             }
-            TypePart::Enum(variants, at) => {
+            TypePart::Enum(variants, weights, at) => {
                 let mut seen = HashMap::new();
                 for variant in variants {
                     if let Some(first) = seen.insert(variant.0, variant.1) {
@@ -1350,6 +1378,8 @@ pub(super) fn domain_with_functions<'a>(
                     element: None,
                     fields: None,
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
+                    enum_weights: Some(Arc::new(weights.clone())),
+                    enum_names: Arc::new(vec![]),
                     enum_origin: Some(at.0),
                     structure: None,
                     stages: Default::default(),
@@ -1404,7 +1434,7 @@ fn declared<'a>(
         ty.ty = Type::Record(d.name.1.0);
     }
     if matches!(ty.ty, Type::Enum(_)) {
-        ty.ty = Type::Enum(d.name.1.0);
+        Arc::make_mut(&mut ty.enum_names).push(d.name.0);
     }
     if let Some(predicate) = &d.predicate {
         ty.stages
@@ -1589,6 +1619,56 @@ pub(super) fn declarations<'a>(
             break;
         }
         types.entry(d.name.0).or_insert(ty);
+    }
+    // Validate whole-type random policies after every declaration has been
+    // resolved, so predicate references to forward enum aliases work too.
+    let mut invalid_random = Vec::new();
+    for decl in &file.decls {
+        let Some((BoundaryAction::Random, at)) = decl
+            .policy
+            .as_ref()
+            .and_then(|policy| policy.fallback.as_ref())
+        else {
+            continue;
+        };
+        let Some(domain) = types.get(decl.name.0).and_then(Option::as_ref) else {
+            continue;
+        };
+        let plain_int =
+            domain.ty == Type::Int && domain.integer.is_none() && !domain.stages.has_predicates();
+        let plain_bool =
+            domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets();
+        let eligible = if plain_int {
+            domain
+                .bounds
+                .as_deref()
+                .and_then(IntegerSet::minimum)
+                .is_some()
+        } else if plain_bool {
+            true
+        } else {
+            let mut domain = domain.clone();
+            add_enum_aliases(&mut domain, &types);
+            match finite::values(&domain, &closed_functions, *at, budget, true) {
+                Ok(Some(values)) => !values.is_empty() && !values.iter().any(finite::contains_nan),
+                Ok(None) => false,
+                Err(error) => {
+                    errors.push(error);
+                    invalid_random.push(decl.name.0);
+                    continue;
+                }
+            }
+        };
+        if !eligible {
+            errors.push(at.error(
+                DiagnosticCode::InvalidDomain,
+                "random correction requires a proven nonempty finite domain",
+            ));
+            invalid_random.push(decl.name.0);
+        }
+    }
+    for name in invalid_random {
+        types.insert(name, None);
     }
     if require_entry
         && file.main.is_none()

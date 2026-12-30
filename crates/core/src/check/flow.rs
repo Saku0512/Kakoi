@@ -1034,11 +1034,19 @@ impl<'a> Flow<'_, 'a> {
                 .iter()
                 .map(|p| if p.stopped { None } else { p.get(name.0) })
                 .collect(),
-            Node::Draw(_, ty) => same(self.c.draw_domain(ty).and_then(|d| match d.ty {
-                Type::Int => d.bounds.filter(|s| s.minimum().is_some()).map(Fact::Int),
-                Type::Bool => Some(Fact::Either),
-                _ => None,
-            })),
+            Node::Draw(at, ty, count) => {
+                let domain = self.c.draw_domain(ty);
+                let fact = domain.as_ref().map(|domain| self.declared(*at, domain));
+                let fact = match count {
+                    None => fact,
+                    Some(count) => {
+                        let count = usize::try_from(count).map_err(|_| at.limit())?;
+                        self.cost(*at, count)?;
+                        Some(Fact::Array(vec![fact; count].into()))
+                    }
+                };
+                same(fact)
+            }
             Node::Metadata(name, member) => {
                 if let Some(cached) = self.metadata.get(&e.span) {
                     return Ok(same(cached.clone()));
@@ -1147,6 +1155,11 @@ impl<'a> Flow<'_, 'a> {
                     .collect()
             }
             Node::Select(value, _, _) => {
+                if let Some(value) = self.c.enum_selections.get(&e.span).cloned() {
+                    let mut values = same(Some(Fact::exact(value)));
+                    self.write(e.span, &mut values, paths)?;
+                    return Ok(values);
+                }
                 let values = self.expr(value, paths)?;
                 let index = self.c.selections.get(&e.span).copied();
                 values
@@ -1431,12 +1444,18 @@ impl<'a> Flow<'_, 'a> {
         if d.policy_guarantees_all() {
             let predicates = d.stages.predicate_ids().collect::<Vec<_>>();
             let constraints = d.flow_constraints();
+            let random = d
+                .policy
+                .as_ref()
+                .is_some_and(|policy| matches!(policy.fallback, Some((BoundaryAction::Random, _))));
+            let random_fact = random.then(|| self.declared(at, &d));
             for (slot, path) in values.iter_mut().zip(paths.iter()) {
                 if path.stopped || path.failed || slot.is_none() {
                     continue;
                 }
-                let corrected = match (d.ty, d.bounds.as_ref()) {
-                    (Type::Int, Some(bounds)) => Fact::Int(Arc::clone(bounds)),
+                let corrected = match (random_fact.as_ref(), d.ty, d.bounds.as_ref()) {
+                    (Some(fact), _, _) => fact.clone(),
+                    (_, Type::Int, Some(bounds)) => Fact::Int(Arc::clone(bounds)),
                     _ => slot.as_ref().unwrap().clone(),
                 };
                 *slot = Some(corrected.with_witnesses(&predicates, &constraints));

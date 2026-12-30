@@ -11,6 +11,7 @@ struct NodeInfo<'a> {
 
 struct Scanner<'a, 'b> {
     names: &'b HashMap<&'a str, usize>,
+    random_types: &'b HashMap<&'a str, &'b Domain<'a>>,
     scopes: Vec<HashSet<&'a str>>,
     integer_bounds: Vec<HashMap<&'a str, (BigInt, BigInt)>>,
     // An operation is reachable when at least one normal path can execute it.
@@ -162,6 +163,42 @@ impl<'a> Scanner<'a, '_> {
         self.reference(name.0, name.1);
     }
 
+    fn may_correct(&self, name: &str, value: Option<&Expr<'a>>) -> bool {
+        let Some(domain) = self.random_types.get(name) else {
+            return false;
+        };
+        if domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets() {
+            return false;
+        }
+        if domain.ty == Type::Int && domain.integer.is_none() && !domain.stages.has_predicates() {
+            if let (Some((lo, hi)), Some(set)) = (
+                value.and_then(|v| self.known_integer(v)),
+                domain.bounds.as_deref(),
+            ) {
+                if lo == hi && set.contains(&lo) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn random_type(&mut self, ty: &TypeExpr<'a>, at: Span, value: Option<&Expr<'a>>) {
+        fn contains(scan: &Scanner<'_, '_>, ty: &TypeExpr<'_>, value: Option<&Expr<'_>>) -> bool {
+            ty.0.iter().any(|part| match part {
+                TypePart::Atom(name, _) => scan.may_correct(name.0, value),
+                TypePart::Array(element, _, _) => contains(scan, element, None),
+                TypePart::Record(fields, _) => fields
+                    .iter()
+                    .any(|field| field.ty.as_ref().is_some_and(|ty| contains(scan, ty, None))),
+                _ => false,
+            })
+        }
+        if self.certain && contains(self, ty, value) {
+            self.effects.push((at, "random correction"));
+        }
+    }
+
     fn known_integer(&self, expr: &Expr<'a>) -> Option<(BigInt, BigInt)> {
         match &expr.node {
             Node::Lit(Value::Int(value)) => Some((value.clone(), value.clone())),
@@ -272,9 +309,9 @@ impl<'a> Scanner<'a, '_> {
 
     fn expr(&mut self, expr: &Expr<'a>) {
         match &expr.node {
-            Node::Draw(at, ty) => {
+            Node::Draw(at, ty, count) => {
                 self.ty(ty);
-                if self.certain {
+                if self.certain && count.as_ref().is_none_or(|n| n != &BigInt::ZERO) {
                     self.effects.push((*at, "draw"));
                 }
             }
@@ -288,6 +325,9 @@ impl<'a> Scanner<'a, '_> {
                         self.effects.push((name.1, "output"));
                     }
                 } else {
+                    if self.certain && self.may_correct(name.0, args.first()) {
+                        self.effects.push((name.1, "random correction"));
+                    }
                     self.name(*name);
                 }
             }
@@ -296,7 +336,19 @@ impl<'a> Scanner<'a, '_> {
                 self.expr(value);
                 self.ty(ty);
             }
-            Node::Select(value, _, _) => self.expr(value),
+            Node::Select(value, _, at) => {
+                if let Node::Read(name) = &value.node {
+                    if self.certain
+                        && !self.local(name.0)
+                        && self.random_types.get(name.0).is_some_and(|domain| {
+                            domain.stages.has_predicates() || domain.stages.has_sets()
+                        })
+                    {
+                        self.effects.push((*at, "random correction"));
+                    }
+                }
+                self.expr(value)
+            }
             Node::Record(entries) => {
                 for (_, value) in entries {
                     self.expr(value);
@@ -342,6 +394,7 @@ impl<'a> Scanner<'a, '_> {
                     let bounds = self.known_integer(value);
                     self.expr(value);
                     if let Annotation::Scalar(ty) = annotation {
+                        self.random_type(ty, name.1, Some(value));
                         self.ty(ty);
                     }
                     self.scopes.last_mut().unwrap().insert(name.0);
@@ -398,6 +451,9 @@ impl<'a> Scanner<'a, '_> {
                             self.effects.push((name.1, "output"));
                         }
                     } else {
+                        if self.certain && self.may_correct(name.0, args.first()) {
+                            self.effects.push((name.1, "random correction"));
+                        }
                         self.name(*name);
                     }
                 }
@@ -467,6 +523,17 @@ pub(super) fn validate<'a>(
         return;
     }
     let mut names = HashMap::new();
+    let random_types = types
+        .iter()
+        .filter_map(|(name, domain)| {
+            let domain = domain.as_ref()?;
+            domain
+                .policy
+                .as_ref()
+                .is_some_and(|policy| matches!(policy.fallback, Some((BoundaryAction::Random, _))))
+                .then_some((*name, domain))
+        })
+        .collect::<HashMap<_, _>>();
     let mut nodes = Vec::new();
     for decl in &file.decls {
         names.entry(decl.name.0).or_insert_with(|| {
@@ -498,6 +565,7 @@ pub(super) fn validate<'a>(
         };
         let mut scan = Scanner {
             names: &names,
+            random_types: &random_types,
             scopes: vec![HashSet::from(["value"])],
             integer_bounds: vec![
                 integer_bounds(types, &decl.ty)
@@ -535,6 +603,7 @@ pub(super) fn validate<'a>(
         };
         let mut scan = Scanner {
             names: &names,
+            random_types: &random_types,
             scopes: vec![
                 function
                     .parameters
@@ -560,8 +629,12 @@ pub(super) fn validate<'a>(
         };
         for parameter in &function.parameters {
             if let Some(ty) = &parameter.ty {
+                scan.random_type(ty, parameter.name.1, None);
                 scan.ty(ty);
             }
+        }
+        if let ReturnType::Scalar(ty) = &function.result {
+            scan.random_type(ty, function.name.1, None);
         }
         if let Some(body) = &function.body {
             scan.statements(&body.body);
@@ -606,6 +679,7 @@ pub(super) fn validate<'a>(
             // or cycle to this site.
             let mut scan = Scanner {
                 names: &names,
+                random_types: &random_types,
                 scopes: vec![HashSet::from(["value"])],
                 integer_bounds: vec![
                     integer_bounds(types, &decl.ty)
@@ -938,6 +1012,20 @@ fn evaluate<'d, 'a>(
             Ok(Some(candidate.clone()))
         }
         ClosedExpr::Select(_, parent, field) => {
+            if let (ClosedExpr::Read(_, type_name), Some(domain)) =
+                (parent.as_ref(), candidate.domain)
+            {
+                if let Type::Enum(owner) = domain.ty {
+                    if domain.enum_names.contains(type_name)
+                        && domain
+                            .variants
+                            .as_ref()
+                            .is_some_and(|variants| variants.contains(field))
+                    {
+                        return Ok(plain(Value::Enum(owner, (*field).into())));
+                    }
+                }
+            }
             let Some(parent) = evaluate(parent, candidate, functions, locals, depth, budget)?
             else {
                 return Ok(None);
@@ -1059,6 +1147,9 @@ fn evaluate<'d, 'a>(
             }
         }
         ClosedExpr::Call(_, name, args) => {
+            if let ("base", [arg]) = (*name, args.as_slice()) {
+                return evaluate(arg, candidate, functions, locals, depth, budget);
+            }
             if let (Some(width), [arg]) = (FixedInt::parse(name), args.as_slice()) {
                 let Some(view) = evaluate(arg, candidate, functions, locals, depth, budget)? else {
                     return Ok(None);
