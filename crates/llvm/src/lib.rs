@@ -10,7 +10,7 @@ mod pe;
 mod target;
 mod toolchain;
 use kakoi_core::ir::{Edge, Inst, Leaf, Op, Program, Type, Value};
-use lower_ir::{Kind, Plan, Repr};
+use lower_ir::{Kind, Plan, Repr, integer_repr};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -118,13 +118,239 @@ fn handle(body: &mut String, ir: &Program, plan: &Plan, reg: usize, label: &str)
     name
 }
 
-fn transfer(body: &mut String, ir: &Program, plan: &Plan, edge: &Edge, label: &str) {
-    for (index, reg) in edge.args.iter().enumerate() {
-        let value = handle(body, ir, plan, *reg, &format!("{label}_{index}"));
-        writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
+fn block_params(ir: &Program, target: usize) -> Vec<usize> {
+    (target + 1..ir.0.len())
+        .take_while(|&id| matches!(ir.0[id].inst, Inst::Param))
+        .collect()
+}
+
+fn edge_value_name(plan: &Plan, reg: usize, param: usize, label: &str, index: usize) -> String {
+    if plan.steps[reg].repr == plan.steps[param].repr {
+        format!("%n{reg}")
+    } else {
+        format!("%edge{label}_{index}")
     }
-    body.push_str("  call void @koi_v1_enter()\n");
+}
+
+fn native_edge_value(
+    body: &mut String,
+    plan: &Plan,
+    reg: usize,
+    param: usize,
+    label: &str,
+    index: usize,
+) {
+    let target = plan.steps[param].repr.unwrap();
+    let name = edge_value_name(plan, reg, param, label, index);
+    native_value(body, plan, reg, target, &name);
+}
+
+fn native_value(body: &mut String, plan: &Plan, reg: usize, target: Repr, name: &str) -> String {
+    let source = plan.steps[reg].repr.unwrap();
+    if source == target {
+        return format!("%n{reg}");
+    }
+    let Repr::NativeInt { signed, bits } = target else {
+        unreachable!("only integer edge widths can differ")
+    };
+    match source {
+        Repr::NativeInt { .. } => {
+            let wide = wide_int(body, plan, reg, &format!("cast{}", &name[1..]));
+            writeln!(body, "  {name} = trunc i128 {wide} to i{bits}").unwrap();
+        }
+        Repr::BigInt => {
+            let conversion = if signed { "i64" } else { "u64" };
+            let raw = format!("%raw{}", &name[1..]);
+            writeln!(
+                body,
+                "  {raw} = call i64 @koi_v1_int_{conversion}(i64 %r{reg})"
+            )
+            .unwrap();
+            if bits < 64 {
+                writeln!(body, "  {name} = trunc i64 {raw} to i{bits}").unwrap();
+            } else {
+                writeln!(body, "  {name} = add i64 0, {raw}").unwrap();
+            }
+        }
+        _ => unreachable!("verified same-type edge representation"),
+    }
+    name.to_owned()
+}
+
+fn incoming_phis(ir: &Program, plan: &Plan) -> BTreeMap<usize, Vec<(String, String)>> {
+    let mut incoming = BTreeMap::<usize, Vec<(String, String)>>::new();
+    let mut add = |edge: &Edge, label: String| {
+        for (index, (param, reg)) in block_params(ir, edge.target)
+            .into_iter()
+            .zip(&edge.args)
+            .enumerate()
+        {
+            if plan.steps[param].kind == Kind::NativeParam {
+                incoming.entry(param).or_default().push((
+                    edge_value_name(plan, *reg, param, &label, index),
+                    label.clone(),
+                ));
+            }
+        }
+    };
+    for (id, step) in ir.0.iter().enumerate() {
+        match &step.inst {
+            Inst::Jump(edge) => add(edge, format!("jump{id}")),
+            Inst::Branch(_, yes, no) => {
+                add(yes, format!("yes{id}"));
+                add(no, format!("no{id}"));
+            }
+            _ => {}
+        }
+    }
+    incoming
+}
+
+fn transfer(
+    body: &mut String,
+    ir: &Program,
+    plan: &Plan,
+    edge: &Edge,
+    label: &str,
+    recycle_arena: bool,
+) {
+    for (index, (param, reg)) in block_params(ir, edge.target)
+        .into_iter()
+        .zip(&edge.args)
+        .enumerate()
+    {
+        if plan.steps[param].kind == Kind::NativeParam {
+            native_edge_value(body, plan, *reg, param, label, index);
+        } else {
+            let value = handle(body, ir, plan, *reg, &format!("{label}_{index}"));
+            writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
+        }
+    }
+    if recycle_arena {
+        body.push_str("  call void @koi_v1_enter()\n");
+    }
     writeln!(body, "  br label %bb{}", edge.target).unwrap();
+}
+
+struct FunctionAbi {
+    parameters: Vec<usize>,
+    result: Option<Type>,
+    native_result: Option<Repr>,
+    native_only: bool,
+}
+
+impl FunctionAbi {
+    fn llvm_result(&self) -> &'static str {
+        match (self.result, self.native_result) {
+            (None, _) => "void",
+            (Some(_), Some(repr)) => repr.llvm(),
+            (Some(_), None) => "i64",
+        }
+    }
+
+    fn typed_arguments(&self, plan: &Plan) -> String {
+        self.parameters
+            .iter()
+            .filter(|&&id| plan.steps[id].kind == Kind::NativeParam)
+            .map(|&id| format!("{} %n{id}", plan.steps[id].repr.unwrap().llvm()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn function_abis(ir: &Program, plan: &Plan) -> Vec<FunctionAbi> {
+    let starts =
+        ir.0.iter()
+            .enumerate()
+            .filter_map(|(id, step)| matches!(step.inst, Inst::Function { .. }).then_some(id))
+            .collect::<Vec<_>>();
+    let mut functions = starts
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let Inst::Function { result, .. } = &ir.0[start].inst else {
+                unreachable!()
+            };
+            let result = *result;
+            let end = starts.get(index + 1).copied().unwrap_or(ir.0.len());
+            let parameters = block_params(ir, start + 1);
+            let mut native_result = match result {
+                Some(Type::Bool) => Some(Repr::Bool),
+                Some(Type::Char) => Some(Repr::UnicodeScalar),
+                Some(Type::Float) => Some(Repr::Binary64),
+                Some(Type::Int) => {
+                    let fact = ir.0[start + 1..end]
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, step)| matches!(step.inst, Inst::Return(Some(_))))
+                        .fold(facts::Fact::Unreachable, |result, (offset, _)| {
+                            result.join(&plan.steps[start + 1 + offset].fact)
+                        });
+                    integer_repr(&fact)
+                }
+                _ => None,
+            };
+            if result == Some(Type::Int)
+                && ir.0.iter().enumerate().any(|(id, step)| {
+                    matches!(&step.inst, Inst::Call { function, .. } if *function == index)
+                        && (plan.steps[id].kind != Kind::NativeCall
+                            || plan.steps[id].repr != native_result)
+                })
+            {
+                native_result = None;
+            }
+            let native_only = parameters
+                .iter()
+                .all(|&id| plan.steps[id].kind == Kind::NativeParam)
+                && (result.is_none() || native_result.is_some())
+                && ir.0[start + 1..end]
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, step)| {
+                        let kind = plan.steps[start + 1 + offset].kind;
+                        match &step.inst {
+                            Inst::Block
+                            | Inst::Jump(_)
+                            | Inst::Branch(..)
+                            | Inst::Return(_)
+                            | Inst::Exit => true,
+                            Inst::Param => kind == Kind::NativeParam,
+                            Inst::Const(_) => kind == Kind::NativeConst,
+                            Inst::Apply(..) => kind == Kind::NativeApply,
+                            Inst::Call { .. } => step.ty.is_none() || kind == Kind::NativeCall,
+                            _ => false,
+                        }
+                    });
+            FunctionAbi {
+                parameters,
+                result,
+                native_result,
+                native_only,
+            }
+        })
+        .collect::<Vec<_>>();
+    // A native-only function may call another native-only function, including
+    // a mutually recursive one. Remove any caller that reaches a generic
+    // callee until the call graph reaches its greatest fixed point.
+    loop {
+        let mut changed = false;
+        for (index, &start) in starts.iter().enumerate() {
+            if !functions[index].native_only {
+                continue;
+            }
+            let end = starts.get(index + 1).copied().unwrap_or(ir.0.len());
+            if ir.0[start + 1..end].iter().any(|step| {
+                matches!(&step.inst, Inst::Call { function, .. } if !functions[*function].native_only)
+            }) {
+                functions[index].native_only = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    functions
 }
 
 const FINISH: &str = "  call void @koi_v1_finish()\n  ret i32 0\n";
@@ -189,12 +415,177 @@ fn native_constant(
     }
 }
 
+/// Every supported native integer, including u64::MAX, fits as a signed
+/// i128. Promote before arithmetic so LLVM never observes narrow overflow.
+fn wide_int(body: &mut String, plan: &Plan, reg: usize, label: &str) -> String {
+    let Repr::NativeInt { signed, bits } = plan.steps[reg].repr.unwrap() else {
+        unreachable!("verified native integer operand")
+    };
+    let name = format!("%wide{label}");
+    let extension = if signed { "sext" } else { "zext" };
+    writeln!(body, "  {name} = {extension} i{bits} %n{reg} to i128").unwrap();
+    name
+}
+
+fn integer_op_width(plan: &Plan, id: usize, op: Op, args: &[usize]) -> (u8, bool) {
+    let mut facts = args
+        .iter()
+        .map(|&reg| plan.steps[reg].fact.as_int().expect("native integer fact"))
+        .collect::<Vec<_>>();
+    if matches!(
+        op,
+        Op::Neg | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
+    ) {
+        facts.push(plan.steps[id].fact.as_int().expect("native result fact"));
+    }
+    for bits in [8, 16, 32, 64] {
+        if facts.iter().all(|fact| fact.fits_signed(bits)) {
+            if matches!(op, Op::Div | Op::Rem) {
+                let minimum = kakoi_core::BigInt::from(-(1_i128 << (bits - 1)));
+                let minus_one = kakoi_core::BigInt::from(-1);
+                let numerator = facts[0];
+                let divisor = facts[1];
+                if numerator.lower.as_ref().is_some_and(|lo| lo <= &minimum)
+                    && numerator.upper.as_ref().is_some_and(|hi| hi >= &minimum)
+                    && divisor.lower.as_ref().is_some_and(|lo| lo <= &minus_one)
+                    && divisor.upper.as_ref().is_some_and(|hi| hi >= &minus_one)
+                {
+                    return (if bits == 64 { 128 } else { bits * 2 }, true);
+                }
+            }
+            return (bits, true);
+        }
+        if facts.iter().all(|fact| fact.fits_unsigned(bits)) {
+            return (bits, false);
+        }
+    }
+    // Any pair of supported native integers and a native result fits signed
+    // i128 except a u64*u64 product exceeding i128, which cannot have a
+    // proven <=64-bit result and is therefore never a NativeApply.
+    (128, true)
+}
+
+fn promote_int(body: &mut String, plan: &Plan, reg: usize, bits: u8, label: &str) -> String {
+    let Repr::NativeInt {
+        signed,
+        bits: source_bits,
+    } = plan.steps[reg].repr.unwrap()
+    else {
+        unreachable!("verified native integer operand")
+    };
+    if source_bits == bits {
+        return format!("%n{reg}");
+    }
+    let name = format!("%promote{label}");
+    let instruction = if source_bits < bits {
+        if signed { "sext" } else { "zext" }
+    } else {
+        "trunc"
+    };
+    writeln!(
+        body,
+        "  {name} = {instruction} i{source_bits} %n{reg} to i{bits}"
+    )
+    .unwrap();
+    name
+}
+
 fn native_apply(body: &mut String, ir: &Program, plan: &Plan, id: usize, op: Op, args: &[usize]) {
     let repr = plan.steps[id].repr.unwrap();
     let a = format!("%n{}", args[0]);
     let b = args.get(1).map(|r| format!("%n{r}"));
     let result = format!("%n{id}");
     use Op::*;
+    if ir.0[args[0]].ty == Some(Type::Int) {
+        let (bits, signed) = integer_op_width(plan, id, op, args);
+        let lhs = promote_int(body, plan, args[0], bits, &format!("{id}a"));
+        let rhs = args
+            .get(1)
+            .map(|reg| promote_int(body, plan, *reg, bits, &format!("{id}b")));
+        match op {
+            Eq | Ne | Lt | Le | Gt | Ge => {
+                let predicate = match op {
+                    Eq => "eq",
+                    Ne => "ne",
+                    Lt => {
+                        if signed {
+                            "slt"
+                        } else {
+                            "ult"
+                        }
+                    }
+                    Le => {
+                        if signed {
+                            "sle"
+                        } else {
+                            "ule"
+                        }
+                    }
+                    Gt => {
+                        if signed {
+                            "sgt"
+                        } else {
+                            "ugt"
+                        }
+                    }
+                    _ => {
+                        if signed {
+                            "sge"
+                        } else {
+                            "uge"
+                        }
+                    }
+                };
+                writeln!(
+                    body,
+                    "  {result} = icmp {predicate} i{bits} {lhs}, {}",
+                    rhs.unwrap()
+                )
+                .unwrap();
+            }
+            Neg | Add | Sub | Mul | Div | Rem => {
+                if matches!(op, Div | Rem) {
+                    let divisor = rhs.as_ref().unwrap();
+                    writeln!(body, "  %zero{id} = icmp eq i{bits} {divisor}, 0").unwrap();
+                    writeln!(
+                        body,
+                        "  br i1 %zero{id}, label %divzero{id}, label %nonzero{id}"
+                    )
+                    .unwrap();
+                    writeln!(body, "divzero{id}:").unwrap();
+                    body.push_str("  call void @koi_v1_zero_divisor()\n  unreachable\n");
+                    writeln!(body, "nonzero{id}:").unwrap();
+                }
+                let (instruction, lhs, rhs) = match op {
+                    Neg => ("sub", "0".to_owned(), lhs),
+                    Add => ("add", lhs, rhs.unwrap()),
+                    Sub => ("sub", lhs, rhs.unwrap()),
+                    Mul => ("mul", lhs, rhs.unwrap()),
+                    Div => (if signed { "sdiv" } else { "udiv" }, lhs, rhs.unwrap()),
+                    Rem => (if signed { "srem" } else { "urem" }, lhs, rhs.unwrap()),
+                    _ => unreachable!(),
+                };
+                writeln!(body, "  %exact{id} = {instruction} i{bits} {lhs}, {rhs}").unwrap();
+                let Repr::NativeInt {
+                    bits: result_bits, ..
+                } = repr
+                else {
+                    unreachable!("verified native integer result")
+                };
+                if result_bits < bits {
+                    writeln!(
+                        body,
+                        "  {result} = trunc i{bits} %exact{id} to i{result_bits}"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(body, "  {result} = add i{bits} 0, %exact{id}").unwrap();
+                }
+            }
+            _ => unreachable!("verified native integer operation"),
+        }
+        return;
+    }
     match op {
         Not => writeln!(body, "  {result} = xor i1 {a}, true").unwrap(),
         Both | Either => writeln!(
@@ -292,12 +683,26 @@ fn unbox_runtime_scalar(body: &mut String, plan: &Plan, id: usize) {
             .unwrap();
             writeln!(body, "  %n{id} = bitcast i64 %bits{id} to double").unwrap();
         }
+        Some(Repr::NativeInt { signed, bits }) => {
+            let conversion = if signed { "i64" } else { "u64" };
+            writeln!(
+                body,
+                "  %raw{id} = call i64 @koi_v1_int_{conversion}(i64 %r{id})"
+            )
+            .unwrap();
+            if bits < 64 {
+                writeln!(body, "  %n{id} = trunc i64 %raw{id} to i{bits}").unwrap();
+            } else {
+                writeln!(body, "  %n{id} = add i64 0, %raw{id}").unwrap();
+            }
+        }
         _ => {}
     }
 }
 
 fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     let plan = Plan::build(ir)?;
+    let functions = function_abis(ir, &plan);
     let variants =
         ir.0.iter()
             .filter_map(|step| match &step.inst {
@@ -328,6 +733,8 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         declare i64 @koi_v1_bool(i8 zeroext)\n\
         declare i64 @koi_v1_i64(i64)\n\
         declare i64 @koi_v1_u64(i64)\n\
+        declare i64 @koi_v1_int_i64(i64)\n\
+        declare i64 @koi_v1_int_u64(i64)\n\
         declare zeroext i8 @koi_v1_condition(i64)\n\
         declare i64 @koi_v1_char(i32)\n\
         declare i32 @koi_v1_char_scalar(i64)\n\
@@ -336,8 +743,9 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         declare i64 @koi_v1_enum(i64, ptr, i64)\n",
         target.layout, target.triple
     );
+    header.push_str("declare void @koi_v1_zero_divisor()\n");
     let mut body = if module {
-        header.push_str("declare void @koi_v1_call_enter()\ndeclare i64 @koi_v1_call_leave(i64, i8 zeroext)\ndeclare void @koi_v1_trap()\n");
+        header.push_str("declare void @koi_v1_call_enter()\ndeclare i64 @koi_v1_call_leave(i64, i8 zeroext)\ndeclare void @koi_v1_depth_enter()\ndeclare void @koi_v1_depth_leave()\ndeclare void @koi_v1_trap()\n");
         String::new()
     } else {
         String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n")
@@ -355,11 +763,13 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         }
     }
     let mut param = 0;
+    let phis = incoming_phis(ir, &plan);
     let mut declared = BTreeSet::new();
     let globals = ir.draw_globals();
     let mut populations = BTreeMap::new();
     let mut function_index = 0;
     let mut main_index = None;
+    let mut current_function = None;
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
         if plan.steps[id].kind == Kind::NativeConst {
@@ -391,9 +801,13 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 if name == "main" {
                     main_index = Some(function_index);
                 }
+                current_function = Some(function_index);
+                let abi = &functions[function_index];
                 writeln!(
                     body,
-                    "define internal i64 @kakoi_fn{function_index}() {{\nentry:\n  br label %bb{}",
+                    "define internal {} @kakoi_fn{function_index}({}) {{\nentry:\n  br label %bb{}",
+                    abi.llvm_result(),
+                    abi.typed_arguments(&plan),
                     id + 1
                 )
                 .unwrap();
@@ -402,14 +816,45 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
             Inst::Block => {
                 param = 0;
                 writeln!(body, "bb{id}:").unwrap();
+                let is_entry = id > 0 && matches!(ir.0[id - 1].inst, Inst::Function { .. });
+                for parameter in block_params(ir, id) {
+                    if is_entry {
+                        continue;
+                    }
+                    if plan.steps[parameter].kind == Kind::NativeParam {
+                        let incoming = phis[&parameter]
+                            .iter()
+                            .map(|(value, predecessor)| format!("[ {value}, %{predecessor} ]"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        writeln!(
+                            body,
+                            "  %n{parameter} = phi {} {incoming}",
+                            plan.steps[parameter].repr.unwrap().llvm()
+                        )
+                        .unwrap();
+                    }
+                }
             }
             Inst::Param => {
-                // koi_v1_enter assigns consecutive handles to the selected
-                // edge's arguments. No predecessor handles survive the edge.
-                writeln!(body, "  %r{id} = add i64 0, {param}").unwrap();
-                param += 1;
+                if plan.steps[id].kind != Kind::NativeParam {
+                    // Only boxed parameters occupy positions in the recycled
+                    // arena. Native parameters are LLVM phi values above.
+                    writeln!(body, "  %r{id} = add i64 0, {param}").unwrap();
+                    param += 1;
+                }
             }
-            Inst::Jump(edge) => transfer(&mut body, ir, &plan, edge, &format!("j{id}")),
+            Inst::Jump(edge) => {
+                writeln!(body, "  br label %jump{id}\njump{id}:").unwrap();
+                transfer(
+                    &mut body,
+                    ir,
+                    &plan,
+                    edge,
+                    &format!("jump{id}"),
+                    current_function.is_none_or(|index| !functions[index].native_only),
+                );
+            }
             Inst::Branch(cond, yes, no) => {
                 if plan.steps[*cond].repr == Some(Repr::Bool) {
                     writeln!(body, "  %test{id} = or i1 false, %n{cond}").unwrap();
@@ -425,27 +870,79 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 // Distinct edge blocks also handle two different transfers
                 // from the same branch into the very same join.
                 writeln!(body, "yes{id}:").unwrap();
-                transfer(&mut body, ir, &plan, yes, &format!("y{id}"));
+                let recycle = current_function.is_none_or(|index| !functions[index].native_only);
+                transfer(&mut body, ir, &plan, yes, &format!("yes{id}"), recycle);
                 writeln!(body, "no{id}:").unwrap();
-                transfer(&mut body, ir, &plan, no, &format!("n{id}"));
+                transfer(&mut body, ir, &plan, no, &format!("no{id}"), recycle);
             }
             Inst::Exit if module => {
-                writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 0, i8 zeroext 0)\n  ret i64 %rv{id}").unwrap();
+                if functions[current_function.unwrap()].native_only {
+                    body.push_str("  call void @koi_v1_depth_leave()\n");
+                } else {
+                    body.push_str("  call i64 @koi_v1_call_leave(i64 0, i8 zeroext 0)\n");
+                }
+                body.push_str("  ret void\n");
             }
             Inst::Exit => body.push_str(FINISH),
             Inst::Call { function, args } => {
-                for (index, reg) in args.iter().enumerate() {
-                    let value = handle(&mut body, ir, &plan, *reg, &format!("c{id}_{index}"));
-                    writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
+                let callee = &functions[*function];
+                let mut typed = Vec::new();
+                for (index, (reg, parameter)) in args.iter().zip(&callee.parameters).enumerate() {
+                    if plan.steps[*parameter].kind == Kind::NativeParam {
+                        let target = plan.steps[*parameter].repr.unwrap();
+                        let value = native_value(
+                            &mut body,
+                            &plan,
+                            *reg,
+                            target,
+                            &format!("%call{id}_{index}"),
+                        );
+                        typed.push(format!("{} {value}", target.llvm()));
+                    } else {
+                        let value = handle(&mut body, ir, &plan, *reg, &format!("c{id}_{index}"));
+                        writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
+                    }
                 }
-                body.push_str("  call void @koi_v1_call_enter()\n");
-                writeln!(body, "  %r{id} = call i64 @kakoi_fn{function}()").unwrap();
+                if callee.native_only {
+                    body.push_str("  call void @koi_v1_depth_enter()\n");
+                } else {
+                    body.push_str("  call void @koi_v1_call_enter()\n");
+                }
+                let operands = typed.join(", ");
+                if step.ty.is_none() {
+                    writeln!(body, "  call void @kakoi_fn{function}({operands})").unwrap();
+                } else if plan.steps[id].kind == Kind::NativeCall {
+                    writeln!(
+                        body,
+                        "  %n{id} = call {} @kakoi_fn{function}({operands})",
+                        callee.llvm_result()
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(body, "  %r{id} = call i64 @kakoi_fn{function}({operands})").unwrap();
+                }
             }
             Inst::Return(value) => {
-                let (reg, present) = value.map_or(("0".to_owned(), 0), |r| {
-                    (handle(&mut body, ir, &plan, r, &format!("ret{id}")), 1)
+                let abi = &functions[current_function.unwrap()];
+                let native_return = abi.native_result.map(|repr| {
+                    native_value(&mut body, &plan, value.unwrap(), repr, &format!("%ret{id}"))
                 });
-                writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 {reg}, i8 zeroext {present})\n  ret i64 %rv{id}").unwrap();
+                if abi.native_only {
+                    body.push_str("  call void @koi_v1_depth_leave()\n");
+                } else if abi.native_result.is_some() {
+                    body.push_str("  call i64 @koi_v1_call_leave(i64 0, i8 zeroext 0)\n");
+                }
+                if let Some(repr) = abi.native_result {
+                    writeln!(body, "  ret {} {}", repr.llvm(), native_return.unwrap()).unwrap();
+                } else if abi.result.is_some() {
+                    let reg = handle(&mut body, ir, &plan, value.unwrap(), &format!("ret{id}"));
+                    writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 {reg}, i8 zeroext 1)\n  ret i64 %rv{id}").unwrap();
+                } else {
+                    if !abi.native_only {
+                        body.push_str("  call i64 @koi_v1_call_leave(i64 0, i8 zeroext 0)\n");
+                    }
+                    body.push_str("  ret void\n");
+                }
             }
             Inst::Trap => body.push_str("  call void @koi_v1_trap()\n  unreachable\n"),
             Inst::Const(Value::Float(x)) => {
@@ -617,8 +1114,13 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         if let Some(seed) = seed {
             writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
         }
-        body.push_str("  call void @koi_v1_call_enter()\n");
-        writeln!(body, "  call i64 @kakoi_fn{}()", main_index.unwrap()).unwrap();
+        let main = main_index.unwrap();
+        if functions[main].native_only {
+            body.push_str("  call void @koi_v1_depth_enter()\n");
+        } else {
+            body.push_str("  call void @koi_v1_call_enter()\n");
+        }
+        writeln!(body, "  call void @kakoi_fn{main}()").unwrap();
         body.push_str(FINISH);
     } else if !ir.has_blocks() {
         body.push_str(FINISH);

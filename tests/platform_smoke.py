@@ -169,6 +169,16 @@ def main():
             "fn main(){print(f(?int[0..2]),f(?int[0..2]));}", encoding="utf-8")
         same_execution(driver, functions, cwd=place, env=env, expected=0, seed="2026")
 
+        # Mix a native integer and boolean with a staged aggregate argument.
+        # This exercises the typed private ABI on every qualified host.
+        functions.write_text(
+            'fn step(n:int,b:bool,s:string)->int{'
+            'if(b){print(s);return n+1;}return n-1;}'
+            'fn main(){print(step(7,true,"A"),step(7,false,"B"));}',
+            encoding="utf-8")
+        assert same_execution(driver, functions, cwd=place, env=env, expected=0).stdout == (
+            b"A\n8 6\n")
+
         functions.write_text(
             "fn first()->int{for(i in int[1..1000000000000000]){"
             "for(j in int[3..4]){let ignored:bool=?bool;"

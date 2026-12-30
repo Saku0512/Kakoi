@@ -1,10 +1,7 @@
 //! A verified representation plan between semantic KIR and LLVM text. KIR
 //! retains the language contract; this layer decides where boxing occurs.
 use crate::facts::{self, Fact};
-use kakoi_core::{
-    BigInt,
-    ir::{Inst, Op, Program, Type, Value},
-};
+use kakoi_core::ir::{Inst, Op, Program, Type, Value};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +65,8 @@ pub(crate) enum Conversion {
     Direct,
     ReuseHandle,
     Box,
+    WidenOrNarrow,
+    UnboxInt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +79,8 @@ pub(crate) struct Use {
 pub(crate) enum Kind {
     NativeConst,
     NativeApply,
+    NativeParam,
+    NativeCall,
     Runtime,
 }
 
@@ -173,10 +174,26 @@ fn runtime_repr(ty: Type) -> Repr {
     }
 }
 
-fn integer_repr(fact: &Fact, value: &BigInt) -> Option<Repr> {
-    let fact = fact
-        .as_int()
-        .filter(|fact| fact.singleton() == Some(value))?;
+fn proven_runtime_repr(ty: Type, fact: &Fact) -> Repr {
+    if ty == Type::Int {
+        integer_repr(fact).unwrap_or(Repr::BigInt)
+    } else {
+        runtime_repr(ty)
+    }
+}
+
+fn native_param_repr(ty: Type, fact: &Fact) -> Option<Repr> {
+    match ty {
+        Type::Bool => Some(Repr::Bool),
+        Type::Char => Some(Repr::UnicodeScalar),
+        Type::Float => Some(Repr::Binary64),
+        Type::Int => integer_repr(fact),
+        _ => None,
+    }
+}
+
+pub(crate) fn integer_repr(fact: &Fact) -> Option<Repr> {
+    let fact = fact.as_int()?;
     for bits in [8, 16, 32, 64] {
         if fact.fits_signed(bits) {
             return Some(Repr::NativeInt { signed: true, bits });
@@ -191,10 +208,34 @@ fn integer_repr(fact: &Fact, value: &BigInt) -> Option<Repr> {
     None
 }
 
-fn native_apply(op: Op, args: &[usize], reps: &[Option<Repr>], ir: &Program) -> Option<Repr> {
+fn integer_call_repr(ir: &Program, facts: &[Fact], function: usize) -> Option<Repr> {
+    let mut result = None;
+    for (id, step) in ir.0.iter().enumerate() {
+        if matches!(&step.inst, Inst::Call { function: callee, .. } if *callee == function) {
+            let repr = integer_repr(&facts[id])?;
+            if result.is_some_and(|previous| previous != repr) {
+                return None;
+            }
+            result = Some(repr);
+        }
+    }
+    result
+}
+
+fn native_apply(
+    op: Op,
+    args: &[usize],
+    reps: &[Option<Repr>],
+    ir: &Program,
+    fact: &Fact,
+) -> Option<Repr> {
     use Op::*;
     let types = args.iter().map(|r| ir.0[*r].ty).collect::<Vec<_>>();
     let all = |repr| args.iter().all(|r| reps[*r] == Some(repr));
+    let native_ints = || {
+        args.iter()
+            .all(|r| matches!(reps[*r], Some(Repr::NativeInt { .. })))
+    };
     match (op, types.as_slice()) {
         (Not, [Some(Type::Bool)]) if all(Repr::Bool) => Some(Repr::Bool),
         (Both | Either, [Some(Type::Bool), Some(Type::Bool)]) if all(Repr::Bool) => {
@@ -220,6 +261,13 @@ fn native_apply(op: Op, args: &[usize], reps: &[Option<Repr>], ir: &Program) -> 
         (Eq | Ne | Lt | Le | Gt | Ge, [Some(Type::Enum(a)), Some(Type::Enum(b))])
             if a == b && all(Repr::EnumTag(*a)) =>
         {
+            Some(Repr::Bool)
+        }
+        (Neg, [Some(Type::Int)]) if native_ints() => integer_repr(fact),
+        (Add | Sub | Mul | Div | Rem, [Some(Type::Int), Some(Type::Int)]) if native_ints() => {
+            integer_repr(fact)
+        }
+        (Eq | Ne | Lt | Le | Gt | Ge, [Some(Type::Int), Some(Type::Int)]) if native_ints() => {
             Some(Repr::Bool)
         }
         (Choose, [Some(Type::Bool), Some(a), Some(b)])
@@ -256,7 +304,7 @@ impl Plan {
         let mut representations = Vec::with_capacity(ir.0.len());
         for (id, source) in ir.0.iter().enumerate() {
             let native_result = if let Inst::Apply(op, args) = &source.inst {
-                native_apply(*op, args, &representations, ir)
+                native_apply(*op, args, &representations, ir, &facts[id])
             } else {
                 None
             };
@@ -267,15 +315,30 @@ impl Plan {
                 (Inst::Const(Value::Enum(owner, _)), _) => {
                     (Some(Repr::EnumTag(*owner)), Kind::NativeConst)
                 }
-                (Inst::Const(Value::Int(n)), _) if integer_repr(&facts[id], n).is_some() => {
-                    (integer_repr(&facts[id], n), Kind::NativeConst)
+                (Inst::Const(Value::Int(_)), _) if integer_repr(&facts[id]).is_some() => {
+                    (integer_repr(&facts[id]), Kind::NativeConst)
                 }
                 (Inst::Apply(..), _) if native_result.is_some() => {
                     (native_result, Kind::NativeApply)
                 }
-                (_, ty) => (ty.map(runtime_repr), Kind::Runtime),
+                (Inst::Param, Some(ty)) => match native_param_repr(ty, &facts[id]) {
+                    Some(repr) => (Some(repr), Kind::NativeParam),
+                    None => (Some(runtime_repr(ty)), Kind::Runtime),
+                },
+                (Inst::Call { function, .. }, Some(Type::Int))
+                    if integer_call_repr(ir, &facts, *function).is_some() =>
+                {
+                    (integer_call_repr(ir, &facts, *function), Kind::NativeCall)
+                }
+                (Inst::Call { .. }, Some(ty @ (Type::Bool | Type::Char | Type::Float))) => {
+                    (native_param_repr(ty, &facts[id]), Kind::NativeCall)
+                }
+                (_, ty) => (
+                    ty.map(|ty| proven_runtime_repr(ty, &facts[id])),
+                    Kind::Runtime,
+                ),
             };
-            let uses = expected_uses(ir, id, kind, &steps, repr);
+            let uses = expected_uses(ir, id, kind, &steps, &facts);
             representations.push(repr);
             steps.push(Step {
                 repr,
@@ -314,7 +377,7 @@ impl Plan {
                 return Err(format!("representation mismatch at %{id}"));
             }
             let previous = &self.steps[..id];
-            let expected = expected_uses(ir, id, step.kind, previous, step.repr);
+            let expected = expected_uses(ir, id, step.kind, previous, &proven_facts);
             if step.uses != expected {
                 return Err(format!("operand conversion mismatch at %{id}"));
             }
@@ -329,13 +392,31 @@ impl Plan {
                 (Inst::Const(Value::Enum(owner, _)), Kind::NativeConst) => {
                     step.repr == Some(Repr::EnumTag(*owner))
                 }
-                (Inst::Const(Value::Int(n)), Kind::NativeConst) => {
-                    step.repr == integer_repr(&step.fact, n)
+                (Inst::Const(Value::Int(_)), Kind::NativeConst) => {
+                    step.repr == integer_repr(&step.fact)
                 }
                 (Inst::Apply(op, args), Kind::NativeApply) => {
-                    native_apply(*op, args, &representations, ir) == step.repr
+                    native_apply(*op, args, &representations, ir, &step.fact) == step.repr
                 }
-                (_, Kind::Runtime) => step.repr == source.ty.map(runtime_repr),
+                (Inst::Param, Kind::NativeParam) => {
+                    step.repr == source.ty.and_then(|ty| native_param_repr(ty, &step.fact))
+                }
+                (Inst::Call { function, .. }, Kind::NativeCall) => {
+                    let expected = match source.ty {
+                        Some(Type::Int) => integer_call_repr(ir, &proven_facts, *function),
+                        Some(ty) => native_param_repr(ty, &step.fact),
+                        None => None,
+                    };
+                    step.repr == expected
+                }
+                (_, Kind::Runtime) => {
+                    let expected = if matches!(source.inst, Inst::Param) {
+                        source.ty.map(runtime_repr)
+                    } else {
+                        source.ty.map(|ty| proven_runtime_repr(ty, &step.fact))
+                    };
+                    step.repr == expected
+                }
                 _ => false,
             };
             if !eligible {
@@ -368,48 +449,102 @@ impl Plan {
     }
 }
 
-fn expected_uses(
-    ir: &Program,
-    id: usize,
-    kind: Kind,
-    prior: &[Step],
-    _repr: Option<Repr>,
-) -> Vec<Use> {
+fn expected_uses(ir: &Program, id: usize, kind: Kind, prior: &[Step], facts: &[Fact]) -> Vec<Use> {
     let inst = &ir.0[id].inst;
-    let (values, direct): (Vec<usize>, usize) = match inst {
-        Inst::Apply(_, args) => (
-            args.clone(),
-            if kind == Kind::NativeApply {
-                args.len()
-            } else {
-                0
-            },
-        ),
-        Inst::Jump(edge) => (edge.args.clone(), 0),
+    let edge_uses = |edge: &kakoi_core::ir::Edge| {
+        let params = (edge.target + 1..ir.0.len())
+            .take_while(|&param| matches!(ir.0[param].inst, Inst::Param));
+        edge.args
+            .iter()
+            .copied()
+            .zip(params)
+            .map(|(reg, param)| {
+                (
+                    reg,
+                    ir.0[param]
+                        .ty
+                        .and_then(|ty| native_param_repr(ty, &facts[param])),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let values: Vec<(usize, Option<Repr>)> = match inst {
+        Inst::Apply(_, args) => args
+            .iter()
+            .map(|&reg| {
+                (
+                    reg,
+                    (kind == Kind::NativeApply)
+                        .then_some(prior[reg].repr)
+                        .flatten(),
+                )
+            })
+            .collect(),
+        Inst::Jump(edge) => edge_uses(edge),
         Inst::Branch(cond, yes, no) => {
-            let mut args = vec![*cond];
-            args.extend(&yes.args);
-            args.extend(&no.args);
-            (args, usize::from(prior[*cond].repr == Some(Repr::Bool)))
+            let mut args = vec![(*cond, Some(Repr::Bool))];
+            args.extend(edge_uses(yes));
+            args.extend(edge_uses(no));
+            args
         }
-        Inst::Call { args, .. } | Inst::Print(args) => (args.clone(), 0),
-        Inst::Return(Some(reg)) => (vec![*reg], 0),
-        Inst::Array { elements, .. } => (elements.clone(), 0),
-        Inst::Record { fields, .. } => (fields.clone(), 0),
-        Inst::Field { record, .. } => (vec![*record], 0),
-        _ => (vec![], 0),
+        Inst::Call { function, args } => {
+            let start =
+                ir.0.iter()
+                    .enumerate()
+                    .filter_map(|(index, step)| {
+                        matches!(step.inst, Inst::Function { .. }).then_some(index)
+                    })
+                    .nth(*function)
+                    .expect("verified callee");
+            args.iter()
+                .copied()
+                .zip(start + 2..start + 2 + args.len())
+                .map(|(reg, param)| {
+                    (
+                        reg,
+                        ir.0[param]
+                            .ty
+                            .and_then(|ty| native_param_repr(ty, &facts[param])),
+                    )
+                })
+                .collect()
+        }
+        Inst::Return(Some(reg)) => {
+            let native = match ir.0[..id].iter().rev().find_map(|step| {
+                if let Inst::Function { result, .. } = &step.inst {
+                    Some(*result)
+                } else {
+                    None
+                }
+            }) {
+                Some(Some(Type::Bool)) => Some(Repr::Bool),
+                Some(Some(Type::Char)) => Some(Repr::UnicodeScalar),
+                Some(Some(Type::Float)) => Some(Repr::Binary64),
+                _ => None,
+            };
+            vec![(*reg, native)]
+        }
+        Inst::Print(args) => args.iter().map(|&reg| (reg, None)).collect(),
+        Inst::Array { elements, .. } => elements.iter().map(|&reg| (reg, None)).collect(),
+        Inst::Record { fields, .. } => fields.iter().map(|&reg| (reg, None)).collect(),
+        Inst::Field { record, .. } => vec![(*record, None)],
+        _ => vec![],
     };
     values
         .into_iter()
-        .enumerate()
-        .map(|(index, reg)| Use {
+        .map(|(reg, target)| Use {
             reg,
-            conversion: if index < direct || !prior[reg].repr.is_some_and(Repr::native) {
-                Conversion::Direct
-            } else if prior[reg].kind == Kind::Runtime {
-                Conversion::ReuseHandle
-            } else {
-                Conversion::Box
+            conversion: match (prior[reg].repr, target) {
+                (Some(source), Some(target)) if source == target => Conversion::Direct,
+                (Some(Repr::NativeInt { .. }), Some(Repr::NativeInt { .. })) => {
+                    Conversion::WidenOrNarrow
+                }
+                (Some(Repr::BigInt), Some(Repr::NativeInt { .. })) => Conversion::UnboxInt,
+                (Some(source), None) if source.native() && prior[reg].kind != Kind::Runtime => {
+                    Conversion::Box
+                }
+                (Some(source), None) if source.native() => Conversion::ReuseHandle,
+                _ => Conversion::Direct,
             },
         })
         .collect()
