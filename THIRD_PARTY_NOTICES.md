@@ -4,7 +4,7 @@ These notices accompany the Linux x86-64 compiler, driver and static runtime. Ka
 
 ## Cargo dependencies
 
-The following inventory covers the active normal and build dependencies of the locked workspace across qualified native targets. The build helper `autocfg` is included for completeness. Target-specific crates appear in a generated distribution notice only when selected for that target. Each crate archive is available at `https://crates.io/crates/NAME/VERSION`.
+The following inventory covers the active normal and build dependencies of the locked workspace for `x86_64-unknown-linux-gnu`. The build helper `autocfg` is included for completeness. Each crate archive is available at `https://crates.io/crates/NAME/VERSION`.
 
 | Package | Version | Declared license | Copyright notices |
 | --- | --- | --- | --- |
@@ -31,8 +31,15 @@ The following inventory covers the active normal and build dependencies of the l
 | `wasm-bindgen-macro` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
 | `wasm-bindgen-macro-support` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
 | `wasm-bindgen-shared` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
-| `winapi` | `0.3.9` | `MIT/Apache-2.0` | Copyright (c) 2015-2018 The winapi-rs Developers |
 | `zmij` | `1.0.23` | `MIT` | No copyright line in the MIT file. |
+
+## Windows Cargo dependencies
+
+These additional packages are selected for `x86_64-pc-windows-msvc`. The generated notice for each target contains only its selected dependencies.
+
+| Package | Version | Declared license | Copyright notices |
+| --- | --- | --- | --- |
+| `winapi` | `0.3.9` | `MIT/Apache-2.0` | Copyright (c) 2015-2018 The winapi-rs Developers |
 
 ## Rust runtime components
 

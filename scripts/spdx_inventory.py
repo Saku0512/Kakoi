@@ -8,6 +8,15 @@ SOURCE_REPOSITORY = "https://github.com/Saku0512/Kakoi"
 SHIPPED_WORKSPACE = {"kakoi-cli", "kakoi-runtime"}
 
 
+def spdx_license_expression(declared):
+    # Older Cargo manifests use this slash spelling for a choice of licenses.
+    if declared == "MIT/Apache-2.0":
+        return "MIT OR Apache-2.0"
+    if "/" in declared:
+        raise ValueError(f"unreviewed Cargo SPDX license declaration: {declared}")
+    return declared
+
+
 def require_crates_io(source):
     if source != CRATES_IO_SOURCE:
         raise ValueError(f"unsupported Cargo registry for crates.io PURL: {source}")

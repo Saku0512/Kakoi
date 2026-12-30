@@ -24,7 +24,8 @@ from package import WORKSPACE
 from spdx_inventory import (SHIPPED_WORKSPACE, cargo_external_refs, cargo_key,
                             check_cargo_graph, check_cargo_purls, check_file_checksums,
                             file_checksums, paired_dependencies_ref, parse_cargo_tree, reachable,
-                            require_crates_io, resolved_cargo_graph, source_info)
+                            require_crates_io, resolved_cargo_graph, source_info,
+                            spdx_license_expression)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,8 +151,11 @@ def check_system_observations(observations):
 
 def reviewed_cargo():
     text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
-    table = text.partition("## Cargo dependencies\n")[2].partition("\n## ")[0]
-    rows = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| (.+) \|$", table, re.M)
+    rows = []
+    for section in ("Cargo dependencies", "Windows Cargo dependencies"):
+        table = text.partition(f"## {section}\n")[2].partition("\n## ")[0]
+        rows.extend(re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| (.+) \|$",
+                               table, re.M))
     result = {(name, version): (license_id, copyright_text)
               for name, version, license_id, copyright_text in rows}
     require(rows and len(rows) == len(result), "missing or duplicate reviewed Cargo notices")
@@ -367,9 +371,10 @@ def sbom(name, target, version, revision, rust_version, data, files, rows, graph
         ids[cargo_key(row["name"], row["version"])] = sid
         packages.append({"SPDXID": sid, "name": row["name"], "versionInfo": row["version"],
                          "downloadLocation": f"https://crates.io/crates/{row['name']}/{row['version']}",
-                         "filesAnalyzed": False, "licenseDeclared": row["license"],
+                         "filesAnalyzed": False,
+                         "licenseDeclared": spdx_license_expression(row["license"]),
                          "licenseConcluded": "NOASSERTION",
-                         "licenseComments": "Cargo metadata declaration matches THIRD_PARTY_NOTICES.md; no independent license conclusion is asserted.",
+                         "licenseComments": "SPDX expression normalizes the reviewed Cargo metadata declaration; no independent license conclusion is asserted.",
                          "sourceInfo": f"Cargo.lock crate archive SHA-256 {row['source_sha256']}",
                          "copyrightText": row["copyright"].replace("<br>", "\n"),
                          "checksums": [{"algorithm": "SHA256", "checksumValue": row["source_sha256"]}],
