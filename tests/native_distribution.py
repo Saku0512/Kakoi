@@ -53,15 +53,22 @@ class DistributionTests(unittest.TestCase):
                     return subprocess.CompletedProcess(command, 0, "",
                         f'"{linker}" "-libpath:C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64"')
                 self.assertEqual(command, [str(linker), "/?"])
-                return subprocess.CompletedProcess(command, 0,
-                    "Microsoft (R) Incremental Linker Version 14.52.37032", "")
+                return subprocess.CompletedProcess(command, 1,
+                    "Microsoft (R) Incremental Linker Version 14.52.37032.0\n usage: LINK", "")
 
             with mock.patch.object(dist.subprocess, "run", side_effect=run):
                 observed_linker, sdk = dist.windows_toolchain_observations()
             self.assertEqual(commands[1], [str(linker), "/?"])
-            self.assertEqual(observed_linker["version"], "14.52.37032")
+            self.assertEqual(observed_linker["version"], "14.52.37032.0")
             self.assertEqual(sdk["version"], "10.0.26100.0")
             dist.check_system_observations({**fixture_system(), "linker": observed_linker, "sdk": sdk})
+
+            with mock.patch.object(dist.subprocess, "run", return_value=
+                                   subprocess.CompletedProcess([], 1, "link: error Version 1.0.0", "")):
+                wrong = dist.observed_version([str(linker), "/?"],
+                    r"^Microsoft \(R\) Incremental Linker Version\s+(\d+(?:\.\d+)+)",
+                    accept_nonzero=True)
+            self.assertIsNone(wrong["version"])
 
     def test_windows_toolchain_does_not_guess_when_link_path_is_missing(self):
         output = '"link.exe" "-libpath:C:\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64"'

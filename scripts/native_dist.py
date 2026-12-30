@@ -60,7 +60,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def observed_version(command, pattern):
+def observed_version(command, pattern, accept_nonzero=False):
     if command is None:
         return {"version": None, "evidence": "not observable on this target"}
     try:
@@ -69,7 +69,7 @@ def observed_version(command, pattern):
     except (OSError, subprocess.TimeoutExpired):
         return {"version": None, "evidence": "command unavailable: " + command[0]}
     output = (result.stdout + "\n" + result.stderr).strip()[:2048]
-    match = re.search(pattern, output, re.I) if pattern and result.returncode == 0 else None
+    match = re.search(pattern, output, re.I) if pattern and (result.returncode == 0 or accept_nonzero) else None
     return {"version": match.group(1) if match else None,
             "evidence": output or "command returned no version"}
 
@@ -92,7 +92,10 @@ def windows_toolchain_observations():
     if len(paths) == 1:
         path = next(iter(paths)).replace("\\\\", "\\")
         if Path(path).is_file():
-            linker = observed_version([path, "/?"], r"(?:Linker|LLD) Version\s+(\d+(?:\.\d+)+)")
+            # MSVC link /? prints its version and help even when it exits nonzero.
+            linker = observed_version([path, "/?"],
+                                      r"^Microsoft \(R\) Incremental Linker Version\s+(\d+(?:\.\d+)+)",
+                                      accept_nonzero=True)
     versions = set(re.findall(r"Windows Kits[\\/]+10[\\/]+Lib[\\/]+(\d+(?:\.\d+)+)[\\/]", output, re.I))
     sdk = ({"version": next(iter(versions)),
             "evidence": "clang -### Windows Kits/10/Lib/" + next(iter(versions))}
