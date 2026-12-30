@@ -240,12 +240,16 @@ fn exact_unbounded_stride_algebra_can_prove_empty_results() {
          type FarOdd is int[1000000000001.. step 2];
          type Same is Even\\Even;type Disjoint is Even&Odd;
          type FarDisjoint is Even&FarOdd;
+         type Prefix is Even&int[..5];
+         type First is Even\\int[2..];
          type Outside is Even\\int[0..];
-         fn main(){print(Same::size,Disjoint::size,FarDisjoint::size,Outside::size);
+         fn main(){print(Same::size,Disjoint::size,FarDisjoint::size,
+                         Prefix::size,First::size,Outside::size);
            for(x in Same){print(x);}for(x in Disjoint){print(x);}
            for(x in FarDisjoint){print(x);}
+           for(x in Prefix){print(x);}for(x in First){print(x);}
            for(x in Outside){print(x);}}",
-        "0 0 0 0\n",
+        "0 0 0 3 1 0\n0\n2\n4\n0\n",
     );
     let infinite = "type Even is int[0.. step 2];fn main(){print(Even::size);}";
     assert_eq!(
