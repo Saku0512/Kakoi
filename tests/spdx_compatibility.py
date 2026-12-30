@@ -17,7 +17,8 @@ import package
 import sbom
 from spdx_upstream import validate_documents
 from spdx_inventory import (CRATES_IO_SOURCE, cargo_external_refs, check_cargo_purls,
-                            check_file_checksums, file_checksums, cargo_key)
+                            check_file_checksums, file_checksums, cargo_key,
+                            spdx_license_expression)
 
 
 class Compatibility(unittest.TestCase):
@@ -80,6 +81,32 @@ class Compatibility(unittest.TestCase):
                     check_cargo_purls(document["packages"], {(row["name"], row["version"])},
                                       "kakoi-fixture")
 
+    def test_legacy_cargo_license_spelling_in_windows_spdx(self):
+        self.assertEqual(spdx_license_expression("MIT/Apache-2.0"), "MIT OR Apache-2.0")
+        with self.assertRaisesRegex(ValueError, "unreviewed Cargo SPDX license"):
+            spdx_license_expression("unknown/license")
+        self.assertEqual(native_dist.reviewed_cargo()[("winapi", "0.3.9")][0],
+                         "MIT/Apache-2.0")
+        rows = [{"name": name, "version": version, "license": "MIT/Apache-2.0",
+                 "copyright": "Copyright (c) upstream", "source_sha256": "a" * 64,
+                 "scope": "normal"} for name, version in (("fs2", "0.4.3"),
+                                                    ("winapi", "0.3.9"))]
+        roots = sorted(cargo_key(name, "0.4.0") for name in native_dist.WORKSPACE)
+        fs2, winapi = (cargo_key(row["name"], row["version"]) for row in rows)
+        graph = {"target": "x86_64-pc-windows-msvc", "profile": "release", "roots": roots,
+                 "features": {key: [] for key in [*roots, fs2, winapi]},
+                 "edges": [{"from": fs2, "to": winapi, "kind": "normal"},
+                           {"from": cargo_key("kakoi-cli", "0.4.0"), "to": fs2,
+                            "kind": "normal"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            document = native_dist.sbom("kakoi-fixture", graph["target"], "0.4.0", "a" * 40,
+                                        "1.85.1", b"archive", {"bin/kakoi.exe": b"fixture"},
+                                        rows, graph)
+            self.validate_upstream(document, root)
+            self.assertEqual({p["licenseDeclared"] for p in document["packages"]
+                              if p["name"] in ("fs2", "winapi")}, {"MIT OR Apache-2.0"})
+
     def test_debian_bundle(self):
         version = "0.4.0"
         with tempfile.TemporaryDirectory() as tmp:
@@ -108,6 +135,8 @@ class Compatibility(unittest.TestCase):
                     patch.object(sbom.subprocess, "check_output", side_effect=output):
                 document = sbom.generate(archive, version)
             self.validate_upstream(document, root)
+            self.assertEqual(next(p for p in document["packages"] if p["name"] == "fs2")
+                             ["licenseDeclared"], "MIT OR Apache-2.0")
             self.assertEqual(len(document["files"]), len(package.REQUIRED))
             self.assertEqual(sum("externalRefs" in p for p in document["packages"]),
                              len(sbom.notices("Cargo dependencies")))

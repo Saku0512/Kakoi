@@ -307,6 +307,10 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
     if tool == "kakoi" && args == ["upgrade"] {
         return release_update::upgrade().map_err(failed);
     }
+    if tool == "kakoi" && args == ["--refresh-release-cache"] {
+        release_update::refresh_cache();
+        return Ok(0);
+    }
     if args == ["--version"] || args == ["--help"] {
         let mut out = io::stdout().lock();
         let line = if args == ["--version"] {
@@ -338,13 +342,25 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
 }
 
 pub fn main_run(tool: &str) -> ExitCode {
+    let compilation = tool == "kakoic"
+        || matches!(
+            env::args_os()
+                .nth(1)
+                .and_then(|arg| arg.into_string().ok())
+                .as_deref(),
+            Some("check" | "build" | "run")
+        );
     let mut json = false;
     let mut file = None;
-    match dispatch(tool, &mut json, &mut file) {
+    let result = match dispatch(tool, &mut json, &mut file) {
         Ok(code) => ExitCode::from(code),
         Err((code, msg)) => {
             diagnostics::driver(json, file.as_deref(), code, &msg);
             ExitCode::from(code)
         }
+    };
+    if compilation && file.is_some() && !json {
+        release_update::notice();
     }
+    result
 }

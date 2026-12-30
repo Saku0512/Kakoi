@@ -17,7 +17,8 @@ import jsonschema
 
 import package
 from spdx_inventory import (cargo_external_refs, check_cargo_purls, check_file_checksums,
-                            file_checksums, require_crates_io, SHIPPED_WORKSPACE, source_info)
+                            file_checksums, require_crates_io, SHIPPED_WORKSPACE, source_info,
+                            spdx_license_expression)
 
 ROOT = package.ROOT
 NAME = "sbom.spdx.json"
@@ -168,11 +169,12 @@ def generate(archive, version):
         sid = spdx_id("Cargo", name, ver)
         packages.append({"SPDXID": sid, "name": name, "versionInfo": ver,
                          "downloadLocation": f"https://crates.io/crates/{name}/{ver}" if p.get("source") else "NOASSERTION",
-                         "filesAnalyzed": False, "licenseDeclared": p["license"],
+                         "filesAnalyzed": False,
+                         "licenseDeclared": spdx_license_expression(p["license"]),
                          "licenseConcluded": "MIT" if name in package.WORKSPACE else "NOASSERTION",
                          "licenseComments": ("Workspace Cargo manifest and bundled LICENSE both declare MIT."
                                              if name in package.WORKSPACE else
-                                             "Cargo metadata declaration matches THIRD_PARTY_NOTICES.md; no independent license conclusion is asserted."),
+                                             "SPDX expression normalizes the reviewed Cargo metadata declaration; no independent license conclusion is asserted."),
                          **({"supplier": "Person: Saku0512", "sourceInfo": source}
                             if name in package.WORKSPACE else
                             {"sourceInfo": f"Cargo.lock crate archive SHA-256 {p['checksum']}"}),
@@ -264,7 +266,8 @@ def validate_data(data, archive, version):
     known = {(p["name"], p["versionInfo"]): p for p in data["packages"]}
     require(len(known) == len(data["packages"]), "duplicate SBOM component")
     listed = notices("Cargo dependencies")
-    require(all(key in known and known[key]["licenseDeclared"] == license for key, license in listed.items()),
+    require(all(key in known and known[key]["licenseDeclared"] ==
+                spdx_license_expression(license) for key, license in listed.items()),
             "SBOM missing reviewed Cargo component")
     locked = {(p["name"], p["version"]): p for p in
               tomllib.loads((ROOT / "Cargo.lock").read_text("utf-8"))["package"]}

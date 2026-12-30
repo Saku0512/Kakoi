@@ -114,6 +114,9 @@ jobs:
       - name: Test managed compiler upgrade on macOS
         if: runner.os == 'macOS'
         run: python3 -B tests/upgrade_cli.py -v
+      - name: Test interactive update notices on macOS
+        if: runner.os == 'macOS'
+        run: python3 -B tests/update_notice.py -v
       - name: Smoke test the installed native commands
         id: smoke
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
@@ -144,6 +147,8 @@ jobs:
           python -B scripts/windows_msi.py $package.FullName "$env:RUNNER_TEMP\delivery\installer"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B tests/msi_install.py "$env:RUNNER_TEMP\delivery\installer" $package.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/windows_upgrade.py "$env:RUNNER_TEMP\delivery\installer" $package.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $digest = python -B scripts/windows_msi_receipt.py "$env:RUNNER_TEMP\delivery\installer"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -222,6 +227,7 @@ jobs:
           python3 -B tests/public_install.py -v
           cargo build --locked --workspace --release
           python3 -B tests/upgrade_cli.py -v
+          python3 -B tests/update_notice.py -v
           python3 -B tests/platform_smoke.py target/release
           python3 -B tests/native_distribution.py target/release
           python3 -B tests/public_native_install.py "$KAKOI_STAGE"
