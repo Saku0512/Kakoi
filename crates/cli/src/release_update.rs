@@ -243,6 +243,7 @@ fn claim_marker(path: &Path, now: u64) -> bool {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(path.with_extension("lock"))
     else {
         return false;

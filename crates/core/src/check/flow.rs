@@ -454,7 +454,7 @@ impl<'a> Flow<'_, 'a> {
                         "custom correction image exceeds 256 candidates",
                     )
                 })?;
-            let functions = Arc::clone(&self.c.predicate_functions);
+            let functions = Rc::clone(&self.c.predicate_functions);
             let mut image = Vec::with_capacity(size);
             let mut complete = true;
             for rank in 0..size {
@@ -535,12 +535,12 @@ impl<'a> Flow<'_, 'a> {
         &mut self,
         at: Span,
         input: IntegerSet,
-        action: Option<&(BoundaryAction<'a>, Span)>,
-        fallback: BigInt,
+        action_and_fallback: (Option<&(BoundaryAction<'a>, Span)>, BigInt),
         target: &IntegerSet,
         domain: &Domain<'a>,
         path: &Path<'a>,
     ) -> Result<IntegerSet> {
+        let (action, fallback) = action_and_fallback;
         Ok(match action.map(|(action, _)| action) {
             Some(BoundaryAction::Builtin(kind)) if input.minimum().is_some() => {
                 numbers::image(*kind, &input, target)
@@ -625,8 +625,7 @@ impl<'a> Flow<'_, 'a> {
                 .union(&self.directional_action_image(
                     at,
                     IntegerSet::from_intervals(under),
-                    policy.underflow.as_ref(),
-                    &lo - 1u8,
+                    (policy.underflow.as_ref(), &lo - 1u8),
                     target,
                     domain,
                     path,
@@ -634,8 +633,7 @@ impl<'a> Flow<'_, 'a> {
                 .union(&self.directional_action_image(
                     at,
                     IntegerSet::from_intervals(over),
-                    policy.overflow.as_ref(),
-                    hi + 1u8,
+                    (policy.overflow.as_ref(), hi + 1u8),
                     target,
                     domain,
                     path,
@@ -1230,6 +1228,8 @@ impl<'a> Flow<'_, 'a> {
             };
             possible = true;
             let mut merged = first.cloned();
+            // Fact ordering ignores IntegerSet's lazily populated caches.
+            #[allow(clippy::mutable_key_type)]
             let mut distinct = std::collections::BTreeSet::new();
             for other in candidates {
                 match (merged.as_ref(), other) {
@@ -1395,7 +1395,7 @@ impl<'a> Flow<'_, 'a> {
                 out.push(Some(Fact::Int(Arc::new(IntegerSet::all()))));
                 continue;
             }
-            let set = self.arithmetic(at, op, &a, &b)?;
+            let set = self.arithmetic(at, op, a, b)?;
             self.c.charge_integer(at, set.minimum().unwrap())?;
             self.c.charge_integer(at, &set.maximum().unwrap())?;
             out.push(Some(Fact::Int(Arc::new(set))));

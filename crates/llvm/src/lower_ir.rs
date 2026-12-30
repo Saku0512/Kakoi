@@ -267,6 +267,11 @@ fn native_apply(
         (Add | Sub | Mul | Div | Rem, [Some(Type::Int), Some(Type::Int)]) if native_ints() => {
             integer_repr(fact)
         }
+        (Wrap | Clamp | Bounce, [Some(Type::Int), Some(Type::Int), Some(Type::Int)])
+            if native_ints() =>
+        {
+            integer_repr(fact)
+        }
         (Eq | Ne | Lt | Le | Gt | Ge, [Some(Type::Int), Some(Type::Int)]) if native_ints() => {
             Some(Repr::Bool)
         }

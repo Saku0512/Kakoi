@@ -406,6 +406,80 @@ fn integer_operations_use_proven_native_widths_and_keep_exact_fallback() {
 
 #[test]
 #[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn repeated_predicates_match_interpreter_with_many_and_long_patterns() {
+    let long = "a{1}".repeat(1025);
+    let mut source = (0..9)
+        .map(|n| format!("fn p{n}(s:string)->bool{{return s in string[pattern:/a{{500}}x{n}/];}}"))
+        .collect::<Vec<_>>()
+        .concat();
+    source.push_str(&format!(
+        "fn long(s:string)->bool{{return s in string[pattern:/{long}/];}}"
+    ));
+    source.push_str("fn main(){for(i in int[1..3]){print(");
+    source.push_str(
+        &(0..9)
+            .map(|n| format!("p{n}(\"b\")"))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    source.push_str(",long(\"b\"));}}");
+    let ir = kakoi_core::check_all(source.as_bytes()).unwrap();
+    let mut expected = Vec::new();
+    ir.interpret(&mut expected).unwrap();
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("many-predicates");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        let actual = std::process::Command::new(exe).output().unwrap();
+        assert!(actual.status.success(), "{level:?}: {actual:?}");
+        assert_eq!(actual.stdout, expected, "{level:?}");
+        assert!(actual.stderr.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn native_corrections_match_interpreter_at_every_level() {
+    let source = b"type W is int[-5..7]=>wrap;type C is int[-5..7]=>clamp;
+        type B is int[-5..7]=>bounce;type S is int[2..2]=>bounce;
+        fn main(){let n:int=?int[-128..127];print(W(n),C(n),B(n),S(n));}";
+    let ir = kakoi_core::check(source).unwrap();
+    let llvm = lower(&ir).unwrap();
+    assert!(!llvm.contains("call i64 @koi_v1_wrap("));
+    assert!(!llvm.contains("call i64 @koi_v1_clamp("));
+    assert!(!llvm.contains("call i64 @koi_v1_bounce("));
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("native-corrections");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        for rank in [0, 122, 123, 128, 135, 136, 255] {
+            let mut expected = Vec::new();
+            ir.interpret_with(
+                &mut expected,
+                &mut kakoi_core::sampling::Choices::from_ranks([rank.into()]),
+            )
+            .unwrap();
+            let actual = std::process::Command::new(&exe)
+                .env("KAKOI_TEST_RANKS", rank.to_string())
+                .output()
+                .unwrap();
+            assert!(actual.status.success(), "{level:?} {rank}: {actual:?}");
+            assert_eq!(actual.stdout, expected, "{level:?} {rank}");
+            assert!(actual.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
 fn linked_native_integer_boundaries_match_interpreter_at_every_level() {
     for source in [
         &b"fn main(){print(1+2,7-11,11*13,-8/3,-8%3,-1<18446744073709551615,18446744073709551615*2);}"[..],

@@ -492,6 +492,50 @@ fn promote_int(body: &mut String, plan: &Plan, reg: usize, bits: u8, label: &str
 
 fn native_apply(body: &mut String, ir: &Program, plan: &Plan, id: usize, op: Op, args: &[usize]) {
     let repr = plan.steps[id].repr.unwrap();
+    if matches!(op, Op::Wrap | Op::Clamp | Op::Bounce) {
+        // Every operand is at most 64 bits. Even the largest inclusive width
+        // and reflected period therefore fit safely in a signed i128.
+        let n = wide_int(body, plan, args[0], &format!("{id}n"));
+        let lo = wide_int(body, plan, args[1], &format!("{id}lo"));
+        let hi = wide_int(body, plan, args[2], &format!("{id}hi"));
+        let fact = plan.steps[args[0]].fact.as_int().unwrap();
+        let lower = plan.steps[args[1]]
+            .fact
+            .as_int()
+            .and_then(|x| x.singleton());
+        let upper = plan.steps[args[2]]
+            .fact
+            .as_int()
+            .and_then(|x| x.singleton());
+        let admitted = fact
+            .lower
+            .as_ref()
+            .zip(fact.upper.as_ref())
+            .zip(lower.zip(upper))
+            .is_some_and(|((a, b), (lo, hi))| a >= lo && b <= hi);
+        let value = if admitted {
+            n
+        } else if op == Op::Clamp {
+            writeln!(body, "  %below{id} = icmp slt i128 {n}, {lo}\n  %above{id} = icmp sgt i128 {n}, {hi}\n  %clamp_low{id} = select i1 %below{id}, i128 {lo}, i128 {n}\n  %correct{id} = select i1 %above{id}, i128 {hi}, i128 %clamp_low{id}").unwrap();
+            format!("%correct{id}")
+        } else {
+            writeln!(body, "  %span{id} = sub i128 {hi}, {lo}").unwrap();
+            if op == Op::Wrap {
+                writeln!(body, "  %period{id} = add i128 %span{id}, 1").unwrap();
+            } else {
+                writeln!(body, "  %singleton{id} = icmp eq i128 %span{id}, 0\n  %double{id} = mul i128 %span{id}, 2\n  %period{id} = select i1 %singleton{id}, i128 1, i128 %double{id}").unwrap();
+            }
+            writeln!(body, "  %offset{id} = sub i128 {n}, {lo}\n  %rem{id} = srem i128 %offset{id}, %period{id}\n  %negative{id} = icmp slt i128 %rem{id}, 0\n  %shift{id} = add i128 %rem{id}, %period{id}\n  %positive{id} = select i1 %negative{id}, i128 %shift{id}, i128 %rem{id}").unwrap();
+            if op == Op::Bounce {
+                writeln!(body, "  %back{id} = sub i128 %period{id}, %positive{id}\n  %reflect{id} = icmp slt i128 %positive{id}, %back{id}\n  %distance{id} = select i1 %reflect{id}, i128 %positive{id}, i128 %back{id}\n  %correct{id} = add i128 {lo}, %distance{id}").unwrap();
+            } else {
+                writeln!(body, "  %correct{id} = add i128 {lo}, %positive{id}").unwrap();
+            }
+            format!("%correct{id}")
+        };
+        writeln!(body, "  %n{id} = trunc i128 {value} to {}", repr.llvm()).unwrap();
+        return;
+    }
     let a = format!("%n{}", args[0]);
     let b = args.get(1).map(|r| format!("%n{r}"));
     let result = format!("%n{id}");
@@ -726,6 +770,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         "target datalayout = \"{}\"\n\
         target triple = \"{}\"\n\
         declare void @koi_v1_init()\n\
+        declare void @koi_v1_predicate_scope(i64)\n\
         declare i64 @koi_v1_literal(ptr, i64, i8 zeroext)\n\
         declare void @koi_v1_print(i64, i8 zeroext)\n\
         declare void @koi_v1_line()\n\
@@ -750,6 +795,14 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     } else {
         String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n")
     };
+    if !module {
+        writeln!(
+            body,
+            "  call void @koi_v1_predicate_scope(i64 {})",
+            ir.0.len()
+        )
+        .unwrap();
+    }
     if seed.is_some() {
         header.push_str("declare void @koi_v1_seed(i64)\n");
     }
@@ -1111,6 +1164,12 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     }
     if module {
         body.push_str("}\n\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
+        writeln!(
+            body,
+            "  call void @koi_v1_predicate_scope(i64 {})",
+            ir.0.len()
+        )
+        .unwrap();
         if let Some(seed) = seed {
             writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
         }

@@ -165,35 +165,13 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
             let chars:array<char>=['a'];
             let floats:array<float>=[1.0];
             if (1 in int[0|2]) { x=1; }
-            print(N(3),C(3),B(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
+            print(N(18446744073709551616),C(18446744073709551616),B(18446744073709551616),-1,!true,1+2,1-2,1*2,1/2,1%2,
                   1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k",chars:char['a'..'z'],pattern:/o./],
                   'a' in char['a'..'z'],x,?int[1..6],?bool,probe(true),rational(1),1.0,
                   native_float(1.0),native_char('a'),chars[0]<'z',floats[0]+1.0,
                   ?int[18446744073709551615],18446744073709551615,E.A);
         }"#;
     kakoi_core::check(source).map_err(|d| d.message)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn link_probe_includes_character_domain_runtime() {
-        let program = super::link_probe().unwrap();
-        let llvm = crate::lower(&program).unwrap();
-        for symbol in [
-            "@koi_v1_chars_in",
-            "@koi_v1_pattern_matches",
-            "@koi_v1_char_scalar",
-            "@koi_v1_float_bits",
-            "@koi_v1_int_i64",
-            "@koi_v1_int_u64",
-            "@koi_v1_zero_divisor",
-            "@koi_v1_depth_enter",
-            "@koi_v1_depth_leave",
-        ] {
-            assert!(llvm.contains(symbol), "missing {symbol}");
-        }
-    }
 }
 
 /// Probe all components independently and then exercise the actual link
@@ -341,4 +319,26 @@ pub(super) fn check_text(path: &Path, kind: Emit) -> Result<(), String> {
         target.triple,
         path.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn link_probe_includes_character_domain_runtime() {
+        let program = super::link_probe().unwrap();
+        let llvm = crate::lower(&program).unwrap();
+        for symbol in [
+            "@koi_v1_chars_in",
+            "@koi_v1_pattern_matches",
+            "@koi_v1_char_scalar",
+            "@koi_v1_float_bits",
+            "@koi_v1_int_i64",
+            "@koi_v1_int_u64",
+            "@koi_v1_zero_divisor",
+            "@koi_v1_depth_enter",
+            "@koi_v1_depth_leave",
+        ] {
+            assert!(llvm.contains(symbol), "missing {symbol}");
+        }
+    }
 }

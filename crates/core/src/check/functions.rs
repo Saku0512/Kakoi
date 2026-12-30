@@ -107,7 +107,7 @@ pub(super) fn validate<'a>(
     budget: &mut Budget,
     declaration_only: bool,
 ) -> Option<Diagnostic> {
-    let closed_functions = Arc::new(predicates::closed_functions(file));
+    let closed_functions = Rc::new(predicates::closed_functions(file));
     let mut gap = None;
     let mut names = HashMap::new();
     let mut signatures = Vec::new();
@@ -621,7 +621,7 @@ impl<'a> Returns<'a, '_> {
                         ));
                         return None;
                     };
-                    self.scalar.index_elements.insert(*at, Arc::clone(element));
+                    self.scalar.index_elements.insert(*at, Rc::clone(element));
                     element.as_ref().clone()
                 }
             };
@@ -1113,7 +1113,7 @@ impl<'a> Returns<'a, '_> {
                     .collect::<Option<Vec<_>>>()?;
                 let mut result =
                     Self::plain(self.scalar.budget.record_layout(expr.span, &mut fields));
-                result.fields = Some(Arc::new(fields));
+                result.fields = Some(Rc::new(fields));
                 if let Some(expected) = context.filter(|d| matches!(d.ty, Type::Record(_))) {
                     result.ty = expected.ty;
                     result.name = expected.name;

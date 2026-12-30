@@ -10,7 +10,7 @@ pub(super) enum ValidationStage<'a> {
     Rational(Arc<RationalSet>),
     Text(text::TextRules),
     Array(Arc<ArrayRules>),
-    Set(SetOp, Arc<Domain<'a>>, Arc<Domain<'a>>),
+    Set(SetOp, Rc<Domain<'a>>, Rc<Domain<'a>>),
     Predicate(Span, Rc<Expr<'a>>),
 }
 
@@ -204,7 +204,7 @@ impl<'a> ValidationStages<'a> {
             .any(|node| matches!(node.stage, ValidationStage::Set(..)))
     }
 
-    fn set_nodes(&self) -> Vec<(SetOp, &Arc<Domain<'a>>, &Arc<Domain<'a>>)> {
+    fn set_nodes(&self) -> Vec<(SetOp, &Rc<Domain<'a>>, &Rc<Domain<'a>>)> {
         std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
             .filter_map(|node| match &node.stage {
                 ValidationStage::Set(op, left, right) => Some((*op, left, right)),
@@ -304,8 +304,8 @@ pub(super) struct Domain<'a> {
     pub(super) name: Option<&'a str>,
     // Original aggregate annotation for persisting an inferred REPL binding.
     pub(super) annotation: Option<Span>,
-    pub(super) element: Option<Arc<Domain<'a>>>,
-    pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
+    pub(super) element: Option<Rc<Domain<'a>>>,
+    pub(super) fields: Option<Rc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
     pub(super) enum_origin: Option<usize>,
     pub(super) structure: Option<Arc<str>>,
@@ -341,7 +341,7 @@ impl FixedInt {
     }
 }
 
-impl<'a> Domain<'a> {
+impl Domain<'_> {
     pub(super) fn policy_guarantees_all(&self) -> bool {
         self.policy.as_ref().is_some_and(|policy| {
             matches!(policy.fallback, Some((BoundaryAction::Respawn(_), _)))
@@ -377,7 +377,7 @@ impl<'a> Domain<'a> {
     pub(super) fn array(element: Self) -> Self {
         let ty = Type::Array(ArrayType::of(element.ty));
         Self {
-            element: Some(Arc::new(element)),
+            element: Some(Rc::new(element)),
             ..Self::plain(ty, None)
         }
     }
@@ -1021,7 +1021,7 @@ fn combine<'a>(
         result.stages = ValidationStages::default();
         result
             .stages
-            .push(ValidationStage::Set(op, Arc::new(a), Arc::new(b)));
+            .push(ValidationStage::Set(op, Rc::new(a), Rc::new(b)));
         return Ok(result);
     }
     if a.ty == Type::Rational {
@@ -1312,7 +1312,7 @@ pub(super) fn domain_with_functions<'a>(
                     name: None,
                     annotation: Some(*at),
                     element: None,
-                    fields: Some(Arc::new(fields)),
+                    fields: Some(Rc::new(fields)),
                     variants: None,
                     enum_origin: None,
                     structure: None,
