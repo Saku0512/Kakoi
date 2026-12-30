@@ -87,7 +87,6 @@ fn periodic_integer_cover(
     if !char_type && (tail(&lo - &period)? || tail(&hi + 1u8)?) {
         return Ok(None);
     }
-    drop(tail);
     let mut cuts = vec![lo.clone(), &hi + 1u8];
     for endpoint in endpoints {
         cuts.push(endpoint.clone());
@@ -577,8 +576,8 @@ fn set_cover<'a>(
     }
 }
 
-pub(super) fn cover<'a>(
-    domain: &Domain<'a>,
+pub(super) fn cover(
+    domain: &Domain<'_>,
     at: Span,
     budget: &mut Budget,
 ) -> Result<Option<Vec<Value>>> {
@@ -1158,7 +1157,7 @@ pub(super) fn zero_invariant<'a>(
     for candidate in candidates {
         let mut outcome = None;
         for variant in zero_variants(&candidate, at, budget)? {
-            let admitted = admits(&variant, domain, &functions, at, budget)?.ok_or_else(|| {
+            let admitted = admits(&variant, domain, functions, at, budget)?.ok_or_else(|| {
                 at.error(
                     DiagnosticCode::MissingEvidence,
                     "signed-zero invariance cannot be proved",

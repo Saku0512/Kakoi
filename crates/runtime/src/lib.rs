@@ -158,8 +158,10 @@ pub extern "C" fn koi_v1_field(id: u64, index: u64) -> u64 {
     store(field)
 }
 
+/// # Safety
+/// `ptr` must reference `len` bytes of valid UTF-8 for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn koi_v1_enum(owner: u64, ptr: *const u8, len: u64) -> u64 {
+pub unsafe extern "C" fn koi_v1_enum(owner: u64, ptr: *const u8, len: u64) -> u64 {
     let variant = unsafe {
         with_global(ptr, len as usize, |bytes| {
             std::str::from_utf8(bytes)
@@ -607,7 +609,7 @@ fn literal_owns_utf8_and_accepts_an_empty_global() {
     );
 
     // SAFETY: the trailing byte gives the zero-length global a valid address.
-    let empty = unsafe { koi_v1_literal(b"\0".as_ptr(), 0, 2) };
+    let empty = unsafe { koi_v1_literal([0].as_ptr(), 0, 2) };
     assert_eq!(
         ARENA.with_borrow(|a| a[empty as usize].value().into_owned()),
         Value::String("".into())

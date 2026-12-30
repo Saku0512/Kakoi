@@ -174,28 +174,6 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
     kakoi_core::check(source).map_err(|d| d.message)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn link_probe_includes_character_domain_runtime() {
-        let program = super::link_probe().unwrap();
-        let llvm = crate::lower(&program).unwrap();
-        for symbol in [
-            "@koi_v1_chars_in",
-            "@koi_v1_pattern_matches",
-            "@koi_v1_char_scalar",
-            "@koi_v1_float_bits",
-            "@koi_v1_int_i64",
-            "@koi_v1_int_u64",
-            "@koi_v1_zero_divisor",
-            "@koi_v1_depth_enter",
-            "@koi_v1_depth_leave",
-        ] {
-            assert!(llvm.contains(symbol), "missing {symbol}");
-        }
-    }
-}
-
 /// Probe all components independently and then exercise the actual link
 /// path. The caller owns a private temporary directory and removes it.
 /// Keep component rows separate so the CLI can escape each row, including
@@ -341,4 +319,26 @@ pub(super) fn check_text(path: &Path, kind: Emit) -> Result<(), String> {
         target.triple,
         path.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn link_probe_includes_character_domain_runtime() {
+        let program = super::link_probe().unwrap();
+        let llvm = crate::lower(&program).unwrap();
+        for symbol in [
+            "@koi_v1_chars_in",
+            "@koi_v1_pattern_matches",
+            "@koi_v1_char_scalar",
+            "@koi_v1_float_bits",
+            "@koi_v1_int_i64",
+            "@koi_v1_int_u64",
+            "@koi_v1_zero_divisor",
+            "@koi_v1_depth_enter",
+            "@koi_v1_depth_leave",
+        ] {
+            assert!(llvm.contains(symbol), "missing {symbol}");
+        }
+    }
 }

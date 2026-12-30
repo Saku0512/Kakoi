@@ -146,7 +146,7 @@ impl Read for OsEntropy {
                 Some(file) => file,
                 slot => slot.insert(File::open("/dev/urandom")?),
             };
-            return file.read(buf);
+            file.read(buf)
         }
         #[cfg(windows)]
         {

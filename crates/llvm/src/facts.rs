@@ -483,7 +483,7 @@ fn analyze_once(ir: &Program, entries: &BTreeMap<usize, Vec<Fact>>, returns: &[F
                                 &mut queue,
                                 yes.target,
                                 start,
-                                edge_facts(ir, &local, *cond, true, yes),
+                                edge_facts(ir, local, *cond, true, yes),
                             );
                         }
                         if known != Some(true) {
@@ -492,7 +492,7 @@ fn analyze_once(ir: &Program, entries: &BTreeMap<usize, Vec<Fact>>, returns: &[F
                                 &mut queue,
                                 no.target,
                                 start,
-                                edge_facts(ir, &local, *cond, false, no),
+                                edge_facts(ir, local, *cond, false, no),
                             );
                         }
                         Fact::Unknown

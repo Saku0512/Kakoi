@@ -199,6 +199,9 @@ impl IntegerSet {
     pub(crate) fn inverted(&self) -> bool {
         self.outside
     }
+    pub(crate) fn structural_key(&self) -> (bool, &[BigInt]) {
+        (self.outside, &self.cuts)
+    }
     pub(crate) fn contiguous(&self) -> bool {
         !self.outside && self.cuts.len() == 2
     }

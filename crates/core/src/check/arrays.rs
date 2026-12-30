@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'a> Domain<'a> {
+impl Domain<'_> {
     pub(super) fn infer_element(inferred: &mut Option<Self>, mut next: Self) -> bool {
         if next.ty == Type::Int && next.name.is_none() {
             let width = match inferred {

@@ -688,9 +688,13 @@ impl Program {
                     Population::Int(set) => Some(Arc::as_ptr(set)),
                     Population::Bool => None,
                 };
-                let global = *shared
-                    .entry(key)
-                    .or_insert_with(|| *canonical.entry(population).or_insert(id));
+                let global = *shared.entry(key).or_insert_with(|| {
+                    let value = match population {
+                        Population::Int(set) => Some(set.structural_key()),
+                        Population::Bool => None,
+                    };
+                    *canonical.entry(value).or_insert(id)
+                });
                 globals.insert(id, global);
             }
         }

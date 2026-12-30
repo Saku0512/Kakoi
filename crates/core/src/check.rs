@@ -128,14 +128,14 @@ struct Checker<'a> {
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
-    predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
+    predicate_functions: Rc<predicates::ClosedFunctions<'a>>,
     locals: Scopes<'a>,
     program: Program,
     // A draw has a type placeholder here. The flow pass owns its payload
     // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
     aggregate_domains: HashMap<Reg, Domain<'a>>,
-    index_elements: HashMap<Span, Arc<Domain<'a>>>,
+    index_elements: HashMap<Span, Rc<Domain<'a>>>,
     selections: HashMap<Span, usize>,
     record_orders: HashMap<Span, Vec<usize>>,
     record_membership_sources: HashMap<Span, Domain<'a>>,
@@ -204,7 +204,7 @@ impl<'a> Checker<'a> {
                 name: None,
                 annotation: None,
                 element: None,
-                fields: Some(Arc::new(fields)),
+                fields: Some(Rc::new(fields)),
                 variants: None,
                 enum_origin: None,
                 structure: None,
@@ -244,15 +244,12 @@ impl<'a> Checker<'a> {
                 .as_ref()
                 .map_or(position, |order| order[position]);
             let (name, field) = &fields[slot];
-            let Some((index, (_, value))) = entries
+            let (index, (_, value)) = entries
                 .iter()
                 .enumerate()
-                .find(|(_, (entry, _))| entry.0 == *name)
-            else {
-                return None;
-            };
+                .find(|(_, (entry, _))| entry.0 == *name)?;
             let candidate = values[index]?;
-            let result = self.write(Name(*name, value.span), field, candidate);
+            let result = self.write(Name(name, value.span), field, candidate);
             let checked = record(&mut self.errors, result)?;
             knowledge = knowledge.max(checked.knowledge);
             regs[slot] = checked.id;
@@ -372,7 +369,7 @@ impl<'a> Checker<'a> {
     fn new(
         types: Types<'a>,
         functions: HashMap<&'a str, Option<Span>>,
-        predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
+        predicate_functions: Rc<predicates::ClosedFunctions<'a>>,
         errors: Vec<Diagnostic>,
         budget: Budget,
     ) -> Self {
@@ -488,7 +485,7 @@ impl<'a> Checker<'a> {
         self.push(span, Inst::Apply(op, args), Some(value))
     }
     fn check_comparison_components(&mut self, span: Span, domain: &Domain<'a>) -> Result<()> {
-        let components = domain.element.iter().map(Arc::as_ref).chain(
+        let components = domain.element.iter().map(Rc::as_ref).chain(
             domain
                 .fields
                 .iter()
@@ -553,7 +550,7 @@ impl<'a> Checker<'a> {
             && knowledge != Knowledge::Constant
             && matches!(op, Op::Div | Op::Rem)
             && matches!(self.fact(args[1].id).ty(), Type::Int | Type::Rational)
-            && !(args[1].knowledge == Knowledge::Constant && !self.fact(args[1].id).is_zero())
+            && (args[1].knowledge != Knowledge::Constant || self.fact(args[1].id).is_zero())
         {
             self.flow_sites.insert(span.0);
         }
@@ -1022,7 +1019,7 @@ impl<'a> Checker<'a> {
         {
             if let Some(candidate) = result {
                 let raw = self.fact(value.id).clone();
-                let functions = Arc::clone(&self.predicate_functions);
+                let functions = Rc::clone(&self.predicate_functions);
                 let evaluated = predicates::evaluate_closed_value(
                     expr,
                     &raw,
@@ -1565,9 +1562,7 @@ impl<'a> Checker<'a> {
                 let Some(fields) = domain.fields.as_ref() else {
                     return self.unsupported(*at, "member selection");
                 };
-                let Some(index) = fields.iter().position(|(name, _)| *name == member.0) else {
-                    return None;
-                };
+                let index = fields.iter().position(|(name, _)| *name == member.0)?;
                 self.selections.insert(e.span, index);
                 let selected = fields[index].1.clone();
                 let layout = fields.iter().map(|(_, field)| field.ty).collect();
@@ -2028,7 +2023,7 @@ impl<'a> Checker<'a> {
         at: Span,
     ) -> Option<Candidate<'a>> {
         let element = domain.element.as_ref()?;
-        self.index_elements.insert(at, Arc::clone(element));
+        self.index_elements.insert(at, Rc::clone(element));
         if self.fact(index.id).ty() != Type::Int || index.name.is_some() {
             self.errors.push(at.error(
                 DiagnosticCode::WrongType,
@@ -2340,7 +2335,7 @@ fn lower_module<'a>(
     mut exports: Option<(&str, &mut Vec<Option<String>>)>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
-    let predicate_functions = Arc::new(predicates::closed_functions(file));
+    let predicate_functions = Rc::new(predicates::closed_functions(file));
     let signatures = file
         .functions
         .iter()
@@ -2394,7 +2389,7 @@ fn lower_module<'a>(
         let mut c = Checker::new(
             types.clone(),
             functions.clone(),
-            Arc::clone(&predicate_functions),
+            Rc::clone(&predicate_functions),
             vec![],
             budget,
         );
@@ -2678,7 +2673,7 @@ pub(crate) fn lower_with_exports(
             .as_ref()
             .is_some_and(|domain| domain.stages.has_predicates())
     });
-    let predicate_functions = Arc::new(predicates::closed_functions(&file));
+    let predicate_functions = Rc::new(predicates::closed_functions(&file));
     let mut c = Checker::new(
         types,
         modules.functions,

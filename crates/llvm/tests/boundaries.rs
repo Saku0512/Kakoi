@@ -410,7 +410,8 @@ fn repeated_predicates_match_interpreter_with_many_and_long_patterns() {
     let long = "a{1}".repeat(1025);
     let mut source = (0..9)
         .map(|n| format!("fn p{n}(s:string)->bool{{return s in string[pattern:/a{{500}}x{n}/];}}"))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     source.push_str(&format!(
         "fn long(s:string)->bool{{return s in string[pattern:/{long}/];}}"
     ));

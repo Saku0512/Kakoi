@@ -408,7 +408,6 @@ impl<'a> Scanner<'a, '_> {
                     let nonempty = ty.as_ref().and_then(loop_nonempty);
                     if nonempty != Some(false) {
                         let before = self.certain;
-                        self.certain = before;
                         self.scopes.push(HashSet::from([name.0]));
                         self.integer_bounds.push(HashMap::new());
                         self.statements(body);
