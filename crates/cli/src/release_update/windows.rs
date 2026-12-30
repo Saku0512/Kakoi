@@ -225,6 +225,21 @@ fn installer_status(code: i32) -> Result<u8, String> {
     }
 }
 
+fn installer_path(path: &Path) -> PathBuf {
+    // `canonicalize` yields a verbatim path on Windows. Windows Installer's
+    // command-line package reader rejects that prefix with error 1619.
+    let text = path.to_string_lossy();
+    if let Some(normal) = text.strip_prefix(r"\\?\") {
+        if normal.as_bytes().get(1) == Some(&b':') {
+            return PathBuf::from(normal);
+        }
+        if let Some(server) = normal.strip_prefix(r"UNC\") {
+            return PathBuf::from(format!(r"\\{server}"));
+        }
+    }
+    path.to_path_buf()
+}
+
 pub(super) fn upgrade() -> Result<u8, String> {
     let root = managed_root()?;
     if env::var_os("KAKOI_OFFLINE").is_some() {
@@ -280,7 +295,7 @@ pub(super) fn upgrade() -> Result<u8, String> {
     let mut command = Command::new(PathBuf::from(system).join("System32/msiexec.exe"));
     command
         .arg("/i")
-        .arg(temp.0.join(&msi))
+        .arg(installer_path(&temp.0.join(&msi)))
         .arg(if env::var_os("CI").is_some() {
             "/qn"
         } else {
@@ -288,7 +303,7 @@ pub(super) fn upgrade() -> Result<u8, String> {
         })
         .arg("/norestart")
         .arg("REBOOT=ReallySuppress")
-        .arg(format!("INSTALLFOLDER={}", root.display()))
+        .arg(format!("INSTALLFOLDER={}", installer_path(&root).display()))
         .arg(if path_feature_enabled() {
             "ADDLOCAL=Core,PathFeature"
         } else {
@@ -348,5 +363,9 @@ mod tests {
         assert!(installer_status(1602).is_err());
         assert!(installer_status(1603).is_err());
         assert!(installer_status(1618).is_err());
+        assert_eq!(
+            installer_path(Path::new(r"\\?\C:\Users\A\package.msi")),
+            PathBuf::from(r"C:\Users\A\package.msi")
+        );
     }
 }

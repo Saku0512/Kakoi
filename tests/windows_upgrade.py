@@ -1,4 +1,5 @@
 """Exercise `kakoi upgrade` against a sealed local MSI release on Windows."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -107,6 +108,15 @@ def main():
         releases = stage / "releases"
         releases.mkdir()
         tag, revision, newer = make_release(package, releases)
+        msi_api = ctypes.WinDLL("msi")
+        msi_api.MsiOpenPackageW.argtypes = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint))
+        msi_api.MsiOpenPackageW.restype = ctypes.c_uint
+        msi_api.MsiCloseHandle.argtypes = (ctypes.c_uint,)
+        handle = ctypes.c_uint()
+        status = msi_api.MsiOpenPackageW(str(newer), ctypes.byref(handle))
+        if status:
+            raise AssertionError(f"fixture MSI cannot be opened: {status}")
+        msi_api.MsiCloseHandle(handle)
         manual_root = stage / "manual"
         for relative, data in native_dist.archive_contents(
                 package / (package.name + ".zip"), package.name, windows_msi.TARGET).items():
