@@ -39,6 +39,39 @@ def fixture_system():
 
 
 class DistributionTests(unittest.TestCase):
+    def test_windows_toolchain_uses_clang_link_path_instead_of_path_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            linker = Path(tmp) / "Visual Studio" / "link.exe"
+            linker.parent.mkdir()
+            linker.write_bytes(b"fixture")
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(command)
+                if command[0] == "clang.exe":
+                    self.assertEqual(kwargs["input"], "")
+                    return subprocess.CompletedProcess(command, 0, "",
+                        f'"{linker}" "-libpath:C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64"')
+                self.assertEqual(command, [str(linker), "/?"])
+                return subprocess.CompletedProcess(command, 0,
+                    "Microsoft (R) Incremental Linker Version 14.52.37032", "")
+
+            with mock.patch.object(dist.subprocess, "run", side_effect=run):
+                observed_linker, sdk = dist.windows_toolchain_observations()
+            self.assertEqual(commands[1], [str(linker), "/?"])
+            self.assertEqual(observed_linker["version"], "14.52.37032")
+            self.assertEqual(sdk["version"], "10.0.26100.0")
+            dist.check_system_observations({**fixture_system(), "linker": observed_linker, "sdk": sdk})
+
+    def test_windows_toolchain_does_not_guess_when_link_path_is_missing(self):
+        output = '"link.exe" "-libpath:C:\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64"'
+        with mock.patch.object(dist.subprocess, "run", return_value=
+                               subprocess.CompletedProcess([], 0, "", output)) as run:
+            linker, sdk = dist.windows_toolchain_observations()
+        self.assertEqual(run.call_count, 1)
+        self.assertIsNone(linker["version"])
+        self.assertEqual(sdk["version"], "10.0.26100.0")
+
     def test_function_text_requires_exactly_one_primary_diagnostic(self):
         for source, label, prefix in (("関数 fragment.koi", "バイト", "エラー "), ("<repl>", "bytes", "")):
             header = f"{source}:1:6: {prefix}WrongArity [{label} 5..7]: bad call\n"

@@ -74,6 +74,32 @@ def observed_version(command, pattern):
             "evidence": output or "command returned no version"}
 
 
+def windows_toolchain_observations():
+    """Ask clang which linker and SDK paths it would use for a Windows link."""
+    unknown_linker = {"version": None, "evidence": "MSVC linker not identified by clang -###"}
+    unknown_sdk = {"version": None, "evidence": "Windows SDK not identified by clang -###"}
+    try:
+        probe = subprocess.run(["clang.exe", "-###", "-x", "c", "-", "-o", "kakoi-link-probe.exe"],
+                               input="", capture_output=True, text=True, errors="replace",
+                               timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return unknown_linker, unknown_sdk
+    if probe.returncode:
+        return unknown_linker, unknown_sdk
+    output = probe.stdout + "\n" + probe.stderr
+    paths = set(re.findall(r'"([^"\r\n]*[\\/](?:link|lld-link)\.exe)"', output, re.I))
+    linker = unknown_linker
+    if len(paths) == 1:
+        path = next(iter(paths)).replace("\\\\", "\\")
+        if Path(path).is_file():
+            linker = observed_version([path, "/?"], r"(?:Linker|LLD) Version\s+(\d+(?:\.\d+)+)")
+    versions = set(re.findall(r"Windows Kits[\\/]+10[\\/]+Lib[\\/]+(\d+(?:\.\d+)+)[\\/]", output, re.I))
+    sdk = ({"version": next(iter(versions)),
+            "evidence": "clang -### Windows Kits/10/Lib/" + next(iter(versions))}
+           if len(versions) == 1 else unknown_sdk)
+    return linker, sdk
+
+
 def system_observations(target, products):
     """Record host observations, leaving unavailable SDK/library versions explicit."""
     llvm_bin = os.environ.get("KAKOI_LLVM_BIN")
@@ -82,18 +108,17 @@ def system_observations(target, products):
     executable = next((tool for tool in candidates if shutil.which(tool)), None)
     llvm = observed_version([executable, "--version"] if executable else None,
                             r"LLVM version\s+(\d+(?:\.\d+)+)")
-    linker_cmd = (["link.exe", "/?"] if target.endswith("windows-msvc") else
-                  ["xcrun", "ld", "-v"] if "apple-darwin" in target else ["ld", "--version"])
-    linker = observed_version(linker_cmd, r"(?:version\s+|\b)(\d+(?:\.\d+)+)")
+    if target.endswith("windows-msvc"):
+        linker, sdk = windows_toolchain_observations()
+    else:
+        linker_cmd = (["xcrun", "ld", "-v"] if "apple-darwin" in target else ["ld", "--version"])
+        linker = observed_version(linker_cmd, r"(?:version\s+|\b)(\d+(?:\.\d+)+)")
     if "apple-darwin" in target:
         sdk = observed_version(["xcrun", "--show-sdk-version"], r"(\d+(?:\.\d+)+)")
         runtime = observed_version(["otool", "-L", str(products / "kakoi")],
                                    r"libSystem\.B\.dylib.*compatibility version\s+(\d+(?:\.\d+)+)")
         linkage = observed_version(["otool", "-L", str(products / "kakoi")], None)
     elif target.endswith("windows-msvc"):
-        sdk_value = os.environ.get("WindowsSdkVersion", "").strip("\\/ ")
-        sdk = {"version": sdk_value if re.fullmatch(r"\d+(?:\.\d+)+", sdk_value) else None,
-               "evidence": "WindowsSdkVersion=" + sdk_value if sdk_value else "SDK version not exposed"}
         runtime = {"version": None, "evidence": "Windows DLL versions require destination inspection"}
         linkage = {"version": None, "evidence": "Windows DLL inventory requires destination inspection"}
     elif "linux-gnu" in target:
