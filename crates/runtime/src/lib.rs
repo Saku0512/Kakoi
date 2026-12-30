@@ -159,7 +159,9 @@ pub extern "C" fn koi_v1_field(id: u64, index: u64) -> u64 {
 }
 
 /// # Safety
-/// `ptr` must reference `len` bytes of valid UTF-8 for the duration of the call.
+/// `ptr` must be non-null, including when `len` is zero, and point to `len`
+/// readable, immutable bytes of valid UTF-8 for the duration of the call.
+/// `len` must fit in `isize`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn koi_v1_enum(owner: u64, ptr: *const u8, len: u64) -> u64 {
     let variant = unsafe {
