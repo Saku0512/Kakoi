@@ -15,11 +15,70 @@ import installed_archive
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist as dist
+from spdx_inventory import cargo_key, paired_dependencies_ref
 from native_release import SLOTS as OUTPUTS, receipt
 import native_install as install
 
 
+def fixture_graph(rows, version, target):
+    roots = sorted(cargo_key(name, version) for name in dist.WORKSPACE)
+    features = {key: [] for key in roots}
+    edges = []
+    for row in rows:
+        key = cargo_key(row["name"], row["version"])
+        features[key] = []
+        edges.append({"from": cargo_key("kakoi-cli", version), "to": key,
+                      "kind": "normal" if row["scope"] == "normal" else "build"})
+    return {"target": target, "profile": "release", "roots": roots, "features": features,
+            "edges": sorted(edges, key=lambda e: (e["from"], e["to"], e["kind"]))}
+
+
+def fixture_system():
+    return {key: {"version": None, "evidence": "fixture: version not observed"}
+            for key in ("llvm", "linker", "sdk", "runtime_libraries", "linkage")}
+
+
 class DistributionTests(unittest.TestCase):
+    def test_windows_toolchain_uses_clang_link_path_instead_of_path_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            linker = Path(tmp) / "Visual Studio" / "link.exe"
+            linker.parent.mkdir()
+            linker.write_bytes(b"fixture")
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(command)
+                if command[0] == "clang.exe":
+                    self.assertEqual(kwargs["input"], "")
+                    return subprocess.CompletedProcess(command, 0, "",
+                        f'"{linker}" "-libpath:C:\\Program Files (x86)\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64"')
+                self.assertEqual(command, [str(linker), "/?"])
+                return subprocess.CompletedProcess(command, 1,
+                    "Microsoft (R) Incremental Linker Version 14.52.37032.0\n usage: LINK", "")
+
+            with mock.patch.object(dist.subprocess, "run", side_effect=run):
+                observed_linker, sdk = dist.windows_toolchain_observations()
+            self.assertEqual(commands[1], [str(linker), "/?"])
+            self.assertEqual(observed_linker["version"], "14.52.37032.0")
+            self.assertEqual(sdk["version"], "10.0.26100.0")
+            dist.check_system_observations({**fixture_system(), "linker": observed_linker, "sdk": sdk})
+
+            with mock.patch.object(dist.subprocess, "run", return_value=
+                                   subprocess.CompletedProcess([], 1, "link: error Version 1.0.0", "")):
+                wrong = dist.observed_version([str(linker), "/?"],
+                    r"^Microsoft \(R\) Incremental Linker Version\s+(\d+(?:\.\d+)+)",
+                    accept_nonzero=True)
+            self.assertIsNone(wrong["version"])
+
+    def test_windows_toolchain_does_not_guess_when_link_path_is_missing(self):
+        output = '"link.exe" "-libpath:C:\\Windows Kits\\10\\Lib\\10.0.26100.0\\ucrt\\x64"'
+        with mock.patch.object(dist.subprocess, "run", return_value=
+                               subprocess.CompletedProcess([], 0, "", output)) as run:
+            linker, sdk = dist.windows_toolchain_observations()
+        self.assertEqual(run.call_count, 1)
+        self.assertIsNone(linker["version"])
+        self.assertEqual(sdk["version"], "10.0.26100.0")
+
     def test_function_text_requires_exactly_one_primary_diagnostic(self):
         for source, label, prefix in (("関数 fragment.koi", "バイト", "エラー "), ("<repl>", "bytes", "")):
             header = f"{source}:1:6: {prefix}WrongArity [{label} 5..7]: bad call\n"
@@ -76,7 +135,6 @@ class DistributionTests(unittest.TestCase):
             root.mkdir()
             products = root / "products"
             products.mkdir()
-            native_target = install.host_target()
             for filename in ("kakoi", "kakoic", "libkakoi_runtime.a",
                              "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
                 (products / filename).write_bytes(b"fixture-" + filename.encode())
@@ -86,7 +144,10 @@ class DistributionTests(unittest.TestCase):
             rows.append({"name": "unicode-width", "version": "0.2.3", "license": "MIT OR Apache-2.0",
                          "copyright": "Copyright fixture", "source_sha256": "b" * 64,
                          "scope": "normal"})
-            with (mock.patch.object(dist, "cargo_inventory", side_effect=lambda _: (rows, {"0.1.0"})),
+            with (mock.patch.object(dist, "cargo_inventory", side_effect=lambda target:
+                                    (rows, {"0.1.0"}, fixture_graph(rows, "0.1.0", target))),
+                  mock.patch.object(dist, "system_observations", return_value=fixture_system()),
+                  mock.patch.object(dist, "check_reviewed_cargo"),
                   mock.patch.object(dist, "banner")):
                 for target in dist.SYSTEM:
                     def rustc(args, **_kwargs):
@@ -101,16 +162,16 @@ class DistributionTests(unittest.TestCase):
                             directory = dist.build(root / "packages", products)
                         self.assertIn("0.1.0+g" + "a" * 12, directory.name)
                         self.assertEqual(dist.verify(directory, target)["target"], target)
-                        if target == native_target:
-                            subprocess.run([sys.executable, "-B", str(dist.ROOT / "scripts/native_dist.py"),
-                                            "verify", str(directory)],
-                                           env={**os.environ, "PYTHONIOENCODING": "cp1252"},
-                                           check=True, timeout=30)
                         self.assertIn(target, dist.accepted_rust_hosts(target))
                         if "-linux-musl" in target:
                             self.assertIn(target.replace("-unknown-", "-alpine-"),
                                           dist.accepted_rust_hosts(target))
                         document = json.loads((directory / (directory.name + ".sbom.spdx.json")).read_bytes())
+                        self.assertEqual(document["packages"][0]["externalRefs"],
+                                         paired_dependencies_ref(directory.name))
+                        self.assertEqual(document["packages"][0]["licenseConcluded"], "NOASSERTION")
+                        self.assertIn("exact source commit " + "a" * 40,
+                                      document["packages"][0]["sourceInfo"])
                         self.assertEqual({p["name"] for p in document["packages"]},
                                          {directory.name, "rust-std", "ordinary", "build-helper",
                                           "unicode-width"} | dist.WORKSPACE)
@@ -149,13 +210,26 @@ class DistributionTests(unittest.TestCase):
                             dist.verify(directory, target)
                         checksum.write_bytes(expected)
                         metadata = directory / (directory.name + ".dependencies.json")
-                        original = metadata.read_bytes()
-                        content = json.loads(original)
+                        original_metadata = metadata.read_bytes()
+                        content = json.loads(original_metadata)
                         content["system"]["runtime"] = "wrong host"
                         metadata.write_bytes(dist.json_bytes(content))
                         with self.assertRaisesRegex(ValueError, "dependency inventory"):
                             dist.verify(directory, target)
-                        metadata.write_bytes(original)
+                        metadata.write_bytes(original_metadata)
+                        content = json.loads(original_metadata)
+                        content["cargo_graph"]["edges"].pop()
+                        metadata.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "Cargo"):
+                            dist.verify(directory, target)
+                        metadata.write_bytes(original_metadata)
+                        content = json.loads(original_metadata)
+                        content["system_observations"]["llvm"]["version"] = "18.0.0"
+                        content["system_observations"]["llvm"]["evidence"] = "LLVM version 18.0.0"
+                        metadata.write_bytes(dist.json_bytes(content))
+                        with self.assertRaisesRegex(ValueError, "LLVM"):
+                            dist.verify(directory, target)
+                        metadata.write_bytes(original_metadata)
                         notices = directory / (directory.name + ".NOTICES.md")
                         notices.write_bytes(b"wrong notice")
                         with self.assertRaisesRegex(ValueError, "notice does not match"):
@@ -174,7 +248,45 @@ class DistributionTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "SBOM digest mismatch"):
                             dist.verify(directory, target)
                         sbom.write_bytes(original)
+                        for field, replacement in (("sourceInfo", "wrong source"),
+                                                   ("supplier", "Person: invented"),
+                                                   ("licenseDeclared", "MIT"),
+                                                   ("externalRefs", [])):
+                            content = json.loads(original)
+                            content["packages"][0][field] = replacement
+                            changed = dist.json_bytes(content)
+                            sbom.write_bytes(changed)
+                            inventory = json.loads(metadata.read_bytes())
+                            inventory["sbom_sha256"] = dist.sha(changed)
+                            metadata.write_bytes(dist.json_bytes(inventory))
+                            with self.assertRaisesRegex(ValueError, "SBOM"):
+                                dist.verify(directory, target)
+                            sbom.write_bytes(original)
+                            metadata.write_bytes(original_metadata)
                         self.assertEqual(dist.verify(directory, target)["target"], target)
+
+    def test_cli_verifies_companion_metadata_with_portable_output(self):
+        target = install.host_target()
+        with tempfile.TemporaryDirectory() as tmp:
+            products = Path(tmp) / "products"
+            products.mkdir()
+            for filename in ("kakoi", "kakoic", "libkakoi_runtime.a",
+                             "kakoi.exe", "kakoic.exe", "kakoi_runtime.lib"):
+                (products / filename).write_bytes(b"fixture-" + filename.encode())
+            def rustc(args, **_kwargs):
+                if "rev-parse" in args:
+                    return "a" * 40 + "\n"
+                return f"host: {target}\n" if "-vV" in args else "rustc 1.99.0 (test)"
+            with (mock.patch.object(dist, "cargo_inventory", return_value=(
+                    [], {"0.1.0"}, fixture_graph([], "0.1.0", target))),
+                  mock.patch.object(dist, "system_observations", return_value=fixture_system()),
+                  mock.patch.object(dist, "banner"),
+                  mock.patch.object(dist.subprocess, "check_output", side_effect=rustc)):
+                directory = dist.build(Path(tmp) / "packages", products)
+            subprocess.run([sys.executable, "-B", str(dist.ROOT / "scripts/native_dist.py"),
+                            "verify", str(directory)],
+                           env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+                           check=True, timeout=30)
 
     def test_install_refuses_changed_files_and_symlinks(self):
         target = install.host_target()
