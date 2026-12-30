@@ -40,9 +40,12 @@ selected only when the exact fact proves its signed or unsigned range.
 Effects describe draw order, output and its possible failure, atomic array
 updates, control-flow transitions, call-depth checks, return-frame handling,
 traps and final cleanup. The verifier separately lists failure obligations
-such as zero division, index errors and resource limits. Lowering does not
-move, combine or omit effectful KIR instructions. A runtime operation with no
-proven native implementation uses the established generic ABI.
+such as zero division, index errors, malformed pattern/character-set payloads,
+choice stream exhaustion or invalid ranks, and resource limits. A typed KIR
+value can still contain a malformed encoded string, so those runtime
+operations remain marked as fallible even after type verification. Lowering
+does not move, combine or omit effectful KIR instructions. A runtime operation
+with no proven native implementation uses the established generic ABI.
 
 `facts.rs` reconstructs facts from constants and real draw populations. It
 preserves small finite sets including gaps, large signed bounds and known

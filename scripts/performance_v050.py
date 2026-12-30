@@ -34,17 +34,24 @@ def replay(seed):
 
 
 def seeded_dice(seed, count):
+    return sum(rank + 1 for rank in seeded_ranks(seed, count))
+
+
+def seeded_ranks(seed, count):
     stream = replay(seed)
-    total = 0
+    ranks = []
     for _ in range(count):
         rank = next(stream) & 7
         while rank >= 6:
             rank = next(stream) & 7
-        total += rank + 1
-    return total
+        ranks.append(rank)
+    return ranks
 
 
 def workloads(scale, seed):
+    # Rank zero selects the old baseline's initial value, but each draw has
+    # multiple possible results. The compiler cannot know the run-time input.
+    rank_input = "0"
     bounded = 3
     unbounded = 7
     branch = 1
@@ -61,47 +68,48 @@ def workloads(scale, seed):
     prefix = f"int[1..{scale}]"
     yield "bounded-policy", (
         "type N is int[0..1000000]=>wrap;"
-        f"fn main(){{let mut x:int=?int[3];for(i in {prefix}){{x=base(N(x*1664525+1013904223));}}print(x);}}",
-        f"{bounded}\n".encode(), "exact-integer",
+        f"fn main(){{let mut x:int=?int[3..8];for(i in {prefix}){{x=base(N(x*1664525+1013904223));}}print(x);}}",
+        f"{bounded}\n".encode(), "exact-integer", rank_input,
     )
     yield "unbounded-integer", (
-        f"fn main(){{let mut x:int=?int[7];for(i in {prefix}){{x=x*3+1;}}print(x%1000000007);}}",
-        f"{unbounded % 1000000007}\n".encode(), "exact-integer",
+        f"fn main(){{let mut x:int=?int[7..12];for(i in {prefix}){{x=x*3+1;}}print(x%1000000007);}}",
+        f"{unbounded % 1000000007}\n".encode(), "exact-integer", rank_input,
     )
     yield "rational", (
-        f"fn main(){{let mut x:rational=rational(?int[3]);for(i in {prefix}){{x=(x+rational(1))/rational(2);}}print(x);}}",
-        (f"{rational.numerator}/{rational.denominator}\n" if rational.denominator != 1 else f"{rational.numerator}\n").encode(), "exact-rational",
+        f"fn main(){{let mut x:rational=rational(?int[3..8]);for(i in {prefix}){{x=(x+rational(1))/rational(2);}}print(x);}}",
+        (f"{rational.numerator}/{rational.denominator}\n" if rational.denominator != 1 else f"{rational.numerator}\n").encode(), "exact-rational", rank_input,
     )
     yield "binary64", (
-        f"fn main(){{let mut x:float=1.0;for(i in {prefix}){{x=x*1.0001+0.5;}}print(x);}}",
-        floating, "binary64-roundtrip",
+        f"fn main(){{let mut x:float=1.0;if(?bool){{x=2.0;}}for(i in {prefix}){{x=x*1.0001+0.5;}}print(x);}}",
+        floating, "binary64-roundtrip", rank_input,
     )
     yield "branches", (
-        f"fn main(){{let mut x:int=?int[1];for(i in {prefix}){{if(i%2==0){{x+=i;}}else{{x-=i;}}}}print(x);}}",
-        f"{branch}\n".encode(), "exact-integer",
+        f"fn main(){{let mut x:int=?int[1..6];for(i in {prefix}){{if(i%2==0){{x+=i;}}else{{x-=i;}}}}print(x);}}",
+        f"{branch}\n".encode(), "exact-integer", rank_input,
     )
     yield "calls", (
         "fn step(x:int)->int{return x*3+1;}"
-        f"fn main(){{let mut x:int=?int[1];for(i in {prefix}){{x=step(x)%1000000007;}}print(x);}}",
-        f"{called}\n".encode(), "exact-integer",
+        f"fn main(){{let mut x:int=?int[1..6];for(i in {prefix}){{x=step(x)%1000000007;}}print(x);}}",
+        f"{called}\n".encode(), "exact-integer", rank_input,
     )
     yield "array-update", (
-        f"fn main(){{let mut a:array<int>=[1,2,3];for(i in {prefix}){{a[1]+=1;}}print(a[1]);}}",
-        f"{scale + 2}\n".encode(), "exact-integer",
+        f"fn main(){{let mut a:array<int>=[1,?int[2..7],3];for(i in {prefix}){{a[1]+=1;}}print(a[1]);}}",
+        f"{scale + 2}\n".encode(), "exact-integer", rank_input,
     )
     yield "record-update", (
         "type Cell is struct{value:int;};"
-        f"fn main(){{let mut c:Cell={{value:1}};for(i in {prefix}){{c.value+=1;}}print(c.value);}}",
-        f"{scale + 1}\n".encode(), "exact-integer",
+        f"fn main(){{let mut c:Cell={{value:?int[1..6]}};for(i in {prefix}){{c.value+=1;}}print(c.value);}}",
+        f"{scale + 1}\n".encode(), "exact-integer", rank_input,
     )
     yield "text-membership", (
         "fn word()->string{return \"hello\";}"
-        f"fn main(){{let s:string=word();let mut n:int=0;for(i in {prefix}){{if(s in string[prefix:\"he\"]){{n+=1;}}}}print(n);}}",
-        f"{scale}\n".encode(), "exact-integer",
+        f"fn main(){{let mut s:string=word();if(?bool){{s=\"world\";}}let mut n:int=0;for(i in {prefix}){{if(s in string[prefix:\"he\"]){{n+=1;}}}}print(n);}}",
+        f"{scale}\n".encode(), "exact-integer", rank_input,
     )
     yield "seeded-draws", (
         f"fn main(){{let mut n:int=0;for(i in {prefix}){{n+=?int[1..6];}}print(n);}}",
         f"{seeded_dice(seed, scale)}\n".encode(), "exact-integer",
+        ",".join(map(str, seeded_ranks(seed, scale))),
     )
 
 
@@ -155,6 +163,7 @@ def main():
         parser.error("scale must be positive; repeats 2..30; seed u64")
     compiler, runtime = args.compiler.resolve(strict=True), args.runtime.resolve(strict=True)
     env = {**os.environ, "KAKOI_RUNTIME": str(runtime)}
+    env.pop("KAKOI_TEST_RANKS", None)
     cpu = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                 if line.startswith("model name")), "unknown") if Path("/proc/cpuinfo").exists() else "unknown"
     report = {
@@ -170,7 +179,7 @@ def main():
                    "levels": ["O0", "O1", "O2", "O3"], "warmups": 1,
                    "wall_unit": "ms", "rss_unit": "KiB", "allocation_counts": None,
                    "allocation_note": "No allocator-level instrumented build available; RSS is reported separately.",
-                   "note": "Run wall includes process startup; empty-main startup is reported separately. Seeded run includes compilation and linking."},
+                   "note": "Run wall includes process startup; empty-main startup is reported separately. Replayed ranks are injected only when running the built executable."},
         "workloads": {},
     }
     with tempfile.TemporaryDirectory() as tmp:
@@ -181,30 +190,35 @@ def main():
         startup = work / "startup.koi"
         startup.write_text("fn main(){}")
         report["startup"] = {}
-        for name, (source, expected, oracle) in workloads(args.scale, args.seed):
+        for name, (source, expected, oracle, rank_input) in workloads(args.scale, args.seed):
             path = work / f"{name}.koi"
             path.write_text(source)
             subprocess.run([compiler, "check", path], env=env, check=True, capture_output=True, timeout=180)
+            run_env = {**env, "KAKOI_TEST_RANKS": rank_input}
+            if name == "seeded-draws":
+                # Cross-check the independent rank replay with the installed
+                # compiler's seed path, outside all timed samples.
+                result = subprocess.run([compiler, "run", path, "--seed", str(args.seed), "-O0"],
+                                        env=env, check=True, capture_output=True, timeout=180)
+                check_output(result.stdout, expected, oracle)
+                if result.stderr:
+                    raise RuntimeError(f"seeded draw check wrote stderr: {result.stderr[:500]!r}")
             row = {"source": source, "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
-                   "oracle": oracle, "expected": expected if isinstance(expected, float) else expected.decode(), "levels": {}}
+                   "oracle": oracle, "expected": expected if isinstance(expected, float) else expected.decode(),
+                   "rank_input": rank_input, "levels": {}}
             report["workloads"][name] = row
             for level in (0, 1, 2, 3):
                 executable = work / "output"
-                if name == "seeded-draws":
-                    command = [compiler, "run", path, "--seed", str(args.seed), f"-O{level}"]
-                    build_samples = []
-                    binary_size = None
-                else:
-                    command = [executable]
-                    build_samples = []
-                    for _ in range(args.repeats):
-                        executable.unlink(missing_ok=True)
-                        build_samples.append(run([compiler, "build", path, f"-O{level}", "-o", executable],
-                                                 env, b"", "exact-integer", peak=True))
-                        run(command, env, expected, oracle)
-                    binary_size = executable.stat().st_size
-                run(command, env, expected, oracle)
-                samples = [run(command, env, expected, oracle, peak=True) for _ in range(args.repeats)]
+                command = [executable]
+                build_samples = []
+                for _ in range(args.repeats):
+                    executable.unlink(missing_ok=True)
+                    build_samples.append(run([compiler, "build", path, f"-O{level}", "-o", executable],
+                                             env, b"", "exact-integer", peak=True))
+                    run(command, run_env, expected, oracle)
+                binary_size = executable.stat().st_size
+                run(command, run_env, expected, oracle)
+                samples = [run(command, run_env, expected, oracle, peak=True) for _ in range(args.repeats)]
                 median = statistics.median(s["wall_ms"] for s in samples)
                 row["levels"][f"O{level}"] = {
                     "build_samples": build_samples, "run_samples": samples,
@@ -212,7 +226,7 @@ def main():
                     "run_mad_ms": statistics.median(abs(s["wall_ms"] - median) for s in samples),
                     "iterations_per_second": round(args.scale * 1000 / median, 3),
                     "executable_bytes": binary_size,
-                    "phase": "build+run" if name == "seeded-draws" else "run",
+                    "phase": "run",
                 }
                 print(f"{name} O{level}: {median:.3f} ms", flush=True)
         for level in (0, 1, 2, 3):

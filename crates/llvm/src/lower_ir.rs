@@ -104,7 +104,10 @@ pub(crate) enum Failure {
     ZeroDivisor,
     IndexOutOfBounds,
     ResourceLimit,
+    InvalidOperation,
     ChoiceUnavailable,
+    ChoiceExhausted,
+    InvalidRank,
     RecursionLimit,
     Output,
     Internal,
@@ -117,8 +120,15 @@ fn failures(ir: &Program, id: usize) -> Vec<Failure> {
         }
         Inst::Apply(Op::Rem, _) => vec![Failure::ZeroDivisor],
         Inst::Apply(Op::Index | Op::ArraySet, _) => vec![Failure::IndexOutOfBounds],
-        Inst::Apply(Op::PatternMatches, _) => vec![Failure::ResourceLimit],
-        Inst::Draw(_) => vec![Failure::ChoiceUnavailable],
+        Inst::Apply(Op::CharsIn, _) => vec![Failure::InvalidOperation],
+        Inst::Apply(Op::PatternMatches, _) => {
+            vec![Failure::InvalidOperation, Failure::ResourceLimit]
+        }
+        Inst::Draw(_) => vec![
+            Failure::ChoiceUnavailable,
+            Failure::ChoiceExhausted,
+            Failure::InvalidRank,
+        ],
         Inst::Call { .. } => vec![Failure::RecursionLimit],
         Inst::Print(_) | Inst::Exit => vec![Failure::Output],
         Inst::Trap => vec![Failure::Internal],
@@ -132,7 +142,9 @@ fn effect(ir: &Program, id: usize) -> Effect {
         Inst::Print(_) => Effect::Output,
         Inst::Apply(Op::ArraySet, _) => Effect::AtomicUpdate,
         Inst::Apply(Op::Div, args) if ir.0[args[0]].ty == Some(Type::Float) => Effect::Pure,
-        Inst::Apply(Op::Div | Op::Rem | Op::Index | Op::PatternMatches, _) => Effect::MayFail,
+        Inst::Apply(Op::Div | Op::Rem | Op::Index | Op::PatternMatches | Op::CharsIn, _) => {
+            Effect::MayFail
+        }
         Inst::Jump(_) | Inst::Branch(..) => Effect::Transition,
         Inst::Call { .. } => Effect::CallDepth,
         Inst::Return(_) => Effect::Return,
@@ -406,6 +418,76 @@ fn expected_uses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kakoi_core::{Span, ir::Step};
+
+    #[test]
+    fn typed_kir_with_invalid_encoded_strings_retains_failure_obligations() {
+        let string = |value: &str| Step {
+            span: Span(0, 1),
+            ty: Some(Type::String),
+            inst: Inst::Const(Value::String(value.into())),
+        };
+        let source = string("abc");
+        let invalid_chars = string("not-a-character-set");
+        let invalid_pattern = string("[");
+        let ir = Program(vec![
+            source,
+            invalid_chars,
+            Step {
+                span: Span(0, 1),
+                ty: Some(Type::Bool),
+                inst: Inst::Apply(Op::CharsIn, vec![0, 1]),
+            },
+            invalid_pattern,
+            Step {
+                span: Span(0, 1),
+                ty: Some(Type::Bool),
+                inst: Inst::Apply(Op::PatternMatches, vec![0, 3]),
+            },
+        ]);
+        ir.verify().unwrap();
+        let plan = Plan::build(&ir).unwrap();
+        assert_eq!(plan.steps[2].effect, Effect::MayFail);
+        assert_eq!(plan.steps[2].failures, vec![Failure::InvalidOperation]);
+        assert_eq!(plan.steps[4].effect, Effect::MayFail);
+        assert_eq!(
+            plan.steps[4].failures,
+            vec![Failure::InvalidOperation, Failure::ResourceLimit]
+        );
+        let values = [
+            Value::String("abc".into()),
+            Value::String("not-a-character-set".into()),
+            Value::String("[".into()),
+        ];
+        assert_eq!(
+            Op::CharsIn.eval(&[&values[0], &values[1]]),
+            Err("InvalidOperation")
+        );
+        assert_eq!(
+            Op::PatternMatches.eval(&[&values[0], &values[2]]),
+            Err("InvalidOperation")
+        );
+    }
+
+    #[test]
+    fn draw_plan_records_entropy_and_rank_stream_failures() {
+        let ir = kakoi_core::check(b"fn main(){print(?int[1..6]);}").unwrap();
+        let plan = Plan::build(&ir).unwrap();
+        let draw =
+            ir.0.iter()
+                .position(|step| matches!(step.inst, Inst::Draw(_)))
+                .unwrap();
+        assert_eq!(plan.steps[draw].effect, Effect::Draw);
+        assert_eq!(
+            plan.steps[draw].failures,
+            vec![
+                Failure::ChoiceUnavailable,
+                Failure::ChoiceExhausted,
+                Failure::InvalidRank,
+            ]
+        );
+    }
+
     #[test]
     fn malformed_lowered_plan_is_rejected() {
         let ir = kakoi_core::check(b"fn main(){print(true,!false,1.5+2.0);}").unwrap();
