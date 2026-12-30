@@ -189,10 +189,11 @@ class Native(unittest.TestCase):
         # A scalar-only runtime used to pass the link check. Remove one
         # definition at a time, leaving the installed archive untouched.
         archive = self.root / "incomplete.a"
-        for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
-                     "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
-                     "starts_with", "ends_with", "both", "draw", "seed", "to_rational",
-                     "call_enter", "call_leave", "trap", "float"):
+        for name in ("condition", "stage", "enter", "between", "scalar_count",
+                     "wrap", "clamp", "bounce", "char", "char_scalar", "scalar_rank", "byte_count",
+                     "starts_with", "ends_with", "draw", "seed", "to_rational",
+                     "call_enter", "call_leave", "trap", "float", "float_bits",
+                     "bool", "i64", "u64", "enum"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,

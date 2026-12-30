@@ -47,7 +47,7 @@ impl Drop for Temp {
 }
 
 const DRIVER: &str = "Usage: kakoi check FILE [--declarations] [--lang en|ja] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | upgrade | --version\nOptional for file commands: --diagnostic-format=json";
-const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
+const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|lowered|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
     output: Option<PathBuf>,
@@ -123,6 +123,7 @@ fn parse(tool: &str, args: Vec<OsString>) -> Option<Options> {
             Some("--emit") if tool == "kakoic" && emit.is_none() => {
                 emit = Some(match args.next()?.to_str()? {
                     "kir" => Emit::Kir,
+                    "lowered" => Emit::Lowered,
                     "llvm-ir" => Emit::Llvm,
                     "asm" => Emit::Asm,
                     "obj" => Emit::Obj,
@@ -240,6 +241,7 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
     let out = opts.output.unwrap_or_else(|| {
         file.with_extension(match opts.emit {
             Emit::Kir => "kir",
+            Emit::Lowered => "lowered",
             Emit::Llvm => "ll",
             Emit::Asm => "s",
             Emit::Obj => target.object_extension,

@@ -31,6 +31,22 @@ class Tools(unittest.TestCase):
             self.assertTrue(result.stderr)
         return result.stdout, result.stderr
 
+    def test_lowered_plan_is_inspectable_without_llvm(self):
+        self.file.write_bytes(b"fn main(){let x:float=1.5+2.0;print(x);}")
+        compiler = shutil.which("kakoic")
+        plans = []
+        for level in ("-O0", "-O3"):
+            result = subprocess.run([compiler, self.file, "--emit", "lowered", level],
+                                    cwd=self.root, env={**os.environ, "PATH": ""},
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, b"")
+            plan = self.file.with_suffix(".lowered")
+            plans.append(plan.read_bytes())
+            self.assertIn(b"NativeApply", plans[-1])
+            plan.unlink()
+        self.assertEqual(*plans)
+
     def test_fmt_stream_check_and_comments(self):
         raw = ('// 海\r\nfn main(){let s:string="} // a  b\\n";/*before*/print(s); // finish\r\n'
                'if(true){print(-1+2*3);}else{print(0);}}').encode()

@@ -1,5 +1,7 @@
 # Linux compiler baseline
 
+The v0.5.0 execution work uses a separate [pinned v0.4.0 workload baseline](performance/v0.5.0-method.md) with raw samples. This page preserves the historical compiler and startup measurements below.
+
 The measurements below come from the pre-release build. Keep its original version and toolchain with the results. Each new sealed candidate records fresh measurements from its tested installation in the attached `benchmarks.md`; this historical table is not a substitute for those measurements.
 
 Run `python3 scripts/benchmark.py --repeats 5 --level 0` from the repository root with the build prerequisites and GNU time installed.
