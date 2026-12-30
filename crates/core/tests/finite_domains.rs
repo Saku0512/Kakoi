@@ -220,10 +220,57 @@ fn unproved_filtered_iteration_is_not_an_invalid_domain() {
         "type A is int where value==0;type U is A|A;
          fn main(){for(x in U){print(x);}}",
         "type S is string[pattern:/a/];fn main(){for(x in S){print(x);}}",
+        "type S is string[pattern:/a/];fn main(){print(S::size);}",
+        "type U is string[pattern:/a/]|string[len:0];
+         fn main(){print(U::size);}",
+        "type U is string[pattern:/a/]|string[len:0];
+         fn main(){for(s in U){print(s);}}",
         "type A is int where value==0;type R is array<A>[len:0..1];
          fn main(){for(x in R){print(x);}}",
     ] {
         let error = check(source.as_bytes()).unwrap_err();
         assert_eq!(error.code, "MissingEvidence", "{source}: {error:?}");
+    }
+}
+
+#[test]
+fn exact_unbounded_stride_algebra_can_prove_empty_results() {
+    run(
+        "type Even is int[0.. step 2];type Odd is int[1.. step 2];
+         type Same is Even\\Even;type Disjoint is Even&Odd;
+         type Outside is Even\\int[0..];
+         fn main(){print(Same::size,Disjoint::size,Outside::size);
+           for(x in Same){print(x);}for(x in Disjoint){print(x);}
+           for(x in Outside){print(x);}}",
+        "0 0 0\n",
+    );
+    let infinite = "type Even is int[0.. step 2];fn main(){print(Even::size);}";
+    assert_eq!(
+        check(infinite.as_bytes()).unwrap_err().code,
+        "InvalidDomain"
+    );
+}
+
+#[test]
+fn infinite_union_does_not_enumerate_an_unneeded_large_operand() {
+    for source in [
+        "type U is string|string[len:0..1000000,chars:char['a'..'z']];
+         fn main(){print(U::size);}",
+        "type U is string[len:0..1000000,chars:char['a'..'z']]|string;
+         fn main(){print(U::size);}",
+        "type U is int[0.. step 2]|int[0..10000000 step 2];
+         fn main(){print(U::size);}",
+        "type U is int[0..10000000 step 2]|int[0.. step 2];
+         fn main(){print(U::size);}",
+        "type U is int[0..10000000 step 2|0.. step 2];
+         fn main(){print(U::size);}",
+        "type U is string|string[pattern:/a/];
+         fn main(){print(U::size);}",
+    ] {
+        assert_eq!(
+            check(source.as_bytes()).unwrap_err().code,
+            "InvalidDomain",
+            "{source}"
+        );
     }
 }

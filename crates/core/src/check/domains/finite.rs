@@ -3,6 +3,106 @@
 use super::*;
 use std::cmp::Ordering;
 
+fn same_integer_predicate(a: &IntegerPredicate, b: &IntegerPredicate) -> bool {
+    match (a, b) {
+        (IntegerPredicate::Set(a), IntegerPredicate::Set(b)) => a == b,
+        (IntegerPredicate::Ranges(a), IntegerPredicate::Ranges(b)) => a == b,
+        (
+            IntegerPredicate::Combine(a_op, a_left, a_right),
+            IntegerPredicate::Combine(b_op, b_left, b_right),
+        ) => {
+            std::mem::discriminant(a_op) == std::mem::discriminant(b_op)
+                && same_integer_predicate(a_left, b_left)
+                && same_integer_predicate(a_right, b_right)
+        }
+        _ => false,
+    }
+}
+
+// Outside the finitely many endpoints, a strided integer predicate repeats
+// with the least common multiple of its strides. If neither tail contains a
+// member, the bounded middle is an exact finite cover.
+fn periodic_integer_cover(
+    predicate: &IntegerPredicate,
+    char_type: bool,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Option<Vec<Value>>> {
+    fn collect(predicate: &IntegerPredicate, endpoints: &mut Vec<BigInt>, period: &mut BigInt) {
+        match predicate {
+            IntegerPredicate::Set(set) => {
+                for (lo, hi) in set.runs() {
+                    endpoints.extend([lo.clone(), hi]);
+                }
+            }
+            IntegerPredicate::Ranges(ranges) => {
+                for range in ranges.iter() {
+                    endpoints.extend(range.lo.iter().chain(&range.hi).cloned());
+                    if let Some(step) = &range.step {
+                        let mut a = period.clone();
+                        let mut b = step.clone();
+                        while b != BigInt::ZERO {
+                            let remainder = &a % &b;
+                            a = b;
+                            b = remainder;
+                        }
+                        *period = (&*period / a) * step;
+                    }
+                }
+            }
+            IntegerPredicate::Combine(_, left, right) => {
+                collect(left, endpoints, period);
+                collect(right, endpoints, period);
+            }
+        }
+    }
+    let mut endpoints = Vec::new();
+    let mut period = BigInt::from(1u8);
+    collect(predicate, &mut endpoints, &mut period);
+    budget.charge_domain(endpoints.len(), at)?;
+    let period_size = count(&period, at, budget)?;
+    let mut tail = |start: BigInt| -> Result<bool> {
+        let mut value = start;
+        for _ in 0..period_size {
+            budget.charge_domain(1, at)?;
+            if predicate.contains(&value) {
+                return Ok(true);
+            }
+            value += 1u8;
+        }
+        Ok(false)
+    };
+    if endpoints.is_empty() {
+        return if tail(BigInt::ZERO)? {
+            Ok(None)
+        } else {
+            Ok(Some(vec![]))
+        };
+    }
+    let lo = endpoints.iter().min().unwrap().clone();
+    let hi = endpoints.iter().max().unwrap().clone();
+    if tail(&lo - &period)? || tail(&hi + 1u8)? {
+        return Ok(None);
+    }
+    drop(tail);
+    let middle = count(&(&hi - &lo + 1u8), at, budget)?;
+    let mut values = Vec::new();
+    let mut value = lo;
+    for _ in 0..middle {
+        if predicate.contains(&value) {
+            if char_type {
+                if value >= BigInt::ZERO && value <= BigInt::from(0x10f7ffu32) {
+                    values.push(Value::Char(crate::ir::rank_char(&value)));
+                }
+            } else {
+                values.push(Value::Int(value.clone()));
+            }
+        }
+        value += 1u8;
+    }
+    Ok(Some(values))
+}
+
 fn count(n: &BigInt, at: Span, budget: &mut Budget) -> Result<usize> {
     let size = usize::try_from(n.clone()).map_err(|_| {
         budget.exhausted.get_or_insert(at);
@@ -82,6 +182,12 @@ fn predicate_cover(
     match predicate {
         IntegerPredicate::Set(set) => integer_cover(set, char_type, at, budget),
         IntegerPredicate::Ranges(ranges) => {
+            if ranges
+                .iter()
+                .any(|range| range.lo.is_none() || range.hi.is_none())
+            {
+                return Ok(None);
+            }
             let mut output = Vec::new();
             for range in ranges.iter() {
                 let (Some(lo), Some(hi)) = (&range.lo, &range.hi) else {
@@ -116,13 +222,27 @@ fn predicate_cover(
             Ok(Some(output))
         }
         IntegerPredicate::Combine(op, left, right) => match op {
-            SetOp::Union => Ok(predicate_cover(left, char_type, at, budget)?
-                .zip(predicate_cover(right, char_type, at, budget)?)
-                .map(|(mut left, right)| {
-                    left.extend(right);
-                    left
-                })),
-            SetOp::Difference => predicate_cover(left, char_type, at, budget),
+            SetOp::Union => {
+                let (first, second) = if estimate(right).is_none() && estimate(left).is_some() {
+                    (right, left)
+                } else {
+                    (left, right)
+                };
+                let Some(mut first) = predicate_cover(first, char_type, at, budget)? else {
+                    return Ok(None);
+                };
+                let Some(second) = predicate_cover(second, char_type, at, budget)? else {
+                    return Ok(None);
+                };
+                first.extend(second);
+                Ok(Some(first))
+            }
+            SetOp::Difference if same_integer_predicate(left, right) => Ok(Some(vec![])),
+            SetOp::Difference => match predicate_cover(left, char_type, at, budget)? {
+                Some(left) => Ok(Some(left)),
+                None if estimate(right).is_some() => Ok(None),
+                None => periodic_integer_cover(predicate, char_type, at, budget),
+            },
             SetOp::Intersection => {
                 let (left, right) = if estimate(right).is_some_and(|right_size| {
                     estimate(left).is_none_or(|left_size| right_size < left_size)
@@ -137,11 +257,15 @@ fn predicate_cover(
                         *budget = trial;
                         Ok(Some(values))
                     }
-                    Ok(None) => predicate_cover(right, char_type, at, budget),
+                    Ok(None) => match predicate_cover(right, char_type, at, budget)? {
+                        Some(values) => Ok(Some(values)),
+                        None => periodic_integer_cover(predicate, char_type, at, budget),
+                    },
                     Err(error) if error.code == "ResourceLimit" => {
                         match predicate_cover(right, char_type, at, budget)? {
                             Some(values) => Ok(Some(values)),
-                            None => Err(error),
+                            None => periodic_integer_cover(predicate, char_type, at, budget)
+                                .or(Err(error)),
                         }
                     }
                     Err(error) => Err(error),
@@ -394,12 +518,17 @@ fn set_cover<'a>(
 ) -> Result<Option<Vec<Value>>> {
     match op {
         SetOp::Union => {
-            Ok(cover(left, at, budget)?
-                .zip(cover(right, at, budget)?)
-                .map(|(mut a, b)| {
-                    a.extend(b);
-                    a
-                }))
+            if provably_infinite(left) || provably_infinite(right) {
+                return Ok(None);
+            }
+            let Some(mut left) = cover(left, at, budget)? else {
+                return Ok(None);
+            };
+            let Some(right) = cover(right, at, budget)? else {
+                return Ok(None);
+            };
+            left.extend(right);
+            Ok(Some(left))
         }
         SetOp::Intersection => {
             let left = cover(left, at, budget)?;
@@ -865,6 +994,31 @@ pub(super) fn orderable(domain: &Domain<'_>) -> bool {
     }
 }
 
+fn provably_infinite(domain: &Domain<'_>) -> bool {
+    if domain.stages.has_predicates() || domain.text.has_pattern() {
+        return false;
+    }
+    if let Some((op, left, right)) = domain.stages.set_nodes().first() {
+        return domain.stages.len == 1
+            && matches!(op, SetOp::Union)
+            && (provably_infinite(left) || provably_infinite(right));
+    }
+    match domain.ty {
+        Type::Int if domain.bounds.as_deref().is_none_or(IntegerSet::inverted) => {
+            match domain.integer.as_deref() {
+                None => true,
+                Some(IntegerPredicate::Set(set)) => set.inverted(),
+                Some(IntegerPredicate::Ranges(ranges)) => ranges
+                    .iter()
+                    .any(|range| range.lo.is_none() || range.hi.is_none()),
+                Some(IntegerPredicate::Combine(..)) => false,
+            }
+        }
+        Type::String => domain.text.unrestricted(),
+        _ => false,
+    }
+}
+
 // Failure to find a finite cover is not itself evidence of infinity. A
 // predicate, a pattern, or a non-union set operation can remove all but a
 // finite subset of an otherwise unbounded domain.
@@ -878,7 +1032,11 @@ pub(crate) fn missing_finite_evidence(domain: &Domain<'_>) -> bool {
             return true;
         }
         return match op {
-            SetOp::Union => missing_finite_evidence(left) && missing_finite_evidence(right),
+            SetOp::Union => {
+                !provably_infinite(left)
+                    && !provably_infinite(right)
+                    && (missing_finite_evidence(left) || missing_finite_evidence(right))
+            }
             SetOp::Intersection | SetOp::Difference => true,
         };
     }

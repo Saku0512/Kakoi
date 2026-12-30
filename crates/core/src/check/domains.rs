@@ -2104,7 +2104,7 @@ impl<'a> Checker<'a> {
                 ),
             )?;
             let Some(values) = values else {
-                let code = if d.stages.has_predicates() || d.integer.is_some() || has_set {
+                let code = if finite::missing_finite_evidence(&d) {
                     DiagnosticCode::MissingEvidence
                 } else {
                     DiagnosticCode::InvalidDomain
