@@ -161,7 +161,7 @@ def main():
             if command_output(str(binary), "--version").find(original_version(package).encode()) < 0:
                 raise AssertionError("failed upgrade changed the active compiler")
             success = upgrade()
-            if success.returncode != 0:
+            if success.returncode != 0 or f"Kakoi {tag} installed" not in success.stdout:
                 raise AssertionError(f"MSI upgrade failed: {success!r}")
             if json.loads((root / "manifest.json").read_bytes())["version"] != tag[1:]:
                 raise AssertionError("MSI upgrade did not activate the newer package")

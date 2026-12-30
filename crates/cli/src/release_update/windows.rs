@@ -3,6 +3,7 @@ use super::*;
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const REPOSITORY: &str = "Saku0512/Kakoi";
+const HELPER: &str = include_str!("windows_helper.ps1");
 
 fn managed_root() -> Result<PathBuf, String> {
     let executable = env::current_exe().map_err(|e| e.to_string())?;
@@ -208,23 +209,6 @@ fn path_feature_enabled() -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).contains("0x1")
 }
 
-fn installer_status(code: i32) -> Result<u8, String> {
-    match code {
-        0 => Ok(0),
-        3010 => {
-            println!("Windows Installer will finish the Kakoi upgrade after a restart.");
-            Ok(0)
-        }
-        1602 => Err(
-            "Windows Installer upgrade cancelled; the previous version remains installed".into(),
-        ),
-        1618 => Err("another Windows Installer operation is active; retry when it finishes".into()),
-        other => Err(format!(
-            "Windows Installer failed ({other}); close running Kakoi processes and retry"
-        )),
-    }
-}
-
 fn installer_path(path: &Path) -> PathBuf {
     // `canonicalize` yields a verbatim path on Windows. Windows Installer's
     // command-line package reader rejects that prefix with error 1619.
@@ -291,35 +275,48 @@ pub(super) fn upgrade() -> Result<u8, String> {
         &msi,
         msi_hash,
     )?;
+    let script = temp.0.join("upgrade.ps1");
+    fs::write(&script, HELPER).map_err(|e| e.to_string())?;
     let system = env::var_os("SystemRoot").ok_or("Windows system directory unavailable")?;
-    let mut command = Command::new(PathBuf::from(system).join("System32/msiexec.exe"));
+    let mut command =
+        Command::new(PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
     command
-        .arg("/i")
-        .arg(installer_path(&temp.0.join(&msi)))
-        .arg(if env::var_os("CI").is_some() {
-            "/qn"
-        } else {
-            "/passive"
-        })
-        .arg("/norestart")
-        .arg("REBOOT=ReallySuppress")
-        .arg(format!("INSTALLFOLDER={}", installer_path(&root).display()))
-        .arg(if path_feature_enabled() {
-            "ADDLOCAL=Core,PathFeature"
-        } else {
-            "ADDLOCAL=Core"
-        });
-    let status = command
-        .status()
-        .map_err(|e| format!("Windows Installer unavailable: {e}"))?;
-    let result = installer_status(status.code().unwrap_or(-1))?;
-    if status.code() == Some(0) {
-        println!(
-            "Kakoi {} installed for {TARGET}. The MSI is unsigned.",
-            release.tag
-        );
-    }
-    Ok(result)
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(installer_path(&script))
+        .env("KAKOI_UPGRADE_PARENT_PID", std::process::id().to_string())
+        .env("KAKOI_UPGRADE_TEMP", installer_path(&temp.0))
+        .env("KAKOI_UPGRADE_MSI", installer_path(&temp.0.join(&msi)))
+        .env("KAKOI_UPGRADE_ROOT", installer_path(&root))
+        .env("KAKOI_UPGRADE_TAG", &release.tag)
+        .env(
+            "KAKOI_UPGRADE_FEATURE",
+            if path_feature_enabled() {
+                "Core,PathFeature"
+            } else {
+                "Core"
+            },
+        )
+        .env(
+            "KAKOI_UPGRADE_INTERACTIVE",
+            if env::var_os("CI").is_some() {
+                "0"
+            } else {
+                "1"
+            },
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    command
+        .spawn()
+        .map_err(|e| format!("Windows Installer helper unavailable: {e}"))?;
+    println!(
+        "Verified Kakoi {} MSI; Windows Installer will start after this command exits.",
+        release.tag
+    );
+    let _ = std::io::stdout().flush();
+    std::mem::forget(temp); // the helper removes its private files after installation
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -360,9 +357,6 @@ mod tests {
         let mut wrong = metadata.clone();
         wrong["archive_sha256"] = serde_json::json!("f".repeat(64));
         assert!(verify_metadata(&wrong, &index, &release, &msi, &"b".repeat(64)).is_err());
-        assert!(installer_status(1602).is_err());
-        assert!(installer_status(1603).is_err());
-        assert!(installer_status(1618).is_err());
         assert_eq!(
             installer_path(Path::new(r"\\?\C:\Users\A\package.msi")),
             PathBuf::from(r"C:\Users\A\package.msi")
