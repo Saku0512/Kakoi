@@ -403,7 +403,10 @@ pub(crate) fn analyze(ir: &Program) -> Vec<Fact> {
     }
     while let Some(start) = queue.pop_front() {
         let (_, end) = starts[&start];
-        let mut local = result.clone();
+        // Verified KIR operands precede their uses. Update only this block's
+        // facts; cloning the whole program for every block makes branch-heavy
+        // programs quadratic in the number of steps.
+        let local = &mut result;
         let mut parameter = 0;
         let mut alive = true;
         for id in start..end {
@@ -476,9 +479,6 @@ pub(crate) fn analyze(ir: &Program) -> Vec<Fact> {
             if matches!(step.inst, Inst::Exit | Inst::Return(_) | Inst::Trap) {
                 alive = false;
             }
-        }
-        for id in start..end {
-            result[id] = local[id].clone();
         }
     }
     result
@@ -611,6 +611,26 @@ mod tests {
         assert_eq!(exit.lower, Some(10.into()));
         assert_eq!(exit.upper, None);
         assert!(exit.nonzero);
+    }
+
+    #[test]
+    fn many_branch_joins_keep_precise_bounds() {
+        let source = format!(
+            "fn main(){{let mut x:int=0;{}print(x);}}",
+            "if(?bool){x+=1;}".repeat(300)
+        );
+        let ir = kakoi_core::check(source.as_bytes()).unwrap();
+        let facts = analyze(&ir);
+        let printed =
+            ir.0.iter()
+                .find_map(|step| match &step.inst {
+                    Inst::Print(args) => Some(args[0]),
+                    _ => None,
+                })
+                .unwrap();
+        let value = facts[printed].as_int().unwrap();
+        assert_eq!(value.lower, Some(0.into()));
+        assert_eq!(value.upper, Some(300.into()));
     }
 
     #[test]
