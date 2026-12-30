@@ -17,7 +17,7 @@ fn managed_root() -> Result<PathBuf, String> {
             .is_ok_and(|m| m.file_type().is_symlink())
         || !root.join("bin/kakoic.exe").is_file()
     {
-        return Err(MANUAL.into());
+        return Err(format!("{MANUAL} (unexpected executable layout)"));
     }
     let data: Value = serde_json::from_slice(
         &fs::read(root.join("manifest.json")).map_err(|_| MANUAL.to_owned())?,
@@ -26,9 +26,13 @@ fn managed_root() -> Result<PathBuf, String> {
     if data["version"] != env!("CARGO_PKG_VERSION")
         || data["target"] != TARGET
         || !data["revision"].as_str().is_some_and(revision)
-        || !msi_registered()
     {
-        return Err(MANUAL.into());
+        return Err(format!("{MANUAL} (package manifest differs)"));
+    }
+    if !msi_registered() {
+        return Err(format!(
+            "{MANUAL} (Windows Installer registration not found)"
+        ));
     }
     Ok(root.to_path_buf())
 }
@@ -39,7 +43,7 @@ fn msi_registered() -> bool {
     let Ok(output) = Command::new("powershell.exe")
         .args([
             "-NoProfile", "-NonInteractive", "-Command",
-            "$items = @(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'Kakoi' -and $_.DisplayVersion -eq $env:KAKOI_CURRENT_VERSION -and $_.UninstallString -match 'msiexec' }); if ($items.Count -eq 1) { 'managed' }",
+            "$items = @(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'Kakoi' -and $_.DisplayVersion -eq $env:KAKOI_CURRENT_VERSION -and $_.UninstallString -match 'msiexec' }); if ($items.Count -eq 1) { 'managed' }",
         ])
         .env("KAKOI_CURRENT_VERSION", env!("CARGO_PKG_VERSION"))
         .stderr(Stdio::null())

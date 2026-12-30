@@ -9,7 +9,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist
 import windows_msi
-from msi_install import command_output, path_entries, run, user_path
+from msi_install import apps_registration, command_output, path_entries, run, user_path
 
 
 MOCK_CURL = r'''
@@ -140,7 +140,14 @@ def main():
                                       text=True, timeout=180)
             failed = upgrade(MOCK_TAMPER_MSI="1")
             if failed.returncode == 0 or "checksum mismatch" not in failed.stderr:
-                raise AssertionError(f"tampered MSI was accepted: {failed!r}")
+                registry_probe = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -eq Kakoi | Select-Object DisplayName,DisplayVersion,UninstallString | Format-List"],
+                    capture_output=True, text=True, timeout=20)
+                raise AssertionError(f"tampered MSI was accepted: {failed!r}; "
+                                     f"Apps={apps_registration()!r}; "
+                                     f"registry={registry_probe!r}; "
+                                     f"manifest={json.loads((root / 'manifest.json').read_bytes())!r}")
             if command_output(str(binary), "--version").find(original_version(package).encode()) < 0:
                 raise AssertionError("failed upgrade changed the active compiler")
             success = upgrade()
