@@ -418,7 +418,10 @@ def verify(directory, expected_target=None):
                                   if path != "manifest.json"}, "invalid archive inventory")
     require((directory / (name + ".NOTICES.md")).read_bytes() == files["NOTICES.md"],
             "notice does not match archive")
-    require(files["LICENSE"] == (ROOT / "LICENSE").read_bytes(), "bundled LICENSE differs from reviewed source")
+    # Git's Windows checkout converts line endings before the native job seals the archive.
+    require(files["LICENSE"].replace(b"\r\n", b"\n") ==
+            (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n"),
+            "bundled LICENSE differs from reviewed source")
     info = json.loads((directory / (name + ".dependencies.json")).read_bytes())
     require(set(info) == {"schema", "name", "version", "target", "revision", "archive_sha256",
                           "notices_sha256", "sbom_sha256", "rust_version", "rust_host", "system", "cargo",
