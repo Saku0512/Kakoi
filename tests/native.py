@@ -100,20 +100,23 @@ class Native(unittest.TestCase):
             type RefinedOne is OneSet[0..1];
             type Even is int[0.. step 2];
             type Odd is int[1.. step 2];
+            type FarOdd is int[1000000000001.. step 2];
             type NoEven is Even\Even;
             type NoParity is Even&Odd;
+            type NoGap is Even&FarOdd;
             fn main(){
                 print(EmptyText::size,EmptyRows::size,EmptyBig::size,RefinedOne::size,
-                      NoEven::size,NoParity::size);
+                      NoEven::size,NoParity::size,NoGap::size);
                 for(s in EmptyText){print(s);}
                 for(a in EmptyRows){print(a);}
                 for(a in EmptyBig){print(a);}
                 for(x in RefinedOne){print(x);}
                 for(x in NoEven){print(x);}
                 for(x in NoParity){print(x);}
+                for(x in NoGap){print(x);}
             }
         """, encoding="utf-8")
-        expected = b"1 1 1 1 0 0\n\n[]\n[]\n1\n"
+        expected = b"1 1 1 1 0 0 0\n\n[]\n[]\n1\n"
         for mode in ("--interpret", *LEVELS):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)

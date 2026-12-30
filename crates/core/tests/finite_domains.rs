@@ -237,12 +237,15 @@ fn unproved_filtered_iteration_is_not_an_invalid_domain() {
 fn exact_unbounded_stride_algebra_can_prove_empty_results() {
     run(
         "type Even is int[0.. step 2];type Odd is int[1.. step 2];
+         type FarOdd is int[1000000000001.. step 2];
          type Same is Even\\Even;type Disjoint is Even&Odd;
+         type FarDisjoint is Even&FarOdd;
          type Outside is Even\\int[0..];
-         fn main(){print(Same::size,Disjoint::size,Outside::size);
+         fn main(){print(Same::size,Disjoint::size,FarDisjoint::size,Outside::size);
            for(x in Same){print(x);}for(x in Disjoint){print(x);}
+           for(x in FarDisjoint){print(x);}
            for(x in Outside){print(x);}}",
-        "0 0 0\n",
+        "0 0 0 0\n",
     );
     let infinite = "type Even is int[0.. step 2];fn main(){print(Even::size);}";
     assert_eq!(

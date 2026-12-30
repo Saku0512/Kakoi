@@ -59,6 +59,9 @@ fn periodic_integer_cover(
     let mut endpoints = Vec::new();
     let mut period = BigInt::from(1u8);
     collect(predicate, &mut endpoints, &mut period);
+    if endpoints.is_empty() && char_type {
+        endpoints.extend([BigInt::ZERO, BigInt::from(0x10f7ffu32)]);
+    }
     budget.charge_domain(endpoints.len(), at)?;
     let period_size = count(&period, at, budget)?;
     let mut tail = |start: BigInt| -> Result<bool> {
@@ -81,24 +84,56 @@ fn periodic_integer_cover(
     }
     let lo = endpoints.iter().min().unwrap().clone();
     let hi = endpoints.iter().max().unwrap().clone();
-    if tail(&lo - &period)? || tail(&hi + 1u8)? {
+    if !char_type && (tail(&lo - &period)? || tail(&hi + 1u8)?) {
         return Ok(None);
     }
     drop(tail);
-    let middle = count(&(&hi - &lo + 1u8), at, budget)?;
+    let mut cuts = vec![lo.clone(), &hi + 1u8];
+    for endpoint in endpoints {
+        cuts.push(endpoint.clone());
+        cuts.push(endpoint + 1u8);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    budget.charge_domain(cuts.len(), at)?;
     let mut values = Vec::new();
-    let mut value = lo;
-    for _ in 0..middle {
-        if predicate.contains(&value) {
-            if char_type {
-                if value >= BigInt::ZERO && value <= BigInt::from(0x10f7ffu32) {
-                    values.push(Value::Char(crate::ir::rank_char(&value)));
-                }
-            } else {
-                values.push(Value::Int(value.clone()));
-            }
+    for cell in cuts.windows(2) {
+        let start = if char_type {
+            cell[0].clone().max(BigInt::ZERO)
+        } else {
+            cell[0].clone()
+        };
+        let end = if char_type {
+            cell[1].clone().min(BigInt::from(0x10f800u32))
+        } else {
+            cell[1].clone()
+        };
+        if start >= end {
+            continue;
         }
-        value += 1u8;
+        let width = &end - &start;
+        let samples = if width < period {
+            usize::try_from(width).expect("cell shorter than budgeted period")
+        } else {
+            period_size
+        };
+        budget.charge_domain(samples, at)?;
+        let mut sample = start;
+        for _ in 0..samples {
+            if predicate.contains(&sample) {
+                let repetitions = count(&((&end - &sample - 1u8) / &period + 1u8), at, budget)?;
+                let mut member = sample.clone();
+                for _ in 0..repetitions {
+                    values.push(if char_type {
+                        Value::Char(crate::ir::rank_char(&member))
+                    } else {
+                        Value::Int(member.clone())
+                    });
+                    member += &period;
+                }
+            }
+            sample += 1u8;
+        }
     }
     Ok(Some(values))
 }
