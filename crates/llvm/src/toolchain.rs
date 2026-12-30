@@ -156,13 +156,17 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
     let source = br#"type N is int[0..2]=>wrap;
         type C is int[0..2]=>clamp;
         type B is int[0..2]=>bounce;
+        type E is enum{A,B};
         fn probe(b:bool)->int { if(b){return 1;} if(!b){return 2;} }
+        fn native_float(x:float)->float {return x+1.0;}
+        fn native_char(x:char)->bool {return x<'z';}
         fn main(){
             let mut x:int=0;
             if (1 in int[0|2]) { x=1; }
             print(N(3),C(3),B(3),-1,!true,1+2,1-2,1*2,1/2,1%2,
                   1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k",chars:char['a'..'z'],pattern:/o./],
-                  'a' in char['a'..'z'],x,?int[1..6],?bool,probe(true),rational(1),1.0);
+                  'a' in char['a'..'z'],x,?int[1..6],?bool,probe(true),rational(1),1.0,
+                  native_float(1.0),native_char('a'),18446744073709551615,E.A);
         }"#;
     kakoi_core::check(source).map_err(|d| d.message)
 }

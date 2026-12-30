@@ -203,10 +203,44 @@ pub extern "C" fn koi_v1_char(scalar: u32) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_char_scalar(id: u64) -> u32 {
+    ARENA.with_borrow(|arena| match arena[id as usize] {
+        Value::Char(value) => u32::from(value),
+        _ => unreachable!("verified character representation"),
+    })
+}
+
+/// Box a verified native Boolean only when it crosses an Arena ABI boundary.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_bool(value: u8) -> u64 {
+    store(Value::Bool(value != 0))
+}
+
+/// Box a signed native-width integer. Width proofs are checked in the
+/// representation plan before this conversion is emitted.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_i64(value: i64) -> u64 {
+    store(Value::Int(value.into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_u64(value: u64) -> u64 {
+    store(Value::Int(value.into()))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_float(bits: u64) -> u64 {
     store(Value::Float(kakoi_core::Binary64::new(f64::from_bits(
         bits,
     ))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_float_bits(id: u64) -> u64 {
+    ARENA.with_borrow(|arena| match arena[id as usize] {
+        Value::Float(value) => value.get().to_bits(),
+        _ => unreachable!("verified binary64 representation"),
+    })
 }
 
 fn runtime_error(code: &str) -> ! {

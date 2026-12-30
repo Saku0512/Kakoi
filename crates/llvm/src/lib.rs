@@ -3,11 +3,14 @@
 #![forbid(unsafe_code)]
 mod artifact;
 mod elf;
+mod facts;
+mod lower_ir;
 mod macho;
 mod pe;
 mod target;
 mod toolchain;
 use kakoi_core::ir::{Edge, Inst, Leaf, Op, Program, Type, Value};
+use lower_ir::{Kind, Plan, Repr};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -61,9 +64,64 @@ fn symbol(op: Op) -> &'static str {
     }
 }
 
-fn transfer(body: &mut String, edge: &Edge) {
-    for reg in &edge.args {
-        writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+fn handle(body: &mut String, ir: &Program, plan: &Plan, reg: usize, label: &str) -> String {
+    let Some(repr) = plan.steps[reg].repr else {
+        unreachable!("verified value operand")
+    };
+    if !repr.native() {
+        return format!("%r{reg}");
+    }
+    if plan.steps[reg].kind == Kind::Runtime {
+        return format!("%r{reg}");
+    }
+    let name = format!("%box{label}");
+    match repr {
+        Repr::Bool => {
+            writeln!(body, "  %byte{label} = zext i1 %n{reg} to i8").unwrap();
+            writeln!(
+                body,
+                "  {name} = call i64 @koi_v1_bool(i8 zeroext %byte{label})"
+            )
+            .unwrap();
+        }
+        Repr::UnicodeScalar => {
+            writeln!(body, "  {name} = call i64 @koi_v1_char(i32 %n{reg})").unwrap()
+        }
+        Repr::Binary64 => {
+            writeln!(body, "  %bits{label} = bitcast double %n{reg} to i64").unwrap();
+            writeln!(body, "  {name} = call i64 @koi_v1_float(i64 %bits{label})").unwrap();
+        }
+        Repr::NativeInt { signed, bits } => {
+            let function = if signed { "i64" } else { "u64" };
+            let value = if bits < 64 {
+                let conversion = if signed { "sext" } else { "zext" };
+                writeln!(body, "  %wide{label} = {conversion} i{bits} %n{reg} to i64").unwrap();
+                format!("%wide{label}")
+            } else {
+                format!("%n{reg}")
+            };
+            writeln!(body, "  {name} = call i64 @koi_v1_{function}(i64 {value})").unwrap()
+        }
+        Repr::EnumTag(_) => {
+            let Inst::Const(Value::Enum(owner, variant)) = &ir.0[reg].inst else {
+                unreachable!("only enum constants are directly represented")
+            };
+            writeln!(
+                body,
+                "  {name} = call i64 @koi_v1_enum(i64 {owner}, ptr @lit{reg}, i64 {})",
+                variant.len()
+            )
+            .unwrap();
+        }
+        _ => unreachable!("verified boxed representation"),
+    }
+    name
+}
+
+fn transfer(body: &mut String, ir: &Program, plan: &Plan, edge: &Edge, label: &str) {
+    for (index, reg) in edge.args.iter().enumerate() {
+        let value = handle(body, ir, plan, *reg, &format!("{label}_{index}"));
+        writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
     }
     body.push_str("  call void @koi_v1_enter()\n");
     writeln!(body, "  br label %bb{}", edge.target).unwrap();
@@ -90,8 +148,173 @@ pub fn lower(ir: &Program) -> Result<String, String> {
     lower_with_seed(ir, None)
 }
 
+/// Inspect the verified representation and effect plan without invoking LLVM.
+pub fn lowered_ir(ir: &Program) -> Result<String, String> {
+    let plan = Plan::build(ir)?;
+    Ok(plan.dump(ir))
+}
+
+fn native_constant(
+    body: &mut String,
+    header: &mut String,
+    id: usize,
+    value: &Value,
+    repr: Repr,
+    enum_tags: &BTreeMap<(usize, String), u32>,
+) {
+    match value {
+        Value::Bool(value) => writeln!(body, "  %n{id} = or i1 false, {value}").unwrap(),
+        Value::Char(value) => {
+            writeln!(body, "  %n{id} = add i32 0, {}", u32::from(*value)).unwrap()
+        }
+        Value::Float(value) => writeln!(
+            body,
+            "  %n{id} = bitcast i64 {} to double",
+            value.get().to_bits()
+        )
+        .unwrap(),
+        Value::Int(value) => {
+            writeln!(body, "  %n{id} = add {} 0, {value}", repr.llvm()).unwrap();
+        }
+        Value::Enum(owner, variant) => {
+            global_bytes(header, "lit", id, variant.as_bytes());
+            writeln!(
+                body,
+                "  %n{id} = add i32 0, {}",
+                enum_tags[&(*owner, variant.to_string())]
+            )
+            .unwrap();
+        }
+        _ => unreachable!("verified native constant"),
+    }
+}
+
+fn native_apply(body: &mut String, ir: &Program, plan: &Plan, id: usize, op: Op, args: &[usize]) {
+    let repr = plan.steps[id].repr.unwrap();
+    let a = format!("%n{}", args[0]);
+    let b = args.get(1).map(|r| format!("%n{r}"));
+    let result = format!("%n{id}");
+    use Op::*;
+    match op {
+        Not => writeln!(body, "  {result} = xor i1 {a}, true").unwrap(),
+        Both | Either => writeln!(
+            body,
+            "  {result} = {} i1 {a}, {}",
+            if op == Both { "and" } else { "or" },
+            b.unwrap()
+        )
+        .unwrap(),
+        Neg => writeln!(body, "  {result} = fneg double {a}").unwrap(),
+        Add | Sub | Mul | Div => {
+            let instruction = match op {
+                Add => "fadd",
+                Sub => "fsub",
+                Mul => "fmul",
+                _ => "fdiv",
+            };
+            writeln!(
+                body,
+                "  {result} = {instruction} double {a}, {}",
+                b.unwrap()
+            )
+            .unwrap();
+        }
+        Choose => writeln!(
+            body,
+            "  {result} = select i1 {a}, {} %n{}, {} %n{}",
+            repr.llvm(),
+            args[1],
+            repr.llvm(),
+            args[2]
+        )
+        .unwrap(),
+        Eq | Ne | Lt | Le | Gt | Ge => {
+            let operand = plan.steps[args[0]].repr.unwrap();
+            if operand == Repr::Binary64 {
+                let predicate = match op {
+                    Eq => "oeq",
+                    Ne => "une",
+                    Lt => "olt",
+                    Le => "ole",
+                    Gt => "ogt",
+                    _ => "oge",
+                };
+                writeln!(
+                    body,
+                    "  {result} = fcmp {predicate} double {a}, {}",
+                    b.unwrap()
+                )
+                .unwrap();
+            } else {
+                let predicate = match op {
+                    Eq => "eq",
+                    Ne => "ne",
+                    Lt => "ult",
+                    Le => "ule",
+                    Gt => "ugt",
+                    _ => "uge",
+                };
+                writeln!(
+                    body,
+                    "  {result} = icmp {predicate} {} {a}, {}",
+                    operand.llvm(),
+                    b.unwrap()
+                )
+                .unwrap();
+            }
+        }
+        _ => unreachable!("verified native operation"),
+    }
+    let _ = ir;
+}
+
+fn unbox_runtime_scalar(body: &mut String, plan: &Plan, id: usize) {
+    if plan.steps[id].kind != Kind::Runtime {
+        return;
+    }
+    match plan.steps[id].repr {
+        Some(Repr::Bool) => {
+            writeln!(
+                body,
+                "  %byte{id} = call zeroext i8 @koi_v1_condition(i64 %r{id})"
+            )
+            .unwrap();
+            writeln!(body, "  %n{id} = trunc i8 %byte{id} to i1").unwrap();
+        }
+        Some(Repr::UnicodeScalar) => {
+            writeln!(body, "  %n{id} = call i32 @koi_v1_char_scalar(i64 %r{id})").unwrap()
+        }
+        Some(Repr::Binary64) => {
+            writeln!(
+                body,
+                "  %bits{id} = call i64 @koi_v1_float_bits(i64 %r{id})"
+            )
+            .unwrap();
+            writeln!(body, "  %n{id} = bitcast i64 %bits{id} to double").unwrap();
+        }
+        _ => {}
+    }
+}
+
 fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
-    ir.verify()?;
+    let plan = Plan::build(ir)?;
+    let variants =
+        ir.0.iter()
+            .filter_map(|step| match &step.inst {
+                Inst::Const(Value::Enum(owner, variant)) => Some((*owner, variant.to_string())),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+    let enum_tags = variants
+        .into_iter()
+        .enumerate()
+        .map(|(tag, key)| {
+            Ok((
+                key,
+                u32::try_from(tag).map_err(|_| "too many enum variants for native tags")?,
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
     let module = ir.has_functions();
     let target = Target::host()?;
     let mut header = format!(
@@ -101,7 +324,16 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         declare i64 @koi_v1_literal(ptr, i64, i8 zeroext)\n\
         declare void @koi_v1_print(i64, i8 zeroext)\n\
         declare void @koi_v1_line()\n\
-        declare void @koi_v1_finish()\n",
+        declare void @koi_v1_finish()\n\
+        declare i64 @koi_v1_bool(i8 zeroext)\n\
+        declare i64 @koi_v1_i64(i64)\n\
+        declare i64 @koi_v1_u64(i64)\n\
+        declare zeroext i8 @koi_v1_condition(i64)\n\
+        declare i64 @koi_v1_char(i32)\n\
+        declare i32 @koi_v1_char_scalar(i64)\n\
+        declare i64 @koi_v1_float(i64)\n\
+        declare i64 @koi_v1_float_bits(i64)\n\
+        declare i64 @koi_v1_enum(i64, ptr, i64)\n",
         target.layout, target.triple
     );
     let mut body = if module {
@@ -117,7 +349,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
     }
     if ir.has_blocks() {
-        header.push_str("declare zeroext i8 @koi_v1_condition(i64)\ndeclare void @koi_v1_stage(i64)\ndeclare void @koi_v1_enter()\n");
+        header.push_str("declare void @koi_v1_stage(i64)\ndeclare void @koi_v1_enter()\n");
         if !module {
             body.push_str("  br label %bb0\n");
         }
@@ -130,6 +362,27 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     let mut main_index = None;
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
+        if plan.steps[id].kind == Kind::NativeConst {
+            let Inst::Const(value) = &step.inst else {
+                unreachable!()
+            };
+            native_constant(
+                &mut body,
+                &mut header,
+                id,
+                value,
+                plan.steps[id].repr.unwrap(),
+                &enum_tags,
+            );
+            continue;
+        }
+        if plan.steps[id].kind == Kind::NativeApply {
+            let Inst::Apply(op, args) = &step.inst else {
+                unreachable!()
+            };
+            native_apply(&mut body, ir, &plan, id, *op, args);
+            continue;
+        }
         match &step.inst {
             Inst::Function { name, .. } => {
                 if function_index > 0 {
@@ -156,35 +409,42 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 writeln!(body, "  %r{id} = add i64 0, {param}").unwrap();
                 param += 1;
             }
-            Inst::Jump(edge) => transfer(&mut body, edge),
+            Inst::Jump(edge) => transfer(&mut body, ir, &plan, edge, &format!("j{id}")),
             Inst::Branch(cond, yes, no) => {
-                writeln!(
-                    body,
-                    "  %flag{id} = call zeroext i8 @koi_v1_condition(i64 %r{cond})"
-                )
-                .unwrap();
-                writeln!(body, "  %test{id} = icmp ne i8 %flag{id}, 0").unwrap();
+                if plan.steps[*cond].repr == Some(Repr::Bool) {
+                    writeln!(body, "  %test{id} = or i1 false, %n{cond}").unwrap();
+                } else {
+                    writeln!(
+                        body,
+                        "  %flag{id} = call zeroext i8 @koi_v1_condition(i64 %r{cond})"
+                    )
+                    .unwrap();
+                    writeln!(body, "  %test{id} = icmp ne i8 %flag{id}, 0").unwrap();
+                }
                 writeln!(body, "  br i1 %test{id}, label %yes{id}, label %no{id}").unwrap();
                 // Distinct edge blocks also handle two different transfers
                 // from the same branch into the very same join.
                 writeln!(body, "yes{id}:").unwrap();
-                transfer(&mut body, yes);
+                transfer(&mut body, ir, &plan, yes, &format!("y{id}"));
                 writeln!(body, "no{id}:").unwrap();
-                transfer(&mut body, no);
+                transfer(&mut body, ir, &plan, no, &format!("n{id}"));
             }
             Inst::Exit if module => {
                 writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 0, i8 zeroext 0)\n  ret i64 %rv{id}").unwrap();
             }
             Inst::Exit => body.push_str(FINISH),
             Inst::Call { function, args } => {
-                for reg in args {
-                    writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+                for (index, reg) in args.iter().enumerate() {
+                    let value = handle(&mut body, ir, &plan, *reg, &format!("c{id}_{index}"));
+                    writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
                 }
                 body.push_str("  call void @koi_v1_call_enter()\n");
                 writeln!(body, "  %r{id} = call i64 @kakoi_fn{function}()").unwrap();
             }
             Inst::Return(value) => {
-                let (reg, present) = value.map_or(("0".to_owned(), 0), |r| (format!("%r{r}"), 1));
+                let (reg, present) = value.map_or(("0".to_owned(), 0), |r| {
+                    (handle(&mut body, ir, &plan, r, &format!("ret{id}")), 1)
+                });
                 writeln!(body, "  %rv{id} = call i64 @koi_v1_call_leave(i64 {reg}, i8 zeroext {present})\n  ret i64 %rv{id}").unwrap();
             }
             Inst::Trap => body.push_str("  call void @koi_v1_trap()\n  unreachable\n"),
@@ -249,8 +509,9 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 if !ir.has_blocks() && declared.insert("stage") {
                     header.push_str("declare void @koi_v1_stage(i64)\n");
                 }
-                for reg in elements {
-                    writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+                for (index, reg) in elements.iter().enumerate() {
+                    let value = handle(&mut body, ir, &plan, *reg, &format!("a{id}_{index}"));
+                    writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
                 }
                 let (kind, owner) = match ty.leaf {
                     Leaf::Int => (0, 0),
@@ -276,8 +537,9 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                         header.push_str("declare void @koi_v1_stage(i64)\n");
                     }
                 }
-                for reg in fields {
-                    writeln!(body, "  call void @koi_v1_stage(i64 %r{reg})").unwrap();
+                for (index, reg) in fields.iter().enumerate() {
+                    let value = handle(&mut body, ir, &plan, *reg, &format!("f{id}_{index}"));
+                    writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
                 }
                 writeln!(
                     body,
@@ -326,16 +588,21 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 }
                 let operands = args
                     .iter()
-                    .map(|i| format!("i64 %r{i}"))
+                    .enumerate()
+                    .map(|(index, reg)| {
+                        let value = handle(&mut body, ir, &plan, *reg, &format!("op{id}_{index}"));
+                        format!("i64 {value}")
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 writeln!(body, "  %r{id} = call i64 @koi_v1_{name}({operands})").unwrap();
             }
             Inst::Print(args) => {
                 for (i, arg) in args.iter().enumerate() {
+                    let value = handle(&mut body, ir, &plan, *arg, &format!("p{id}_{i}"));
                     writeln!(
                         body,
-                        "  call void @koi_v1_print(i64 %r{arg}, i8 zeroext {})",
+                        "  call void @koi_v1_print(i64 {value}, i8 zeroext {})",
                         u8::from(i > 0)
                     )
                     .unwrap();
@@ -343,6 +610,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
                 body.push_str("  call void @koi_v1_line()\n")
             }
         }
+        unbox_runtime_scalar(&mut body, &plan, id);
     }
     if module {
         body.push_str("}\n\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
@@ -374,6 +642,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Emit {
     Kir,
+    Lowered,
     Llvm,
     Asm,
     Obj,
@@ -445,6 +714,10 @@ fn emit_artifact(
     if kind == Emit::Kir {
         ir.verify()?;
         fs::write(&result, ir.to_string()).map_err(|e| e.to_string())?;
+        return Ok(result);
+    }
+    if kind == Emit::Lowered {
+        fs::write(&result, lowered_ir(ir)?).map_err(|e| e.to_string())?;
         return Ok(result);
     }
     // lower verifies the entire KIR before creating even the first file.

@@ -4,7 +4,7 @@ use kakoi_core::{
     ir::{Inst, Op, Program, Step, Type, Value},
     sampling::Population,
 };
-use kakoi_llvm::{Emit, Optimization, emit, emit_with, lower};
+use kakoi_llvm::{Emit, Optimization, emit, emit_with, lower, lowered_ir};
 use std::{env, fs, io::ErrorKind, path::PathBuf};
 
 struct TestDir(PathBuf);
@@ -43,6 +43,92 @@ fn repeated_temp_names_preserve_existing_contents() {
     drop(other);
     assert!(!path.exists());
     assert_eq!(fs::read(marker).unwrap(), b"prior run");
+}
+
+#[test]
+fn scalar_lowering_is_explicit_and_keeps_kir_canonical() {
+    let source = b"type Color is enum{Z,A};fn main(){
+        let f:float=1.5+2.0;
+        print(f, f<4.0, !false, 'A'<'B', Color.Z>Color.A, Color.Z==Color.Z);
+        if(f>1.0){print(true);}else{print(false);}
+    }";
+    let ir = kakoi_core::check(source).unwrap();
+    let before = ir.to_string();
+    let plan = lowered_ir(&ir).unwrap();
+    let llvm = lower(&ir).unwrap();
+    assert!(plan.contains("NativeApply") && plan.contains("Binary64"));
+    assert!(plan.contains("Box") && plan.contains("Transition"));
+    assert!(llvm.contains("fadd double"));
+    assert!(llvm.contains("fcmp olt double"));
+    assert!(llvm.contains("icmp ult i32"));
+    assert!(llvm.contains("br i1 %test"));
+    assert!(!llvm.contains("call i64 @koi_v1_add("));
+    assert!(!llvm.contains("call zeroext i8 @koi_v1_condition("));
+    assert_eq!(ir.to_string(), before);
+    let scratch = TestDir::new("lowered-ir");
+    let output = emit(&ir, Emit::Lowered, &scratch.0).unwrap();
+    assert_eq!(fs::read_to_string(output).unwrap(), plan);
+}
+
+#[test]
+fn signed_and_unsigned_literal_proofs_select_only_valid_widths() {
+    let ir = kakoi_core::check(b"fn main(){print(1,18446744073709551615,18446744073709551616);}")
+        .unwrap();
+    let plan = lowered_ir(&ir).unwrap();
+    let llvm = lower(&ir).unwrap();
+    assert!(plan.contains("NativeInt { signed: true, bits: 8 }"));
+    assert!(plan.contains("NativeInt { signed: false, bits: 64 }"));
+    assert!(plan.contains("BigInt"));
+    assert!(llvm.contains("call i64 @koi_v1_u64("));
+    assert!(llvm.contains("call i64 @koi_v1_literal("));
+}
+
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn flat_boolean_results_link_without_block_only_declarations() {
+    let ir = kakoi_core::check(b"fn main(){print(1==1,1!=2,!false);}").unwrap();
+    assert!(!ir.has_blocks());
+    let llvm = lower(&ir).unwrap();
+    assert_eq!(
+        llvm.matches("declare zeroext i8 @koi_v1_condition(i64)")
+            .count(),
+        1
+    );
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("flat-bool");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        let result = std::process::Command::new(exe).output().unwrap();
+        assert!(result.status.success(), "{level:?}: {result:?}");
+        assert_eq!(result.stdout, b"true true true\n");
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn linked_native_scalars_match_interpreter_at_every_level() {
+    for source in [
+        &b"fn main(){let f:float=1.5+2.0;print(f,f<4.0,!false,'A'<'B');if(f>1.0){print(true);}else{print(false);}}"[..],
+        &b"fn main(){let n:float=0.0/0.0;print(n,n==n,n!=n,1.0/0.0,-0.0/2.0,1.0/(-0.0));}"[..],
+        &b"type Color is enum{Z,A};fn main(){print(Color.Z>Color.A,Color.Z==Color.Z,Color.A==Color.Z);}"[..],
+        &b"fn main(){print(1,255,256,65536,18446744073709551615,18446744073709551616);}"[..],
+    ] {
+        let ir = kakoi_core::check(source).unwrap();
+        let mut expected = Vec::new();
+        ir.interpret(&mut expected).unwrap();
+        for level in [Optimization::O0, Optimization::O1, Optimization::O2, Optimization::O3] {
+            let scratch = TestDir::new("native-scalars");
+            let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+            let result = std::process::Command::new(exe).output().unwrap();
+            assert!(result.status.success(), "{level:?}: {result:?}");
+            assert_eq!(result.stdout, expected, "{level:?}");
+            assert!(result.stderr.is_empty());
+        }
+    }
 }
 
 fn int(n: i32) -> Step {
