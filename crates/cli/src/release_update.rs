@@ -1,8 +1,8 @@
-//! Stable compiler release discovery and the POSIX managed-package upgrade.
+//! Stable compiler release discovery, managed upgrades, and interactive notices.
 use serde_json::Value;
 use std::{
     env, fs,
-    io::Write,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -11,6 +11,7 @@ use std::{
 const API: &str = "https://api.github.com/repos/Saku0512/Kakoi";
 const RELEASE: &str = "https://github.com/Saku0512/Kakoi/releases";
 const CACHE_AGE: u64 = 6 * 60 * 60;
+#[cfg(unix)]
 const INSTALLER: &str = include_str!("../../../site/install.sh");
 const MANUAL: &str =
     "manual installation: use the public installer or your package manager to upgrade";
@@ -222,6 +223,96 @@ fn latest(current: (u64, u64, u64)) -> Result<Option<StableRelease>, String> {
     Ok((release.version > current).then_some(release))
 }
 
+// A marker is claimed before writing to stderr or starting a background check.
+// Failed requests are also throttled, so a disconnected terminal never makes
+// another request for each compilation.
+fn claim_marker(path: &Path, now: u64) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if fs::create_dir_all(parent).is_err()
+        || parent
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        return false;
+    }
+    if fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+        .is_some_and(|then| then <= now && now - then < CACHE_AGE)
+    {
+        return false;
+    }
+    // Never follow an existing path when writing a marker.
+    let _ = fs::remove_file(path);
+    let Ok(mut file) = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    else {
+        return false;
+    };
+    file.write_all(now.to_string().as_bytes()).is_ok()
+}
+
+pub(crate) fn refresh_cache() {
+    if env::var_os("KAKOI_OFFLINE").is_some() {
+        return;
+    }
+    if let Some(current) = version(&format!("v{}", env!("CARGO_PKG_VERSION"))) {
+        let _ = latest(current);
+    }
+}
+
+pub(crate) fn notice() {
+    if env::var_os("CI").is_some()
+        || env::var_os("KAKOI_OFFLINE").is_some()
+        || env::var_os("KAKOI_NO_UPDATE_NOTIFIER").is_some()
+        || !std::io::stdout().is_terminal()
+        || !std::io::stderr().is_terminal()
+    {
+        return;
+    }
+    let Some(path) = cache_path() else { return };
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    let now = now.as_secs();
+    let Some(current) = version(&format!("v{}", env!("CARGO_PKG_VERSION"))) else {
+        return;
+    };
+    if let Some(release) = read_cache(&path, now) {
+        if release.version > current && claim_marker(&path.with_file_name("notice-at"), now) {
+            eprintln!(
+                "New Kakoi compiler {} available (current v{}). Run `kakoi upgrade`.",
+                release.tag,
+                env!("CARGO_PKG_VERSION")
+            );
+        }
+        return;
+    }
+    if !claim_marker(&path.with_file_name("refresh-at"), now) {
+        return;
+    }
+    let Ok(executable) = env::current_exe() else {
+        return;
+    };
+    let mut command = Command::new(executable);
+    command
+        .arg("--refresh-release-cache")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let _ = command.spawn();
+}
+
+#[cfg(unix)]
 fn managed_prefix() -> Result<PathBuf, String> {
     let executable = env::current_exe().map_err(|e| e.to_string())?;
     let package = executable.parent().and_then(Path::parent).ok_or(MANUAL)?;
@@ -285,10 +376,13 @@ pub(crate) fn upgrade() -> Result<u8, String> {
     Ok(status.code().unwrap_or(5).try_into().unwrap_or(5))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 pub(crate) fn upgrade() -> Result<u8, String> {
-    Err("Windows MSI upgrades require the Windows upgrade workflow".into())
+    windows::upgrade()
 }
+
+#[cfg(windows)]
+mod windows;
 
 #[cfg(test)]
 mod tests {

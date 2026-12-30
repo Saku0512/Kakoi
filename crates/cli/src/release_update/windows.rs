@@ -1,0 +1,350 @@
+//! Verify a published x64 MSI before handing the upgrade to Windows Installer.
+use super::*;
+
+const TARGET: &str = "x86_64-pc-windows-msvc";
+const REPOSITORY: &str = "Saku0512/Kakoi";
+
+fn managed_root() -> Result<PathBuf, String> {
+    let executable = env::current_exe().map_err(|e| e.to_string())?;
+    let bin = executable.parent().ok_or(MANUAL)?;
+    let root = bin.parent().ok_or(MANUAL)?;
+    if executable
+        .file_name()
+        .is_none_or(|name| name != "kakoi.exe")
+        || bin.file_name().is_none_or(|name| name != "bin")
+        || root
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        || !root.join("bin/kakoic.exe").is_file()
+    {
+        return Err(MANUAL.into());
+    }
+    let data: Value = serde_json::from_slice(
+        &fs::read(root.join("manifest.json")).map_err(|_| MANUAL.to_owned())?,
+    )
+    .map_err(|_| MANUAL.to_owned())?;
+    if data["version"] != env!("CARGO_PKG_VERSION")
+        || data["target"] != TARGET
+        || !data["revision"].as_str().is_some_and(revision)
+        || !msi_registered()
+    {
+        return Err(MANUAL.into());
+    }
+    Ok(root.to_path_buf())
+}
+
+fn msi_registered() -> bool {
+    // A copied archive can have the same directory layout. Require an actual
+    // per-user Windows Installer registration for the running compiler.
+    let Ok(output) = Command::new("powershell.exe")
+        .args([
+            "-NoProfile", "-NonInteractive", "-Command",
+            "$items = @(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'Kakoi' -and $_.DisplayVersion -eq $env:KAKOI_CURRENT_VERSION -and $_.UninstallString -match 'msiexec' }); if ($items.Count -eq 1) { 'managed' }",
+        ])
+        .env("KAKOI_CURRENT_VERSION", env!("CARGO_PKG_VERSION"))
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "managed"
+}
+
+fn download(tag: &str, name: &str, destination: &Path) -> Result<(), String> {
+    let url = format!("{RELEASE}/download/{tag}/{name}");
+    let status = Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "120",
+            "--max-filesize",
+            "104857600",
+            "-o",
+        ])
+        .arg(destination)
+        .arg(url)
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("release download unavailable: {e}"))?;
+    if !status.success()
+        || !destination.is_file()
+        || destination.metadata().is_ok_and(|m| m.len() == 0)
+    {
+        return Err(format!("release download failed: {name}"));
+    }
+    Ok(())
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    if path.metadata().map_err(|e| e.to_string())?.len() > 262_144 {
+        return Err("release metadata exceeded its size limit".into());
+    }
+    serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+        .map_err(|_| "malformed release metadata".into())
+}
+
+fn sha256(path: &Path) -> Result<String, String> {
+    // Windows PowerShell and Get-FileHash ship with every supported MSI host.
+    // Passing the path through an environment variable avoids script injection.
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-FileHash -LiteralPath $env:KAKOI_HASH_FILE -Algorithm SHA256).Hash.ToLowerInvariant()",
+        ])
+        .env("KAKOI_HASH_FILE", path)
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("SHA-256 verification unavailable: {e}"))?;
+    let digest = String::from_utf8(output.stdout)
+        .map_err(|_| "invalid SHA-256 output".to_owned())?
+        .trim()
+        .to_owned();
+    if !output.status.success()
+        || digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("SHA-256 verification failed".into());
+    }
+    Ok(digest)
+}
+
+fn expected_sum(sums: &str, name: &str) -> Result<String, String> {
+    let matches: Vec<_> = sums
+        .lines()
+        .filter_map(|line| line.split_once("  "))
+        .filter(|(_, file)| *file == name)
+        .collect();
+    if matches.len() != 1
+        || matches[0].0.len() != 64
+        || !matches[0]
+            .0
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(format!("missing or duplicate release checksum: {name}"));
+    }
+    Ok(matches[0].0.to_owned())
+}
+
+fn verify_index(
+    index: &Value,
+    release: &StableRelease,
+    msi: &str,
+    metadata: &str,
+    hashes: &[(&str, String)],
+) -> Result<(), String> {
+    let installer = &index["installers"]["windows_x64"];
+    let stem = msi.strip_suffix(".msi").ok_or("invalid MSI name")?;
+    if index["schema"] != 2
+        || index["tag"] != release.tag
+        || index["compiler"] != release.tag.trim_start_matches('v')
+        || index["revision"] != release.revision
+        || index["repository"] != REPOSITORY
+        || index["targets"][TARGET]["archive"] != format!("{stem}.zip")
+        || installer["msi"] != msi
+        || installer["metadata"] != metadata
+        || installer["code_signing"] != "unsigned"
+        || hashes
+            .iter()
+            .any(|(name, hash)| installer["sha256"][name] != *hash)
+    {
+        return Err("Windows MSI release identity or checksum differs".into());
+    }
+    Ok(())
+}
+
+fn verify_metadata(
+    data: &Value,
+    index: &Value,
+    release: &StableRelease,
+    msi: &str,
+    hash: &str,
+) -> Result<(), String> {
+    let stem = msi.strip_suffix(".msi").ok_or("invalid MSI name")?;
+    if data["schema"] != 1
+        || data["version"] != release.tag.trim_start_matches('v')
+        || data["revision"] != release.revision
+        || data["target"] != TARGET
+        || data["msi"] != msi
+        || data["msi_sha256"] != hash
+        || data["archive"] != format!("{stem}.zip")
+        || data["archive_sha256"] != index["targets"][TARGET]["sha256"][format!("{stem}.zip")]
+        || data["sbom"] != index["targets"][TARGET]["sbom"]
+        || data["code_signing"] != "unsigned"
+    {
+        return Err("Windows MSI metadata does not match the release".into());
+    }
+    Ok(())
+}
+
+fn path_feature_enabled() -> bool {
+    let Some(system) = env::var_os("SystemRoot") else {
+        return false;
+    };
+    let Ok(output) = Command::new(PathBuf::from(system).join("System32/reg.exe"))
+        .args([
+            "query",
+            r"HKCU\Software\Saku0512\Kakoi",
+            "/v",
+            "PathFeature",
+        ])
+        .output()
+    else {
+        return false;
+    };
+    output.status.success() && String::from_utf8_lossy(&output.stdout).contains("0x1")
+}
+
+fn installer_status(code: i32) -> Result<u8, String> {
+    match code {
+        0 => Ok(0),
+        3010 => {
+            println!("Windows Installer will finish the Kakoi upgrade after a restart.");
+            Ok(0)
+        }
+        1602 => Err(
+            "Windows Installer upgrade cancelled; the previous version remains installed".into(),
+        ),
+        1618 => Err("another Windows Installer operation is active; retry when it finishes".into()),
+        other => Err(format!(
+            "Windows Installer failed ({other}); close running Kakoi processes and retry"
+        )),
+    }
+}
+
+pub(super) fn upgrade() -> Result<u8, String> {
+    let root = managed_root()?;
+    if env::var_os("KAKOI_OFFLINE").is_some() {
+        return Err("offline: an explicit upgrade requires release downloads".into());
+    }
+    let current =
+        version(&format!("v{}", env!("CARGO_PKG_VERSION"))).ok_or("invalid compiler version")?;
+    let Some(release) = latest(current)? else {
+        println!("Kakoi is already current.");
+        return Ok(0);
+    };
+    let stem = format!(
+        "kakoi-{}+g{}-{TARGET}",
+        release.tag.trim_start_matches('v'),
+        &release.revision[..12]
+    );
+    let msi = format!("{stem}.msi");
+    let sidecar = format!("{msi}.sha256");
+    let metadata = format!("{msi}.json");
+    let temp = super::super::Temp::make(&env::temp_dir()).map_err(|e| e.to_string())?;
+    for name in ["candidate.json", "SHA256SUMS", &msi, &sidecar, &metadata] {
+        download(&release.tag, name, &temp.0.join(name))?;
+    }
+    let sums = fs::read_to_string(temp.0.join("SHA256SUMS")).map_err(|e| e.to_string())?;
+    if sums.len() > 1_048_576 {
+        return Err("release checksums exceeded the size limit".into());
+    }
+    let mut hashes = Vec::new();
+    for name in ["candidate.json", &msi, &sidecar, &metadata] {
+        let digest = sha256(&temp.0.join(name))?;
+        if digest != expected_sum(&sums, name)? {
+            return Err(format!("release checksum mismatch: {name}"));
+        }
+        hashes.push((name, digest));
+    }
+    let index = read_json(&temp.0.join("candidate.json"))?;
+    verify_index(&index, &release, &msi, &metadata, &hashes[1..])?;
+    let msi_hash = &hashes[1].1;
+    if fs::read_to_string(temp.0.join(&sidecar)).map_err(|e| e.to_string())?
+        != format!("{msi_hash}  {msi}\n")
+    {
+        return Err("Windows MSI checksum sidecar differs".into());
+    }
+    verify_metadata(
+        &read_json(&temp.0.join(&metadata))?,
+        &index,
+        &release,
+        &msi,
+        msi_hash,
+    )?;
+    let system = env::var_os("SystemRoot").ok_or("Windows system directory unavailable")?;
+    let mut command = Command::new(PathBuf::from(system).join("System32/msiexec.exe"));
+    command
+        .arg("/i")
+        .arg(temp.0.join(&msi))
+        .arg(if env::var_os("CI").is_some() {
+            "/qn"
+        } else {
+            "/passive"
+        })
+        .arg("/norestart")
+        .arg("REBOOT=ReallySuppress")
+        .arg(format!("INSTALLFOLDER={}", root.display()))
+        .arg(if path_feature_enabled() {
+            "ADDLOCAL=Core,PathFeature"
+        } else {
+            "ADDLOCAL=Core"
+        });
+    let status = command
+        .status()
+        .map_err(|e| format!("Windows Installer unavailable: {e}"))?;
+    let result = installer_status(status.code().unwrap_or(-1))?;
+    if status.code() == Some(0) {
+        println!(
+            "Kakoi {} installed for {TARGET}. The MSI is unsigned.",
+            release.tag
+        );
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_wrong_windows_release_identity() {
+        let release = StableRelease {
+            tag: "v0.4.1".into(),
+            version: (0, 4, 1),
+            revision: "a".repeat(40),
+        };
+        let msi = format!("kakoi-0.4.1+g{}-{TARGET}.msi", "a".repeat(12));
+        let meta = format!("{msi}.json");
+        let hashes = [
+            (msi.as_str(), "b".repeat(64)),
+            (meta.as_str(), "c".repeat(64)),
+        ];
+        let index = serde_json::json!({"schema":2,"tag":"v0.4.1","compiler":"0.4.1",
+            "revision":release.revision,"repository":REPOSITORY,
+            "targets":{TARGET:{"archive":msi.replace(".msi", ".zip"),
+                "sbom":"fixture.sbom.spdx.json",
+                "sha256":{msi.replace(".msi", ".zip"):"e".repeat(64)}}},
+            "installers":{"windows_x64":{"msi":msi,"metadata":meta,
+                "code_signing":"unsigned","sha256":{msi.clone():"b".repeat(64),
+                                                      meta.clone():"c".repeat(64)}}}});
+        assert!(verify_index(&index, &release, &msi, &meta, &hashes).is_ok());
+        let mut wrong = index.clone();
+        wrong["revision"] = serde_json::json!("d".repeat(40));
+        assert!(verify_index(&wrong, &release, &msi, &meta, &hashes).is_err());
+        let metadata = serde_json::json!({"schema":1,"version":"0.4.1",
+            "target":TARGET,"revision":release.revision,"msi":msi,
+            "msi_sha256":"b".repeat(64),"archive":msi.replace(".msi", ".zip"),
+            "archive_sha256":"e".repeat(64),"sbom":"fixture.sbom.spdx.json",
+            "code_signing":"unsigned"});
+        assert!(verify_metadata(&metadata, &index, &release, &msi, &"b".repeat(64)).is_ok());
+        let mut wrong = metadata.clone();
+        wrong["archive_sha256"] = serde_json::json!("f".repeat(64));
+        assert!(verify_metadata(&wrong, &index, &release, &msi, &"b".repeat(64)).is_err());
+        assert!(installer_status(1602).is_err());
+        assert!(installer_status(1603).is_err());
+        assert!(installer_status(1618).is_err());
+    }
+}
