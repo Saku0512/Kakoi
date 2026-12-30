@@ -180,3 +180,50 @@ fn finite_filter_propagates_the_first_required_predicate_failure() {
         "0\n",
     );
 }
+
+#[test]
+fn finite_outer_refinement_covers_unbounded_set_operands() {
+    run(
+        "type U is string|string;type R is U[len:0];
+         fn main(){print(R::size);for(s in R){print(s);}}",
+        "1\n\n",
+    );
+    run(
+        "type U is array<int>|array<int>;type R is U[len:0];
+         fn main(){print(R::size);for(a in R){print(a);}}",
+        "1\n[]\n",
+    );
+}
+
+#[test]
+fn a_broader_outer_bound_does_not_add_predicate_candidates() {
+    run(
+        "type Base is int where 1/value>0;type A is Base[1];
+         type U is A|A;type R is U[0..1];
+         fn main(){print(R::size);for(x in R){print(x);}}",
+        "1\n1\n",
+    );
+}
+
+#[test]
+fn zero_length_array_needs_no_element_cover() {
+    run(
+        "type Big is int[0..10000000];type A is array<Big>[len:0];
+         fn main(){print(A::size);for(a in A){print(a);}}",
+        "1\n[]\n",
+    );
+}
+
+#[test]
+fn unproved_filtered_iteration_is_not_an_invalid_domain() {
+    for source in [
+        "type A is int where value==0;type U is A|A;
+         fn main(){for(x in U){print(x);}}",
+        "type S is string[pattern:/a/];fn main(){for(x in S){print(x);}}",
+        "type A is int where value==0;type R is array<A>[len:0..1];
+         fn main(){for(x in R){print(x);}}",
+    ] {
+        let error = check(source.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "MissingEvidence", "{source}: {error:?}");
+    }
+}

@@ -245,95 +245,13 @@ fn product(parts: &[Vec<Value>], at: Span, budget: &mut Budget) -> Result<Vec<Ve
     Ok(rows)
 }
 
-pub(super) fn cover<'a>(
+fn structural_cover<'a>(
     domain: &Domain<'a>,
+    stages: &[&ValidationStage<'a>],
     at: Span,
     budget: &mut Budget,
 ) -> Result<Option<Vec<Value>>> {
-    if matches!(domain.ty, Type::Int | Type::Char) {
-        if let Some(predicate) = domain.integer.as_deref() {
-            if let Some(values) = predicate_cover(predicate, domain.ty == Type::Char, at, budget)? {
-                return Ok(Some(values));
-            }
-        }
-        if let Some(set) = domain.bounds.as_deref().filter(|set| !set.inverted()) {
-            return integer_cover(set, domain.ty == Type::Char, at, budget);
-        }
-    }
-    if domain.ty == Type::Rational {
-        if let Some(set) = domain.rational.as_deref().filter(|set| set.finite()) {
-            let mut values = Vec::new();
-            for (point, (at_point, _)) in &set.points {
-                if *at_point {
-                    values.push(Value::Rational(point.clone()));
-                }
-            }
-            budget.charge_domain(values.len(), at)?;
-            return Ok(Some(values));
-        }
-    }
-    if domain.ty == Type::Float {
-        if let Some(predicate) = domain.float.as_deref() {
-            return float_cover(predicate, at, budget).map(Some);
-        }
-    }
-    let stages = domain.stages.ordered(at, budget)?;
-    if let Some((op, left, right)) = stages.iter().find_map(|stage| match stage {
-        ValidationStage::Set(op, left, right) => Some((op, left, right)),
-        _ => None,
-    }) {
-        return match op {
-            SetOp::Union => {
-                Ok(cover(left, at, budget)?
-                    .zip(cover(right, at, budget)?)
-                    .map(|(mut a, b)| {
-                        a.extend(b);
-                        a
-                    }))
-            }
-            SetOp::Intersection => {
-                let left = cover(left, at, budget)?;
-                if left.is_some() {
-                    Ok(left)
-                } else {
-                    cover(right, at, budget)
-                }
-            }
-            SetOp::Difference => cover(left, at, budget),
-        };
-    }
     match domain.ty {
-        Type::Int => match domain.bounds.as_deref() {
-            Some(set) => integer_cover(set, false, at, budget),
-            None => Ok(None),
-        },
-        Type::Char => {
-            let all = IntegerSet::from_intervals(vec![(0.into(), 0x10f7ffu32.into())]);
-            integer_cover(domain.bounds.as_deref().unwrap_or(&all), true, at, budget)
-        }
-        Type::Rational => match domain.rational.as_deref() {
-            Some(set) if set.finite() => {
-                let mut values = Vec::new();
-                for (point, (at_point, _)) in &set.points {
-                    if *at_point {
-                        values.push(Value::Rational(point.clone()));
-                    }
-                }
-                budget.charge_domain(values.len(), at)?;
-                Ok(Some(values))
-            }
-            _ => Ok(None),
-        },
-        Type::Bool => Ok(Some(vec![Value::Bool(false), Value::Bool(true)])),
-        Type::Enum(owner) => Ok(domain.variants.as_ref().map(|variants| {
-            variants
-                .iter()
-                .map(|variant| Value::Enum(owner, (*variant).into()))
-                .collect()
-        })),
-        Type::Float => domain.float.as_deref().map_or(Ok(None), |predicate| {
-            float_cover(predicate, at, budget).map(Some)
-        }),
         Type::String => {
             let (upper, alphabet) = domain.text.finite_evidence();
             if alphabet
@@ -389,13 +307,22 @@ pub(super) fn cover<'a>(
         Type::Array(ty) => {
             let mut upper: Option<BigInt> = None;
             let mut unique = false;
-            for stage in &stages {
+            for stage in stages {
                 if let ValidationStage::Array(rules) = stage {
                     if let Some((_, hi)) = &rules.len {
                         upper = Some(upper.map_or_else(|| hi.clone(), |old| old.min(hi.clone())));
                     }
                     unique |= rules.unique;
                 }
+            }
+            if upper.as_ref().is_some_and(|bound| *bound <= BigInt::ZERO) {
+                return Ok(Some(
+                    if upper.as_ref().is_some_and(|bound| *bound < BigInt::ZERO) {
+                        vec![]
+                    } else {
+                        vec![Value::Array(ty, Arc::from([]))]
+                    },
+                ));
             }
             let Some(element) = domain.element.as_deref() else {
                 return Ok(None);
@@ -454,6 +381,151 @@ pub(super) fn cover<'a>(
             }
             Ok(Some(output))
         }
+        _ => Ok(None),
+    }
+}
+
+fn set_cover<'a>(
+    op: SetOp,
+    left: &Domain<'a>,
+    right: &Domain<'a>,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Option<Vec<Value>>> {
+    match op {
+        SetOp::Union => {
+            Ok(cover(left, at, budget)?
+                .zip(cover(right, at, budget)?)
+                .map(|(mut a, b)| {
+                    a.extend(b);
+                    a
+                }))
+        }
+        SetOp::Intersection => {
+            let left = cover(left, at, budget)?;
+            if left.is_some() {
+                Ok(left)
+            } else {
+                cover(right, at, budget)
+            }
+        }
+        SetOp::Difference => cover(left, at, budget),
+    }
+}
+
+pub(super) fn cover<'a>(
+    domain: &Domain<'a>,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Option<Vec<Value>>> {
+    let set_stages = domain
+        .stages
+        .has_sets()
+        .then(|| domain.stages.ordered(at, budget))
+        .transpose()?;
+    let mut operand_limit = None;
+    if let Some(stages) = &set_stages {
+        if let Some((op, left, right)) = stages.iter().find_map(|stage| match stage {
+            ValidationStage::Set(op, left, right) => Some((op, left, right)),
+            _ => None,
+        }) {
+            let mut trial = budget.clone();
+            match set_cover(*op, left, right, at, &mut trial) {
+                Ok(Some(values)) => {
+                    *budget = trial;
+                    return Ok(Some(values));
+                }
+                Ok(None) => {}
+                Err(error) if error.code == "ResourceLimit" => {
+                    operand_limit = Some((error, trial));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    if matches!(domain.ty, Type::Int | Type::Char) {
+        if let Some(predicate) = domain.integer.as_deref() {
+            if let Some(values) = predicate_cover(predicate, domain.ty == Type::Char, at, budget)? {
+                return Ok(Some(values));
+            }
+        }
+        if let Some(set) = domain.bounds.as_deref().filter(|set| !set.inverted()) {
+            return integer_cover(set, domain.ty == Type::Char, at, budget);
+        }
+    }
+    if domain.ty == Type::Rational {
+        if let Some(set) = domain.rational.as_deref().filter(|set| set.finite()) {
+            let mut values = Vec::new();
+            for (point, (at_point, _)) in &set.points {
+                if *at_point {
+                    values.push(Value::Rational(point.clone()));
+                }
+            }
+            budget.charge_domain(values.len(), at)?;
+            return Ok(Some(values));
+        }
+    }
+    if domain.ty == Type::Float {
+        if let Some(predicate) = domain.float.as_deref() {
+            return float_cover(predicate, at, budget).map(Some);
+        }
+    }
+    let stages = match set_stages {
+        Some(stages) => stages,
+        None => domain.stages.ordered(at, budget)?,
+    };
+    if matches!(domain.ty, Type::String | Type::Array(_)) {
+        let mut trial = budget.clone();
+        match structural_cover(domain, &stages, at, &mut trial) {
+            Ok(Some(values)) => {
+                *budget = trial;
+                return Ok(Some(values));
+            }
+            Ok(None) => {}
+            Err(error) if error.code == "ResourceLimit" => {
+                *budget = trial;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some((error, trial)) = operand_limit {
+        *budget = trial;
+        return Err(error);
+    }
+    match domain.ty {
+        Type::Int => match domain.bounds.as_deref() {
+            Some(set) => integer_cover(set, false, at, budget),
+            None => Ok(None),
+        },
+        Type::Char => {
+            let all = IntegerSet::from_intervals(vec![(0.into(), 0x10f7ffu32.into())]);
+            integer_cover(domain.bounds.as_deref().unwrap_or(&all), true, at, budget)
+        }
+        Type::Rational => match domain.rational.as_deref() {
+            Some(set) if set.finite() => {
+                let mut values = Vec::new();
+                for (point, (at_point, _)) in &set.points {
+                    if *at_point {
+                        values.push(Value::Rational(point.clone()));
+                    }
+                }
+                budget.charge_domain(values.len(), at)?;
+                Ok(Some(values))
+            }
+            _ => Ok(None),
+        },
+        Type::Bool => Ok(Some(vec![Value::Bool(false), Value::Bool(true)])),
+        Type::Enum(owner) => Ok(domain.variants.as_ref().map(|variants| {
+            variants
+                .iter()
+                .map(|variant| Value::Enum(owner, (*variant).into()))
+                .collect()
+        })),
+        Type::Float => domain.float.as_deref().map_or(Ok(None), |predicate| {
+            float_cover(predicate, at, budget).map(Some)
+        }),
+        Type::String | Type::Array(_) => Ok(None),
         Type::Record(owner) => {
             let Some(fields) = domain.fields.as_ref() else {
                 return Ok(None);
@@ -791,6 +863,34 @@ pub(super) fn orderable(domain: &Domain<'_>) -> bool {
         Type::Array(_) => domain.element.as_deref().is_some_and(orderable),
         _ => true,
     }
+}
+
+// Failure to find a finite cover is not itself evidence of infinity. A
+// predicate, a pattern, or a non-union set operation can remove all but a
+// finite subset of an otherwise unbounded domain.
+pub(crate) fn missing_finite_evidence(domain: &Domain<'_>) -> bool {
+    if domain.stages.has_predicates() || domain.text.has_pattern() {
+        return true;
+    }
+    let sets = domain.stages.set_nodes();
+    if let Some((op, left, right)) = sets.first() {
+        if domain.stages.len != 1 {
+            return true;
+        }
+        return match op {
+            SetOp::Union => missing_finite_evidence(left) && missing_finite_evidence(right),
+            SetOp::Intersection | SetOp::Difference => true,
+        };
+    }
+    domain
+        .element
+        .as_deref()
+        .is_some_and(missing_finite_evidence)
+        || domain.fields.as_ref().is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|(_, field)| missing_finite_evidence(field))
+        })
 }
 
 fn may_contain_zero(domain: &Domain<'_>) -> bool {

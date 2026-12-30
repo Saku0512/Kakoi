@@ -276,7 +276,7 @@ impl<'a> Checker<'a> {
                         empty = true;
                     }
                     Ok(None) => self.errors.push(at.error(
-                        if domain.stages.has_predicates() {
+                        if domains::finite::missing_finite_evidence(domain) {
                             DiagnosticCode::MissingEvidence
                         } else {
                             DiagnosticCode::InvalidDomain

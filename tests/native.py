@@ -86,6 +86,31 @@ class Native(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
 
+    def test_refined_empty_set_and_array_match_interpreter(self):
+        self.src.write_text(r"""
+            type Text is string|string;
+            type EmptyText is Text[len:0];
+            type Rows is array<int>|array<int>;
+            type EmptyRows is Rows[len:0];
+            type Big is int[0..10000000];
+            type EmptyBig is array<Big>[len:0];
+            type Positive is int where 1/value>0;
+            type One is Positive[1];
+            type OneSet is One|One;
+            type RefinedOne is OneSet[0..1];
+            fn main(){
+                print(EmptyText::size,EmptyRows::size,EmptyBig::size,RefinedOne::size);
+                for(s in EmptyText){print(s);}
+                for(a in EmptyRows){print(a);}
+                for(a in EmptyBig){print(a);}
+                for(x in RefinedOne){print(x);}
+            }
+        """, encoding="utf-8")
+        expected = b"1 1 1 1\n\n[]\n[]\n1\n"
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
     def wrapper(self, tool, body):
         path = self.tools / tool
         path.write_text("#!/bin/sh\nset -eu\n" + body + "\n", encoding="utf-8")
