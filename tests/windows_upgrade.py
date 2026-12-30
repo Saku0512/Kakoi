@@ -10,7 +10,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import native_dist
 import windows_msi
-from msi_install import apps_registration, command_output, path_entries, run, user_path
+from msi_install import (apps_registration, command_output, install_at, path_entries,
+                         run, user_path)
 
 
 MOCK_CURL = r'''
@@ -135,6 +136,11 @@ def main():
             run("msiexec", "/i", str(current), "/qn", "/norestart",
                 "ADDLOCAL=Core,PathFeature")
             installed = True
+            copied = subprocess.run([manual_root / "bin/kakoi.exe", "upgrade"],
+                                    env={**os.environ, "KAKOI_OFFLINE": "1"},
+                                    capture_output=True, text=True, timeout=20)
+            if copied.returncode == 0 or "manual installation" not in copied.stderr:
+                raise AssertionError(f"copied archive matched another MSI registration: {copied!r}")
             run("rustc", str(mock_source), "-o", str(mock_curl))
             binary = root / "bin" / "kakoi.exe"
             env = {**os.environ, "MOCK_TAG": tag, "MOCK_REVISION": revision,
@@ -175,9 +181,33 @@ def main():
                 run("msiexec", "/x", str(newer if (root / "manifest.json").is_file() and
                     json.loads((root / "manifest.json").read_bytes())["version"] == tag[1:]
                     else current), "/qn", "/norestart")
+        custom_root = stage / "Unicode 日本語 space" / "Kakoi"
+        custom_root.parent.mkdir()
+        custom_curl = custom_root / "bin" / "curl.exe"
+        custom_installed = False
+        try:
+            install_at(current, custom_root)
+            custom_installed = True
+            run("rustc", str(mock_source), "-o", str(custom_curl))
+            custom_env = {**env, "LOCALAPPDATA": str(stage / "cache-custom")}
+            result = subprocess.run([custom_root / "bin/kakoi.exe", "upgrade"],
+                                    cwd=custom_curl.parent, env=custom_env,
+                                    capture_output=True, text=True, timeout=180)
+            if result.returncode != 0 or f"Kakoi {tag} installed" not in result.stdout:
+                raise AssertionError(f"custom-directory MSI upgrade failed: {result!r}")
+            if json.loads((custom_root / "manifest.json").read_bytes())["version"] != tag[1:]:
+                raise AssertionError("custom-directory MSI upgrade changed the wrong root")
+            if (root / "manifest.json").exists():
+                raise AssertionError("custom-directory MSI upgrade reinstalled the default root")
+        finally:
+            custom_curl.unlink(missing_ok=True)
+            if custom_installed:
+                run("msiexec", "/x", str(newer if (custom_root / "manifest.json").is_file() and
+                    json.loads((custom_root / "manifest.json").read_bytes())["version"] == tag[1:]
+                    else current), "/qn", "/norestart")
     if path_entries(user_path()) != before_path:
         raise AssertionError("MSI upgrade cleanup changed the user PATH")
-    print("Verified managed MSI upgrade, checksum failure and PATH retention")
+    print("Verified managed/default/custom MSI upgrade, checksum failure and PATH retention")
 
 
 def original_version(package):

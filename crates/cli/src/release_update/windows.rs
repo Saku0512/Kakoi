@@ -30,7 +30,7 @@ fn managed_root() -> Result<PathBuf, String> {
     {
         return Err(format!("{MANUAL} (package manifest differs)"));
     }
-    if !msi_registered() {
+    if !msi_registered(&executable) {
         return Err(format!(
             "{MANUAL} (Windows Installer registration not found)"
         ));
@@ -38,15 +38,36 @@ fn managed_root() -> Result<PathBuf, String> {
     Ok(root.to_path_buf())
 }
 
-fn msi_registered() -> bool {
-    // A copied archive can have the same directory layout. Require an actual
-    // per-user Windows Installer registration for the running compiler.
+fn msi_registered(executable: &Path) -> bool {
+    // The component GUID is uuid5(windows_msi.NAMESPACE, "bin/kakoi.exe").
+    // A registration for the same version is insufficient: an archive copy
+    // can coexist with the MSI, but must not be passed as INSTALLFOLDER.
+    const PROBE: &str = r#"
+$items = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'Kakoi' -and $_.DisplayVersion -eq $env:KAKOI_CURRENT_VERSION -and $_.UninstallString -match 'msiexec' })
+if ($items.Count -eq 1) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class KakoiMsiRegistration {
+    [DllImport("msi.dll", EntryPoint="MsiGetComponentPathW", CharSet=CharSet.Unicode)]
+    public static extern int GetComponentPath(string product, string component, StringBuilder path, ref uint length);
+}
+'@
+    $path = New-Object System.Text.StringBuilder 32768
+    $length = [uint32]$path.Capacity
+    $state = [KakoiMsiRegistration]::GetComponentPath(
+        $items[0].PSChildName, '{F3A3035E-D517-5C01-9A4C-E444C6398F6E}', $path, [ref]$length)
+    if ($state -eq 3 -and [string]::Equals(
+        [IO.Path]::GetFullPath($path.ToString()),
+        [IO.Path]::GetFullPath($env:KAKOI_CURRENT_EXE),
+        [StringComparison]::OrdinalIgnoreCase)) { 'managed' }
+}
+"#;
     let Ok(output) = Command::new("powershell.exe")
-        .args([
-            "-NoProfile", "-NonInteractive", "-Command",
-            "$items = @(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'Kakoi' -and $_.DisplayVersion -eq $env:KAKOI_CURRENT_VERSION -and $_.UninstallString -match 'msiexec' }); if ($items.Count -eq 1) { 'managed' }",
-        ])
+        .args(["-NoProfile", "-NonInteractive", "-Command", PROBE])
         .env("KAKOI_CURRENT_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("KAKOI_CURRENT_EXE", installer_path(executable))
         .stderr(Stdio::null())
         .output()
     else {

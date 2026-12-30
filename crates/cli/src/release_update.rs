@@ -237,6 +237,19 @@ fn claim_marker(path: &Path, now: u64) -> bool {
     {
         return false;
     }
+    // Serialize the check and replacement across compiler processes. A
+    // create_new marker alone is insufficient when the previous one expires.
+    let Ok(lock) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path.with_extension("lock"))
+    else {
+        return false;
+    };
+    if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+        return false;
+    }
     if fs::read_to_string(path)
         .ok()
         .and_then(|text| text.parse::<u64>().ok())
@@ -449,5 +462,31 @@ mod tests {
         assert_eq!(read_cache(&path, 1000 + CACHE_AGE), None);
         assert_eq!(read_cache(&path, 999), None);
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn concurrent_expired_marker_has_one_claimant() {
+        use std::sync::{Arc, Barrier};
+        let root = env::temp_dir().join(format!("kakoi-marker-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let marker = root.join("notice-at");
+        fs::write(&marker, "1").unwrap();
+        let barrier = Arc::new(Barrier::new(16));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                let marker = marker.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    usize::from(claim_marker(&marker, CACHE_AGE + 2))
+                })
+            })
+            .collect();
+        let claims: usize = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .sum();
+        assert_eq!(claims, 1);
+        fs::remove_dir_all(root).unwrap();
     }
 }
