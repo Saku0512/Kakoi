@@ -7,7 +7,7 @@ use kakoi_core::{
     sampling::{Choices, Population},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     io::{self, Write},
 };
@@ -23,6 +23,7 @@ thread_local! {
     static ARENA:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
     static INCOMING:RefCell<Vec<Value>>=const {RefCell::new(Vec::new())};
     static FRAMES:RefCell<Vec<Vec<Value>>>=const {RefCell::new(Vec::new())};
+    static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
     static DRAWS: RefCell<Option<Draws>> = const { RefCell::new(None) };
 }
 
@@ -139,11 +140,8 @@ pub extern "C" fn koi_v1_enter() {
 /// arbitrary block transfers and recursive calls in the callee.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_call_enter() {
+    koi_v1_depth_enter();
     FRAMES.with_borrow_mut(|frames| {
-        // The generated entry wrapper calls this for main as well.
-        if frames.len() >= MAX_CALL_FRAMES {
-            runtime_error("RecursionLimit");
-        }
         ARENA.with_borrow_mut(|arena| {
             frames.push(std::mem::take(arena));
             INCOMING.with_borrow_mut(|incoming| std::mem::swap(arena, incoming));
@@ -163,12 +161,35 @@ pub extern "C" fn koi_v1_call_leave(id: u64, has_value: u8) -> u64 {
     ARENA.with_borrow_mut(|arena| {
         *arena = FRAMES.with_borrow_mut(|frames| frames.pop().expect("call frame"));
     });
+    koi_v1_depth_leave();
     result.map_or(0, store)
+}
+
+/// Native-only calls still count toward the interpreter's shared recursion
+/// limit without moving or allocating an Arena frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_depth_enter() {
+    CALL_DEPTH.with(|depth| {
+        if depth.get() >= MAX_CALL_FRAMES {
+            runtime_error("RecursionLimit");
+        }
+        depth.set(depth.get() + 1);
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_depth_leave() {
+    CALL_DEPTH.with(|depth| depth.set(depth.get().checked_sub(1).expect("call depth")));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_trap() -> ! {
     runtime_error("InternalError")
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_zero_divisor() -> ! {
+    runtime_error("ZeroDivisor")
 }
 
 /// # Safety
@@ -226,6 +247,28 @@ pub extern "C" fn koi_v1_i64(value: i64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_u64(value: u64) -> u64 {
     store(Value::Int(value.into()))
+}
+
+/// These conversions are emitted only when the verified incoming block fact
+/// proves the value fits. A failed conversion indicates invalid lowered IR.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_int_i64(id: u64) -> i64 {
+    ARENA.with_borrow(|arena| match &arena[id as usize] {
+        Value::Int(value) => {
+            i64::try_from(value).unwrap_or_else(|_| runtime_error("InternalError"))
+        }
+        _ => runtime_error("InternalError"),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_int_u64(id: u64) -> u64 {
+    ARENA.with_borrow(|arena| match &arena[id as usize] {
+        Value::Int(value) => {
+            u64::try_from(value).unwrap_or_else(|_| runtime_error("InternalError"))
+        }
+        _ => runtime_error("InternalError"),
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -336,6 +379,7 @@ fn reset() {
     ARENA.with_borrow_mut(Vec::clear);
     INCOMING.with_borrow_mut(Vec::clear);
     FRAMES.with_borrow_mut(Vec::clear);
+    CALL_DEPTH.set(0);
     DRAWS.set(None);
 }
 

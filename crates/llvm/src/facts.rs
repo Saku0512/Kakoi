@@ -165,7 +165,7 @@ pub(crate) enum Fact {
 }
 
 impl Fact {
-    fn join(&self, other: &Self) -> Self {
+    pub(crate) fn join(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::Unreachable, x) | (x, Self::Unreachable) => x.clone(),
             (Self::Int(a), Self::Int(b)) => Self::Int(a.join(b)),
@@ -278,6 +278,29 @@ fn operation(op: Op, args: &[Fact]) -> Fact {
                 nonzero: a.nonzero && b.nonzero,
             })
         }
+        // On every successful division the absolute quotient and remainder
+        // are at most the absolute numerator. Keep the possible zero-divisor
+        // failure separate from this result bound.
+        (Div | Rem, [Fact::Int(a), Fact::Int(b)]) => {
+            let (Some(lo), Some(hi)) = (&a.lower, &a.upper) else {
+                return Fact::Unknown;
+            };
+            let zero = BigInt::ZERO;
+            let (lower, upper) = if op == Rem || b.lower.as_ref().is_some_and(|n| n > &zero) {
+                (lo.min(&zero).clone(), hi.max(&zero).clone())
+            } else if b.upper.as_ref().is_some_and(|n| n < &zero) {
+                ((-hi).min(zero.clone()), (-lo).max(zero.clone()))
+            } else {
+                let magnitude = (-lo).max(hi.clone());
+                (-&magnitude, magnitude)
+            };
+            Fact::Int(IntFact {
+                lower: Some(lower),
+                upper: Some(upper),
+                set: None,
+                nonzero: false,
+            })
+        }
         (Eq | Ne | Lt | Le | Gt | Ge, [Fact::Int(a), Fact::Int(b)]) => {
             let constant = a.singleton().zip(b.singleton()).map(|(a, b)| match op {
                 Eq => a == b,
@@ -296,6 +319,14 @@ fn operation(op: Op, args: &[Fact]) -> Fact {
                 .zip(hi.singleton())
                 .map(|((x, lo), hi)| lo <= x && x <= hi),
         ),
+        (Wrap | Clamp | Bounce, [_, Fact::Int(lo), Fact::Int(hi)]) => {
+            match (lo.singleton(), hi.singleton()) {
+                (Some(lo), Some(hi)) if lo <= hi => Fact::Int(IntFact::from_set(
+                    &IntegerSet::from_intervals(vec![(lo.clone(), hi.clone())]),
+                )),
+                _ => Fact::Unknown,
+            }
+        }
         _ => Fact::Unknown,
     }
 }
@@ -364,7 +395,7 @@ fn edge_facts(ir: &Program, local: &[Fact], cond: usize, truth: bool, edge: &Edg
 
 /// Back edges widen parameters to unknown immediately. This loses precision
 /// but guarantees termination and never reuses a previous iteration's proof.
-pub(crate) fn analyze(ir: &Program) -> Vec<Fact> {
+fn analyze_once(ir: &Program, entries: &BTreeMap<usize, Vec<Fact>>, returns: &[Fact]) -> Vec<Fact> {
     let mut result = vec![Fact::Unreachable; ir.0.len()];
     if ir.0.is_empty() {
         return result;
@@ -393,7 +424,13 @@ pub(crate) fn analyze(ir: &Program) -> Vec<Fact> {
                     .iter()
                     .take_while(|s| matches!(s.inst, Inst::Param))
                     .count();
-                incoming.insert(start, vec![Fact::Unknown; count]);
+                incoming.insert(
+                    start,
+                    entries
+                        .get(&start)
+                        .cloned()
+                        .unwrap_or_else(|| vec![Fact::Unknown; count]),
+                );
                 queue.push_back(start);
             }
         }
@@ -460,11 +497,14 @@ pub(crate) fn analyze(ir: &Program) -> Vec<Fact> {
                         }
                         Fact::Unknown
                     }
-                    Inst::Call { .. } => Fact::Unknown,
+                    Inst::Call { function, .. } => {
+                        returns.get(*function).cloned().unwrap_or(Fact::Unknown)
+                    }
+                    Inst::Return(Some(reg)) => local[*reg].clone(),
                     Inst::Block
                     | Inst::Function { .. }
                     | Inst::Exit
-                    | Inst::Return(_)
+                    | Inst::Return(None)
                     | Inst::Trap
                     | Inst::Print(_) => Fact::Unknown,
                     Inst::Const(_)
@@ -482,6 +522,114 @@ pub(crate) fn analyze(ir: &Program) -> Vec<Fact> {
         }
     }
     result
+}
+
+/// Propagate exact call-site facts through acyclic functions. Recursive entry
+/// parameters and results stay unknown, so an induction hypothesis is never
+/// inferred from an unproved recursive call. Each pass starts from fresh
+/// intraprocedural state; if convergence is not reached, use the conservative
+/// unknown-entry analysis instead.
+pub(crate) fn analyze(ir: &Program) -> Vec<Fact> {
+    let starts =
+        ir.0.iter()
+            .enumerate()
+            .filter_map(|(id, step)| matches!(step.inst, Inst::Function { .. }).then_some(id))
+            .collect::<Vec<_>>();
+    if starts.is_empty() {
+        return analyze_once(ir, &BTreeMap::new(), &[]);
+    }
+    let calls = starts
+        .iter()
+        .enumerate()
+        .map(|(index, &start)| {
+            let end = starts.get(index + 1).copied().unwrap_or(ir.0.len());
+            ir.0[start + 1..end]
+                .iter()
+                .filter_map(|step| {
+                    if let Inst::Call { function, .. } = step.inst {
+                        Some(function)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let recursive = (0..starts.len())
+        .map(|origin| {
+            let mut seen = vec![false; starts.len()];
+            let mut pending = calls[origin].clone();
+            while let Some(next) = pending.pop() {
+                if next == origin {
+                    return true;
+                }
+                if !seen[next] {
+                    seen[next] = true;
+                    pending.extend(&calls[next]);
+                }
+            }
+            false
+        })
+        .collect::<Vec<_>>();
+    let mut entries = BTreeMap::new();
+    let mut returns = vec![Fact::Unknown; starts.len()];
+    for _ in 0..starts.len() * 4 + 4 {
+        let facts = analyze_once(ir, &entries, &returns);
+        let mut next_entries = BTreeMap::new();
+        let mut next_returns = vec![Fact::Unknown; starts.len()];
+        for (index, &start) in starts.iter().enumerate() {
+            if recursive[index] {
+                continue;
+            }
+            let end = starts.get(index + 1).copied().unwrap_or(ir.0.len());
+            let mut result = Fact::Unreachable;
+            for (id, step) in ir.0[start + 1..end].iter().enumerate() {
+                if matches!(step.inst, Inst::Return(Some(_))) {
+                    result = result.join(&facts[start + 1 + id]);
+                }
+            }
+            if result != Fact::Unreachable {
+                next_returns[index] = result;
+            }
+            let entry = start + 1;
+            let count = ir.0[entry + 1..]
+                .iter()
+                .take_while(|step| matches!(step.inst, Inst::Param))
+                .count();
+            if count == 0 {
+                continue;
+            }
+            let mut incoming = None::<Vec<Fact>>;
+            for (id, step) in ir.0.iter().enumerate() {
+                if let Inst::Call { function, args } = &step.inst {
+                    if *function != index || facts[id] == Fact::Unreachable {
+                        continue;
+                    }
+                    let values = args
+                        .iter()
+                        .map(|&reg| facts[reg].clone())
+                        .collect::<Vec<_>>();
+                    incoming = Some(match incoming {
+                        Some(previous) => previous
+                            .into_iter()
+                            .zip(values)
+                            .map(|(a, b)| a.join(&b))
+                            .collect(),
+                        None => values,
+                    });
+                }
+            }
+            if let Some(incoming) = incoming {
+                next_entries.insert(entry, incoming);
+            }
+        }
+        if entries == next_entries && returns == next_returns {
+            return facts;
+        }
+        entries = next_entries;
+        returns = next_returns;
+    }
+    analyze_once(ir, &BTreeMap::new(), &vec![Fact::Unknown; starts.len()])
 }
 
 fn propagate(

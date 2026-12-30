@@ -729,10 +729,9 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         self.assertEqual(self.cli("kakoi", "run", self.src, "--interpret"), expected)
         for kind, ext, required in [
             ("kir", ".kir", [b"Add ", b"Wrap ", b"print "]),
-            ("llvm-ir", ".ll", [b"define i32 @main", b"call i64 @koi_v1_add",
-                                b"call i64 @koi_v1_wrap"]),
-            ("asm", ".s", [b"callq", b"koi_v1_add", b"koi_v1_wrap"]),
-            ("obj", ".o", [b"\x7fELF", b"koi_v1_add", b"koi_v1_wrap"]),
+            ("llvm-ir", ".ll", [b"define i32 @main", b"add i8", b"call i64 @koi_v1_wrap"]),
+            ("asm", ".s", [b"callq", b"koi_v1_int_i64", b"koi_v1_wrap"]),
+            ("obj", ".o", [b"\x7fELF", b"koi_v1_int_i64", b"koi_v1_wrap"]),
         ]:
             self.cli("kakoic", self.src, "--emit", kind)
             content = self.src.with_suffix(ext).read_bytes()
