@@ -11,6 +11,9 @@ pub struct IntegerSet {
     // Cache the cost of traversing all boundary words. Repeated references
     // to the same large type should not need a scan just to check the limit.
     words: usize,
+    // A draw checks the population size before selecting a rank. Cache the
+    // total independently so a size-only query need not allocate a prefix.
+    total: OnceLock<BigInt>,
     // Populated only when ranks in a multi-interval set are selected.
     prefix: OnceLock<Vec<BigInt>>,
 }
@@ -73,6 +76,7 @@ impl IntegerSet {
             outside,
             cuts,
             words,
+            total: OnceLock::new(),
             prefix: OnceLock::new(),
         }
     }
@@ -82,7 +86,14 @@ impl IntegerSet {
     }
 
     pub fn cardinality(&self) -> Option<BigInt> {
-        (!self.outside).then(|| self.pairs().map(|(a, b)| b - a).sum())
+        if self.outside {
+            return None;
+        }
+        Some(
+            self.total
+                .get_or_init(|| self.pairs().map(|(a, b)| b - a).sum())
+                .clone(),
+        )
     }
 
     pub fn minimum(&self) -> Option<&BigInt> {

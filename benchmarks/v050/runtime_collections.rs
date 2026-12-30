@@ -2,6 +2,7 @@ use kakoi_core::{
     BigInt,
     integer_set::IntegerSet,
     ir::{ArrayType, Op, Type, Value},
+    sampling::{Choices, Population},
 };
 use std::{hint::black_box, sync::Arc, time::Instant};
 fn main() {
@@ -60,6 +61,19 @@ fn main() {
         }
         println!(
             "select_{size}_20000_ms={:.3}",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+        let population = Population::Int(Arc::new(set));
+        let mut choices = Choices::from_ranks((0..20000).map(|i| BigInt::from(i % size)));
+        let start = Instant::now();
+        for i in 0..20000 {
+            assert_eq!(
+                black_box(choices.draw(&population)).unwrap(),
+                Value::Int(BigInt::from((i % size) * 3))
+            );
+        }
+        println!(
+            "draw_{size}_20000_ms={:.3}",
             start.elapsed().as_secs_f64() * 1000.0
         );
     }
