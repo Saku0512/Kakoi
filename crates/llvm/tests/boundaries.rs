@@ -406,6 +406,42 @@ fn integer_operations_use_proven_native_widths_and_keep_exact_fallback() {
 
 #[test]
 #[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn repeated_predicates_match_interpreter_with_many_and_long_patterns() {
+    let long = "a{1}".repeat(1025);
+    let mut source = (0..9)
+        .map(|n| format!("fn p{n}(s:string)->bool{{return s in string[pattern:/a{{500}}x{n}/];}}"))
+        .collect::<String>();
+    source.push_str(&format!(
+        "fn long(s:string)->bool{{return s in string[pattern:/{long}/];}}"
+    ));
+    source.push_str("fn main(){for(i in int[1..3]){print(");
+    source.push_str(
+        &(0..9)
+            .map(|n| format!("p{n}(\"b\")"))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    source.push_str(",long(\"b\"));}}");
+    let ir = kakoi_core::check_all(source.as_bytes()).unwrap();
+    let mut expected = Vec::new();
+    ir.interpret(&mut expected).unwrap();
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("many-predicates");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        let actual = std::process::Command::new(exe).output().unwrap();
+        assert!(actual.status.success(), "{level:?}: {actual:?}");
+        assert_eq!(actual.stdout, expected, "{level:?}");
+        assert!(actual.stderr.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
 fn native_corrections_match_interpreter_at_every_level() {
     let source = b"type W is int[-5..7]=>wrap;type C is int[-5..7]=>clamp;
         type B is int[-5..7]=>bounce;type S is int[2..2]=>bounce;

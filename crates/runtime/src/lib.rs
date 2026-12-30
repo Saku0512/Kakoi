@@ -55,6 +55,7 @@ thread_local! {
     static FRAMES:RefCell<Vec<Vec<Slot>>>=const {RefCell::new(Vec::new())};
     static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
     static DRAWS: RefCell<Option<Draws>> = const { RefCell::new(None) };
+    static PREDICATE_SCOPE: RefCell<Option<kakoi_core::ir::PredicateScope>> = const { RefCell::new(None) };
 }
 
 fn store(value: Value) -> u64 {
@@ -481,6 +482,9 @@ fn output(result: io::Result<()>) {
 }
 
 fn reset() {
+    PREDICATE_SCOPE.with_borrow_mut(|scope| {
+        scope.take();
+    });
     ARENA.with_borrow_mut(Vec::clear);
     INCOMING.with_borrow_mut(Vec::clear);
     FRAMES.with_borrow_mut(Vec::clear);
@@ -513,6 +517,17 @@ fn ignore_sigpipe() -> io::Result<()> {
 pub extern "C" fn koi_v1_init() {
     reset();
     output(ignore_sigpipe());
+}
+
+/// The emitted instruction count bounds the number of retained descriptors.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_predicate_scope(instructions: u64) {
+    PREDICATE_SCOPE.with_borrow_mut(|scope| {
+        scope.take();
+        *scope = Some(kakoi_core::ir::predicate_scope(
+            usize::try_from(instructions).unwrap_or(usize::MAX),
+        ));
+    });
 }
 
 /// Generated only for seeded runs, once after init and before any draw.

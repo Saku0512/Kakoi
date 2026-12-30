@@ -17,6 +17,40 @@ thread_local! {
     // Bound retained descriptors and their keys independently of input size.
     static PATTERNS: RefCell<VecDeque<(Arc<str>, Arc<crate::lex::matcher::CompiledPattern>)>> = const { RefCell::new(VecDeque::new()) };
     static CHAR_SETS: RefCell<VecDeque<(Arc<str>, Arc<CharSet>)>> = const { RefCell::new(VecDeque::new()) };
+    static PREDICATE_CACHE: RefCell<Option<PredicateCache>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct PredicateCache {
+    limit: usize,
+    patterns: HashMap<Arc<str>, Arc<crate::lex::matcher::CompiledPattern>>,
+    chars: HashMap<Arc<str>, Arc<CharSet>>,
+}
+
+/// Bound cached immutable descriptors by the number of instructions in the
+/// current program. Descriptors are still compiled lazily, preserving errors
+/// and work limits for predicates that are never reached.
+pub struct PredicateScope(
+    Option<PredicateCache>,
+    std::marker::PhantomData<std::rc::Rc<()>>,
+);
+
+pub fn predicate_scope(instructions: usize) -> PredicateScope {
+    let next = PredicateCache {
+        limit: instructions,
+        ..PredicateCache::default()
+    };
+    PredicateScope(
+        PREDICATE_CACHE.with_borrow_mut(|cache| cache.replace(next)),
+        std::marker::PhantomData,
+    )
+}
+
+impl Drop for PredicateScope {
+    fn drop(&mut self) {
+        // The native runtime can also be torn down by thread-local cleanup.
+        let _ = PREDICATE_CACHE.try_with(|cache| *cache.borrow_mut() = self.0.take());
+    }
 }
 
 struct CharSet {
@@ -25,6 +59,13 @@ struct CharSet {
 }
 
 fn char_set(source: &str) -> Result<Arc<CharSet>, &'static str> {
+    if let Some(found) = PREDICATE_CACHE.with_borrow(|cache| {
+        cache
+            .as_ref()
+            .and_then(|cache| cache.chars.get(source).cloned())
+    }) {
+        return Ok(found);
+    }
     if let Some(found) = CHAR_SETS.with_borrow(|cache| {
         cache
             .iter()
@@ -50,6 +91,19 @@ fn char_set(source: &str) -> Result<Arc<CharSet>, &'static str> {
         ranges.push((lo, hi));
     }
     let set = Arc::new(CharSet { inverse, ranges });
+    let scoped = PREDICATE_CACHE.with_borrow_mut(|cache| {
+        if let Some(cache) = cache {
+            if cache.chars.len() < cache.limit {
+                cache.chars.insert(Arc::from(source), Arc::clone(&set));
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if scoped {
+        return Ok(set);
+    }
     if source.len() <= 4096 {
         CHAR_SETS.with_borrow_mut(|cache| {
             if cache.len() == 8 {
@@ -67,6 +121,13 @@ fn compiled_pattern(
     if source.len() >= 1_048_576 {
         return Err("ResourceLimit");
     }
+    if let Some(found) = PREDICATE_CACHE.with_borrow(|cache| {
+        cache
+            .as_ref()
+            .and_then(|cache| cache.patterns.get(source).cloned())
+    }) {
+        return Ok(found);
+    }
     if let Some(found) = PATTERNS.with_borrow(|cache| {
         cache
             .iter()
@@ -77,6 +138,21 @@ fn compiled_pattern(
     }
     let parsed = crate::lex::pattern::parse(source).ok_or("InvalidOperation")?;
     let compiled = Arc::new(parsed.compile_for_runtime().map_err(|_| "ResourceLimit")?);
+    let scoped = PREDICATE_CACHE.with_borrow_mut(|cache| {
+        if let Some(cache) = cache {
+            if cache.patterns.len() < cache.limit {
+                cache
+                    .patterns
+                    .insert(Arc::from(source), Arc::clone(&compiled));
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if scoped {
+        return Ok(compiled);
+    }
     if source.len() <= 4096 {
         PATTERNS.with_borrow_mut(|cache| {
             if cache.len() == 8 {
@@ -1148,6 +1224,7 @@ impl Program {
     ) -> io::Result<Vec<Value>> {
         self.verify()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let _predicate_scope = predicate_scope(self.0.len());
         if self.has_functions() {
             return self.execute_functions(out, choices, capture);
         }
@@ -1490,5 +1567,59 @@ impl fmt::Display for Program {
             writeln!(f, "  ; bytes {}..{}", step.span.0, step.span.1)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod predicate_cache_tests {
+    use super::*;
+
+    #[test]
+    fn execution_scope_reuses_many_and_long_descriptors_and_restores_outer_scope() {
+        let _scope = predicate_scope(16);
+        let patterns: Vec<_> = (0..9).map(|n| format!("a{{500}}x{n}")).collect();
+        let first: Vec<_> = patterns
+            .iter()
+            .map(|p| compiled_pattern(p).unwrap())
+            .collect();
+        let long = "a{1}".repeat(1025);
+        assert!(long.len() > 4096);
+        let long_compiled = compiled_pattern(&long).unwrap();
+        for (p, original) in patterns.iter().zip(&first) {
+            assert!(Arc::ptr_eq(original, &compiled_pattern(p).unwrap()));
+        }
+        assert!(Arc::ptr_eq(
+            &long_compiled,
+            &compiled_pattern(&long).unwrap()
+        ));
+        let chars: Vec<_> = (0..9).map(|n| format!("0;{n},{n}")).collect();
+        let first_chars: Vec<_> = chars.iter().map(|c| char_set(c).unwrap()).collect();
+        for (c, original) in chars.iter().zip(&first_chars) {
+            assert!(Arc::ptr_eq(original, &char_set(c).unwrap()));
+        }
+        {
+            let _inner = predicate_scope(1);
+            assert!(!Arc::ptr_eq(
+                &first[0],
+                &compiled_pattern(&patterns[0]).unwrap()
+            ));
+        }
+        assert!(Arc::ptr_eq(
+            &first[0],
+            &compiled_pattern(&patterns[0]).unwrap()
+        ));
+        assert_eq!(
+            compiled_pattern("a{999999999999999999999}").err(),
+            Some("ResourceLimit")
+        );
+    }
+
+    #[test]
+    fn scope_bounds_retained_entries() {
+        let _scope = predicate_scope(2);
+        for p in ["a{8}", "a{9}", "a{10}"] {
+            compiled_pattern(p).unwrap();
+        }
+        PREDICATE_CACHE.with_borrow(|cache| assert_eq!(cache.as_ref().unwrap().patterns.len(), 2));
     }
 }

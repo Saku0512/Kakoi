@@ -770,6 +770,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         "target datalayout = \"{}\"\n\
         target triple = \"{}\"\n\
         declare void @koi_v1_init()\n\
+        declare void @koi_v1_predicate_scope(i64)\n\
         declare i64 @koi_v1_literal(ptr, i64, i8 zeroext)\n\
         declare void @koi_v1_print(i64, i8 zeroext)\n\
         declare void @koi_v1_line()\n\
@@ -794,6 +795,14 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     } else {
         String::from("\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n")
     };
+    if !module {
+        writeln!(
+            body,
+            "  call void @koi_v1_predicate_scope(i64 {})",
+            ir.0.len()
+        )
+        .unwrap();
+    }
     if seed.is_some() {
         header.push_str("declare void @koi_v1_seed(i64)\n");
     }
@@ -1155,6 +1164,12 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     }
     if module {
         body.push_str("}\n\ndefine i32 @main() {\nentry:\n  call void @koi_v1_init()\n");
+        writeln!(
+            body,
+            "  call void @koi_v1_predicate_scope(i64 {})",
+            ir.0.len()
+        )
+        .unwrap();
         if let Some(seed) = seed {
             writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
         }
