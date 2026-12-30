@@ -111,6 +111,9 @@ jobs:
       - name: Test POSIX public installer on macOS
         if: runner.os == 'macOS'
         run: python3 -B tests/public_install.py -v
+      - name: Test managed compiler upgrade on macOS
+        if: runner.os == 'macOS'
+        run: python3 -B tests/upgrade_cli.py -v
       - name: Smoke test the installed native commands
         id: smoke
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B tests/platform_smoke.py target/release
@@ -218,6 +221,7 @@ jobs:
           cargo test --locked --workspace
           python3 -B tests/public_install.py -v
           cargo build --locked --workspace --release
+          python3 -B tests/upgrade_cli.py -v
           python3 -B tests/platform_smoke.py target/release
           python3 -B tests/native_distribution.py target/release
           python3 -B tests/public_native_install.py "$KAKOI_STAGE"

@@ -94,7 +94,7 @@ verify_hash() {
 }
 
 download() {
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$temp/$1" "$repo/releases/download/$tag/$1" || fail "download failed: $1"
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 120 -o "$temp/$1" "$repo/releases/download/$tag/$1" || fail "download failed: $1"
     [ -s "$temp/$1" ] || fail "empty download: $1"
 }
 
@@ -273,7 +273,7 @@ fi
 
 if [ "$#" -eq 2 ]; then tag=$2; valid_tag "$tag" || fail 'expected version vX.Y.Z'
 else
-    effective=$(curl -fsSL --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || fail 'cannot resolve latest stable release'
+    effective=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 15 -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || fail 'cannot resolve latest stable release'
     case $effective in "$repo/releases/tag/"*) tag=${effective##*/} ;; *) fail "unexpected latest-release redirect: $effective" ;; esac
     valid_tag "$tag" || fail "invalid release tag: $tag"
 fi
@@ -284,6 +284,9 @@ verify_hash "$temp/SHA256SUMS" "$temp/candidate.json" candidate.json
 [ "$(field "$temp/candidate.json" compiler)" = "${tag#v}" ] || fail 'compiler version mismatch'
 revision=$(field "$temp/candidate.json" revision)
 printf '%s\n' "$revision" | LC_ALL=C grep -Eq '^[0-9a-f]{40}$' || fail 'invalid release revision'
+if [ -n "${KAKOI_EXPECT_REVISION:-}" ]; then
+    [ "$revision" = "$KAKOI_EXPECT_REVISION" ] || fail 'release tag and candidate revision differ'
+fi
 stem=kakoi-${tag#v}+g$(printf '%.12s' "$revision")-$target
 archive=$stem.tar.gz
 metadata=$stem.dependencies.json
@@ -317,10 +320,16 @@ mkdir -p "$versions"
 if [ -e "$versions/$stem" ] || [ -L "$versions/$stem" ]; then
     [ ! -L "$versions/$stem" ] || fail 'linked installed version'
     verify_payload "$versions/$stem"
+    if [ "${KAKOI_REQUIRE_DOCTOR:-}" = 1 ]; then
+        "$versions/$stem/bin/kakoi" doctor || fail 'candidate doctor failed; previous version remains active'
+    fi
 else
     stage=$(mktemp -d "$versions/.stage.XXXXXXXX") || fail 'cannot stage installed version'
     mv "$temp/unpack/$stem" "$stage/package" || fail 'cannot copy staged version'
     verify_payload "$stage/package"
+    if [ "${KAKOI_REQUIRE_DOCTOR:-}" = 1 ]; then
+        "$stage/package/bin/kakoi" doctor || fail 'candidate doctor failed; previous version remains active'
+    fi
     mv "$stage/package" "$versions/$stem" || fail 'cannot publish staged version'
 fi
 activate "$stem"
