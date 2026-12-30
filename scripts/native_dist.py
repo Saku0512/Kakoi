@@ -9,8 +9,10 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -19,8 +21,10 @@ import zipfile
 
 import native_install as installer
 from package import WORKSPACE
-from spdx_inventory import (cargo_external_refs, check_cargo_purls, check_file_checksums,
-                            file_checksums, require_crates_io)
+from spdx_inventory import (SHIPPED_WORKSPACE, cargo_external_refs, cargo_key,
+                            check_cargo_graph, check_cargo_purls, check_file_checksums,
+                            file_checksums, paired_dependencies_ref, parse_cargo_tree, reachable,
+                            require_crates_io, resolved_cargo_graph, source_info)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,38 +60,112 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def observed_version(command, pattern):
+    if command is None:
+        return {"version": None, "evidence": "not observable on this target"}
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                                timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"version": None, "evidence": "command unavailable: " + command[0]}
+    output = (result.stdout + "\n" + result.stderr).strip()[:2048]
+    match = re.search(pattern, output, re.I) if pattern and result.returncode == 0 else None
+    return {"version": match.group(1) if match else None,
+            "evidence": output or "command returned no version"}
+
+
+def system_observations(target, products):
+    """Record host observations, leaving unavailable SDK/library versions explicit."""
+    llvm_bin = os.environ.get("KAKOI_LLVM_BIN")
+    candidates = ([str(Path(llvm_bin) / "opt"), str(Path(llvm_bin) / "opt.exe")]
+                  if llvm_bin else []) + ["opt-19", "opt", "opt.exe"]
+    executable = next((tool for tool in candidates if shutil.which(tool)), None)
+    llvm = observed_version([executable, "--version"] if executable else None,
+                            r"LLVM version\s+(\d+(?:\.\d+)+)")
+    linker_cmd = (["link.exe", "/?"] if target.endswith("windows-msvc") else
+                  ["xcrun", "ld", "-v"] if "apple-darwin" in target else ["ld", "--version"])
+    linker = observed_version(linker_cmd, r"(?:version\s+|\b)(\d+(?:\.\d+)+)")
+    if "apple-darwin" in target:
+        sdk = observed_version(["xcrun", "--show-sdk-version"], r"(\d+(?:\.\d+)+)")
+        runtime = observed_version(["otool", "-L", str(products / "kakoi")],
+                                   r"libSystem\.B\.dylib.*compatibility version\s+(\d+(?:\.\d+)+)")
+        linkage = observed_version(["otool", "-L", str(products / "kakoi")], None)
+    elif target.endswith("windows-msvc"):
+        sdk_value = os.environ.get("WindowsSdkVersion", "").strip("\\/ ")
+        sdk = {"version": sdk_value if re.fullmatch(r"\d+(?:\.\d+)+", sdk_value) else None,
+               "evidence": "WindowsSdkVersion=" + sdk_value if sdk_value else "SDK version not exposed"}
+        runtime = {"version": None, "evidence": "Windows DLL versions require destination inspection"}
+        linkage = {"version": None, "evidence": "Windows DLL inventory requires destination inspection"}
+    elif "linux-gnu" in target:
+        sdk = {"version": None, "evidence": "no single Linux SDK version"}
+        runtime = observed_version(["getconf", "GNU_LIBC_VERSION"], r"glibc\s+(\d+(?:\.\d+)+)")
+        linkage = observed_version(["ldd", str(products / "kakoi")], None)
+    else:
+        sdk = {"version": None, "evidence": "no single Linux SDK version"}
+        runtime = observed_version(["ldd", "--version"], r"Version\s+(\d+(?:\.\d+)+)")
+        linkage = observed_version(["ldd", str(products / "kakoi")], None)
+    return {"llvm": llvm, "linker": linker, "sdk": sdk,
+            "runtime_libraries": runtime, "linkage": linkage}
+
+
+def check_system_observations(observations):
+    if (set(observations) != {"llvm", "linker", "sdk", "runtime_libraries", "linkage"} or
+            any(set(value) != {"version", "evidence"} or
+                (value["version"] is not None and not re.fullmatch(r"\d+(?:\.\d+)+", value["version"])) or
+                not isinstance(value["evidence"], str) or not value["evidence"] or
+                (value["version"] is not None and value["version"] not in value["evidence"])
+                for value in observations.values())):
+        raise ValueError("invalid observed system requirements")
+    if observations["llvm"]["version"] and not observations["llvm"]["version"].startswith("19."):
+        raise ValueError("qualified LLVM version is not 19")
+
+
+def reviewed_cargo():
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    table = text.partition("## Cargo dependencies\n")[2].partition("\n## ")[0]
+    rows = re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| (.+) \|$", table, re.M)
+    result = {(name, version): (license_id, copyright_text)
+              for name, version, license_id, copyright_text in rows}
+    require(rows and len(rows) == len(result), "missing or duplicate reviewed Cargo notices")
+    return result
+
+
+def check_reviewed_cargo(rows):
+    notices = reviewed_cargo()
+    lock = {(p["name"], p["version"]): p for p in
+            tomllib.loads((ROOT / "Cargo.lock").read_text("utf-8"))["package"]}
+    for row in rows:
+        key = (row["name"], row["version"])
+        entry = lock.get(key, {})
+        require(notices.get(key) == (row["license"], row["copyright"]) and
+                entry.get("checksum") == row["source_sha256"],
+                f"unreviewed Cargo source or license: {key}")
+        require_crates_io(entry.get("source"))
+
+
 def cargo_inventory(target):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target],
         cwd=ROOT))
-    def graph(edges):
-        entries = set()
-        for line in subprocess.check_output(
-                ["cargo", "tree", "--locked", "--workspace", "--target", target,
-                 "--edges", edges, "--prefix", "none", "--no-dedupe", "--format", "{p}|{l}"],
-                cwd=ROOT, text=True).splitlines():
-            if line:
-                identity, license_id = line.rsplit("|", 1)
-                name, version, *_ = identity.split()
-                entries.add((name, version.removeprefix("v"), license_id))
-        return entries
-
-    active = graph("normal,build")
-    normal = graph("normal")
-    require(normal <= active, "normal dependencies are absent from the build graph")
+    tree = subprocess.check_output(
+        ["cargo", "tree", "--locked", "--workspace", "--target", target,
+         "--edges", "normal,build", "--prefix", "depth", "--no-dedupe",
+         "--format", "{p}|{l}|{f}"], cwd=ROOT, text=True)
+    active, features, visible_pairs = parse_cargo_tree(tree)
+    target_cfg = set(subprocess.check_output(
+        ["rustc", "--print", "cfg", "--target", target], cwd=ROOT, text=True).splitlines())
+    graph = resolved_cargo_graph(metadata, set(active), features, WORKSPACE, target,
+                                 visible_pairs, target_cfg)
+    shipped = {key for key in graph["roots"] if key.split("@", 1)[0] in SHIPPED_WORKSPACE}
+    normal = reachable(shipped, graph["edges"], normal_only=True)
     known = {(p["name"], p["version"]): p for p in metadata["packages"]}
     lock = {(p["name"], p["version"]): p for p in
             tomllib.loads((ROOT / "Cargo.lock").read_text("utf-8"))["package"]}
-    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
-    table = text.partition("## Cargo dependencies\n")[2].partition("\n## ")[0]
-    notices = {(name, version): (license_id, copyright_text)
-               for name, version, license_id, copyright_text in
-               re.findall(r"^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| (.+) \|$", table, re.M)}
-    require(len(notices) >= 1, "missing reviewed Cargo notices")
-    require({name for name, _, _ in active if name in WORKSPACE} == WORKSPACE,
+    notices = reviewed_cargo()
+    require({name for name, _ in active if name in WORKSPACE} == WORKSPACE,
             "incomplete workspace dependency graph")
     rows = []
-    for name, version, license_id in sorted(active):
+    for (name, version), license_id in sorted(active.items()):
         p = known.get((name, version))
         require(p is not None and p["license"] == license_id, f"unresolved Cargo license: {name}")
         if name in WORKSPACE:
@@ -103,8 +181,11 @@ def cargo_inventory(target):
         require_crates_io(p["source"])
         rows.append({"name": name, "version": version, "license": license_id,
                      "copyright": notice[1], "source_sha256": locked["checksum"],
-                     "scope": "normal" if (name, version, license_id) in normal else "build-only"})
-    return rows, {known[(n, v)]["version"] for n, v, _ in active if n in WORKSPACE}
+                     "scope": "normal" if cargo_key(name, version) in normal else "build-only"})
+    versions = {known[(n, v)]["version"] for n, v in active if n in WORKSPACE}
+    check_cargo_graph(graph, rows, {(n, v) for n, v in active if n in WORKSPACE}, target)
+    check_reviewed_cargo(rows)
+    return rows, versions, graph
 
 
 def notices(target, rust_version, rows):
@@ -230,36 +311,61 @@ def archive_contents(archive, name, target):
     return result
 
 
-def sbom(name, target, version, rust_version, data, files, rows):
+def sbom(name, target, version, revision, rust_version, data, files, rows, graph):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    check_cargo_graph(graph, rows, {(root, version) for root in WORKSPACE}, target)
     packages = [{"SPDXID": "SPDXRef-Distribution", "name": name, "versionInfo": version,
                  "downloadLocation": "NOASSERTION", "filesAnalyzed": True,
-                 "licenseDeclared": "NOASSERTION", "copyrightText": "NOASSERTION",
+                 "licenseDeclared": "NOASSERTION", "licenseConcluded": "NOASSERTION",
+                 "licenseComments": "This archive contains Kakoi MIT and separately licensed dependencies; no single package license is declared or concluded. See LICENSE and NOTICES.md.",
+                 "supplier": "Person: Saku0512", "sourceInfo": source_info(revision),
+                 "externalRefs": paired_dependencies_ref(name),
+                 "copyrightText": "Copyright (c) 2026 Saku0512 and third-party contributors",
                  "primaryPackagePurpose": "ARCHIVE", "packageFileName": name + (".zip" if target.endswith("windows-msvc") else ".tar.gz"),
                  "checksums": [{"algorithm": "SHA256", "checksumValue": sha(data)}]},
                 {"SPDXID": "SPDXRef-Rust-std", "name": "rust-std", "versionInfo": rust_version,
                  "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
-                 "licenseDeclared": "MIT OR Apache-2.0", "copyrightText": "NOASSERTION"}]
+                 "licenseDeclared": "MIT OR Apache-2.0", "licenseConcluded": "NOASSERTION",
+                 "licenseComments": "Declared by the reviewed Rust notices; exact linked objects are not individually concluded.",
+                 "sourceInfo": f"Rust source tag {rust_version}; exact source commit not asserted",
+                 "copyrightText": "NOASSERTION"}]
     relationships = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
                       "relatedSpdxElement": "SPDXRef-Distribution"}]
+    ids = {cargo_key(root, version): "SPDXRef-Workspace-" + root for root in WORKSPACE}
+    shipped_keys = {cargo_key(root, version) for root in SHIPPED_WORKSPACE}
+    shipped_graph = reachable(shipped_keys, graph["edges"])
     for index, row in enumerate(rows):
         sid = f"SPDXRef-Cargo-{index}"
+        ids[cargo_key(row["name"], row["version"])] = sid
         packages.append({"SPDXID": sid, "name": row["name"], "versionInfo": row["version"],
                          "downloadLocation": f"https://crates.io/crates/{row['name']}/{row['version']}",
                          "filesAnalyzed": False, "licenseDeclared": row["license"],
+                         "licenseConcluded": "NOASSERTION",
+                         "licenseComments": "Cargo metadata declaration matches THIRD_PARTY_NOTICES.md; no independent license conclusion is asserted.",
+                         "sourceInfo": f"Cargo.lock crate archive SHA-256 {row['source_sha256']}",
                          "copyrightText": row["copyright"].replace("<br>", "\n"),
                          "checksums": [{"algorithm": "SHA256", "checksumValue": row["source_sha256"]}],
                          "externalRefs": cargo_external_refs(row["name"], row["version"])})
-        relationships.append({"spdxElementId": "SPDXRef-Distribution",
-                              "relationshipType": "DEPENDS_ON" if row["scope"] == "normal" else "HAS_PREREQUISITE",
-                              "relatedSpdxElement": sid})
     for component in sorted(WORKSPACE):
         sid = "SPDXRef-Workspace-" + component
         packages.append({"SPDXID": sid, "name": component, "versionInfo": version,
                          "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
-                         "licenseDeclared": "MIT", "copyrightText": "Copyright (c) 2026 Saku0512"})
-        relationships.append({"spdxElementId": "SPDXRef-Distribution",
-                              "relationshipType": "DEPENDS_ON", "relatedSpdxElement": sid})
+                         "licenseDeclared": "MIT", "licenseConcluded": "MIT",
+                         "licenseComments": "Workspace Cargo manifests and bundled LICENSE both declare MIT.",
+                         "supplier": "Person: Saku0512", "sourceInfo": source_info(revision),
+                         "copyrightText": "Copyright (c) 2026 Saku0512"})
+        if component in SHIPPED_WORKSPACE or cargo_key(component, version) not in shipped_graph:
+            relationships.append({"spdxElementId": "SPDXRef-Distribution",
+                                  "relationshipType": "DEPENDS_ON" if component in SHIPPED_WORKSPACE
+                                  else "HAS_PREREQUISITE", "relatedSpdxElement": sid,
+                                  **({"comment": "Qualified workspace member; not shipped as an executable"}
+                                     if component not in SHIPPED_WORKSPACE else {})})
+    for edge in graph["edges"]:
+        relationships.append({"spdxElementId": ids[edge["from"]],
+                              "relationshipType": "DEPENDS_ON" if edge["kind"] == "normal"
+                              else "HAS_PREREQUISITE", "relatedSpdxElement": ids[edge["to"]],
+                              **({"comment": "Build-time dependency, not a separate shipped file"}
+                                 if edge["kind"] == "build" else {})})
     records = []
     for index, (path, contents) in enumerate(sorted(files.items())):
         sid = f"SPDXRef-File-{index}"
@@ -279,11 +385,11 @@ def sbom(name, target, version, rust_version, data, files, rows):
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0",
             "SPDXID": "SPDXRef-DOCUMENT", "name": name,
             "documentNamespace": f"https://github.com/Saku0512/Kakoi/spdxdocs/{name}-{sha(data)}",
-            "creationInfo": {"created": now, "creators": ["Tool: kakoi-native-dist-1.1"]},
+            "creationInfo": {"created": now, "creators": ["Tool: kakoi-native-dist-1.2"]},
             "documentDescribes": ["SPDXRef-Distribution"], "packages": packages,
             "files": records, "relationships": relationships,
-            "comment": f"Exact target {target}; system tools and libraries are described in the paired dependencies.json. "
-                       "Cargo inventory includes target build helpers; exact object-level linkage is not asserted."}
+            "comment": f"Exact target {target}, release profile; system tools and libraries are described in the paired {name}.dependencies.json. "
+                       "Cargo edges are direct and target-filtered; exact object-level linkage is not asserted."}
 
 
 def verify(directory, expected_target=None):
@@ -312,10 +418,12 @@ def verify(directory, expected_target=None):
                                   if path != "manifest.json"}, "invalid archive inventory")
     require((directory / (name + ".NOTICES.md")).read_bytes() == files["NOTICES.md"],
             "notice does not match archive")
+    require(files["LICENSE"] == (ROOT / "LICENSE").read_bytes(), "bundled LICENSE differs from reviewed source")
     info = json.loads((directory / (name + ".dependencies.json")).read_bytes())
     require(set(info) == {"schema", "name", "version", "target", "revision", "archive_sha256",
-                          "notices_sha256", "sbom_sha256", "rust_version", "rust_host", "system", "cargo"} and
-            info["schema"] == 1 and info["name"] == name and
+                          "notices_sha256", "sbom_sha256", "rust_version", "rust_host", "system", "cargo",
+                          "cargo_graph", "system_observations"} and
+            info["schema"] == 2 and info["name"] == name and
             info["version"] == manifest["version"] and info["target"] == target and
             info["revision"] == manifest["revision"] and
             info["rust_host"] in accepted_rust_hosts(target) and
@@ -327,6 +435,10 @@ def verify(directory, expected_target=None):
             all(set(row) == {"name", "version", "license", "copyright", "source_sha256", "scope"}
                 and row["scope"] in ("normal", "build-only")
                 for row in info["cargo"]), "invalid target dependency inventory")
+    check_system_observations(info["system_observations"])
+    check_reviewed_cargo(info["cargo"])
+    check_cargo_graph(info["cargo_graph"], info["cargo"],
+                      {(root, manifest["version"]) for root in WORKSPACE}, target)
     require(files["NOTICES.md"] == notices(target, info["rust_version"], info["cargo"]),
             "unverified dependency/license notice")
     sbom_data = (directory / (name + ".sbom.spdx.json")).read_bytes()
@@ -335,9 +447,9 @@ def verify(directory, expected_target=None):
     check_file_checksums(document["files"], {path: file_checksums(contents)
                                              for path, contents in files.items()})
     check_cargo_purls(document["packages"], {(r["name"], r["version"])
-                                                for r in info["cargo"]})
-    reference = sbom(name, target, manifest["version"], info["rust_version"],
-                     data, files, info["cargo"])
+                                                for r in info["cargo"]}, name)
+    reference = sbom(name, target, manifest["version"], manifest["revision"], info["rust_version"],
+                     data, files, info["cargo"], info["cargo_graph"])
     reference["creationInfo"] = document.get("creationInfo")
     require(document == reference, "SBOM differs from exact archive and dependency inventory")
     return manifest
@@ -346,7 +458,7 @@ def verify(directory, expected_target=None):
 def build(output, products):
     target = installer.host_target()
     require(target in SYSTEM, "unsupported target")
-    rows, versions = cargo_inventory(target)
+    rows, versions, graph = cargo_inventory(target)
     require(len(versions) == 1, "inconsistent workspace versions")
     version = versions.pop()
     revision = subprocess.check_output(
@@ -361,6 +473,8 @@ def build(output, products):
     name = archive_name(version, target, revision)
     files = payload(products, version, target, revision, rust_version, rows)
     data = archive_bytes(name, target, files)
+    observed = system_observations(target, products)
+    check_system_observations(observed)
     output.mkdir(parents=True, exist_ok=True)
     final = output / name
     require(not final.exists(), "refusing to overwrite package")
@@ -371,14 +485,16 @@ def build(output, products):
         (stage / (name + ext)).write_bytes(data)
         (stage / (name + ".sha256")).write_text(f"{sha(data)}  {name + ext}\n", encoding="ascii")
         (stage / (name + ".NOTICES.md")).write_bytes(files["NOTICES.md"])
-        sbom_data = json_bytes(sbom(name, target, version, rust_version, data, files, rows))
+        sbom_data = json_bytes(sbom(name, target, version, revision, rust_version, data, files, rows, graph))
         (stage / (name + ".dependencies.json")).write_bytes(json_bytes(
-            {"schema": 1, "name": name, "version": version, "target": target,
+            {"schema": 2, "name": name, "version": version, "target": target,
              "revision": revision,
              "archive_sha256": sha(data), "notices_sha256": sha(files["NOTICES.md"]),
              "sbom_sha256": sha(sbom_data),
              "rust_version": rust_version, "rust_host": actual_host,
-             "system": dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])), "cargo": rows}))
+             "system": dict(zip(("llvm", "linker", "runtime"), SYSTEM[target])),
+             "system_observations": observed,
+             "cargo": rows, "cargo_graph": graph}))
         (stage / (name + ".sbom.spdx.json")).write_bytes(sbom_data)
         verify(stage, target)
         stage.rename(final)

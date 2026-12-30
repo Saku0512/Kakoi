@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ import package
 import sbom
 from spdx_upstream import validate_documents
 from spdx_inventory import (CRATES_IO_SOURCE, cargo_external_refs, check_cargo_purls,
-                            check_file_checksums, file_checksums)
+                            check_file_checksums, file_checksums, cargo_key)
 
 
 class Compatibility(unittest.TestCase):
@@ -37,12 +38,19 @@ class Compatibility(unittest.TestCase):
                 with self.subTest(target=target):
                     target_dir = root / target
                     target_dir.mkdir()
-                    document = native_dist.sbom("kakoi-fixture", target, "0.4.0", "1.85.1",
-                                                b"archive", files, [row])
+                    roots = sorted(cargo_key(name, "0.4.0") for name in native_dist.WORKSPACE)
+                    crate = cargo_key(row["name"], row["version"])
+                    graph = {"target": target, "profile": "release", "roots": roots,
+                             "features": {key: [] for key in [*roots, crate]},
+                             "edges": [{"from": cargo_key("kakoi-cli", "0.4.0"), "to": crate,
+                                        "kind": "normal"}]}
+                    document = native_dist.sbom("kakoi-fixture", target, "0.4.0", "a" * 40,
+                                                "1.85.1", b"archive", files, [row], graph)
                     self.validate_upstream(document, target_dir)
                     check_file_checksums(document["files"],
                                          {name: file_checksums(data) for name, data in files.items()})
-                    check_cargo_purls(document["packages"], {(row["name"], row["version"])})
+                    check_cargo_purls(document["packages"], {(row["name"], row["version"])},
+                                      "kakoi-fixture")
                     self.assertEqual(next(p for p in document["packages"]
                                           if p["name"] == row["name"])["externalRefs"],
                                      cargo_external_refs(row["name"], row["version"]))
@@ -69,7 +77,8 @@ class Compatibility(unittest.TestCase):
                             cargo_external_refs(row["name"], row["version"]) * 2):
                 crate["externalRefs"] = invalid
                 with self.assertRaisesRegex(ValueError, "PURL"):
-                    check_cargo_purls(document["packages"], {(row["name"], row["version"])})
+                    check_cargo_purls(document["packages"], {(row["name"], row["version"])},
+                                      "kakoi-fixture")
 
     def test_debian_bundle(self):
         version = "0.4.0"
@@ -84,9 +93,12 @@ class Compatibility(unittest.TestCase):
                     tar.addfile(info, io.BytesIO(contents))
             rows = {(name, version): "MIT" for name in package.WORKSPACE}
             rows.update(sbom.notices("Cargo dependencies"))
+            locked = {(p["name"], p["version"]): p["checksum"] for p in
+                      tomllib.loads((package.ROOT / "Cargo.lock").read_text())["package"]
+                      if "checksum" in p}
             selected = {f"{name}@{ver}": {"name": name, "version": ver, "license": license,
                         "source": None if name in package.WORKSPACE else CRATES_IO_SOURCE,
-                        "checksum": None if name in package.WORKSPACE else "a" * 64}
+                        "checksum": None if name in package.WORKSPACE else locked[(name, ver)]}
                         for (name, ver), license in rows.items()}
 
             def output(args, **kwargs):
