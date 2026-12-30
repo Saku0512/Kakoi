@@ -144,17 +144,9 @@ fn resolution_visits_every_sibling_without_evaluating_or_enabling_deferred_synta
             .collect::<Vec<_>>(),
         ["a", "b", "c", "d", "e", "f", "g", "H"]
     );
-    for body in [
-        "if(false){let T:int=1;print(T::size,?T,T in T,\"str\"[T],{key:T}.key);return;}",
-        "for(i in int[0..5 step 2]){print(i);}",
-    ] {
-        let src = format!("type T is int[0..1];fn main(){{{body}}}");
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
-            "{src}"
-        );
-    }
+    let src = "type T is int[0..1];fn main(){if(false){let T:int=1;print(T::size,?T,T in T,\"str\"[T],{key:T}.key);return;}}";
+    assert_eq!(check(src.as_bytes()).unwrap_err().code, "UnsupportedCore");
+    assert!(check(b"fn main(){for(i in int[0..5 step 2]){print(i);}}").is_ok());
     assert!(check(b"fn main(){if(true){return;}if(false && (1/2==0)){}}").is_ok());
 }
 

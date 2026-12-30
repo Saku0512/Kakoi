@@ -1,15 +1,15 @@
-# Kakoi compiler v0.4.0 candidate compatibility
+# Kakoi compiler v0.5.0 development compatibility
 
 [Run the examples](guide.md) · [日本語で試す](guide.ja.md)
 
-The compiler targets **language edition v0.3.0** with extensions disabled. Its own candidate version is **v0.4.0**. Check both with `kakoi --version`; the different numbers identify independently versioned language and compiler contracts. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
+The compiler targets **language edition v0.3.0** with extensions disabled. Its development build currently identifies as **v0.4.0** until the v0.5.0 release version is set. Check both with `kakoi --version`; the different numbers identify independently versioned language and compiler contracts. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
 
-| Area | Available in compiler v0.4.0 candidate | Outside this release |
+| Area | Available on the v0.5.0 development branch | Outside this branch |
 | --- | --- | --- |
 | Program | Executable `fn main()`, functions with forward calls, recursion and early returns, declaration-only checking, type declarations, typed `let`, `let mut`, assignment, nested scopes and `print` | Modules, lifetime features and extensions |
-| Control flow | `if` chains, short-circuit Boolean operators and ascending iteration over distinct members of finite integer sets | Iteration over other types |
+| Control flow | `if` chains, short-circuit Boolean operators and specification-order iteration over proven finite scalar and aggregate domains | Unproved or over-budget enumeration |
 | Values | Arbitrary-precision and fixed-width integers, exact `rational`, binary64 `float`, `bool`, Unicode scalar `char`, UTF-8 `string`, arrays, nominal identities, records, simple enums and `base` | Payload enums and lifetime values |
-| Constraints | Open, closed and strided numeric ranges; integer and character set operations; finite integer cardinality and extrema; scalar, array and record membership; array length/order/uniqueness; string lengths, affixes, character domains, bounded patterns and pure terminating `where` predicates | General non-integer metadata, string indexing, `contains` and `lex` |
+| Constraints | Open, closed and strided numeric ranges; set operations on compatible domains; exact finite cardinality and attainable extrema; scalar, array and record membership; array length/order/uniqueness; string lengths, affixes, character domains, bounded patterns and pure terminating `where` predicates | String indexing, `contains` and `lex` |
 | Writes | Strict constraints; `wrap`, `clamp` and `bounce`; independent underflow/overflow actions; checked `respawn` constants; pure custom integer corrections; atomic nested aggregate updates | Random replacement, lifetime and transition actions |
 | Sampling | One value per draw from a finite nonempty integer set or a Boolean type, seeded replay in both engines | Counted draws, recorded traces, weighted sampling and probability queries |
 | Tools | Check, explain, format including declaration fragments, interactive entries and definitions, interpreter, native build and run, toolchain diagnostics | Stable internal Rust API, KIR format or runtime ABI |
@@ -17,7 +17,7 @@ The compiler targets **language edition v0.3.0** with extensions disabled. Its o
 
 ## Release identity
 
-The v0.4.0 candidate adds checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates to the published v0.3.0 baseline. The target matrix is in `docs/native-platforms.md`. Calls use a 256-frame limit including the entry. Pattern matching and checking use the limits documented below and in `KNOWN_LIMITS.md`. The workspace and native manifests identify this candidate as 0.4.0; its full source revision distinguishes individual builds. Compiler v0.3.0 remains the latest published release until the protected v0.4.0 workflow completes.
+The v0.4.0 release added checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates. This branch adds finite set algebra, cardinality, extrema and enumeration. The target matrix is in `docs/native-platforms.md`. Calls use a 256-frame limit including the entry. Pattern matching and checking use the limits documented below and in `KNOWN_LIMITS.md`. The workspace and native manifests still identify the development build as 0.4.0; its full source revision distinguishes individual builds.
 
 ## Installation and replay
 

@@ -107,6 +107,7 @@ pub(super) fn validate<'a>(
     budget: &mut Budget,
     declaration_only: bool,
 ) -> Option<Diagnostic> {
+    let closed_functions = Arc::new(predicates::closed_functions(file));
     let mut gap = None;
     let mut names = HashMap::new();
     let mut signatures = Vec::new();
@@ -115,14 +116,15 @@ pub(super) fn validate<'a>(
             .parameters
             .iter()
             .map(|param| {
-                param
-                    .ty
-                    .as_ref()
-                    .and_then(|ty| domain(types, ty, errors, budget))
+                param.ty.as_ref().and_then(|ty| {
+                    domains::domain_with_functions(types, ty, errors, budget, &closed_functions)
+                })
             })
             .collect();
         let result = match &fun.result {
-            ReturnType::Scalar(ty) => domain(types, ty, errors, budget),
+            ReturnType::Scalar(ty) => {
+                domains::domain_with_functions(types, ty, errors, budget, &closed_functions)
+            }
             ReturnType::Void | ReturnType::Unsupported => None,
         };
         if modules
@@ -143,7 +145,7 @@ pub(super) fn validate<'a>(
     let mut scalar = Checker::new(
         types.clone(),
         HashMap::new(),
-        Arc::new(predicates::closed_functions(file)),
+        closed_functions,
         Vec::new(),
         std::mem::take(budget),
     );
@@ -174,7 +176,13 @@ pub(super) fn validate<'a>(
         let Some((span, predicate)) = &decl.predicate else {
             continue;
         };
-        let Some(base) = domain(types, &decl.ty, errors, &mut scalar.budget) else {
+        let Some(base) = domains::domain_with_functions(
+            types,
+            &decl.ty,
+            errors,
+            &mut scalar.budget,
+            &scalar.predicate_functions,
+        ) else {
             continue;
         };
         let value = Name("value", *span);
@@ -547,7 +555,13 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn ty(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        domain(self.types, ty, self.errors, &mut self.scalar.budget)
+        domains::domain_with_functions(
+            self.types,
+            ty,
+            self.errors,
+            &mut self.scalar.budget,
+            &self.scalar.predicate_functions,
+        )
     }
 
     fn local(&self, name: &str) -> Option<Option<Binding<'a>>> {
@@ -1530,38 +1544,61 @@ impl<'a> Returns<'a, '_> {
                 }
                 Stmt::For(at, name, ty, body) => {
                     let d = ty.as_ref().and_then(|ty| self.population(ty));
-                    if let Some(d) = &d {
-                        if d.ty == Type::Int {
-                            if d.integer.is_some()
-                                && d.bounds
-                                    .as_deref()
-                                    .is_some_and(|set| !set.inverted() && set.minimum().is_some())
-                            {
-                                self.errors
-                                    .push(at.gap("open or strided integer iteration"));
-                            } else if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
-                                self.errors.push(at.error(
-                                    DiagnosticCode::InvalidDomain,
-                                    "iteration requires a finite integer domain",
-                                ));
-                            }
-                        } else if d.ty == Type::String && d.text.unrestricted() {
-                            self.errors.push(at.error(
-                                DiagnosticCode::InvalidDomain,
-                                "the unrestricted string domain is infinite",
-                            ));
-                        } else {
-                            self.errors.push(at.gap("non-integer iteration"));
-                        }
-                    }
-                    let definitely_nonempty = d.as_ref().is_some_and(|d| {
+                    let before = self.errors.len();
+                    let mut eligibility_limit = None;
+                    let plain_nonempty = d.as_ref().is_some_and(|d| {
                         d.ty == Type::Int
                             && d.integer.is_none()
+                            && !d.stages.has_predicates()
                             && d.bounds
                                 .as_deref()
                                 .is_some_and(|set| !set.inverted() && set.minimum().is_some())
                     });
+                    let definitely_nonempty = if plain_nonempty {
+                        true
+                    } else if let Some(domain) = &d {
+                        let mut trial_budget = self.scalar.budget.clone();
+                        match domains::finite::values(
+                            domain,
+                            &self.scalar.predicate_functions,
+                            *at,
+                            &mut trial_budget,
+                            true,
+                        ) {
+                            Ok(Some(values)) => {
+                                self.scalar.budget = trial_budget;
+                                !values.is_empty()
+                            }
+                            Ok(None) => {
+                                self.errors.push(at.error(
+                                    if domain.stages.has_predicates() {
+                                        DiagnosticCode::MissingEvidence
+                                    } else {
+                                        DiagnosticCode::InvalidDomain
+                                    },
+                                    "iteration requires a proven finite domain",
+                                ));
+                                false
+                            }
+                            Err(error) if error.code == "ResourceLimit" => {
+                                eligibility_limit = Some(error);
+                                false
+                            }
+                            Err(error) => {
+                                self.errors.push(error);
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
                     let body_returns = self.block(body, Some((*name, d)));
+                    if let Some(limit) = eligibility_limit {
+                        if self.errors.len() == before {
+                            self.scalar.budget.exhausted.get_or_insert(*at);
+                            self.errors.push(limit);
+                        }
+                    }
                     returned |= definitely_nonempty && body_returns;
                 }
             }

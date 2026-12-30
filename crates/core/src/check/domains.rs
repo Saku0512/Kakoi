@@ -1,5 +1,6 @@
 //! Resolve scalar annotations and named set declarations before lowering.
 use super::*;
+pub(super) mod finite;
 
 #[derive(Clone)]
 pub(super) enum ValidationStage<'a> {
@@ -9,6 +10,7 @@ pub(super) enum ValidationStage<'a> {
     Rational(Arc<RationalSet>),
     Text(text::TextRules),
     Array(Arc<ArrayRules>),
+    Set(SetOp, Arc<Domain<'a>>, Arc<Domain<'a>>),
     Predicate(Span, Rc<Expr<'a>>),
 }
 
@@ -195,6 +197,37 @@ impl<'a> ValidationStages<'a> {
 
     pub(super) fn has_predicates(&self) -> bool {
         self.predicate_count != 0
+    }
+
+    fn has_sets(&self) -> bool {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .any(|node| matches!(node.stage, ValidationStage::Set(..)))
+    }
+
+    fn set_nodes(&self) -> Vec<(SetOp, &Arc<Domain<'a>>, &Arc<Domain<'a>>)> {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .filter_map(|node| match &node.stage {
+                ValidationStage::Set(op, left, right) => Some((*op, left, right)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn same_sets(&self, other: &Self) -> bool {
+        if self.shares_chain(other) {
+            return true;
+        }
+        let left = self.set_nodes();
+        let right = other.set_nodes();
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right.iter())
+                .all(|((op_a, a1, a2), (op_b, b1, b2))| {
+                    std::mem::discriminant(op_a) == std::mem::discriminant(op_b)
+                        && a1.same_component(b1)
+                        && a2.same_component(b2)
+                })
     }
 
     pub(super) fn has_array_rules(&self) -> bool {
@@ -415,6 +448,7 @@ impl<'a> Domain<'a> {
             || self.float.is_some() != other.float.is_some()
             || self.post_predicate_constraints != other.post_predicate_constraints
             || !self.stages.same_predicates(&other.stages)
+            || !self.stages.same_sets(&other.stages)
             || !self.text.same_structure(&other.text)
         {
             return false;
@@ -457,6 +491,9 @@ impl<'a> Domain<'a> {
             if self.stages.predicate_ids().any(|at| !known.contains(&at)) {
                 return Ok(false);
             }
+        }
+        if self.stages.has_sets() && !self.stages.shares_chain(&actual.stages) {
+            return Ok(false);
         }
         if self.correction.is_some() || self.policy_guarantees_all() {
             return Ok(true);
@@ -555,6 +592,7 @@ pub(super) fn resolve<'a>(
 
 // Account for work over interval boundaries, never over individual values.
 // Aliases share immutable sets, including when scopes fork.
+#[derive(Clone)]
 pub(super) struct Budget {
     remaining: usize,
     record_layouts: HashMap<Vec<(String, Type)>, usize>,
@@ -940,12 +978,51 @@ fn combine<'a>(
     op: SetOp,
     at: Span,
     budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
 ) -> Result<Domain<'a>> {
-    if a.stages.has_predicates() || b.stages.has_predicates() {
-        return Err(at.gap("set expressions with predicates"));
-    }
-    if a.ty != b.ty {
+    let compatible = match (a.ty, b.ty) {
+        (Type::Array(_), Type::Array(_)) => a
+            .element
+            .as_ref()
+            .zip(b.element.as_ref())
+            .is_some_and(|(left, right)| left.same_component(right)),
+        (Type::Record(_), Type::Record(_)) => {
+            a.fields
+                .as_ref()
+                .zip(b.fields.as_ref())
+                .is_some_and(|(left, right)| {
+                    left.len() == right.len()
+                        && left.iter().zip(right.iter()).all(
+                            |((left_name, left), (right_name, right))| {
+                                left_name == right_name && left.same_component(right)
+                            },
+                        )
+                })
+        }
+        (Type::Enum(_), Type::Enum(_)) => a.enum_origin == b.enum_origin,
+        _ => a.ty == b.ty,
+    };
+    if !compatible {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
+    }
+    finite::zero_invariant(&a, functions, at, budget)?;
+    finite::zero_invariant(&b, functions, at, budget)?;
+    if a.stages.has_predicates()
+        || b.stages.has_predicates()
+        || !matches!(a.ty, Type::Int | Type::Char | Type::Rational)
+    {
+        budget.charge_domain(a.stages.len + b.stages.len + 1, at)?;
+        let mut result = Domain::plain(a.ty, a.width.filter(|_| a.width == b.width));
+        result.element = a.element.clone();
+        result.fields = a.fields.clone();
+        result.variants = a.variants.clone();
+        result.enum_origin = a.enum_origin;
+        result.annotation = a.annotation;
+        result.stages = ValidationStages::default();
+        result
+            .stages
+            .push(ValidationStage::Set(op, Arc::new(a), Arc::new(b)));
+        return Ok(result);
     }
     if a.ty == Type::Rational {
         let all = RationalSet::all();
@@ -1027,6 +1104,9 @@ fn combine<'a>(
 fn excludes_nan(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
     let nan = Value::Float(crate::Binary64::new(f64::NAN));
     let functions = predicates::ClosedFunctions::default();
+    if domain.stages.has_sets() {
+        return Ok(finite::admits(&nan, domain, &functions, at, budget)? == Some(false));
+    }
     let stages = domain.stages.ordered(at, budget)?;
     // Every explicit float range excludes NaN, regardless of predicate order.
     if stages
@@ -1188,6 +1268,22 @@ pub(super) fn domain<'a>(
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
 ) -> Option<Domain<'a>> {
+    domain_with_functions(
+        types,
+        expr,
+        errors,
+        budget,
+        &predicates::ClosedFunctions::default(),
+    )
+}
+
+pub(super) fn domain_with_functions<'a>(
+    types: &Types<'a>,
+    expr: &TypeExpr<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
+) -> Option<Domain<'a>> {
     let mut stack = Vec::new();
     for part in &expr.0 {
         if budget.exhausted.is_some() {
@@ -1204,7 +1300,9 @@ pub(super) fn domain<'a>(
                         field
                             .ty
                             .as_ref()
-                            .and_then(|ty| domain(types, ty, errors, budget))
+                            .and_then(|ty| {
+                                domain_with_functions(types, ty, errors, budget, functions)
+                            })
                             .map(|d| (field.name.0, d))
                     })
                     .collect::<Option<Vec<_>>>();
@@ -1265,25 +1363,27 @@ pub(super) fn domain<'a>(
                     policy: None,
                 })
             }
-            TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
-                .and_then(|element| {
-                    let mut array = Domain::array(element);
-                    array.annotation = Some(*at);
-                    if let Some(constraint) = constraint {
-                        record(
-                            errors,
-                            array_domain(array, constraint.as_ref(), *at, budget),
-                        )
-                        .flatten()
-                    } else {
-                        Some(array)
-                    }
-                }),
+            TypePart::Array(element, at, constraint) => domain_with_functions(
+                types, element, errors, budget, functions,
+            )
+            .and_then(|element| {
+                let mut array = Domain::array(element);
+                array.annotation = Some(*at);
+                if let Some(constraint) = constraint {
+                    record(
+                        errors,
+                        array_domain(array, constraint.as_ref(), *at, budget),
+                    )
+                    .flatten()
+                } else {
+                    Some(array)
+                }
+            }),
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
                 a.zip(b)
-                    .and_then(|(a, b)| record(errors, combine(a, b, *op, *at, budget)))
+                    .and_then(|(a, b)| record(errors, combine(a, b, *op, *at, budget, functions)))
             }
         };
         stack.push(value);
@@ -1296,8 +1396,9 @@ fn declared<'a>(
     d: &Decl<'a>,
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
 ) -> Option<Domain<'a>> {
-    let mut ty = domain(types, &d.ty, errors, budget)?;
+    let mut ty = domain_with_functions(types, &d.ty, errors, budget, functions)?;
     ty.name = Some(d.name.0);
     if matches!(ty.ty, Type::Record(_)) {
         ty.ty = Type::Record(d.name.1.0);
@@ -1358,6 +1459,7 @@ pub(super) fn declarations<'a>(
     invalid_types: &HashSet<&'a str>,
     require_entry: bool,
 ) -> Types<'a> {
+    let closed_functions = predicates::closed_functions(file);
     let mut index: HashMap<&str, &Decl> = HashMap::new();
     let mut types: Types<'a> = invalid_types.iter().map(|&name| (name, None)).collect();
     for decl in &file.decls {
@@ -1473,7 +1575,7 @@ pub(super) fn declarations<'a>(
     order.sort_by_key(|&i| types.contains_key(file.decls[i].name.0));
     for (position, &i) in order.iter().enumerate() {
         let d = &file.decls[i];
-        let ty = declared(&types, d, errors, budget);
+        let ty = declared(&types, d, errors, budget, &closed_functions);
         if let Some(span) = budget.exhausted {
             // Forward references change traversal order. Pending declarations
             // and the entry body may still have earlier phase-four failures.
@@ -1794,6 +1896,72 @@ impl<'a> Checker<'a> {
                 }
                 combined.map_or_else(|| self.constant(at, Value::Bool(true)), Ok)
             }
+            ValidationStage::Set(op, left, right) => {
+                let lhs = self.membership(at, value, left.as_ref().clone())?.id;
+                let needed = match op {
+                    SetOp::Union => matches!(self.fact(lhs), Value::Bool(false)),
+                    SetOp::Intersection | SetOp::Difference => {
+                        matches!(self.fact(lhs), Value::Bool(true))
+                    }
+                };
+                let branch = self.mark(
+                    at,
+                    Inst::Branch(
+                        lhs,
+                        Edge {
+                            target: 0,
+                            args: vec![],
+                        },
+                        Edge {
+                            target: 0,
+                            args: vec![],
+                        },
+                    ),
+                );
+                let rhs_block = self.mark(at, Inst::Block);
+                let was_skipped = self.skipped;
+                let was_speculative = self.speculative_set_rhs;
+                self.skipped |= !needed && value.knowledge != Knowledge::TypeOnly;
+                self.speculative_set_rhs |= !needed;
+                let rhs_result = self.membership(at, value, right.as_ref().clone());
+                self.speculative_set_rhs = was_speculative;
+                self.skipped = was_skipped;
+                let rhs = rhs_result?.id;
+                let rhs = if matches!(op, SetOp::Difference) {
+                    self.apply(at, Op::Not, vec![rhs])?
+                } else {
+                    rhs
+                };
+                let fact = if needed {
+                    self.fact(rhs).clone()
+                } else {
+                    self.fact(lhs).clone()
+                };
+                let join = self.program.0.len() + 1;
+                self.mark(
+                    at,
+                    Inst::Jump(Edge {
+                        target: join,
+                        args: vec![rhs],
+                    }),
+                );
+                self.mark(at, Inst::Block);
+                let take_rhs = Edge {
+                    target: rhs_block,
+                    args: vec![],
+                };
+                let skip_rhs = Edge {
+                    target: join,
+                    args: vec![lhs],
+                };
+                self.program.0[branch].inst = match op {
+                    SetOp::Union => Inst::Branch(lhs, skip_rhs, take_rhs),
+                    SetOp::Intersection | SetOp::Difference => {
+                        Inst::Branch(lhs, take_rhs, skip_rhs)
+                    }
+                };
+                self.push(at, Inst::Param, Some(fact))
+            }
             ValidationStage::Predicate(predicate_at, predicate) => {
                 self.predicate_test(*predicate_at, value, domain, predicate)
             }
@@ -1878,70 +2046,113 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<Candidate<'a>> {
         let d = record(&mut self.errors, resolve(&self.types, name))??;
-        if let Type::Enum(_) = d.ty {
-            if member.0 == "size" {
-                let Some(size) = d.variants.as_ref().map(|variants| variants.len()) else {
-                    return self.unsupported(member.1, "enum metadata");
-                };
-                let result = self.constant(span, Value::Int(size.into()));
-                return Some(Candidate {
-                    id: record(&mut self.errors, result)?,
-                    width: None,
-                    name: None,
-                    knowledge: Knowledge::Constant,
-                    pending: false,
-                });
-            }
+        if matches!(d.ty, Type::Enum(_)) && member.0 != "size" {
             self.errors.push(member.1.error(
                 DiagnosticCode::InvalidDomain,
                 format!("enum '{}' has no {} metadata", name.0, member.0),
             ));
             return None;
         }
-        if d.ty == Type::Rational {
-            if d.stages.has_predicates() {
-                return self.unsupported(member.1, "metadata with predicates");
+        let has_set = d.stages.has_sets();
+        let shortcut = if !d.stages.has_predicates() && !has_set {
+            match d.ty {
+                Type::Int if d.integer.is_none() => {
+                    let set = d.bounds.as_deref();
+                    if member.0 == "size" {
+                        if let Some(set) = set {
+                            record(
+                                &mut self.errors,
+                                self.budget.charge_domain(set.cost(), member.1),
+                            )?;
+                        }
+                    }
+                    set.and_then(|set| integer_metadata(set, member.0))
+                        .map(Value::Int)
+                }
+                Type::Rational => d.rational.as_ref().and_then(|set| set.metadata(member.0)),
+                Type::Char => {
+                    let all = IntegerSet::from_intervals(vec![(0.into(), 0x10f7ffu32.into())]);
+                    let set = d.bounds.as_deref().unwrap_or(&all);
+                    integer_metadata(set, member.0).map(|n| {
+                        if member.0 == "size" {
+                            Value::Int(n)
+                        } else {
+                            Value::Char(crate::ir::rank_char(&n))
+                        }
+                    })
+                }
+                Type::Enum(_) if member.0 == "size" => {
+                    d.variants.as_ref().map(|v| Value::Int(v.len().into()))
+                }
+                _ => None,
             }
-            let result = d.rational.as_ref().and_then(|set| set.metadata(member.0));
-            let Some(value) = result else {
+        } else {
+            None
+        };
+        let value = if let Some(value) = shortcut {
+            value
+        } else {
+            let functions = self.predicate_functions.clone();
+            let values = record(
+                &mut self.errors,
+                finite::values(
+                    &d,
+                    &functions,
+                    member.1,
+                    &mut self.budget,
+                    member.0 != "size",
+                ),
+            )?;
+            let Some(values) = values else {
+                let code = if d.stages.has_predicates() || d.integer.is_some() || has_set {
+                    DiagnosticCode::MissingEvidence
+                } else {
+                    DiagnosticCode::InvalidDomain
+                };
                 self.errors.push(member.1.error(
-                    DiagnosticCode::InvalidDomain,
-                    format!("{} has no {} for this domain", name.0, member.0),
+                    code,
+                    format!("{} has no proven {} for this domain", name.0, member.0),
                 ));
                 return None;
             };
-            let reg = self.constant(span, value);
-            return Some(Candidate {
-                id: record(&mut self.errors, reg)?,
-                width: None,
-                name: if member.0 == "size" { None } else { d.name },
-                knowledge: Knowledge::Constant,
-                pending: false,
-            });
-        }
-        if d.ty != Type::Int {
-            return self.unsupported(member.1, "non-integer metadata");
-        }
-        let set = d.integer.is_none().then_some(d.bounds.as_deref()).flatten();
-        if member.0 == "size" {
-            if let Some(set) = set {
-                record(
-                    &mut self.errors,
-                    self.budget.charge_domain(set.cost(), member.1),
-                )?;
+            match member.0 {
+                "size" => {
+                    if values.iter().any(finite::contains_nan) {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidDomain,
+                            "size requires equality on admitted values",
+                        ));
+                        return None;
+                    }
+                    Value::Int(values.len().into())
+                }
+                "min" | "max" => {
+                    if !finite::orderable(&d) || values.iter().any(finite::contains_nan) {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidDomain,
+                            "extremum requires an ordered domain",
+                        ));
+                        return None;
+                    }
+                    let Some(value) = finite::extremum(&values, &d, member.0 == "min") else {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidDomain,
+                            "empty domain has no extremum",
+                        ));
+                        return None;
+                    };
+                    value
+                }
+                _ => unreachable!("metadata name validated by parser"),
             }
-        }
-        let value = set.and_then(|set| integer_metadata(set, member.0));
-        let Some(n) = value else {
-            self.errors.push(member.1.error(
-                DiagnosticCode::InvalidDomain,
-                format!("{} has no {} for this domain", name.0, member.0),
-            ));
-            return None;
         };
-        let result = self.constant(span, Value::Int(n));
+        let result = self.emit_value(span, &value);
+        let id = record(&mut self.errors, result)?;
+        if matches!(d.ty, Type::Array(_) | Type::Record(_)) {
+            self.aggregate_domains.insert(id, d.clone());
+        }
         Some(Candidate {
-            id: record(&mut self.errors, result)?,
+            id,
             width: d.width.filter(|_| member.0 != "size"),
             name: if member.0 == "size" { None } else { d.name },
             knowledge: Knowledge::Constant,
@@ -2045,6 +2256,29 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
+        if d.stages.has_sets() {
+            let source = self.aggregate_domains.get(&v.id).cloned().or_else(|| {
+                v.name
+                    .and_then(|name| self.types.get(name).cloned().flatten())
+            });
+            let compatible = source
+                .as_ref()
+                .is_some_and(|source| membership_compatible(&d, source));
+            if self.fact(v.id).ty() != d.ty && !compatible {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible base types",
+                ));
+            }
+            let id = self.validation_stages(at, v, &d, None)?;
+            return Ok(Candidate {
+                id,
+                width: None,
+                name: None,
+                knowledge: v.knowledge,
+                pending: false,
+            });
+        }
         if let Type::Array(expected) = d.ty {
             let target = d.element.as_ref().ok_or_else(|| {
                 at.error(

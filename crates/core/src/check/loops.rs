@@ -233,22 +233,21 @@ impl<'a> Checker<'a> {
             _ => ty.and_then(|t| self.domain(t)),
         };
         let mut empty = false;
+        let mut eligibility_limit = None;
         if let Some(domain) = d.as_ref().filter(|_| !deferred) {
-            if domain.ty == Type::String && domain.text.unrestricted() {
-                self.errors.push(at.error(
-                    DiagnosticCode::InvalidDomain,
-                    "the unrestricted string domain is infinite",
-                ));
-            } else if domain.ty != Type::Int {
-                self.unsupported(at, "non-integer iteration");
-            } else if domain.integer.is_some()
-                && domain
-                    .bounds
-                    .as_deref()
-                    .is_some_and(|set| !set.inverted() && set.minimum().is_some())
+            let plain_integer = domain.ty == Type::Int
+                && domain.integer.is_none()
+                && !domain.stages.has_predicates()
+                && !domain
+                    .stages
+                    .ordered(at, &mut self.budget)?
+                    .iter()
+                    .any(|stage| matches!(stage, domains::ValidationStage::Set(..)));
+            if let Some(set) = domain
+                .bounds
+                .as_deref()
+                .filter(|s| plain_integer && !s.inverted())
             {
-                self.unsupported(at, "open or strided integer iteration");
-            } else if let Some(set) = domain.bounds.as_deref().filter(|s| !s.inverted()) {
                 self.budget.charge_domain(set.cost(), at)?;
                 if set.minimum().is_some() {
                     let site = self.loop_site.replace(at);
@@ -261,10 +260,34 @@ impl<'a> Checker<'a> {
                 }
                 empty = true;
             } else {
-                self.errors.push(at.error(
-                    DiagnosticCode::InvalidDomain,
-                    "iteration requires a finite integer domain",
-                ));
+                let functions = self.predicate_functions.clone();
+                let mut trial_budget = self.budget.clone();
+                match domains::finite::values(domain, &functions, at, &mut trial_budget, true) {
+                    Ok(Some(values)) if !values.is_empty() => {
+                        self.budget = trial_budget;
+                        let site = self.loop_site.replace(at);
+                        let result = self.finite_values_loop(at, name, domain, &values, body);
+                        self.loop_site = site;
+                        return result;
+                    }
+                    Ok(Some(_)) => {
+                        self.budget = trial_budget;
+                        self.empty_loops.insert(at);
+                        empty = true;
+                    }
+                    Ok(None) => self.errors.push(at.error(
+                        if domain.stages.has_predicates() {
+                            DiagnosticCode::MissingEvidence
+                        } else {
+                            DiagnosticCode::InvalidDomain
+                        },
+                        "iteration requires a proven finite domain",
+                    )),
+                    Err(error) if error.code == "ResourceLimit" => {
+                        eligibility_limit = Some(error);
+                    }
+                    Err(error) => self.errors.push(error),
+                }
             }
         }
 
@@ -274,6 +297,7 @@ impl<'a> Checker<'a> {
         let mut outer = std::mem::take(&mut self.locals);
         let skipped = self.skipped;
         let terminated = self.terminated;
+        let before = self.errors.len();
         if self.fork(at, &outer) {
             self.skipped = true;
             // Domain eligibility is independent of the binder's base
@@ -309,6 +333,12 @@ impl<'a> Checker<'a> {
         self.skipped = skipped;
         self.terminated = terminated;
         self.rewind(pos);
+        if let Some(limit) = eligibility_limit {
+            if self.errors.len() == before {
+                self.budget.exhausted.get_or_insert(at);
+                self.errors.push(limit);
+            }
+        }
         Ok(())
     }
 
@@ -436,6 +466,181 @@ impl<'a> Checker<'a> {
             return Ok(());
         };
         self.latch(at, header, cursor, set, &values)
+    }
+
+    pub(super) fn emit_value(&mut self, at: Span, value: &Value) -> Result<Reg> {
+        match value {
+            Value::Array(ty, elements) => {
+                let elements = elements
+                    .iter()
+                    .map(|value| self.emit_value(at, value))
+                    .collect::<Result<Vec<_>>>()?;
+                self.push(at, Inst::Array { ty: *ty, elements }, Some(value.clone()))
+            }
+            Value::Record(owner, fields) => {
+                let parts = fields
+                    .iter()
+                    .map(|value| self.emit_value(at, value))
+                    .collect::<Result<Vec<_>>>()?;
+                self.push(
+                    at,
+                    Inst::Record {
+                        owner: *owner,
+                        fields: parts,
+                        layout: fields.iter().map(Value::ty).collect(),
+                    },
+                    Some(value.clone()),
+                )
+            }
+            _ => self.constant(at, value.clone()),
+        }
+    }
+
+    fn finite_values_loop(
+        &mut self,
+        at: Span,
+        name: Name<'a>,
+        d: &Domain<'a>,
+        values: &[Value],
+        body: &[Stmt<'a>],
+    ) -> Result<()> {
+        let slots = self.loop_slots(name, body);
+        let carried = |scope: &Scopes<'a>| {
+            slots
+                .iter()
+                .map(|key| scope.get(key).unwrap().value)
+                .collect::<Vec<_>>()
+        };
+        let elements = values
+            .iter()
+            .map(|value| self.emit_value(at, value))
+            .collect::<Result<Vec<_>>>()?;
+        let catalog_type = ArrayType::of(d.ty);
+        let catalog_fact = Value::Array(catalog_type, values.to_vec().into());
+        let catalog = self.push(
+            at,
+            Inst::Array {
+                ty: catalog_type,
+                elements,
+            },
+            Some(catalog_fact.clone()),
+        )?;
+        let zero = self.constant(at, Value::Int(BigInt::ZERO))?;
+        let first = self.apply(at, Op::Index, vec![catalog, zero])?;
+        let header = self.facts.len() + 1;
+        let inputs = carried(&self.locals);
+        let mut args = vec![zero, catalog, first];
+        args.extend(inputs.iter().flatten().map(|v| v.id));
+        self.mark(at, Inst::Jump(edge(header, args)));
+        self.mark(at, Inst::Block);
+        let cursor = self.push(at, Inst::Param, Some(Value::Int(BigInt::ZERO)))?;
+        let choices = self.push(at, Inst::Param, Some(catalog_fact))?;
+        let member = self.push(name.1, Inst::Param, Some(values[0].clone()))?;
+        if matches!(d.ty, Type::Array(_) | Type::Record(_)) {
+            self.aggregate_domains.insert(member, d.clone());
+        }
+        let params = self.loop_params(at, &slots, &inputs)?;
+        let pos = self.facts.len();
+        let skipped_on_entry = self.skipped;
+        let summarize = skipped_on_entry || output_only(body);
+        let before = self.errors.len();
+        let entry = self.ranks;
+        for (rank, value) in values.iter().enumerate() {
+            if !summarize {
+                if self.ranks == 0 {
+                    self.budget.exhausted.get_or_insert(at);
+                    return Err(at.limit());
+                }
+                self.ranks -= 1;
+            }
+            self.budget.charge_domain(1 + slots.len(), at)?;
+            if rank != 0 {
+                self.charge_fact(name.1, Some(value))?;
+                self.facts[member] = Some(value.clone());
+                self.facts[cursor] = Some(Value::Int(rank.into()));
+            }
+            self.rank_path.push(rank as u32);
+            self.block(
+                Some((name, binder(name, Some(d.clone()), Some(member)))),
+                body,
+            );
+            for error in &mut self.errors[before..] {
+                error.set_ranks(&self.rank_path);
+            }
+            self.rank_path.pop();
+            if self.budget.exhausted.is_some() || self.errors.len() != before {
+                let changed = if summarize {
+                    changes(body, self)
+                } else {
+                    reached(body, self, entry)
+                };
+                for key in &slots {
+                    if changed.contains(key) {
+                        self.locals.get_mut(key).unwrap().forget_payload();
+                    }
+                }
+                return Ok(());
+            }
+            if self.module && self.terminated {
+                return Ok(());
+            }
+            if !skipped_on_entry && self.skipped {
+                return Ok(());
+            }
+            if summarize || rank + 1 == values.len() {
+                break;
+            }
+            let facts = carried(&self.locals)
+                .into_iter()
+                .map(|value| value.map(|v| self.fact(v.id).clone()))
+                .collect::<Vec<_>>();
+            for fact in &facts {
+                self.charge_fact(at, fact.as_ref())?;
+            }
+            self.rewind(pos);
+            for ((key, &id), fact) in slots.iter().zip(&params).zip(facts) {
+                self.facts[id] = fact;
+                if let Some(v) = &mut self.locals.get_mut(key).unwrap().value {
+                    v.id = id;
+                }
+            }
+        }
+        let outputs = carried(&self.locals);
+        if skipped_on_entry {
+            for (((key, id), input), output) in slots.iter().zip(params).zip(inputs).zip(&outputs) {
+                if output.is_some_and(|v| v.id == id && v.knowledge != Knowledge::TypeOnly) {
+                    self.locals.get_mut(key).unwrap().value = input;
+                }
+            }
+        }
+        let Some(outputs) = outputs.into_iter().collect::<Option<Vec<_>>>() else {
+            return Ok(());
+        };
+        let last = self.constant(at, Value::Int((values.len() - 1).into()))?;
+        let done = self.apply(at, Op::Eq, vec![cursor, last])?;
+        let exit_branch = self.mark(at, Inst::Branch(done, edge(0, vec![]), edge(0, vec![])));
+        let advance = self.mark(at, Inst::Block);
+        let mut single_advance = None;
+        if values.len() > 1 {
+            // The advance block is unreachable for the last compile-time
+            // fact, but the checker still evaluates each instruction here.
+            self.facts[cursor] = Some(Value::Int(BigInt::ZERO));
+            let one = self.constant(at, Value::Int(1.into()))?;
+            let next_rank = self.apply(at, Op::Add, vec![cursor, one])?;
+            let next_value = self.apply(at, Op::Index, vec![choices, next_rank])?;
+            let mut args = vec![next_rank, choices, next_value];
+            args.extend(outputs.iter().map(|v| v.id));
+            self.mark(at, Inst::Jump(edge(header, args)));
+        } else {
+            single_advance = Some(self.mark(at, Inst::Jump(edge(0, vec![]))));
+        }
+        let exit = self.mark(at, Inst::Block);
+        if let Some(jump) = single_advance {
+            self.program.0[jump].inst = Inst::Jump(edge(exit, vec![]));
+        }
+        self.program.0[exit_branch].inst =
+            Inst::Branch(done, edge(exit, vec![]), edge(advance, vec![]));
+        Ok(())
     }
 
     fn latch(

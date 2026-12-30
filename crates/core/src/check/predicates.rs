@@ -770,7 +770,7 @@ impl<'a> ClosedExpr<'a> {
                 }),
             Node::Membership(_, arg, ty)
                 if ty.0.iter().all(|part| match part {
-                    TypePart::Atom(name, _) => FixedInt::parse(name.0).is_some(),
+                    TypePart::Atom(name, _) => name.0 == "int" || FixedInt::parse(name.0).is_some(),
                     TypePart::Combine(..) => true,
                     _ => false,
                 }) =>
@@ -1287,6 +1287,17 @@ fn replacement_satisfies<'a>(
             },
             ValidationStage::Array(rules) => {
                 matches!(value, Value::Array(_, values) if rules.violation(values).is_none())
+            }
+            ValidationStage::Set(op, left, right) => {
+                let lhs = replacement_satisfies(value, left, functions, budget)?;
+                match op {
+                    SetOp::Union if lhs => true,
+                    SetOp::Intersection | SetOp::Difference if !lhs => false,
+                    SetOp::Union | SetOp::Intersection => {
+                        replacement_satisfies(value, right, functions, budget)?
+                    }
+                    SetOp::Difference => !replacement_satisfies(value, right, functions, budget)?,
+                }
             }
             ValidationStage::Predicate(_, predicate) => {
                 evaluate_closed(predicate, value, domain, functions, budget)? == Some(true)

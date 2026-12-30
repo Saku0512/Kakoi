@@ -323,7 +323,6 @@ fn validate_disabled_syntax_and_contextual_policies() {
 fn well_formed_features_still_stop_before_lowering() {
     for src in [
         "type T is int[1];fn main(){print(?T,2?int[1..3]);}",
-        "fn main(){for(i in bool){print(i);}}",
         "type T is int[1..3] => random;",
         "type T is int[1..3] {overflow=>random;};",
     ] {
