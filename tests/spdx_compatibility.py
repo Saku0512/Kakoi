@@ -1,0 +1,110 @@
+"""Validate generated SPDX 2.3 documents with the upstream spdx-tools parser."""
+import io
+import json
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from packageurl import PackageURL
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import native_dist
+import package
+import sbom
+from spdx_upstream import validate_documents
+from spdx_inventory import (CRATES_IO_SOURCE, cargo_external_refs, check_cargo_purls,
+                            check_file_checksums, file_checksums)
+
+
+class Compatibility(unittest.TestCase):
+    def validate_upstream(self, document, directory):
+        path = directory / "fixture.sbom.spdx.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        self.assertEqual(validate_documents(directory, 1), [path])
+        with self.assertRaisesRegex(ValueError, "expected 2 regular SPDX documents"):
+            validate_documents(directory, 2)
+
+    def test_native_targets_and_rejected_components(self):
+        row = {"name": "serde_json", "version": "1.0.157", "license": "MIT",
+               "copyright": "NOASSERTION", "source_sha256": "a" * 64, "scope": "normal"}
+        files = {"bin/kakoi": b"fixture bytes"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for target in native_dist.SYSTEM:
+                with self.subTest(target=target):
+                    target_dir = root / target
+                    target_dir.mkdir()
+                    document = native_dist.sbom("kakoi-fixture", target, "0.4.0", "1.85.1",
+                                                b"archive", files, [row])
+                    self.validate_upstream(document, target_dir)
+                    check_file_checksums(document["files"],
+                                         {name: file_checksums(data) for name, data in files.items()})
+                    check_cargo_purls(document["packages"], {(row["name"], row["version"])})
+                    self.assertEqual(next(p for p in document["packages"]
+                                          if p["name"] == row["name"])["externalRefs"],
+                                     cargo_external_refs(row["name"], row["version"]))
+                    parsed = PackageURL.from_string(next(p for p in document["packages"]
+                        if p["name"] == row["name"])["externalRefs"][0]["referenceLocator"])
+                    self.assertEqual((parsed.type, parsed.name, parsed.version),
+                                     ("cargo", row["name"], row["version"]))
+                    self.assertTrue(all("externalRefs" not in p for p in document["packages"]
+                                        if p["name"] in native_dist.WORKSPACE or p["name"] == "rust-std"))
+            self.assertEqual(len(validate_documents(root, 7)), 7)
+
+            entry = document["files"][0]
+            original = json.loads(json.dumps(entry["checksums"]))
+            for invalid in (original[:1], original + original[:1],
+                            [dict(original[0], checksumValue="0" * 40), original[1]],
+                            [original[0], dict(original[1], checksumValue="0" * 64)]):
+                entry["checksums"] = invalid
+                with self.assertRaisesRegex(ValueError, "checksums"):
+                    check_file_checksums(document["files"],
+                                         {name: file_checksums(data) for name, data in files.items()})
+            entry["checksums"] = original
+            crate = next(p for p in document["packages"] if p["name"] == row["name"])
+            for invalid in ([], cargo_external_refs(row["name"], "0.0.0"),
+                            cargo_external_refs(row["name"], row["version"]) * 2):
+                crate["externalRefs"] = invalid
+                with self.assertRaisesRegex(ValueError, "PURL"):
+                    check_cargo_purls(document["packages"], {(row["name"], row["version"])})
+
+    def test_debian_bundle(self):
+        version = "0.4.0"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "fixture.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                for name in sorted(package.REQUIRED):
+                    contents = name.encode()
+                    info = tarfile.TarInfo(f"{package.basename(version)}/{name}")
+                    info.size = len(contents)
+                    tar.addfile(info, io.BytesIO(contents))
+            rows = {(name, version): "MIT" for name in package.WORKSPACE}
+            rows.update(sbom.notices("Cargo dependencies"))
+            selected = {f"{name}@{ver}": {"name": name, "version": ver, "license": license,
+                        "source": None if name in package.WORKSPACE else CRATES_IO_SOURCE,
+                        "checksum": None if name in package.WORKSPACE else "a" * 64}
+                        for (name, ver), license in rows.items()}
+
+            def output(args, **kwargs):
+                return "rustc 1.85.1" if args[0] == "rustc" else "1797990000"
+
+            with patch.object(sbom, "cargo_graph", return_value=(selected, set(), set(selected))), \
+                    patch.object(sbom.subprocess, "check_output", side_effect=output):
+                document = sbom.generate(archive, version)
+            self.validate_upstream(document, root)
+            self.assertEqual(len(document["files"]), len(package.REQUIRED))
+            self.assertEqual(sum("externalRefs" in p for p in document["packages"]),
+                             len(sbom.notices("Cargo dependencies")))
+            for row in document["packages"]:
+                if "externalRefs" in row:
+                    parsed = PackageURL.from_string(row["externalRefs"][0]["referenceLocator"])
+                    self.assertEqual((parsed.type, parsed.name, parsed.version),
+                                     ("cargo", row["name"], row["versionInfo"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

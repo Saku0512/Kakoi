@@ -1,6 +1,6 @@
 """Generate and validate the locked Linux distribution's SPDX 2.3 SBOM.
 
-Generator version 1.0.0. The vendored SPDX v2.3 schema is validated with
+Generator version 1.1.0. The vendored SPDX v2.3 schema is validated with
 python3-jsonschema. Cargo may fetch locked metadata for packages outside the
 selected target graph; release publication only validates the sealed SBOM.
 """
@@ -16,12 +16,14 @@ from datetime import datetime, timezone
 import jsonschema
 
 import package
+from spdx_inventory import (cargo_external_refs, check_cargo_purls, check_file_checksums,
+                            file_checksums, require_crates_io)
 
 ROOT = package.ROOT
 NAME = "sbom.spdx.json"
 SCHEMA = ROOT / "schemas/spdx-2.3.schema.json"
 SCHEMA_SHA256 = "239208b7ac287b3cf5d9a9af23f9d69863971102a5e1587a27a398b43490b89b"
-GENERATOR = "Tool: kakoi-sbom-1.0.0"
+GENERATOR = "Tool: kakoi-sbom-1.1.0"
 RUST_RUNTIME_VERSION = "1.85.1"
 
 
@@ -77,10 +79,10 @@ def cargo_graph():
     for key, p in external.items():
         lock = locked.get(key, {})
         require(p.get("source") == lock.get("source") and
-                (p.get("source") or "").startswith("registry+") and
                 re.fullmatch(r"[0-9a-f]{64}", lock.get("checksum", "")) and
                 p.get("license") == listed[key],
                 f"unreviewed Cargo component {key}")
+        require_crates_io(p.get("source"))
         p["checksum"] = lock["checksum"]
     edges = set()
     for pid, node in nodes.items():
@@ -118,7 +120,7 @@ def archived_files(archive, version):
             folder, _, name = item.name.partition("/")
             require(folder == package.basename(version) and name in package.REQUIRED
                     and name not in result and item.isfile(), "unexpected SBOM archive entry")
-            result[name] = digest(tar.extractfile(item).read())
+            result[name] = file_checksums(tar.extractfile(item).read())
     require(set(result) == package.REQUIRED, "missing SBOM archive component")
     return result
 
@@ -142,10 +144,10 @@ def generate(archive, version):
     relationships = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
                       "relatedSpdxElement": root}]
     file_rows = []
-    for name, sha in sorted(files.items()):
+    for name, checksums in sorted(files.items()):
         fid = spdx_id("File", name)
         file_rows.append({"SPDXID": fid, "fileName": f"./{name}",
-                          "checksums": [{"algorithm": "SHA256", "checksumValue": sha}],
+                          "checksums": checksums,
                           "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"})
         relationships.append({"spdxElementId": root, "relationshipType": "CONTAINS",
                               "relatedSpdxElement": fid})
@@ -160,7 +162,8 @@ def generate(archive, version):
                          "comment": ("Workspace source" if name in package.WORKSPACE else
                                      "Statically linked normal dependency" if pid in normal else
                                      "Build-time only, not shipped"),
-                         **({"checksums": [{"algorithm": "SHA256", "checksumValue": p["checksum"]}]}
+                         **({"checksums": [{"algorithm": "SHA256", "checksumValue": p["checksum"]}],
+                             "externalRefs": cargo_external_refs(name, ver)}
                             if p.get("checksum") else {})})
     for parent, child, kind in sorted(edges):
         a, b = selected[parent], selected[child]
@@ -220,9 +223,7 @@ def validate_data(data, archive, version):
     require(data["spdxVersion"] == "SPDX-2.3" and data["creationInfo"]["creators"] == [GENERATOR],
             "unexpected SBOM generator or version")
     expected = archived_files(archive, version)
-    actual = {r["fileName"].removeprefix("./"): r["checksums"][0]["checksumValue"]
-              for r in data["files"] if r["fileName"].startswith("./")}
-    require(actual == expected and len(actual) == len(expected), "SBOM archive content mismatch")
+    check_file_checksums(data["files"], expected)
     archive_hash = package.checksum(archive).split()[0]
     root, = [p for p in data["packages"] if p["SPDXID"] == "SPDXRef-Distribution"]
     require(root["checksums"] == [{"algorithm": "SHA256", "checksumValue": archive_hash}]
@@ -240,6 +241,7 @@ def validate_data(data, archive, version):
                   if p["SPDXID"].startswith("SPDXRef-Cargo-")}
     require(cargo_keys == set(listed) | {(name, version) for name in package.WORKSPACE},
             "SBOM Cargo graph changed")
+    check_cargo_purls(data["packages"], set(listed))
     rust_keys = notices("Rust runtime components")
     require([(p["name"], p["versionInfo"]) for p in data["packages"]
              if p["SPDXID"].startswith("SPDXRef-Rust-") and p["name"] == "rust-std"] ==

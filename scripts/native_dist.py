@@ -19,6 +19,8 @@ import zipfile
 
 import native_install as installer
 from package import WORKSPACE
+from spdx_inventory import (cargo_external_refs, check_cargo_purls, check_file_checksums,
+                            file_checksums, require_crates_io)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,9 +98,9 @@ def cargo_inventory(target):
         locked = lock.get((name, version), {})
         require(notice is not None and notice[0] == license_id and
                 p["source"] == locked.get("source") and
-                (p["source"] or "").startswith("registry+") and
                 re.fullmatch(r"[0-9a-f]{64}", locked.get("checksum", "")),
                 f"review external Cargo dependency and notice: {name} {version}")
+        require_crates_io(p["source"])
         rows.append({"name": name, "version": version, "license": license_id,
                      "copyright": notice[1], "source_sha256": locked["checksum"],
                      "scope": "normal" if (name, version, license_id) in normal else "build-only"})
@@ -246,7 +248,8 @@ def sbom(name, target, version, rust_version, data, files, rows):
                          "downloadLocation": f"https://crates.io/crates/{row['name']}/{row['version']}",
                          "filesAnalyzed": False, "licenseDeclared": row["license"],
                          "copyrightText": row["copyright"].replace("<br>", "\n"),
-                         "checksums": [{"algorithm": "SHA256", "checksumValue": row["source_sha256"]}]})
+                         "checksums": [{"algorithm": "SHA256", "checksumValue": row["source_sha256"]}],
+                         "externalRefs": cargo_external_refs(row["name"], row["version"])})
         relationships.append({"spdxElementId": "SPDXRef-Distribution",
                               "relationshipType": "DEPENDS_ON" if row["scope"] == "normal" else "HAS_PREREQUISITE",
                               "relatedSpdxElement": sid})
@@ -261,7 +264,7 @@ def sbom(name, target, version, rust_version, data, files, rows):
     for index, (path, contents) in enumerate(sorted(files.items())):
         sid = f"SPDXRef-File-{index}"
         records.append({"SPDXID": sid, "fileName": "./" + path,
-                        "checksums": [{"algorithm": "SHA256", "checksumValue": sha(contents)}],
+                        "checksums": file_checksums(contents),
                         "licenseConcluded": "NOASSERTION", "copyrightText": "NOASSERTION"})
         relationships.append({"spdxElementId": "SPDXRef-Distribution",
                               "relationshipType": "CONTAINS", "relatedSpdxElement": sid})
@@ -276,7 +279,7 @@ def sbom(name, target, version, rust_version, data, files, rows):
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0",
             "SPDXID": "SPDXRef-DOCUMENT", "name": name,
             "documentNamespace": f"https://github.com/Saku0512/Kakoi/spdxdocs/{name}-{sha(data)}",
-            "creationInfo": {"created": now, "creators": ["Tool: kakoi-native-dist-1.0"]},
+            "creationInfo": {"created": now, "creators": ["Tool: kakoi-native-dist-1.1"]},
             "documentDescribes": ["SPDXRef-Distribution"], "packages": packages,
             "files": records, "relationships": relationships,
             "comment": f"Exact target {target}; system tools and libraries are described in the paired dependencies.json. "
@@ -329,6 +332,10 @@ def verify(directory, expected_target=None):
     sbom_data = (directory / (name + ".sbom.spdx.json")).read_bytes()
     require(info["sbom_sha256"] == sha(sbom_data), "SBOM digest mismatch")
     document = json.loads(sbom_data)
+    check_file_checksums(document["files"], {path: file_checksums(contents)
+                                             for path, contents in files.items()})
+    check_cargo_purls(document["packages"], {(r["name"], r["version"])
+                                                for r in info["cargo"]})
     reference = sbom(name, target, manifest["version"], info["rust_version"],
                      data, files, info["cargo"])
     reference["creationInfo"] = document.get("creationInfo")

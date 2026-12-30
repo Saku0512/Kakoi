@@ -77,6 +77,7 @@ class WindowsInstallerAuthoring(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "three-part"):
                 windows_msi.wxs(payload, {"version": "0.3.0-dev"})
 import sbom
+from spdx_inventory import CRATES_IO_SOURCE
 import provenance
 import release_policy as policy
 import walkthrough
@@ -86,7 +87,8 @@ def fixture_graph():
     rows = {(name, "0.1.0"): "MIT" for name in package.WORKSPACE}
     rows.update(sbom.notices("Cargo dependencies"))
     selected = {f"{name}@{version}": {"name": name, "version": version,
-                "license": license, "checksum": None, "source": None}
+                "license": license, "checksum": None if name in package.WORKSPACE else "a" * 64,
+                "source": None if name in package.WORKSPACE else CRATES_IO_SOURCE}
                 for (name, version), license in rows.items()}
     return selected, set(), set(selected)
 
@@ -135,6 +137,21 @@ class SBOMGraph(unittest.TestCase):
         for (name, version) in listed:
             self.assertEqual(selected[f"{name}@{version}"]["checksum"],
                              locked[(name, version)]["checksum"])
+        with patch.object(dist.subprocess, "check_output", side_effect=output):
+            native_rows, _ = dist.cargo_inventory(package.TARGET)
+        self.assertEqual({(row["name"], row["version"]) for row in native_rows}, set(listed))
+
+        foreign = next(p for p in packages if p["name"] not in package.WORKSPACE)
+        foreign["source"] = "registry+https://registry.example.invalid/index"
+        lock_data = tomllib.loads((package.ROOT / "Cargo.lock").read_text())
+        next(p for p in lock_data["package"] if (p["name"], p["version"]) ==
+             (foreign["name"], foreign["version"]))["source"] = foreign["source"]
+        with patch.object(package, "verify_cargo_notices"), \
+             patch.object(sbom.tomllib, "loads", return_value=lock_data), \
+             patch.object(sbom.subprocess, "check_output", side_effect=output):
+            for builder in (sbom.cargo_graph, lambda: dist.cargo_inventory(package.TARGET)):
+                with self.assertRaisesRegex(ValueError, "unsupported Cargo registry"):
+                    builder()
 
 
 class Comparison(unittest.TestCase):
@@ -835,6 +852,12 @@ class Release(unittest.TestCase):
         for change in [
             lambda d: d["packages"].remove(next(p for p in d["packages"] if p["name"] == "itoa")),
             lambda d: d["files"].pop(0),
+            lambda d: d["files"][0]["checksums"].pop(0),
+            lambda d: d["files"][0]["checksums"].append(d["files"][0]["checksums"][0].copy()),
+            lambda d: d["files"][0]["checksums"][0].update(checksumValue="0" * 40),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa").pop("externalRefs"),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa")["externalRefs"][0].update(
+                referenceLocator="pkg:cargo/itoa@0.0.0"),
             lambda d: d["packages"][0]["checksums"][0].update(checksumValue="0" * 64),
             lambda d: next(p for p in d["packages"] if p["name"] == "rust-std").update(
                 versionInfo="1.99.0"),
