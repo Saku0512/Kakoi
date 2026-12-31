@@ -237,7 +237,8 @@ fn blocked_read(
             let expression = &source[expr.span.0..expr.span.1];
             expression.find('{').is_none_or(|open| {
                 expression.rfind('}').is_none_or(|close| {
-                    blocked_reads(&expression[open + 1..close], blocked, depth + 1).unwrap_or(true)
+                    blocked_reads(&expression[open + 1..close], blocked, locals, depth + 1)
+                        .unwrap_or(true)
                 })
             })
         }
@@ -261,7 +262,12 @@ fn blocked_read(
     }
 }
 
-fn blocked_reads(block: &str, blocked: &HashSet<&str>, depth: usize) -> Result<bool, Diagnostic> {
+fn blocked_reads(
+    block: &str,
+    blocked: &HashSet<&str>,
+    outer_locals: &HashSet<&str>,
+    depth: usize,
+) -> Result<bool, Diagnostic> {
     let split = event_split(block)?;
     let event = block[split..].trim();
     let synthetic = format!(
@@ -270,7 +276,7 @@ fn blocked_reads(block: &str, blocked: &HashSet<&str>, depth: usize) -> Result<b
     );
     let tokens = lex::scan_text(&synthetic)?;
     let parsed = crate::parse::file(&tokens)?;
-    let mut locals = HashSet::new();
+    let mut locals = outer_locals.clone();
     for statement in &parsed.entries[0].body {
         if let Stmt::Bind(_, name, _, expr) = statement {
             if blocked_read(expr, &synthetic, blocked, &locals, depth) {
@@ -354,7 +360,7 @@ fn captures(
             blocked.insert(name);
         }
     }
-    if blocked_reads(block, &blocked, 0).unwrap_or(true) {
+    if blocked_reads(block, &blocked, &HashSet::new(), 0).unwrap_or(true) {
         return Err(problem(
             at,
             DiagnosticCode::InvalidOdds,

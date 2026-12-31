@@ -904,6 +904,15 @@ fn odds_distinguishes_type_names_from_runtime_values() {
         .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
         .unwrap();
     assert_eq!(output, b"1\n");
+
+    let source =
+        b"fn main(){let x:int=?int[0..1];print(odds{let x:int=1;odds{x==1}==rational(1)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
 }
 
 #[test]
