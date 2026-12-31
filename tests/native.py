@@ -493,6 +493,16 @@ esac""")
             }""")
         self.check_draw_runs([("0,1,0,1,0", b"1 true 2 false 1 false\n", None)])
 
+    def test_typed_call_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            fn f(a:D,b:bool)->int{print(a,b);return 3;}
+            fn main(){print(f(9,?bool));}""")
+        self.check_draw_runs([
+            ("0,1", b"1 true\n3\n", None),
+            ("0", b"", "ChoiceExhausted"),
+            ("-1,1", b"", "InvalidRank"),
+        ])
+
     def test_battle_at_every_level(self):
         battle = Path(__file__).resolve().parents[1] / "examples/battle.koi"
         self.cli("kakoi", "check", battle)

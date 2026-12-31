@@ -506,6 +506,28 @@ fn record_field_corrections_are_finalized_in_source_order() {
 }
 
 #[test]
+fn function_arguments_are_finalized_before_the_next_argument() {
+    let source = b"type D is int[1..2]=>random;fn f(a:D,b:bool)->int{print(a,b);return 3;}fn main(){print(f(9,?bool));}";
+    let ir = check(source).unwrap();
+    let mut output = Vec::new();
+    ir.interpret_with(&mut output, &mut Choices::from_ranks([0.into(), 1.into()]))
+        .unwrap();
+    assert_eq!(output, b"1 true\n3\n");
+
+    let mut choices = Choices::from_ranks([(-1).into(), 1.into()]);
+    assert_eq!(
+        ir.interpret_with(std::io::sink(), &mut choices)
+            .unwrap_err()
+            .to_string(),
+        "InvalidRank"
+    );
+    assert_eq!(
+        choices.draw(&Population::Bool),
+        Ok(kakoi_core::ir::Value::Bool(true))
+    );
+}
+
+#[test]
 fn unbounded_draws_preserve_domain_and_type_diagnostics() {
     for (ty, code) in [
         ("int[1..]", "InvalidDomain"),

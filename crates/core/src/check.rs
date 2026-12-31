@@ -1447,6 +1447,12 @@ impl<'a> Checker<'a> {
     ) -> Option<Candidate<'a>> {
         let signature = self.call_sigs.get(name).cloned();
         let constructor = self.types.get(name).cloned().flatten();
+        let prepare_parameters = self.module
+            && self.locals.get(name).is_none()
+            && signature
+                .as_ref()
+                .is_some_and(|sig| sig.parameters.len() == args.len());
+        let mut inputs = Vec::with_capacity(args.len());
         let values = args
             .iter()
             .enumerate()
@@ -1456,7 +1462,16 @@ impl<'a> Checker<'a> {
                     .and_then(|sig| sig.parameters.get(i))
                     .map(|(_, d)| d)
                     .or(constructor.as_ref());
-                self.contextual(arg, expected)
+                let value = self.contextual(arg, expected);
+                if prepare_parameters {
+                    let (param, domain) = &signature.as_ref().unwrap().parameters[i];
+                    let checked = value.and_then(|value| {
+                        let result = self.write(Name(param.0, arg.span), domain, value);
+                        record(&mut self.errors, result)
+                    });
+                    inputs.push(checked.map(|candidate| candidate.id));
+                }
+                value
             })
             .collect::<Vec<_>>();
         if let Some(local) = self.locals.get(name) {
@@ -1484,13 +1499,7 @@ impl<'a> Checker<'a> {
                     ));
                     return None;
                 }
-                let mut inputs = Vec::with_capacity(args.len());
-                for ((param, domain), (arg, value)) in
-                    sig.parameters.iter().zip(args.iter().zip(&values))
-                {
-                    let checked = self.write(Name(param.0, arg.span), domain, *value);
-                    inputs.push(record(&mut self.errors, checked)?.id);
-                }
+                let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
                 if used && sig.result.is_none() {
                     self.errors.push(span.error(
                         DiagnosticCode::InvalidOperation,
