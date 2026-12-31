@@ -1,0 +1,216 @@
+use kakoi_core::{BigInt, check, sampling::Choices};
+
+fn run(source: &str, expected: &str) {
+    let program = check(source.as_bytes()).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+    program.verify_source(source).unwrap();
+    let mut out = Vec::new();
+    program.interpret(&mut out).unwrap();
+    assert_eq!(out, expected.as_bytes());
+}
+
+#[test]
+fn family_routes_through_members_without_changing_the_original() {
+    run(
+        "type Egg is int[0..9]{overflow=>evolve(Chicken);};\
+         type Chicken is int[10..99]{underflow=>evolve(Egg);overflow=>evolve(Phoenix);};\
+         type Phoenix is int[100..999]{underflow=>evolve(Chicken);overflow=>clamp;};\
+         family Pet is Egg|Chicken|Phoenix;\
+         fn main(){let mut pet:Pet=Egg(0);pet+=15;print(typeof(pet));\
+         pet+=100;print(typeof(pet));pet-=110;print(typeof(pet),pet);}",
+        "Chicken\nPhoenix\nEgg 5\n",
+    );
+    run(
+        "type Egg is int[0..9]{overflow=>evolve(Chicken);};\
+         type Chicken is int[10..99]{underflow=>evolve(Egg);overflow=>evolve(Phoenix);};\
+         type Phoenix is int[100..999]{underflow=>evolve(Chicken);overflow=>clamp;};\
+         family Pet is Egg|Chicken|Phoenix;\
+         fn main(){let mut pet:Pet=Egg(0);pet+=1000;print(typeof(pet),pet);}",
+        "Phoenix 999\n",
+    );
+}
+
+#[test]
+fn invalid_family_declarations_are_rejected() {
+    for source in [
+        "type A is int[0..2]{overflow=>evolve(B);};type B is int[2..3];family F is A|B;fn main(){}",
+        "type A is int[0]{overflow=>evolve(B);};type B is bool;family F is A|B;fn main(){}",
+        "type A is int[0]{overflow=>evolve(C);};type B is int[1];family F is A|B;fn main(){}",
+        "type A is int[0] where false {overflow=>evolve(B);};type B is int[1];family F is A|B;fn main(){}",
+        "type A is int[0..9];type B is int[10..19]{underflow=>evolve(A);};family F is A|B;fn main(){let mut f:F=A(0);f+=15;}",
+    ] {
+        assert!(check(source.as_bytes()).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn drawn_candidates_route_from_the_original_member() {
+    let source = "type Egg is int[0..9]{overflow=>evolve(Chicken);};\
+        type Chicken is int[10..99]{underflow=>evolve(Egg);overflow=>evolve(Phoenix);};\
+        type Phoenix is int[100..999]{underflow=>evolve(Chicken);overflow=>clamp;};\
+        family Pet is Egg|Chicken|Phoenix;\
+        fn main(){let mut pet:Pet=Egg(0);let n:int=?int[15|1000];\
+        pet+=n;print(typeof(pet),pet);}";
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "Chicken 15\n"), (1, "Phoenix 999\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn family_origin_survives_a_typed_function_call() {
+    let source = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};\
+        family F is A|B;\
+        fn step(x:F,n:int[10|30])->F{return x+n;}\
+        fn main(){let x:F=A(0);let n:int[10|30]=?int[10|30];\
+        let y:F=step(x,n);print(typeof(y),y,typeof(x),x);}";
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "B 10 A 0\n"), (1, "B 19 A 0\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn two_reads_of_the_same_family_value_share_an_origin() {
+    run(
+        "type A is int[0..9]{overflow=>evolve(B);};\
+         type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};\
+         family F is A|B;fn twice(x:F)->F{return x+x;}\
+         fn main(){let x:F=A(5);let y:F=twice(x);print(typeof(y),y);}",
+        "B 10\n",
+    );
+}
+
+#[test]
+fn explicit_parameter_return_and_component_destinations_inject_members() {
+    run(
+        "type A is int[0..9]{overflow=>evolve(B);};\
+         type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};\
+         family F is A|B;type Box is struct{item:F;};\
+         fn identity(x:F)->F{return x;}\
+         fn make()->F{return A(9)+1;}\
+         fn main(){let x:F=identity(A(9)+1);let y:F=make();\
+         let box:Box={item:A(9)+1};print(typeof(x),typeof(y),typeof(box.item));}",
+        "B B B\n",
+    );
+}
+
+#[test]
+fn pending_member_arithmetic_enters_an_explicit_family() {
+    run(
+        "type Egg is int[0..9]{overflow=>evolve(Chicken);};\
+         type Chicken is int[10..99]{underflow=>evolve(Egg);};\
+         family Pet is Egg|Chicken;\
+         fn main(){let p:Pet=Egg(9)+1;let q:Pet=Pet(Egg(9)+1);\
+         print(typeof(p),p,typeof(q),q);}",
+        "Chicken 10 Chicken 10\n",
+    );
+    let source = "type Egg is int[0..9]{overflow=>evolve(Chicken);};\
+        type Chicken is int[10..99]{underflow=>evolve(Egg);};\
+        family Pet is Egg|Chicken;fn main(){let p:Egg=Egg(9)+1;}";
+    assert!(check(source.as_bytes()).is_err());
+    let refinement = "type Egg is int[0..9]{overflow=>evolve(Chicken);};\
+        type Chicken is int[10..19]{underflow=>evolve(Egg);};\
+        family Pet is Egg|Chicken;type Young is Pet[0..9];";
+    run(
+        &format!("{refinement}fn main(){{let y:Young=Egg(9);print(typeof(y),y);}}"),
+        "Egg 9\n",
+    );
+    let unsafe_update = format!("{refinement}fn main(){{let mut y:Young=Egg(9);y+=1;}}");
+    assert!(check(unsafe_update.as_bytes()).is_err());
+    let invalid_policy = format!("{refinement}type More is Young=>clamp;fn main(){{}}");
+    assert!(check(invalid_policy.as_bytes()).is_err());
+}
+
+#[test]
+fn unsafe_dynamic_routes_and_different_origins_are_rejected() {
+    let head = "type A is int[0]{overflow=>evolve(B);};\
+        type B is int[1]{overflow=>evolve(A);};family F is A|B;";
+    for body in [
+        "fn main(){let mut a:F=A(0);a+=2;}",
+        "fn main(){let mut a:F=A(0);a+=?int[1|2];}",
+    ] {
+        let source = format!("{head}{body}");
+        assert!(check(source.as_bytes()).is_err(), "{source}");
+    }
+    run(
+        &format!("{head}fn main(){{let mut a:F=A(0);a+=?int[1];print(typeof(a),a);}}"),
+        "B 1\n",
+    );
+    let source = format!("{head}fn main(){{let a:F=A(0);let b:F=B(1);let c:F=a+b;}}");
+    let error = check(source.as_bytes()).unwrap_err();
+    assert_eq!(error.code, "InvalidOrigin");
+}
+
+#[test]
+fn bounded_generated_routes_match_their_integer_model() {
+    for index in 0..64 {
+        let egg_max = 1 + index % 11;
+        let chicken_max = egg_max + 1 + (index * 7) % 17;
+        let candidate = (index * 13) % (chicken_max + 9);
+        let (tag, result) = if candidate <= egg_max {
+            ("Egg", candidate)
+        } else if candidate <= chicken_max {
+            ("Chicken", candidate)
+        } else {
+            ("Chicken", chicken_max)
+        };
+        let source = format!(
+            "type Egg is int[0..{egg_max}]{{overflow=>evolve(Chicken);}};\
+             type Chicken is int[{}..{chicken_max}]{{underflow=>evolve(Egg);overflow=>clamp;}};\
+             family Pet is Egg|Chicken;\
+             fn main(){{let mut pet:Pet=Egg(0);pet+={candidate};print(typeof(pet),pet);}}",
+            egg_max + 1
+        );
+        run(&source, &format!("{tag} {result}\n"));
+    }
+}
+
+#[test]
+fn direct_type_observation_completes_the_pending_route() {
+    run(
+        "type A is int[0..9]{overflow=>evolve(B);};\
+         type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};\
+         family F is A|B;fn main(){let x:F=A(5);\
+         print(typeof(x+30),base(x+30),typeof(x),x);}",
+        "B 35 A 5\n",
+    );
+    let bad = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};\
+        family F is A|B;fn main(){let x:F=A(5);print(typeof(x-10));}";
+    assert!(check(bad.as_bytes()).is_err());
+}
+
+#[test]
+fn dynamic_family_respawn_uses_the_selected_member() {
+    let source = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{overflow=>respawn(10);};\
+        family F is A|B;fn main(){let mut f:F=A(0);f+=?int[10|30];print(typeof(f),f);}";
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "B 10\n"), (1, "B 10\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn dynamic_custom_action_runs_only_on_its_selected_route() {
+    let source = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{overflow=>value/3;};\
+        family F is A|B;fn main(){let mut f:F=A(0);f+=?int[10|30];print(typeof(f),f);}";
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "B 10\n"), (1, "B 10\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}

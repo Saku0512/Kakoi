@@ -136,6 +136,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "fn main(){}",
             "値を返す関数では、末尾に到達するすべての経路に return が必要です。",
         ),
+        InvalidOrigin => (
+            "Family arithmetic needs a provably equal starting member for both operands. Use base on the operand whose tag should not determine the route.",
+            "fn main(){let x:int=1;print(x);}",
+            "開始時のメンバーを一意に特定するか、経路に使わない側へ base を適用してください。",
+        ),
         MissingEvidence => (
             "The checker cannot prove that every candidate fits. Guard the same value before the write instead of drawing again.",
             "fn main(){let x:int=?int[0..10];if(x<10){let n:int[0..9]=x;print(n);}}",

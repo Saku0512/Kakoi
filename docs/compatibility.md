@@ -2,22 +2,22 @@
 
 [Run the examples](guide.md) · [日本語で試す](guide.ja.md)
 
-The compiler targets **language edition v0.3.0** with extensions disabled. Its development build currently identifies as **v0.4.0** until the v0.5.0 release version is set. Check both with `kakoi --version`; the different numbers identify independently versioned language and compiler contracts. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
+The compiler targets **language edition v0.3.0** with the v0.5.0 sampling, probability and transition extensions described below. Its development build currently identifies as **v0.4.0** until the v0.5.0 release version is set. Check both with `kakoi --version`; the different numbers identify independently versioned language and compiler contracts. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
 
 | Area | Available on the v0.5.0 development branch | Outside this branch |
 | --- | --- | --- |
-| Program | Executable `fn main()`, functions with forward calls, recursion and early returns, declaration-only checking, type declarations, typed `let`, `let mut`, assignment, nested scopes and `print` | Modules, lifetime features and extensions |
+| Program | Executable `fn main()`, functions with forward calls, recursion and early returns, declaration-only checking, type and `family` declarations, typed `let`, `let mut`, assignment, nested scopes and `print` | Modules and lifetime features |
 | Control flow | `if` chains, short-circuit Boolean operators and specification-order iteration over proven finite scalar and aggregate domains | Unproved or over-budget enumeration |
 | Values | Arbitrary-precision and fixed-width integers, exact `rational`, binary64 `float`, `bool`, Unicode scalar `char`, UTF-8 `string`, arrays, nominal identities, records, simple enums and `base` | Payload enums and lifetime values |
 | Constraints | Open, closed and strided numeric ranges; set operations on compatible domains; exact finite cardinality and attainable extrema; scalar, array and record membership; array length/order/uniqueness; string lengths, affixes, character domains, bounded patterns and pure terminating `where` predicates | String indexing, `contains` and `lex` |
-| Writes | Strict constraints; `wrap`, `clamp` and `bounce`; independent underflow/overflow actions; checked `respawn` constants; pure custom integer corrections; atomic nested aggregate updates | Random replacement, lifetime and transition actions |
-| Sampling | One value per draw from a finite nonempty integer set or a Boolean type, seeded replay in both engines | Counted draws, recorded traces, weighted sampling and probability queries |
+| Writes | Strict constraints; `wrap`, `clamp` and `bounce`; independent underflow/overflow actions; checked `respawn` constants; pure custom integer corrections; random replacement; atomic nested aggregate updates; integer family transitions and `typeof` | Lifetime actions and family lifetime limits |
+| Sampling | Finite scalar, composite and weighted draws; counted draws; seeded and recorded choice replay; exact probability queries | Infinite or unproved sampling domains |
 | Tools | Check, explain, format including declaration fragments, interactive entries and definitions, interpreter, native build and run, toolchain diagnostics | Stable internal Rust API, KIR format or runtime ABI |
 | Platform | Seven native targets: Linux x86-64 and ARM64 with glibc or musl, macOS x86-64 and ARM64, Windows x86-64 with MSVC | Cross-compilation, 32-bit, Windows ARM64 and MinGW |
 
 ## Release identity
 
-The v0.4.0 release added checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates. This branch adds finite set algebra, cardinality, extrema and enumeration. The target matrix is in `docs/native-platforms.md`. Calls use a 256-frame limit including the entry. Pattern matching and checking use the limits documented below and in `KNOWN_LIMITS.md`. The workspace and native manifests still identify the development build as 0.4.0; its full source revision distinguishes individual builds.
+The v0.4.0 release added checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates. This branch adds finite set algebra, enumeration, richer draws, exact odds, recorded replay and integer family routing. Dynamic family predicates without static proof are rejected. The target matrix is in `docs/native-platforms.md`. Calls use a 256-frame limit including the entry. Pattern matching and checking use the limits documented below and in `KNOWN_LIMITS.md`. The workspace and native manifests still identify the development build as 0.4.0; its full source revision distinguishes individual builds.
 
 ## Installation and replay
 

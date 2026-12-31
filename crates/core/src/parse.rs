@@ -138,6 +138,7 @@ pub enum Correction {
 pub enum BoundaryAction<'a> {
     Strict,
     Random,
+    Evolve(Name<'a>),
     Builtin(Correction),
     Respawn(std::rc::Rc<Expr<'a>>),
     Custom(std::rc::Rc<Expr<'a>>),
@@ -160,6 +161,7 @@ impl Correction {
 pub struct Decl<'a> {
     pub name: Name<'a>,
     pub ty: TypeExpr<'a>,
+    pub family_members: Option<Vec<Name<'a>>>,
     pub dependencies: Vec<Name<'a>>,
     pub predicate: Option<(Span, std::rc::Rc<Expr<'a>>)>,
     pub correction: Option<(Correction, Span)>,
@@ -351,11 +353,9 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 f.decls.push(decl);
             }
         } else if p.peek().raw == "family" {
-            let at = p.peek().span;
-            f.families.push(p.family_decl()?);
-            f.family_gap.get_or_insert_with(|| {
-                at.error(DiagnosticCode::UnsupportedExtension, "feature is disabled")
-            });
+            let decl = p.family_decl()?;
+            f.families.push(decl.name);
+            f.decls.push(decl);
         } else if p.take("fn") {
             let Name(name, span) = p.name()?;
             let before_signature = p.deferred.is_some();
@@ -659,7 +659,6 @@ impl<'a> Parser<'a> {
     fn callee(&mut self) -> Result<Name<'a>> {
         let t = self.peek();
         if t.raw == "typeof" {
-            self.extension();
             self.pos += 1;
             return Ok(Name(t.raw, t.span));
         }
@@ -1008,8 +1007,9 @@ mod function_tests {
         let source = "type Count is int; family Number is Count | Other; fn main() {}";
         let tokens = crate::scan(source.as_bytes()).unwrap();
         let parsed = file(&tokens).unwrap();
-        assert_eq!(parsed.decls.len(), 1);
+        assert_eq!(parsed.decls.len(), 2);
         assert_eq!(parsed.families.len(), 1);
+        assert_eq!(parsed.decls[1].family_members.as_ref().unwrap().len(), 2);
 
         for old in ["type Count = int;", "family Number = Count | Other;"] {
             let tokens = crate::scan(old.as_bytes()).unwrap();

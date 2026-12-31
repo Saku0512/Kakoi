@@ -49,7 +49,12 @@ fn all_module_names_are_registered_before_resolving_bodies() {
         "family X is A | B; fn X() {} fn main() {}",
         "family print is A | B; fn main() {}",
     ] {
-        assert_eq!(errors(source)[0].code, "DuplicateBinding", "{source}");
+        let source = if source.contains("family") {
+            format!("type A is int[0]{{overflow=>evolve(B);}};type B is int[1];{source}")
+        } else {
+            source.to_owned()
+        };
+        assert_eq!(errors(&source)[0].code, "DuplicateBinding", "{source}");
     }
     contains("fn main(x: int) {}", "InvalidEntry", "main");
     contains("fn main() -> int {}", "InvalidEntry", "main");
@@ -61,7 +66,12 @@ fn all_module_names_are_registered_before_resolving_bodies() {
         "type main is int; fn main() {}",
         "family main is A | B; fn main() {}",
     ] {
-        let diagnostics = errors(source);
+        let source = if source.contains("family") {
+            format!("type A is int[0]{{overflow=>evolve(B);}};type B is int[1];{source}")
+        } else {
+            source.to_owned()
+        };
+        let diagnostics = errors(&source);
         assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
         assert_eq!(diagnostics[0].code, "DuplicateBinding");
         assert_eq!(diagnostics[0].related.len(), 1);
@@ -69,12 +79,8 @@ fn all_module_names_are_registered_before_resolving_bodies() {
     let diagnostics = errors("fn main() {} type main is int;");
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].code, "DuplicateBinding");
-    assert_eq!(errors("family X is A | B;")[0].code, "UnsupportedExtension");
-    contains(
-        "family X is A | B where true; fn main() {}",
-        "UnsupportedExtension",
-        "family",
-    );
+    assert_eq!(errors("family X is A | B;")[0].code, "UnknownType");
+    assert!(kakoi_core::check(b"type A is int[0]{overflow=>evolve(B);};type B is int[1];family X is A | B where true; fn main() {}").is_ok());
 }
 
 #[test]

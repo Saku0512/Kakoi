@@ -310,6 +310,8 @@ pub(super) struct Domain<'a> {
     pub(super) enum_weights: Option<Arc<Vec<BigInt>>>,
     pub(super) enum_names: Arc<Vec<&'a str>>,
     pub(super) enum_origin: Option<usize>,
+    pub(super) family_members: Option<Rc<Vec<(Name<'a>, Domain<'a>)>>>,
+    pub(super) family_root: Option<&'a str>,
     pub(super) structure: Option<Arc<str>>,
     pub(super) stages: ValidationStages<'a>,
     pub(super) post_predicate_constraints: bool,
@@ -449,6 +451,8 @@ impl Domain<'_> {
             enum_weights: None,
             enum_names: Arc::new(vec![]),
             enum_origin: None,
+            family_members: None,
+            family_root: None,
             structure: None,
             stages,
             post_predicate_constraints: false,
@@ -482,6 +486,7 @@ impl Domain<'_> {
             || self.variants != other.variants
             || self.enum_weights != other.enum_weights
             || self.enum_origin != other.enum_origin
+            || self.family_root != other.family_root
             || self.bounds != other.bounds
             || self.rational != other.rational
             || self.integer.is_some() != other.integer.is_some()
@@ -1124,6 +1129,8 @@ fn combine<'a>(
         enum_weights: None,
         enum_names: Arc::new(vec![]),
         enum_origin: None,
+        family_members: None,
+        family_root: None,
         structure: Some(
             format!(
                 "combine:{}:{}:{}",
@@ -1361,6 +1368,8 @@ pub(super) fn domain_with_functions<'a>(
                     enum_weights: None,
                     enum_names: Arc::new(vec![]),
                     enum_origin: None,
+                    family_members: None,
+                    family_root: None,
                     structure: None,
                     stages: Default::default(),
                     post_predicate_constraints: false,
@@ -1399,6 +1408,8 @@ pub(super) fn domain_with_functions<'a>(
                     enum_weights: Some(Arc::new(weights.clone())),
                     enum_names: Arc::new(vec![]),
                     enum_origin: Some(at.0),
+                    family_members: None,
+                    family_root: None,
                     structure: None,
                     stages: Default::default(),
                     post_predicate_constraints: false,
@@ -1447,6 +1458,21 @@ fn declared<'a>(
     functions: &predicates::ClosedFunctions<'a>,
 ) -> Option<Domain<'a>> {
     let mut ty = domain_with_functions(types, &d.ty, errors, budget, functions)?;
+    if let Some(names) = &d.family_members {
+        ty.family_members = validate_family(types, names, d.name, errors, budget, functions);
+        ty.family_members.as_ref()?;
+        ty.family_root = Some(d.name.0);
+    }
+    if ty.family_members.is_some()
+        && d.family_members.is_none()
+        && (d.policy.is_some() || d.correction.is_some())
+    {
+        errors.push(d.name.1.error(
+            DiagnosticCode::InvalidPolicy,
+            "a family refinement cannot declare a boundary policy",
+        ));
+        return None;
+    }
     ty.name = Some(d.name.0);
     if matches!(ty.ty, Type::Record(_)) {
         ty.ty = Type::Record(d.name.1.0);
@@ -1498,6 +1524,142 @@ fn declared<'a>(
         }
     }
     Some(ty)
+}
+
+fn validate_family<'a>(
+    types: &Types<'a>,
+    names: &[Name<'a>],
+    family: Name<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
+) -> Option<Rc<Vec<(Name<'a>, Domain<'a>)>>> {
+    let mut members: Vec<(Name<'a>, Domain<'a>)> = Vec::with_capacity(names.len());
+    let mut indices = HashMap::new();
+    let mut first = HashMap::new();
+    for &name in names {
+        if let Some(&prior) = first.get(name.0) {
+            errors.push(
+                name.1
+                    .error(DiagnosticCode::DuplicateBinding, "duplicate family member")
+                    .related(prior, "first member"),
+            );
+            return None;
+        }
+        first.insert(name.0, name.1);
+        let member = types.get(name.0).and_then(Option::as_ref)?.clone();
+        if member.ty != Type::Int
+            || member.family_members.is_some()
+            || member
+                .bounds
+                .as_ref()
+                .is_none_or(|bounds| bounds.cardinality() == Some(BigInt::ZERO))
+        {
+            errors.push(name.1.error(
+                DiagnosticCode::InvalidDeclaration,
+                "family members require nonempty integer domains",
+            ));
+            return None;
+        }
+        if member.stages.has_predicates() {
+            match record(
+                errors,
+                finite::values(&member, functions, name.1, budget, true),
+            )? {
+                Some(values) if !values.is_empty() => {}
+                Some(_) => {
+                    errors.push(name.1.error(
+                        DiagnosticCode::InvalidDeclaration,
+                        "family members must admit at least one value",
+                    ));
+                    return None;
+                }
+                None => {
+                    errors.push(name.1.error(
+                        DiagnosticCode::MissingEvidence,
+                        "cannot establish a nonempty family member",
+                    ));
+                    return None;
+                }
+            }
+        }
+        if let Some((_, prior)) = members.first() {
+            if member.width != prior.width {
+                errors.push(name.1.error(
+                    DiagnosticCode::InvalidDeclaration,
+                    "family members require the same integer primitive",
+                ));
+                return None;
+            }
+        }
+        for (earlier, previous) in &members {
+            let overlap = member
+                .bounds
+                .as_ref()
+                .unwrap()
+                .intersection(previous.bounds.as_ref().unwrap());
+            budget
+                .charge_domain(overlap.cost(), name.1)
+                .map_err(|error| errors.push(error))
+                .ok()?;
+            if overlap.cardinality() != Some(BigInt::ZERO) {
+                errors.push(name.1.error(
+                    DiagnosticCode::InvalidDeclaration,
+                    format!("family members '{}' and '{}' overlap", earlier.0, name.0),
+                ));
+                return None;
+            }
+        }
+        indices.insert(name.0, members.len());
+        members.push((name, member));
+    }
+    let mut edges = vec![Vec::new(); members.len()];
+    for (index, (_, member)) in members.iter().enumerate() {
+        let Some(policy) = &member.policy else {
+            continue;
+        };
+        for (action, span) in policy.underflow.iter().chain(policy.overflow.iter()) {
+            let BoundaryAction::Evolve(target) = action else {
+                continue;
+            };
+            let Some(&to) = indices.get(target.0) else {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    format!(
+                        "transition target '{}' is not in family '{}'",
+                        target.0, family.0
+                    ),
+                ));
+                return None;
+            };
+            if to == index {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "a transition must change family member",
+                ));
+                return None;
+            }
+            edges[index].push(to);
+            edges[to].push(index);
+        }
+    }
+    let mut seen = vec![false; members.len()];
+    let mut stack = vec![0];
+    while let Some(index) = stack.pop() {
+        if seen[index] {
+            continue;
+        }
+        seen[index] = true;
+        stack.extend(edges[index].iter().copied());
+    }
+    if seen.contains(&false) {
+        errors.push(family.1.error(
+            DiagnosticCode::InvalidDeclaration,
+            "family transition graph must be connected",
+        ));
+        return None;
+    }
+    Some(Rc::new(members))
 }
 
 pub(super) fn declarations<'a>(
@@ -1700,6 +1862,26 @@ pub(super) fn declarations<'a>(
     }
     for name in invalid_random {
         types.insert(name, None);
+    }
+    for decl in &file.decls {
+        let Some(policy) = &decl.policy else { continue };
+        for (action, at) in policy.underflow.iter().chain(policy.overflow.iter()) {
+            let BoundaryAction::Evolve(target) = action else {
+                continue;
+            };
+            let belongs_to_family = file.decls.iter().any(|family| {
+                family.family_members.as_ref().is_some_and(|members| {
+                    members.iter().any(|name| name.0 == decl.name.0)
+                        && members.iter().any(|name| name.0 == target.0)
+                })
+            });
+            if !belongs_to_family {
+                errors.push(at.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "evolve requires a valid family containing source and target",
+                ));
+            }
+        }
     }
     if require_entry
         && file.main.is_none()

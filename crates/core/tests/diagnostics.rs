@@ -339,17 +339,21 @@ fn well_formed_features_still_stop_before_lowering() {
     );
     assert!(check(b"fn main(){let p:struct{left:int;right:int;}={left:1,right:2};}").is_ok());
     assert!(check(b"fn helper(x:int)->int{return x;}fn main(){}").is_ok());
-    for src in [
-        "type T is int @expires(10s) @writes(2);",
-        "family Living is A | B | C;",
-        "fn main(){print(typeof(a));}",
-    ] {
+    for src in ["type T is int @expires(10s) @writes(2);"] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
             "UnsupportedExtension",
             "{src}"
         )
     }
+    assert_eq!(
+        check(b"family Living is A | B | C;").unwrap_err().code,
+        "UnknownType"
+    );
+    assert_eq!(
+        check(b"fn main(){print(typeof(a));}").unwrap_err().code,
+        "UnknownName"
+    );
     assert!(check(b"fn main(){print(odds{let x:int=?int[1..3];x==1});}").is_ok());
 }
 
@@ -401,7 +405,7 @@ fn type_and_expression_syntax_have_distinct_boundaries() {
         check(b"type T is int {overflow => evolve(x)+1;};")
             .unwrap_err()
             .code,
-        "UnsupportedExtension"
+        "InvalidEntry"
     );
     for (src, token) in [
         ("type T is int @expires(10/*gap*/min);", "min"),

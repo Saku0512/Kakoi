@@ -94,6 +94,10 @@ Example cycle_stops : advance
   [Row 1 0 1 Stop (Jump 2); Row 2 3 4 (Jump 1) Stop]
   (fun _ => true) 1 2 = fail CorrectionFailed.
 Proof. reflexivity. Qed.
+Example cycle_preserves_destination : atomicAdvance
+  [Row 1 0 1 Stop (Jump 2); Row 2 3 4 (Jump 1) Stop]
+  (fun _ => true) 1 2 (Tagged 1 0) = Tagged 1 0.
+Proof. reflexivity. Qed.
 Example no_policy_on_family :
   parseGroup [FamilyKw;Id 4;IsKw;Id 1;Bar;Id 2;PolicyArrow;WrapKw;Semi] = None.
 Proof. reflexivity. Qed.
