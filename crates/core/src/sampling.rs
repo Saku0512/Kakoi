@@ -6,10 +6,11 @@ use crate::{
     ir::{Type, Value},
 };
 use num_bigint::Sign;
+use std::fmt::Write as _;
 #[cfg(unix)]
 use std::fs::File;
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     sync::Arc,
 };
 
@@ -17,6 +18,13 @@ use std::{
 pub enum Population {
     Int(Arc<IntegerSet>),
     Bool,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        write!(out, "{byte:02x}").expect("writing to String cannot fail");
+        out
+    })
 }
 
 impl Population {
@@ -168,17 +176,87 @@ enum Source<'a> {
     Entropy(Box<dyn Read + 'a>),
     // Retain invalid entries in position so unused suffixes have no effect.
     Ranks(Box<dyn Iterator<Item = Option<BigInt>> + 'a>),
+    Trace(Box<dyn Iterator<Item = String> + 'a>),
+    TraceError,
+    Unavailable,
 }
 
-pub struct Choices<'a>(Source<'a>);
+pub struct Choices<'a> {
+    source: Source<'a>,
+    record: Option<Box<dyn Write + 'a>>,
+    model: bool,
+    next: Option<Population>,
+    visited: Vec<(Population, BigInt)>,
+}
 
 impl<'a> Choices<'a> {
     /// An explicitly empty test stream is already exhausted. Only an absent
     /// variable selects the OS, which is opened on the first request for bits.
     pub fn from_env() -> Self {
+        if let Some(path) = std::env::var_os("KAKOI_TRACE_IN") {
+            return std::fs::read_to_string(path)
+                .map(Self::from_trace)
+                .unwrap_or(Self {
+                    source: Source::TraceError,
+                    record: None,
+                    model: false,
+                    next: None,
+                    visited: Vec::new(),
+                });
+        }
         match std::env::var_os("KAKOI_TEST_RANKS") {
-            Some(s) => Self::parse_ranks(s.as_encoded_bytes()),
-            None => Self::from_reader(OsEntropy::default()),
+            Some(s) => Self::parse_ranks(s.as_encoded_bytes()).with_env_record(),
+            None => Self::from_reader(OsEntropy::default()).with_env_record(),
+        }
+    }
+
+    pub fn seeded_from_env(seed: u64) -> Self {
+        if let Some(path) = std::env::var_os("KAKOI_TRACE_IN") {
+            std::fs::read_to_string(path)
+                .map(Self::from_trace)
+                .unwrap_or(Self {
+                    source: Source::TraceError,
+                    record: None,
+                    model: false,
+                    next: None,
+                    visited: Vec::new(),
+                })
+        } else {
+            Self::from_seed(seed).with_env_record()
+        }
+    }
+
+    fn with_env_record(mut self) -> Self {
+        if let Some(path) = std::env::var_os("KAKOI_TRACE_OUT") {
+            match std::fs::File::create(path) {
+                Ok(mut file) => {
+                    if file.write_all(b"KAKOI-TRACE-1\n").is_ok() {
+                        self.record = Some(Box::new(file));
+                    } else {
+                        self.source = Source::Unavailable;
+                    }
+                }
+                Err(_) => self.source = Source::Unavailable,
+            }
+        }
+        self
+    }
+
+    pub fn from_trace(input: String) -> Self {
+        let mut lines = input.lines();
+        let source = if lines.next() == Some("KAKOI-TRACE-1") {
+            Source::Trace(Box::new(
+                lines.map(str::to_owned).collect::<Vec<_>>().into_iter(),
+            ))
+        } else {
+            Source::Trace(Box::new(std::iter::once(String::new())))
+        };
+        Self {
+            source,
+            record: None,
+            model: false,
+            next: None,
+            visited: Vec::new(),
         }
     }
 
@@ -188,7 +266,13 @@ impl<'a> Choices<'a> {
     }
 
     pub fn from_reader(reader: impl Read + 'a) -> Self {
-        Self(Source::Entropy(Box::new(reader)))
+        Self {
+            source: Source::Entropy(Box::new(reader)),
+            record: None,
+            model: false,
+            next: None,
+            visited: Vec::new(),
+        }
     }
 
     /// Pull one zero-based rank per executed draw. Skipped paths and
@@ -197,7 +281,13 @@ impl<'a> Choices<'a> {
     where
         I::IntoIter: 'a,
     {
-        Self(Source::Ranks(Box::new(ranks.into_iter().fuse().map(Some))))
+        Self {
+            source: Source::Ranks(Box::new(ranks.into_iter().fuse().map(Some))),
+            record: None,
+            model: false,
+            next: None,
+            visited: Vec::new(),
+        }
     }
 
     fn parse_ranks(input: &[u8]) -> Self {
@@ -220,7 +310,27 @@ impl<'a> Choices<'a> {
                 },
             )
         });
-        Self(Source::Ranks(Box::new(ranks)))
+        Self {
+            source: Source::Ranks(Box::new(ranks)),
+            record: None,
+            model: false,
+            next: None,
+            visited: Vec::new(),
+        }
+    }
+
+    pub fn for_model(ranks: Vec<BigInt>) -> Choices<'static> {
+        let mut choices = Choices::from_ranks(ranks);
+        choices.model = true;
+        choices
+    }
+
+    pub fn model_next(&self) -> Option<&Population> {
+        self.next.as_ref()
+    }
+
+    pub fn model_visited(&self) -> &[(Population, BigInt)] {
+        &self.visited
     }
 
     pub fn draw(&mut self, population: &Population) -> Result<Value, &'static str> {
@@ -231,20 +341,64 @@ impl<'a> Choices<'a> {
                 .filter(|n| *n > BigInt::ZERO)
                 .ok_or("InvalidDomain")?,
         };
-        let rank = match &mut self.0 {
+        let rank = match &mut self.source {
+            Source::TraceError => return Err("InvalidRank"),
+            Source::Unavailable => return Err("ChoiceUnavailable"),
             Source::Entropy(reader) => random_rank(reader, &size)?,
-            Source::Ranks(ranks) => ranks
-                .next()
-                .ok_or("ChoiceExhausted")?
-                .ok_or("InvalidRank")?,
+            Source::Ranks(ranks) => match ranks.next() {
+                Some(Some(rank)) => rank,
+                Some(None) => return Err("InvalidRank"),
+                None => {
+                    if self.model {
+                        self.next = Some(population.clone());
+                    }
+                    return Err("ChoiceExhausted");
+                }
+            },
+            Source::Trace(lines) => {
+                let line = lines.next().ok_or("ChoiceExhausted")?;
+                let (kind, rank) = line.split_once(':').ok_or("InvalidRank")?;
+                let encoded = population.encode();
+                let expected = hex(&encoded);
+                if kind != expected || rank.is_empty() || !rank.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Err("InvalidRank");
+                }
+                BigInt::parse_bytes(rank.as_bytes(), 10).ok_or("InvalidRank")?
+            }
         };
         if rank < BigInt::ZERO || rank >= size {
             return Err("InvalidRank");
+        }
+        if self.model {
+            self.visited.push((population.clone(), rank.clone()));
+        }
+        if let Some(record) = &mut self.record {
+            let kind = hex(&population.encode());
+            writeln!(record, "{kind}:{rank}").map_err(|_| "ChoiceUnavailable")?;
         }
         match population {
             Population::Bool => Ok(Value::Bool(rank != BigInt::ZERO)),
             Population::Int(set) => set.select(&rank).map(Value::Int).map_err(|_| "InvalidRank"),
         }
+    }
+
+    pub fn finish(&mut self) -> Result<(), &'static str> {
+        if matches!(self.source, Source::TraceError) {
+            return Err("InvalidRank");
+        }
+        if matches!(self.source, Source::Unavailable) {
+            return Err("ChoiceUnavailable");
+        }
+        if let Source::Trace(lines) = &mut self.source {
+            if lines.next().is_some() {
+                return Err("InvalidRank");
+            }
+        }
+        if let Some(record) = &mut self.record {
+            record.flush().map_err(|_| "ChoiceUnavailable")?;
+        }
+        Ok(())
     }
 }
 
@@ -428,6 +582,37 @@ mod tests {
             assert_eq!(choices.draw(b), Err("InvalidRank"), "{bad:?}");
         }
         assert_eq!(Choices::parse_ranks(&[0xff]).draw(b), Err("InvalidRank"));
+    }
+
+    #[test]
+    fn versioned_trace_checks_population_order_and_unconsumed_entries() {
+        let input = format!(
+            "KAKOI-TRACE-1\n{}:1\n{}:0\n",
+            hex(&Population::Bool.encode()),
+            hex(&ints(&[(4, 5)]).encode())
+        );
+        let mut stream = Choices::from_trace(input.clone());
+        assert_eq!(stream.draw(&Population::Bool), Ok(Value::Bool(true)));
+        assert_eq!(stream.draw(&ints(&[(4, 5)])), Ok(Value::Int(4.into())));
+        assert_eq!(stream.finish(), Ok(()));
+        let mut extra = Choices::from_trace(input);
+        assert_eq!(extra.draw(&Population::Bool), Ok(Value::Bool(true)));
+        assert_eq!(extra.finish(), Err("InvalidRank"));
+        for malformed in [
+            "",
+            "KAKOI-TRACE-2\n42:0\n",
+            "KAKOI-TRACE-1\n42:x\n",
+            "KAKOI-TRACE-1\n42:2\n",
+        ] {
+            let mut stream = Choices::from_trace(malformed.to_owned());
+            assert_eq!(stream.draw(&Population::Bool), Err("InvalidRank"));
+        }
+        let mut wrong = Choices::from_trace("KAKOI-TRACE-1\n42:0\n".to_owned());
+        assert_eq!(wrong.draw(&ints(&[(0, 1)])), Err("InvalidRank"));
+        assert_eq!(
+            Choices::from_trace("KAKOI-TRACE-1\n".into()).draw(&Population::Bool),
+            Err("ChoiceExhausted")
+        );
     }
 
     #[test]

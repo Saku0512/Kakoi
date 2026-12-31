@@ -197,7 +197,9 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         }
     };
     if opts.interpret {
-        let mut choices = opts.seed.map_or_else(Choices::from_env, Choices::from_seed);
+        let mut choices = opts
+            .seed
+            .map_or_else(Choices::from_env, Choices::seeded_from_env);
         ir.interpret_with(io::stdout().lock(), &mut choices)
             .map_err(|e| {
                 if let Some(cause) = e

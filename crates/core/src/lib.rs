@@ -6,6 +6,7 @@ pub use binary64::Binary64;
 pub mod integer_set;
 pub mod ir;
 mod lex;
+mod odds;
 mod parse;
 mod rational_set;
 pub mod repl;
@@ -86,6 +87,7 @@ source_codes! {
     WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5, InvalidEffect => 5,
     ZeroDivisor => 6, InvalidDomain => 6, InvalidCorrection => 6, ConstraintViolation => 6, MissingEvidence => 6, PredicateError => 6,
     MissingReturn => 7,
+    InvalidOdds => 6,
     UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,
 }
 
@@ -205,6 +207,26 @@ pub fn check(bytes: &[u8]) -> Result<ir::Program> {
 /// Check one executable. No partial program escapes on failure.
 pub fn check_all(bytes: &[u8]) -> std::result::Result<ir::Program, Vec<Diagnostic>> {
     let source = lex::decode(bytes).map_err(|e| vec![e])?;
+    if source.contains("odds") {
+        let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
+        let file = parse::file(&tokens).map_err(|e| vec![e])?;
+        let (expanded, replacements) = odds::expand(source, &file).map_err(|e| vec![e])?;
+        if !replacements.is_empty() {
+            let mut program = check_plain(&expanded).map_err(|mut errors| {
+                odds::remap_errors(&mut errors, &replacements);
+                errors
+            })?;
+            odds::remap_program(&mut program, &replacements);
+            program.verify_source(source).map_err(|message| {
+                vec![Span(0, 0).error(DiagnosticCode::InternalError, message)]
+            })?;
+            return Ok(program);
+        }
+    }
+    check_plain(source)
+}
+
+fn check_plain(source: &str) -> std::result::Result<ir::Program, Vec<Diagnostic>> {
     let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
     let file = parse::file(&tokens).map_err(|e| vec![e])?;
     let program = check::lower(file)?;
@@ -226,6 +248,17 @@ pub fn validate_declarations(bytes: &[u8]) -> std::result::Result<(), Vec<Diagno
     let source = lex::decode(bytes).map_err(|e| vec![e])?;
     let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
     let file = parse::file(&tokens).map_err(|e| vec![e])?;
+    if source.contains("odds") {
+        let (expanded, replacements) = odds::expand(source, &file).map_err(|e| vec![e])?;
+        if !replacements.is_empty() {
+            let expanded_tokens = lex::scan_text(&expanded).map_err(|e| vec![e])?;
+            let expanded_file = parse::file(&expanded_tokens).map_err(|e| vec![e])?;
+            return check::declarations_only(expanded_file).map_err(|mut errors| {
+                odds::remap_errors(&mut errors, &replacements);
+                errors
+            });
+        }
+    }
     check::declarations_only(file)
 }
 

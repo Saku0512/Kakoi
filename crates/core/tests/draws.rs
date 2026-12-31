@@ -798,3 +798,61 @@ fn set_stage_writes_require_real_membership_evidence() {
         assert_eq!(out, b"true\n", "{source}");
     }
 }
+
+#[test]
+fn exact_odds_preserves_independence_and_short_circuit_paths() {
+    let cases = [
+        ("odds { ?Die + ?Die == 7 }", "1/6\n"),
+        ("odds { let x:Die=?Die; x+x==7 }", "0\n"),
+        ("odds { ?bool && ?Die == 1 }", "1/12\n"),
+        ("odds { true }", "1\n"),
+        ("odds { ?Rarity == Rarity.C }", "1/20\n"),
+        ("odds { ?Die == 1 || ?Die == 1 }", "11/36\n"),
+    ];
+    for (expr, expected) in cases {
+        let source = format!(
+            "type Die is int[1..6];type Rarity is enum{{A @weight(70),B @weight(25),C @weight(5)}};fn main(){{print({expr});}}"
+        );
+        let program =
+            check(source.as_bytes()).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let mut output = Vec::new();
+        program
+            .interpret_with(&mut output, &mut Choices::from_ranks([]))
+            .unwrap();
+        assert_eq!(output, expected.as_bytes(), "{source}");
+    }
+}
+
+#[test]
+fn odds_rejects_failing_paths_and_runtime_captures() {
+    for (body, code) in [
+        ("odds { 1 / ?int[0..1] == 1 }", "InvalidOdds"),
+        ("odds { ?int == 1 }", "InvalidDomain"),
+        ("odds { d == 1 }", "InvalidOdds"),
+    ] {
+        let source = format!("fn main(){{let d:int=?int[1..2];print({body});}}");
+        assert_eq!(check(source.as_bytes()).unwrap_err().code, code, "{source}");
+    }
+    let source = b"type D is int[1..2]=>random;fn main(){print(odds{D(9)==1});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
+}
+
+#[test]
+fn odds_captures_only_closed_immutable_values() {
+    let source = b"type Die is int[1..6];fn main(){let one:int=1;let target:int=one;print(odds{?Die==target});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"type Die is int[1..6];fn main(){let target:int=?Die;print(odds{?Die==target});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+}
+
+#[test]
+fn odds_reports_an_exhausted_model_without_approximating() {
+    let source = b"fn main(){print(odds{?int[0..100001]==0});}";
+    assert_eq!(check(source).unwrap_err().code, "ResourceLimit");
+}

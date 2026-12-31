@@ -520,6 +520,10 @@ fn ignore_sigpipe() -> io::Result<()> {
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_init() {
     reset();
+    DRAWS.set(Some(Draws {
+        choices: Choices::from_env(),
+        populations: BTreeMap::new(),
+    }));
     output(ignore_sigpipe());
 }
 
@@ -540,7 +544,7 @@ pub extern "C" fn koi_v1_predicate_scope(instructions: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_seed(seed: u64) {
     DRAWS.set(Some(Draws {
-        choices: Choices::from_seed(seed),
+        choices: Choices::seeded_from_env(seed),
         populations: BTreeMap::new(),
     }));
 }
@@ -561,6 +565,14 @@ pub extern "C" fn koi_v1_line() {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_finish() {
+    DRAWS.with_borrow_mut(|state| {
+        if let Some(draws) = state.as_mut() {
+            draws
+                .choices
+                .finish()
+                .unwrap_or_else(|code| runtime_error(code));
+        }
+    });
     reset();
     output(io::stdout().flush())
 }

@@ -111,6 +111,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "fn main(){print(?int[1..6]);}",
             "範囲の上下限と空集合の扱いを確認してください。整数の抽選には有限で空でない集合が必要です。",
         ),
+        InvalidOdds => (
+            "An exact probability model has a failing or unproved path. Keep every choice finite and every modeled operation valid.",
+            "fn main(){print(odds { ?int[1..6] == 1 });}",
+            "すべての抽選経路が有限で、演算が失敗しないことを確認してください。",
+        ),
         InvalidCorrection => (
             "A boundary action produced a value outside its complete destination domain. Correct the action expression so every applied result is valid.",
             "type Money is int[0..100]{overflow=>value/2;};fn main(){print(Money(150));}",

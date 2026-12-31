@@ -181,7 +181,7 @@ CASES = [
          "accept", stdout=b"", exit_status=0),
     Case("odds", "Exact probability",
          b'fn main(){print(odds{true});}',
-         "unsupported", ((3, "UnsupportedExtension", 16, 20),)),
+         "accept", stdout=b"1\n", exit_status=0),
 ]
 
 # Selected adjacent obligations without a fixture. These do not count as passes.

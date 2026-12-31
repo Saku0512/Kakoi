@@ -284,6 +284,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             _ => "コンパイラの処理量が上限を超えました。",
         },
         InternalError => "コンパイラ内部の検証に失敗しました。",
+        InvalidOdds => "確率モデルに失敗または証明できない経路があります。",
     }
     .into()
 }

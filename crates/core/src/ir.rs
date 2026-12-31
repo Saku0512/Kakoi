@@ -1217,7 +1217,10 @@ impl Program {
     /// Use the supplied stream in execution order. Verification is independent
     /// of the stream and completes before the first observable effect.
     pub fn interpret_with(&self, out: impl Write, choices: &mut Choices) -> io::Result<()> {
-        self.execute(out, choices, None).map(drop)
+        self.execute(out, choices, None)?;
+        choices
+            .finish()
+            .map_err(|code| io::Error::other(RuntimeError(code)))
     }
 
     pub(crate) fn execute(

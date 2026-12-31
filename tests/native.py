@@ -482,6 +482,58 @@ esac""")
                 self.assertEqual(self.cli("kakoi", "run", self.src, "--seed", "1", mode),
                                  b"Saku 0\n")
 
+    def test_choice_trace_records_and_replays_across_engines(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            type P is array<bool>[len:2];
+            type E is enum{A @weight(3),B @weight(1)};
+            fn main(){if(false){print(?bool);}
+                let p:P=?P;let d:D=9;print(p,d,2?E);}""")
+        trace = self.root / "choices.trace"
+        expected = b"[false, true] 2 [A, B]\n"
+        for writer in ["--interpret", "-O0", "-O3"]:
+            with self.subTest(writer=writer):
+                self.assertEqual(self.cli("kakoi", "run", self.src, writer,
+                                          env={"KAKOI_TEST_RANKS": "1,1,0,3",
+                                               "KAKOI_TRACE_OUT": str(trace)}), expected)
+                lines = trace.read_text().splitlines()
+                self.assertEqual(lines[0], "KAKOI-TRACE-1")
+                self.assertEqual(len(lines), 5)
+                for reader in ["--interpret", *LEVELS]:
+                    self.assertEqual(self.cli("kakoi", "run", self.src, reader,
+                                              env={"KAKOI_TRACE_IN": str(trace),
+                                                   "KAKOI_TEST_RANKS": "invalid"}), expected)
+                trace.write_text("\n".join(lines + ["42:0"]) + "\n")
+                for reader in ["--interpret", "-O3"]:
+                    self.assertIn(b"InvalidRank", self.cli("kakoi", "run", self.src,
+                                                             reader, status=1,
+                                                             env={"KAKOI_TRACE_IN": str(trace)}))
+
+    def test_odds_is_exact_and_does_not_consume_live_choices(self):
+        self.src.write_text("""type Die is int[1..6];
+            fn main(){let target:int=1;
+                print(odds{?Die+?Die==7},odds{let x:Die=?Die;x+x==7},
+                      odds{?bool&&?Die==target},?Die);}""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TEST_RANKS": "0"}),
+                                 b"1/6 0 1/12 1\n")
+
+    def test_choice_trace_rejects_bad_header_missing_and_mismatched_draws(self):
+        self.src.write_text("fn main(){print(?bool);}")
+        trace = self.root / "bad.trace"
+        for contents, code in [("KAKOI-TRACE-2\n42:0\n", b"InvalidRank"),
+                               ("KAKOI-TRACE-1\n", b"ChoiceExhausted"),
+                               ("KAKOI-TRACE-1\n42:x\n", b"InvalidRank"),
+                               ("KAKOI-TRACE-1\n42:2\n", b"InvalidRank"),
+                               ("KAKOI-TRACE-1\n49:0\n", b"InvalidRank")]:
+            trace.write_text(contents)
+            for mode in ["--interpret", "-O3"]:
+                with self.subTest(contents=contents, mode=mode):
+                    self.assertIn(code, self.cli("kakoi", "run", self.src,
+                                                 mode, status=1,
+                                                 env={"KAKOI_TRACE_IN": str(trace)}))
+
     def test_record_field_corrections_follow_source_order(self):
         self.src.write_text("""type D is int[1..2]=>random;
             type R is struct{a:D;b:bool;};

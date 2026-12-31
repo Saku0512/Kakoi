@@ -746,7 +746,6 @@ impl<'a> Parser<'a> {
     }
 
     fn odds(&mut self, depth: usize) -> Result<()> {
-        self.extension();
         self.expect("odds")?;
         self.expect("{")?;
         while self.take("let") {
