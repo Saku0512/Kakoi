@@ -856,3 +856,15 @@ fn odds_reports_an_exhausted_model_without_approximating() {
     let source = b"fn main(){print(odds{?int[0..100001]==0});}";
     assert_eq!(check(source).unwrap_err().code, "ResourceLimit");
 }
+
+#[test]
+fn odds_can_use_an_independent_nested_probability() {
+    let source =
+        b"fn main(){print(odds{?bool && odds{?int[1..2]==1} == rational(1)/rational(2)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/2\n");
+}

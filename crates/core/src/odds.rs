@@ -120,7 +120,7 @@ fn model(
         "{prefix}\nfn main(){{{captures}{}let __odds_event:bool={event};print(__odds_event);}}",
         &block[..split]
     );
-    let program = super::check_plain(&program_source).map_err(|mut errors| {
+    let program = super::check_all(program_source.as_bytes()).map_err(|mut errors| {
         let mut error = errors.remove(0);
         if error.code == "UnknownName" || error.code == "UnsupportedExtension" {
             return problem(
