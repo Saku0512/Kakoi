@@ -504,9 +504,11 @@ esac""")
                                                    "KAKOI_TEST_RANKS": "invalid"}), expected)
                 trace.write_text("\n".join(lines + ["42:0"]) + "\n")
                 for reader in ["--interpret", "-O3"]:
-                    self.assertIn(b"InvalidRank", self.cli("kakoi", "run", self.src,
-                                                             reader, status=1,
-                                                             env={"KAKOI_TRACE_IN": str(trace)}))
+                    result = subprocess.run(
+                        ["kakoi", "run", self.src, reader], cwd=self.root,
+                        env={**self.env, "KAKOI_TRACE_IN": str(trace)}, capture_output=True)
+                    self.assertEqual((result.returncode, result.stdout), (1, expected))
+                    self.assertIn(b"InvalidRank", result.stderr)
 
     def test_odds_is_exact_and_does_not_consume_live_choices(self):
         self.src.write_text("""type Die is int[1..6];
