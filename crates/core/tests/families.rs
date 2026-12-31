@@ -1,4 +1,4 @@
-use kakoi_core::{BigInt, check, sampling::Choices};
+use kakoi_core::{BigInt, Span, check, sampling::Choices};
 
 fn run(source: &str, expected: &str) {
     let program = check(source.as_bytes()).unwrap_or_else(|error| panic!("{source}: {error:?}"));
@@ -150,6 +150,36 @@ fn irregular_member_builtin_corrections_require_membership() {
     );
     let invalid = format!("{declaration}fn main(){{let mut x:F=A(0);x+=?int[6];}}");
     assert!(check(invalid.as_bytes()).is_err());
+}
+
+#[test]
+fn function_family_updates_route_and_report_the_destination() {
+    let family = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};\
+        family F is A|B;";
+    run(
+        &format!(
+            "{family}fn grow()->F{{let mut x:F=A(0);x+=30;return x;}}\
+             fn main(){{let x:F=grow();print(typeof(x),x);}}"
+        ),
+        "B 19\n",
+    );
+    run(
+        &format!(
+            "{family}fn grow()->F{{let mut x:F=A(0);x=30;return x;}}\
+             fn main(){{let x:F=grow();print(typeof(x),x);}}"
+        ),
+        "B 19\n",
+    );
+    let strict = "type A is int[0..9]{overflow=>strict;underflow=>evolve(B);};\
+        type B is int[10..19]{underflow=>evolve(A);};family F is A|B;";
+    let source = format!("{strict}fn main(){{let mut x:F=A(0);x+=30;}}");
+    let error = check(source.as_bytes()).unwrap_err();
+    let at = source.rfind("x+=30").unwrap();
+    assert_eq!(error.code, "ConstraintViolation");
+    assert_eq!(error.span, Span(at, at + 1));
+    let uncalled = format!("{strict}fn bad()->F{{let mut x:F=A(0);x+=30;return x;}}fn main(){{}}");
+    assert!(check(uncalled.as_bytes()).is_err());
 }
 
 #[test]

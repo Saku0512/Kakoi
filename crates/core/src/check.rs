@@ -706,7 +706,7 @@ impl<'a> Checker<'a> {
             strict.policy = None;
             strict.correction = None;
             let checked = self.write(
-                *member_name,
+                Name(member_name.0, dest.1),
                 &strict,
                 Candidate {
                     name: None,
@@ -742,7 +742,7 @@ impl<'a> Checker<'a> {
                 .is_some_and(|bounds| bounds.contains(&value))
             {
                 let checked = self.write(
-                    *member_name,
+                    Name(member_name.0, dest.1),
                     &strict,
                     Candidate {
                         name: None,
@@ -776,7 +776,7 @@ impl<'a> Checker<'a> {
             };
             let Some((action, at)) = action else {
                 return self.write(
-                    *member_name,
+                    Name(member_name.0, dest.1),
                     &strict,
                     Candidate {
                         name: None,
@@ -799,7 +799,7 @@ impl<'a> Checker<'a> {
                 }
                 BoundaryAction::Strict => {
                     return self.write(
-                        *member_name,
+                        Name(member_name.0, dest.1),
                         &strict,
                         Candidate {
                             name: None,
@@ -813,7 +813,7 @@ impl<'a> Checker<'a> {
                     let hi = self.constant(*at, Value::Int(bounds.maximum().unwrap()))?;
                     let id = self.apply(*at, kind.op(), vec![candidate.id, lo, hi])?;
                     let corrected = self.write(
-                        *member_name,
+                        Name(member_name.0, dest.1),
                         &strict,
                         Candidate {
                             id,
@@ -834,7 +834,8 @@ impl<'a> Checker<'a> {
                 }
                 BoundaryAction::Respawn(expr) => {
                     let replacement = self.reset_expression(*at, expr, candidate, member)?;
-                    let corrected = self.write(*member_name, &strict, replacement)?;
+                    let corrected =
+                        self.write(Name(member_name.0, dest.1), &strict, replacement)?;
                     return self.write(
                         dest,
                         family,
@@ -847,7 +848,8 @@ impl<'a> Checker<'a> {
                 }
                 BoundaryAction::Custom(expr) => {
                     let replacement = self.boundary_expression(*at, expr, candidate, member)?;
-                    let corrected = self.write(*member_name, &strict, replacement)?;
+                    let corrected =
+                        self.write(Name(member_name.0, dest.1), &strict, replacement)?;
                     return self.write(
                         dest,
                         family,

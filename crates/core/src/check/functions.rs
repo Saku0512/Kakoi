@@ -1547,24 +1547,28 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
-                                if matches!(
-                                    record(
-                                        self.errors,
-                                        expected.guaranteed_by(
-                                            &result,
-                                            name.1,
-                                            &mut self.scalar.budget,
+                                if expected.family_members.is_none() {
+                                    if matches!(
+                                        record(
+                                            self.errors,
+                                            expected.guaranteed_by(
+                                                &result,
+                                                name.1,
+                                                &mut self.scalar.budget,
+                                            ),
                                         ),
-                                    ),
-                                    Some(false)
-                                ) {
-                                    self.scalar.proof_sites.insert(name.1);
+                                        Some(false)
+                                    ) {
+                                        self.scalar.proof_sites.insert(name.1);
+                                    }
+                                    self.scalar.destinations.insert(name.1, (*name, expected));
                                 }
-                                self.scalar.destinations.insert(name.1, (*name, expected));
                             }
                         } else {
                             self.require(name.1, &expected, &actual);
-                            if Self::compatible(&expected, &actual) {
+                            if Self::compatible(&expected, &actual)
+                                && expected.family_members.is_none()
+                            {
                                 self.write(*name, &expected, value.span, Some(&actual));
                             }
                         }
