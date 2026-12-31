@@ -335,6 +335,14 @@ pub(super) fn add_enum_aliases<'a>(domain: &mut Domain<'a>, types: &Types<'a>) {
             }
         }
     }
+    if let Some(element) = &mut domain.element {
+        add_enum_aliases(Rc::make_mut(element), types);
+    }
+    if let Some(fields) = &mut domain.fields {
+        for (_, field) in Rc::make_mut(fields) {
+            add_enum_aliases(field, types);
+        }
+    }
 }
 pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
     match member {
@@ -2138,7 +2146,8 @@ impl<'a> Checker<'a> {
         member: Name<'a>,
         span: Span,
     ) -> Option<Candidate<'a>> {
-        let d = record(&mut self.errors, resolve(&self.types, name))??;
+        let mut d = record(&mut self.errors, resolve(&self.types, name))??;
+        add_enum_aliases(&mut d, &self.types);
         if matches!(d.ty, Type::Enum(_)) && member.0 != "size" {
             self.errors.push(member.1.error(
                 DiagnosticCode::InvalidDomain,

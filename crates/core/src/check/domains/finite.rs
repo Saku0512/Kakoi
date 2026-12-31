@@ -715,6 +715,29 @@ pub(super) fn cover(
     }
 }
 
+// Set operands retain their own constraints and predicates. Carry known
+// aliases of the same enum into those operands when evaluating membership.
+fn admits_operand<'a>(
+    value: &Value,
+    parent: &Domain<'a>,
+    operand: &Domain<'a>,
+    functions: &predicates::ClosedFunctions<'a>,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Option<bool>> {
+    if parent.enum_origin.is_some() && parent.enum_origin == operand.enum_origin {
+        let mut enriched = operand.clone();
+        for name in parent.enum_names.iter() {
+            if !enriched.enum_names.contains(name) {
+                Arc::make_mut(&mut enriched.enum_names).push(*name);
+            }
+        }
+        admits(value, &enriched, functions, at, budget)
+    } else {
+        admits(value, operand, functions, at, budget)
+    }
+}
+
 pub(crate) fn admits<'a>(
     value: &Value,
     domain: &Domain<'a>,
@@ -789,20 +812,24 @@ pub(crate) fn admits<'a>(
                 matches!(value, Value::Array(_, values) if rules.violation(values).is_none())
             }
             ValidationStage::Set(op, left, right) => {
-                let Some(lhs) = admits(value, left, functions, at, budget)? else {
+                let Some(lhs) = admits_operand(value, domain, left, functions, at, budget)? else {
                     return Ok(None);
                 };
                 match op {
                     SetOp::Union if lhs => true,
                     SetOp::Intersection | SetOp::Difference if !lhs => false,
                     SetOp::Union | SetOp::Intersection => {
-                        let Some(rhs) = admits(value, right, functions, at, budget)? else {
+                        let Some(rhs) =
+                            admits_operand(value, domain, right, functions, at, budget)?
+                        else {
                             return Ok(None);
                         };
                         rhs
                     }
                     SetOp::Difference => {
-                        let Some(rhs) = admits(value, right, functions, at, budget)? else {
+                        let Some(rhs) =
+                            admits_operand(value, domain, right, functions, at, budget)?
+                        else {
                             return Ok(None);
                         };
                         !rhs

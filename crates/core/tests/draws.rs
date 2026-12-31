@@ -613,10 +613,30 @@ fn function_metadata_uses_complete_admitted_set() {
         .unwrap();
     assert_eq!(out, b"2 2\n");
 
-    let source = b"type E is enum{A @weight(2),B,C};type P is E where value!=E.A;fn f()->int{let n:int[2]=P::size;return n;}fn main(){print(P::size,f());}";
+    let source = b"type E is enum{A @weight(2),B,C};type Alias is E;type P is E where value!=base(Alias.A);fn f()->int{let n:int[2]=P::size;return n;}fn main(){print(P::size,f());}";
     let ir = check(source).unwrap();
     let mut out = Vec::new();
     ir.interpret_with(&mut out, &mut Choices::from_ranks([]))
         .unwrap();
     assert_eq!(out, b"2 2\n");
+
+    let source = b"type E is enum{A @weight(2),B,C};type Alias is E;type P is E where value!=base(Alias.A);fn main(){print(P::size);}";
+    let ir = check(source).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(out, b"2\n");
+}
+
+#[test]
+fn enum_aliases_remain_available_in_set_operands_and_aggregates() {
+    let source = b"type E is enum{A @weight(2),B,C};type Alias is E;type P is E where value!=base(Alias.A);type Q is E where value!=E.C;type U is P|Q;type R is struct{e:P;};type A is array<P>[len:1];fn main(){let r:R=?R;let a:A=?A;print(U::size,?U,?U,?U,r.e,a[0]);}";
+    let ir = check(source).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(
+        &mut out,
+        &mut Choices::from_ranks([0, 1, 0, 2, 3].map(BigInt::from)),
+    )
+    .unwrap();
+    assert_eq!(out, b"3 A B C B C\n");
 }
