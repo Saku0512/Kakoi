@@ -496,8 +496,9 @@ esac""")
                                           env={"KAKOI_TEST_RANKS": "1,1,0,3",
                                                "KAKOI_TRACE_OUT": str(trace)}), expected)
                 lines = trace.read_text().splitlines()
-                self.assertEqual(lines[0], "KAKOI-TRACE-1")
-                self.assertEqual(len(lines), 5)
+                self.assertEqual(lines[0], "KAKOI-TRACE-2")
+                self.assertRegex(lines[1], r"^program:[0-9a-f]{16}$")
+                self.assertEqual(len(lines), 6)
                 for reader in ["--interpret", *LEVELS]:
                     self.assertEqual(self.cli("kakoi", "run", self.src, reader,
                                               env={"KAKOI_TRACE_IN": str(trace),
@@ -521,14 +522,37 @@ esac""")
                                           env={"KAKOI_TEST_RANKS": "0"}),
                                  b"1/6 0 1/12 1\n")
 
+    def test_choice_trace_rejects_other_nominal_program_and_can_be_copied(self):
+        trace = self.root / "recorded.trace"
+        copied = self.root / "copied.trace"
+        self.src.write_text("type Choice is enum{A @weight(1),B @weight(1)};"
+                            "fn main(){print(?Choice);}")
+        self.assertEqual(self.cli("kakoi", "run", self.src, "--interpret",
+                                  env={"KAKOI_TEST_RANKS": "0",
+                                       "KAKOI_TRACE_OUT": str(trace)}), b"A\n")
+        self.assertEqual(self.cli("kakoi", "run", self.src, "-O3",
+                                  env={"KAKOI_TRACE_IN": str(trace),
+                                       "KAKOI_TRACE_OUT": str(copied)}), b"A\n")
+        self.assertEqual(copied.read_bytes(), trace.read_bytes())
+        self.src.write_text("type Choice is enum{C @weight(1),D @weight(1)};"
+                            "fn main(){print(?Choice);}")
+        for mode in ["--interpret", "-O3"]:
+            self.assertIn(b"InvalidRank", self.cli("kakoi", "run", self.src,
+                mode, status=1, env={"KAKOI_TRACE_IN": str(trace)}))
+
     def test_choice_trace_rejects_bad_header_missing_and_mismatched_draws(self):
         self.src.write_text("fn main(){print(?bool);}")
         trace = self.root / "bad.trace"
-        for contents, code in [("KAKOI-TRACE-2\n42:0\n", b"InvalidRank"),
-                               ("KAKOI-TRACE-1\n", b"ChoiceExhausted"),
-                               ("KAKOI-TRACE-1\n42:x\n", b"InvalidRank"),
-                               ("KAKOI-TRACE-1\n42:2\n", b"InvalidRank"),
-                               ("KAKOI-TRACE-1\n49:0\n", b"InvalidRank")]:
+        self.cli("kakoi", "run", self.src, "--interpret", env={
+            "KAKOI_TEST_RANKS": "0", "KAKOI_TRACE_OUT": str(trace)})
+        header, program, _ = trace.read_text().splitlines()
+        self.assertEqual(header, "KAKOI-TRACE-2")
+        prefix = f"{header}\n{program}\n"
+        for contents, code in [("KAKOI-TRACE-1\n42:0\n", b"InvalidRank"),
+                               (prefix, b"ChoiceExhausted"),
+                               (prefix + "42:x\n", b"InvalidRank"),
+                               (prefix + "42:2\n", b"InvalidRank"),
+                               (prefix + "49:0\n", b"InvalidRank")]:
             trace.write_text(contents)
             for mode in ["--interpret", "-O3"]:
                 with self.subTest(contents=contents, mode=mode):

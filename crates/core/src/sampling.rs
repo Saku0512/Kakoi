@@ -27,6 +27,13 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// Stable, non-security identity for a compiled source or KIR stream.
+pub fn trace_fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 impl Population {
     pub fn ty(&self) -> Type {
         match self {
@@ -187,6 +194,7 @@ pub struct Choices<'a> {
     model: bool,
     next: Option<Population>,
     visited: Vec<(Population, BigInt)>,
+    program_id: Option<u64>,
 }
 
 impl<'a> Choices<'a> {
@@ -195,13 +203,14 @@ impl<'a> Choices<'a> {
     pub fn from_env() -> Self {
         if let Some(path) = std::env::var_os("KAKOI_TRACE_IN") {
             return std::fs::read_to_string(path)
-                .map(Self::from_trace)
+                .map(|input| Self::from_trace(input).with_env_record())
                 .unwrap_or(Self {
                     source: Source::TraceError,
                     record: None,
                     model: false,
                     next: None,
                     visited: Vec::new(),
+                    program_id: None,
                 });
         }
         match std::env::var_os("KAKOI_TEST_RANKS") {
@@ -213,13 +222,14 @@ impl<'a> Choices<'a> {
     pub fn seeded_from_env(seed: u64) -> Self {
         if let Some(path) = std::env::var_os("KAKOI_TRACE_IN") {
             std::fs::read_to_string(path)
-                .map(Self::from_trace)
+                .map(|input| Self::from_trace(input).with_env_record())
                 .unwrap_or(Self {
                     source: Source::TraceError,
                     record: None,
                     model: false,
                     next: None,
                     visited: Vec::new(),
+                    program_id: None,
                 })
         } else {
             Self::from_seed(seed).with_env_record()
@@ -229,13 +239,7 @@ impl<'a> Choices<'a> {
     fn with_env_record(mut self) -> Self {
         if let Some(path) = std::env::var_os("KAKOI_TRACE_OUT") {
             match std::fs::File::create(path) {
-                Ok(mut file) => {
-                    if file.write_all(b"KAKOI-TRACE-1\n").is_ok() {
-                        self.record = Some(Box::new(file));
-                    } else {
-                        self.source = Source::Unavailable;
-                    }
-                }
+                Ok(file) => self.record = Some(Box::new(file)),
                 Err(_) => self.source = Source::Unavailable,
             }
         }
@@ -244,7 +248,7 @@ impl<'a> Choices<'a> {
 
     pub fn from_trace(input: String) -> Self {
         let mut lines = input.lines();
-        let source = if lines.next() == Some("KAKOI-TRACE-1") {
+        let source = if lines.next() == Some("KAKOI-TRACE-2") {
             Source::Trace(Box::new(
                 lines.map(str::to_owned).collect::<Vec<_>>().into_iter(),
             ))
@@ -257,6 +261,7 @@ impl<'a> Choices<'a> {
             model: false,
             next: None,
             visited: Vec::new(),
+            program_id: None,
         }
     }
 
@@ -272,6 +277,7 @@ impl<'a> Choices<'a> {
             model: false,
             next: None,
             visited: Vec::new(),
+            program_id: None,
         }
     }
 
@@ -287,6 +293,7 @@ impl<'a> Choices<'a> {
             model: false,
             next: None,
             visited: Vec::new(),
+            program_id: None,
         }
     }
 
@@ -316,6 +323,7 @@ impl<'a> Choices<'a> {
             model: false,
             next: None,
             visited: Vec::new(),
+            program_id: None,
         }
     }
 
@@ -333,7 +341,37 @@ impl<'a> Choices<'a> {
         &self.visited
     }
 
+    pub fn bind_program(&mut self, id: u64) -> Result<(), &'static str> {
+        if let Some(previous) = self.program_id {
+            return if previous == id {
+                Ok(())
+            } else {
+                Err("InvalidRank")
+            };
+        }
+        if let Source::Trace(lines) = &mut self.source {
+            if lines.next().as_deref() != Some(format!("program:{id:016x}").as_str()) {
+                return Err("InvalidRank");
+            }
+        }
+        if let Some(record) = &mut self.record {
+            write!(record, "KAKOI-TRACE-2\nprogram:{id:016x}\n")
+                .map_err(|_| "ChoiceUnavailable")?;
+        }
+        self.program_id = Some(id);
+        Ok(())
+    }
+
+    pub fn has_program(&self) -> bool {
+        self.program_id.is_some()
+    }
+
     pub fn draw(&mut self, population: &Population) -> Result<Value, &'static str> {
+        if (matches!(self.source, Source::Trace(_)) || self.record.is_some())
+            && self.program_id.is_none()
+        {
+            return Err("InvalidRank");
+        }
         let size = match population {
             Population::Bool => BigInt::from(2),
             Population::Int(set) => set
@@ -587,32 +625,36 @@ mod tests {
     #[test]
     fn versioned_trace_checks_population_order_and_unconsumed_entries() {
         let input = format!(
-            "KAKOI-TRACE-1\n{}:1\n{}:0\n",
+            "KAKOI-TRACE-2\nprogram:000000000000002a\n{}:1\n{}:0\n",
             hex(&Population::Bool.encode()),
             hex(&ints(&[(4, 5)]).encode())
         );
         let mut stream = Choices::from_trace(input.clone());
+        assert_eq!(stream.bind_program(42), Ok(()));
         assert_eq!(stream.draw(&Population::Bool), Ok(Value::Bool(true)));
         assert_eq!(stream.draw(&ints(&[(4, 5)])), Ok(Value::Int(4.into())));
         assert_eq!(stream.finish(), Ok(()));
         let mut extra = Choices::from_trace(input);
+        assert_eq!(extra.bind_program(42), Ok(()));
         assert_eq!(extra.draw(&Population::Bool), Ok(Value::Bool(true)));
         assert_eq!(extra.finish(), Err("InvalidRank"));
         for malformed in [
             "",
-            "KAKOI-TRACE-2\n42:0\n",
-            "KAKOI-TRACE-1\n42:x\n",
-            "KAKOI-TRACE-1\n42:2\n",
+            "KAKOI-TRACE-1\n42:0\n",
+            "KAKOI-TRACE-2\nprogram:000000000000002a\n42:x\n",
+            "KAKOI-TRACE-2\nprogram:000000000000002a\n42:2\n",
         ] {
             let mut stream = Choices::from_trace(malformed.to_owned());
+            let _ = stream.bind_program(42);
             assert_eq!(stream.draw(&Population::Bool), Err("InvalidRank"));
         }
-        let mut wrong = Choices::from_trace("KAKOI-TRACE-1\n42:0\n".to_owned());
+        let mut wrong =
+            Choices::from_trace("KAKOI-TRACE-2\nprogram:000000000000002a\n42:0\n".to_owned());
+        assert_eq!(wrong.bind_program(42), Ok(()));
         assert_eq!(wrong.draw(&ints(&[(0, 1)])), Err("InvalidRank"));
-        assert_eq!(
-            Choices::from_trace("KAKOI-TRACE-1\n".into()).draw(&Population::Bool),
-            Err("ChoiceExhausted")
-        );
+        let mut empty = Choices::from_trace("KAKOI-TRACE-2\nprogram:000000000000002a\n".into());
+        assert_eq!(empty.bind_program(42), Ok(()));
+        assert_eq!(empty.draw(&Population::Bool), Err("ChoiceExhausted"));
     }
 
     #[test]

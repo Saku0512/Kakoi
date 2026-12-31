@@ -549,6 +549,21 @@ pub extern "C" fn koi_v1_seed(seed: u64) {
     }));
 }
 
+/// Bind a trace to the compiled program before its first draw.
+#[unsafe(no_mangle)]
+pub extern "C" fn koi_v1_trace_program(id: u64) {
+    DRAWS.with_borrow_mut(|state| {
+        let draws = state.get_or_insert_with(|| Draws {
+            choices: Choices::from_env(),
+            populations: BTreeMap::new(),
+        });
+        draws
+            .choices
+            .bind_program(id)
+            .unwrap_or_else(|code| runtime_error(code));
+    });
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_print(id: u64, space: u8) {
     ARENA.with_borrow(|a| {

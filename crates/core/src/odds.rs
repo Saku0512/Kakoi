@@ -8,6 +8,7 @@ use crate::{
     parse::{File, Stmt},
     sampling::Choices,
 };
+use std::collections::HashSet;
 
 pub(crate) struct Replacement {
     old: Span,
@@ -18,7 +19,12 @@ fn problem(at: Span, code: DiagnosticCode, message: &str) -> Diagnostic {
     at.error(code, message)
 }
 
-fn declarations(source: &str, tokens: &[&Token<'_>]) -> String {
+fn declarations<'a>(
+    source: &str,
+    tokens: &[&Token<'_>],
+    file: &File<'a>,
+    block: &str,
+) -> (String, Vec<(&'a str, Span)>) {
     let mut result = String::new();
     let mut depth = 0usize;
     let mut start = None;
@@ -39,10 +45,120 @@ fn declarations(source: &str, tokens: &[&Token<'_>]) -> String {
             }
         }
     }
-    result
+    let mut candidates = Vec::new();
+    for function in &file.functions {
+        let Some(body) = &function.body else { continue };
+        let Some(start) = tokens
+            .windows(2)
+            .find(|pair| pair[0].raw == "fn" && pair[1].span == function.name.1)
+            .map(|pair| pair[0].span.0)
+        else {
+            continue;
+        };
+        candidates.push((function.name.0, Span(start, body.end.1)));
+    }
+    let mut reachable = HashSet::new();
+    let mut text = block.to_owned();
+    loop {
+        let mut changed = false;
+        for &(name, span) in &candidates {
+            if !reachable.contains(name) && calls(&text, name) {
+                reachable.insert(name);
+                text.push_str(&source[span.0..span.1]);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut helpers = Vec::new();
+    for (name, span) in candidates {
+        if !reachable.contains(name) {
+            continue;
+        }
+        let from = result.len();
+        result.push_str(&source[span.0..span.1]);
+        helpers.push((name, Span(from, result.len())));
+        result.push('\n');
+    }
+    (result, helpers)
 }
 
-fn captures(source: &str, file: &File<'_>, prefix: &str, at: Span) -> String {
+fn calls(text: &str, name: &str) -> bool {
+    lex::scan_text(text).is_ok_and(|tokens| {
+        tokens
+            .iter()
+            .filter(|token| token.kind != Kind::Trivia)
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| pair[0].raw == name && pair[1].raw == "(")
+    })
+}
+
+fn reachable_helpers<'a>(
+    prefix: &str,
+    helpers: &[(&'a str, Span)],
+    body: &str,
+) -> HashSet<&'a str> {
+    let mut reachable = HashSet::new();
+    let mut text = body.to_owned();
+    loop {
+        let mut changed = false;
+        for &(name, span) in helpers {
+            if !reachable.contains(name) && calls(&text, name) {
+                reachable.insert(name);
+                text.push_str(&prefix[span.0..span.1]);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    reachable
+}
+
+fn braces_before(tokens: &[&Token<'_>], pos: usize) -> Vec<usize> {
+    let mut braces = Vec::new();
+    for token in tokens.iter().take_while(|token| token.span.0 < pos) {
+        match token.raw {
+            "{" => braces.push(token.span.0),
+            "}" => {
+                braces.pop();
+            }
+            _ => {}
+        }
+    }
+    braces
+}
+
+fn bindings<'a>(statements: &'a [Stmt<'a>], found: &mut Vec<(&'a str, bool, Span, Span)>) {
+    for statement in statements {
+        match statement {
+            Stmt::Bind(mutable, name, _, value) => {
+                found.push((name.0, *mutable, name.1, value.span));
+            }
+            Stmt::If(_, arms) => {
+                for arm in arms {
+                    bindings(&arm.body, found);
+                }
+            }
+            Stmt::For(_, _, _, body) => bindings(body, found),
+            _ => {}
+        }
+    }
+}
+
+fn captures(
+    source: &str,
+    file: &File<'_>,
+    prefix: &str,
+    helpers: &[(&str, Span)],
+    tokens: &[&Token<'_>],
+    at: Span,
+    block: &str,
+) -> Result<(String, usize), Diagnostic> {
     let mut accepted = String::new();
     let entry = file
         .functions
@@ -59,33 +175,68 @@ fn captures(source: &str, file: &File<'_>, prefix: &str, at: Span) -> String {
                 .and_then(|_| file.entries.iter().find(|entry| at.0 < entry.end.1))
         });
     let Some(entry) = entry else {
-        return accepted;
+        return Ok((accepted, 0));
     };
-    for statement in &entry.body {
-        let Stmt::Bind(false, name, _, value) = statement else {
-            continue;
-        };
-        if value.span.1 >= at.0 {
+    let active = braces_before(tokens, at.0);
+    let mut found = Vec::new();
+    bindings(&entry.body, &mut found);
+    found.sort_by_key(|(_, _, name, _)| name.0);
+    let mut depth = 0;
+    let mut blocked = HashSet::new();
+    for (name, mutable, name_span, value_span) in found {
+        if value_span.1 >= at.0 {
             continue;
         }
-        let binding = format!("let {};", &source[name.1.0..value.span.1]);
-        let candidate = format!("{prefix}\nfn main(){{{accepted}{binding}print(true);}}");
-        if let Ok(program) = super::check_plain(&candidate) {
-            if !program
-                .0
-                .iter()
-                .any(|step| matches!(step.inst, Inst::Draw(_)))
-            {
-                accepted.push_str(&binding);
-            }
+        let scope = braces_before(tokens, name_span.0);
+        if scope.is_empty() || !active.starts_with(&scope) {
+            continue;
+        }
+        let nested = scope.len() - 1;
+        let binding = format!("let {};", &source[name_span.0..value_span.1]);
+        let opening = "if(true){".repeat(nested.saturating_sub(depth));
+        let candidate = format!(
+            "{prefix}\nfn main(){{{accepted}{opening}{binding}print(true);{}}}",
+            "}".repeat(nested)
+        );
+        let helper_call = file
+            .functions
+            .iter()
+            .any(|function| calls(&binding, function.name.0));
+        let closed = !mutable
+            && !helper_call
+            && super::check_plain(&candidate).is_ok_and(|program| {
+                !program.0.iter().any(|step| {
+                    matches!(step.inst, Inst::Draw(_))
+                        && !helpers
+                            .iter()
+                            .any(|(_, span)| span.0 <= step.span.0 && step.span.0 < span.1)
+                })
+            });
+        if closed {
+            accepted.push_str(&opening);
+            accepted.push_str(&binding);
+            depth = nested;
+            blocked.remove(name);
+        } else {
+            blocked.insert(name);
         }
     }
-    accepted
+    let block_tokens = lex::scan_text(block)?;
+    if block_tokens.iter().any(|token| blocked.contains(token.raw)) {
+        return Err(problem(
+            at,
+            DiagnosticCode::InvalidOdds,
+            "odds cannot capture runtime values",
+        ));
+    }
+    Ok((accepted, depth))
 }
 
 fn model(
     prefix: &str,
+    helpers: &[(&str, Span)],
     captures: &str,
+    capture_depth: usize,
     block: &str,
     at: Span,
     body_start: usize,
@@ -117,8 +268,9 @@ fn model(
         ));
     }
     let program_source = format!(
-        "{prefix}\nfn main(){{{captures}{}let __odds_event:bool={event};print(__odds_event);}}",
-        &block[..split]
+        "{prefix}\nfn main(){{{captures}{}let __odds_event:bool={event};print(__odds_event);{}}}",
+        &block[..split],
+        "}".repeat(capture_depth)
     );
     let program = super::check_all(program_source.as_bytes()).map_err(|mut errors| {
         let mut error = errors.remove(0);
@@ -146,8 +298,22 @@ fn model(
         }
         error
     })?;
+    let reachable = reachable_helpers(prefix, helpers, &format!("{captures}{block}"));
     for step in &program.0 {
+        let helper = helpers
+            .iter()
+            .find(|(_, span)| span.0 <= step.span.0 && step.span.0 < span.1);
         if matches!(step.inst, Inst::Draw(_))
+            && helper.is_some_and(|(name, _)| reachable.contains(name))
+        {
+            return Err(problem(
+                at,
+                DiagnosticCode::InvalidEffect,
+                "odds helper cannot hide a draw or random correction",
+            ));
+        }
+        if matches!(step.inst, Inst::Draw(_))
+            && helper.is_none()
             && !program_source[step.span.0..step.span.1].contains('?')
         {
             return Err(problem(
@@ -255,7 +421,6 @@ pub(crate) fn expand(
         .iter()
         .filter(|t| t.kind != Kind::Trivia && t.kind != Kind::End)
         .collect();
-    let prefix = declarations(source, &tokens);
     let mut ranges = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         if token.raw != "odds" || tokens.get(i + 1).is_none_or(|next| next.raw != "{") {
@@ -288,8 +453,38 @@ pub(crate) fn expand(
         if at.0 < last {
             continue;
         }
-        let captured = captures(source, file, &prefix, at);
-        let probability = model(&prefix, &captured, &source[start..end], at, start)?;
+        let (prefix, helpers) = declarations(source, &tokens, file, &source[start..end]);
+        if file.functions.iter().any(|function| {
+            function.body.as_ref().is_some_and(|body| {
+                function.name.1.0 < at.0
+                    && at.0 < body.end.1
+                    && helpers.iter().any(|(name, _)| *name == function.name.0)
+            })
+        }) {
+            return Err(problem(
+                at,
+                DiagnosticCode::ResourceLimit,
+                "recursive odds helper cannot be modeled",
+            ));
+        }
+        let (captured, depth) = captures(
+            source,
+            file,
+            &prefix,
+            &helpers,
+            &tokens,
+            at,
+            &source[start..end],
+        )?;
+        let probability = model(
+            &prefix,
+            &helpers,
+            &captured,
+            depth,
+            &source[start..end],
+            at,
+            start,
+        )?;
         let text = format!(
             "rational({})/rational({})",
             probability.numer(),

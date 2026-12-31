@@ -849,11 +849,57 @@ fn odds_captures_only_closed_immutable_values() {
 
     let source = b"type Die is int[1..6];fn main(){let target:int=?Die;print(odds{?Die==target});}";
     assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+
+    let source =
+        b"type Die is int[1..6];fn main(){if(true){let target:int=2;print(odds{?Die<target});}}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"type Die is int[1..6];fn main(){let target:int=1;if(true){let target:int=2;print(odds{?Die<target});}}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"type Die is int[1..6];fn main(){let target:int=1;if(true){let target:int=?Die;print(odds{?Die<target});}}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
 }
 
 #[test]
 fn odds_reports_an_exhausted_model_without_approximating() {
     let source = b"fn main(){print(odds{?int[0..100001]==0});}";
+    assert_eq!(check(source).unwrap_err().code, "ResourceLimit");
+}
+
+#[test]
+fn odds_accepts_pure_helpers_but_rejects_hidden_randomness() {
+    let source =
+        b"fn positive(x:int)->bool{return x>0;}fn main(){print(odds{positive(?int[0..1])});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/2\n");
+
+    let source = b"fn hidden()->bool{return ?bool;}fn main(){print(odds{hidden()});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
+
+    let source = b"fn chance()->rational{return odds{?bool};}fn main(){print(odds{chance()==rational(1)/rational(2)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+
+    let source = b"fn f()->bool{return odds{f()}==rational(1);}fn main(){print(f());}";
     assert_eq!(check(source).unwrap_err().code, "ResourceLimit");
 }
 
