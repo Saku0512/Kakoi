@@ -929,6 +929,19 @@ fn odds_distinguishes_type_names_from_runtime_values() {
         .interpret_with(&mut output, &mut Choices::from_ranks([]))
         .unwrap();
     assert_eq!(output, b"1\n");
+
+    use std::fmt::Write as _;
+    let mut bindings = String::new();
+    for i in 0..12 {
+        write!(bindings, "let x{i}:rational=odds{{true}};").unwrap();
+    }
+    let source = format!("fn main(){{{bindings}print(odds{{x11==rational(1)}});}}");
+    let program = check(source.as_bytes()).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
 }
 
 #[test]

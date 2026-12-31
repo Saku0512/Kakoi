@@ -288,6 +288,44 @@ fn blocked_reads(
     Ok(false)
 }
 
+fn closed_binding(
+    candidate: &str,
+    binding_start: usize,
+    binding: &str,
+    helpers: &[(&str, Span)],
+) -> Option<String> {
+    let (expanded, replacements) = if candidate.contains("odds") {
+        let tokens = lex::scan_text(candidate).ok()?;
+        let file = crate::parse::file(&tokens).ok()?;
+        expand(candidate, &file).ok()?
+    } else {
+        (candidate.to_owned(), Vec::new())
+    };
+    let mut program = super::check_plain(&expanded).ok()?;
+    remap_program(&mut program, &replacements);
+    if program.0.iter().any(|step| {
+        matches!(step.inst, Inst::Draw(_))
+            && !helpers
+                .iter()
+                .any(|(_, span)| span.0 <= step.span.0 && step.span.0 < span.1)
+    }) {
+        return None;
+    }
+    let end = binding_start + binding.len();
+    let mut rewritten = String::new();
+    let mut last = binding_start;
+    for replacement in replacements {
+        if replacement.old.0 < binding_start || replacement.old.1 > end {
+            continue;
+        }
+        rewritten.push_str(&binding[last - binding_start..replacement.old.0 - binding_start]);
+        rewritten.push_str(&expanded[replacement.new.0..replacement.new.1]);
+        last = replacement.old.1;
+    }
+    rewritten.push_str(&binding[last - binding_start..]);
+    Some(rewritten)
+}
+
 fn captures(
     source: &str,
     file: &File<'_>,
@@ -341,19 +379,16 @@ fn captures(
             .functions
             .iter()
             .any(|function| calls(&binding, function.name.0));
-        let closed = !mutable
-            && !helper_call
-            && super::check_all(candidate.as_bytes()).is_ok_and(|program| {
-                !program.0.iter().any(|step| {
-                    matches!(step.inst, Inst::Draw(_))
-                        && !helpers
-                            .iter()
-                            .any(|(_, span)| span.0 <= step.span.0 && step.span.0 < span.1)
-                })
-            });
-        if closed {
+        let modeled = (!mutable && !helper_call)
+            .then(|| {
+                let binding_start =
+                    prefix.len() + "\nfn main(){".len() + accepted.len() + opening.len();
+                closed_binding(&candidate, binding_start, &binding, helpers)
+            })
+            .flatten();
+        if let Some(modeled_binding) = modeled {
             accepted.push_str(&opening);
-            accepted.push_str(&binding);
+            accepted.push_str(&modeled_binding);
             depth = nested;
             blocked.remove(name);
         } else {
