@@ -725,17 +725,35 @@ fn admits_operand<'a>(
     at: Span,
     budget: &mut Budget,
 ) -> Result<Option<bool>> {
-    if parent.enum_origin.is_some() && parent.enum_origin == operand.enum_origin {
-        let mut enriched = operand.clone();
-        for name in parent.enum_names.iter() {
-            if !enriched.enum_names.contains(name) {
-                Arc::make_mut(&mut enriched.enum_names).push(*name);
+    fn inherit<'a>(
+        source: &Domain<'a>,
+        target: &mut Domain<'a>,
+        at: Span,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        budget.charge_domain(1, at)?;
+        if source.enum_origin.is_some() && source.enum_origin == target.enum_origin {
+            for name in source.enum_names.iter() {
+                if !target.enum_names.contains(name) {
+                    Arc::make_mut(&mut target.enum_names).push(*name);
+                }
             }
         }
-        admits(value, &enriched, functions, at, budget)
-    } else {
-        admits(value, operand, functions, at, budget)
+        if let (Some(source), Some(target)) = (&source.element, &mut target.element) {
+            inherit(source, Rc::make_mut(target), at, budget)?;
+        }
+        if let (Some(source), Some(target)) = (&source.fields, &mut target.fields) {
+            for (name, field) in Rc::make_mut(target) {
+                if let Some((_, source)) = source.iter().find(|(key, _)| key == name) {
+                    inherit(source, field, at, budget)?;
+                }
+            }
+        }
+        Ok(())
     }
+    let mut enriched = operand.clone();
+    inherit(parent, &mut enriched, at, budget)?;
+    admits(value, &enriched, functions, at, budget)
 }
 
 pub(crate) fn admits<'a>(

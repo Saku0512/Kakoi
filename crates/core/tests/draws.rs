@@ -630,7 +630,7 @@ fn function_metadata_uses_complete_admitted_set() {
 
 #[test]
 fn enum_aliases_remain_available_in_set_operands_and_aggregates() {
-    let source = b"type E is enum{A @weight(2),B,C};type Alias is E;type P is E where value!=base(Alias.A);type Q is E where value!=E.C;type U is P|Q;type R is struct{e:P;};type A is array<P>[len:1];fn main(){let r:R=?R;let a:A=?A;print(U::size,?U,?U,?U,r.e,a[0]);}";
+    let source = b"type E is enum{A @weight(2),B,C};type Alias is E;type P is E where value!=base(Alias.A);type Q is E where value!=E.C;type U is P|Q;type R is struct{e:P;};type S is R;type RU is R|S;type A is array<P>[len:1];type B is A;type AU is A|B;fn main(){let r:RU=?RU;let a:AU=?AU;print(U::size,?U,?U,?U,r.e,a[0]);}";
     let ir = check(source).unwrap();
     let mut out = Vec::new();
     ir.interpret_with(
