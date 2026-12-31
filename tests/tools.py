@@ -45,7 +45,8 @@ class Tools(unittest.TestCase):
             plans.append(plan.read_bytes())
             self.assertIn(b"NativeApply", plans[-1])
             plan.unlink()
-        self.assertEqual(*plans)
+        self.assertTrue(plans[1].startswith(plans[0]))
+        self.assertIn(b"Verified native scalar rewrites", plans[1])
 
     def test_fmt_stream_check_and_comments(self):
         raw = ('// 海\r\nfn main(){let s:string="} // a  b\\n";/*before*/print(s); // finish\r\n'
