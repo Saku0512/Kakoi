@@ -368,7 +368,11 @@ impl<'a> Checker<'a> {
                         };
                     }
                     Some((BoundaryAction::Builtin(kind), _)) if !refined => {
-                        if member.stages.has_predicates() {
+                        if member.stages.has_predicates()
+                            || member.integer.is_some()
+                            || member.stages.has_sets()
+                            || !bounds.contiguous()
+                        {
                             proven &= match (&side.lo, &side.hi) {
                                 (Some(a), Some(b)) if a == b => {
                                     let lo = bounds.minimum().unwrap().clone();
@@ -473,6 +477,107 @@ impl<'a> Checker<'a> {
         Ok(proven)
     }
 
+    // An exact candidate can establish a final family predicate even when
+    // the transition itself is dynamic. Follow only the selected actions and
+    // keep the original candidate through evolve edges.
+    fn family_final_value(
+        &mut self,
+        members: &[(Name<'a>, Domain<'a>)],
+        mut index: usize,
+        value: &BigInt,
+        refined: bool,
+    ) -> Result<Option<Value>> {
+        let mut visited = vec![false; members.len()];
+        loop {
+            self.budget.charge_domain(1, members[index].0.1)?;
+            if visited[index] {
+                return Ok(None);
+            }
+            visited[index] = true;
+            let member = &members[index].1;
+            let candidate = Value::Int(value.clone());
+            if predicates::replacement_satisfies(
+                &candidate,
+                member,
+                &self.predicate_functions,
+                &mut self.budget,
+            )? {
+                return Ok(Some(candidate));
+            }
+            let bounds = member.bounds.as_ref().unwrap();
+            let action = if bounds.minimum().is_some_and(|lo| value < lo) {
+                member.policy.as_ref().and_then(|p| p.underflow.as_ref())
+            } else if bounds.maximum().is_some_and(|hi| value > &hi) {
+                member.policy.as_ref().and_then(|p| p.overflow.as_ref())
+            } else {
+                None
+            };
+            if refined {
+                return Ok(None);
+            }
+            match action.map(|(action, _)| action) {
+                Some(BoundaryAction::Evolve(target)) => {
+                    let Some(next) = members.iter().position(|(name, _)| name.0 == target.0) else {
+                        return Ok(None);
+                    };
+                    index = next;
+                }
+                Some(BoundaryAction::Builtin(kind)) => {
+                    let Some(corrected) = kind
+                        .op()
+                        .eval(&[
+                            &candidate,
+                            &Value::Int(bounds.minimum().unwrap().clone()),
+                            &Value::Int(bounds.maximum().unwrap()),
+                        ])
+                        .ok()
+                    else {
+                        return Ok(None);
+                    };
+                    return Ok(predicates::replacement_satisfies(
+                        &corrected,
+                        member,
+                        &self.predicate_functions,
+                        &mut self.budget,
+                    )?
+                    .then_some(corrected));
+                }
+                Some(BoundaryAction::Respawn(expr)) => {
+                    let Node::Lit(replacement @ Value::Int(_)) = &expr.node else {
+                        return Ok(None);
+                    };
+                    return Ok(predicates::replacement_satisfies(
+                        replacement,
+                        member,
+                        &self.predicate_functions,
+                        &mut self.budget,
+                    )?
+                    .then(|| replacement.clone()));
+                }
+                Some(BoundaryAction::Custom(expr)) => {
+                    let result = predicates::evaluate_closed_value(
+                        expr,
+                        &candidate,
+                        member,
+                        &self.predicate_functions,
+                        &mut self.budget,
+                    )?;
+                    let Some(result) = result else {
+                        return Ok(None);
+                    };
+                    return Ok(predicates::replacement_satisfies(
+                        &result,
+                        member,
+                        &self.predicate_functions,
+                        &mut self.budget,
+                    )?
+                    .then_some(result));
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
     pub(super) fn family_route_dynamic(
         &mut self,
         dest: Name<'a>,
@@ -481,15 +586,6 @@ impl<'a> Checker<'a> {
         origin: Reg,
     ) -> Result<Candidate<'a>> {
         let members = family.family_members.as_ref().unwrap();
-        if family.stages.has_predicates() {
-            return Err(dest
-                .1
-                .error(
-                    DiagnosticCode::MissingEvidence,
-                    "cannot prove a dynamic family predicate after routing",
-                )
-                .in_flow(true));
-        }
         let refined = family.family_root != family.name;
         let start = candidate
             .name
@@ -502,6 +598,36 @@ impl<'a> Checker<'a> {
         };
         for index in starts {
             let exact = self.family_values(candidate.id, origin, &members[index].1, 0)?;
+            if family.stages.has_predicates() {
+                let proven = if let Some(values) = &exact {
+                    let mut all = true;
+                    for value in values {
+                        let final_value =
+                            self.family_final_value(members, index, value, refined)?;
+                        all &= match final_value {
+                            Some(final_value) => predicates::replacement_satisfies(
+                                &final_value,
+                                family,
+                                &self.predicate_functions,
+                                &mut self.budget,
+                            )?,
+                            None => false,
+                        };
+                    }
+                    all
+                } else {
+                    false
+                };
+                if !proven {
+                    return Err(dest
+                        .1
+                        .error(
+                            DiagnosticCode::MissingEvidence,
+                            "cannot prove a dynamic family predicate after routing",
+                        )
+                        .in_flow(true));
+                }
+            }
             let ranges = if let Some(values) = exact {
                 values
                     .into_iter()

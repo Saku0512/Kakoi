@@ -113,6 +113,46 @@ fn function_family_boundaries_prove_unnamed_values() {
 }
 
 #[test]
+fn dynamic_family_routes_prove_final_predicates() {
+    let declaration = "type A is int[0]{overflow=>evolve(B);};\
+        type B is int[1]{underflow=>evolve(A);};";
+    let body = "fn main(){let mut x:F=A(0);x+=?int[0|1];print(typeof(x),x);}";
+    let source = format!("{declaration}family F is A|B where value>=0;{body}");
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "A 0\n"), (1, "B 1\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+    let invalid = format!("{declaration}family F is A|B where value==0;{body}");
+    assert!(check(invalid.as_bytes()).is_err());
+
+    let predicate_member = "type A is int[0..2] where value%2==0 {overflow=>evolve(B);};\
+        type B is int[3]{underflow=>evolve(A);};family F is A|B;\
+        fn main(){let mut x:F=A(0);x+=?int[0|2];print(typeof(x),x);}";
+    let program = check(predicate_member.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "A 0\n"), (1, "A 2\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn irregular_member_builtin_corrections_require_membership() {
+    let declaration = "type A is int[0..4 step 2]{overflow=>wrap;underflow=>evolve(B);};\
+        type B is int[5]{underflow=>evolve(A);};family F is A|B;";
+    run(
+        &format!("{declaration}fn main(){{let mut x:F=A(0);x+=?int[5];print(typeof(x),x);}}"),
+        "A 0\n",
+    );
+    let invalid = format!("{declaration}fn main(){{let mut x:F=A(0);x+=?int[6];}}");
+    assert!(check(invalid.as_bytes()).is_err());
+}
+
+#[test]
 fn two_reads_of_the_same_family_value_share_an_origin() {
     run(
         "type A is int[0..9]{overflow=>evolve(B);};\
