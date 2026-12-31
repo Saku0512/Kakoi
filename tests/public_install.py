@@ -249,6 +249,7 @@ class PublicInstaller(unittest.TestCase):
         self.assertIn("Verifying release checksums", result.stdout)
         self.assertIn("Activating Kakoi", result.stdout)
         self.assertNotIn("\x1b", result.stdout + result.stderr)
+        self.assertNotIn("[#####]", result.stdout)
         self.assertEqual(self.log.read_text().splitlines()[:2],
                          ["https://saku0512.github.io/Kakoi/install.sh",
                           "https://github.com/Saku0512/Kakoi/releases/latest"])
@@ -281,7 +282,12 @@ class PublicInstaller(unittest.TestCase):
                     break
                 chunks.append(data)
             self.assertEqual(process.wait(timeout=30), 0)
-            self.assertIn(b"\x1b[1;36m", b"".join(chunks))
+            display = b"".join(chunks)
+            self.assertIn(b"\x1b[1;36m", display)
+            self.assertIn(b"KAKOI / compiler installer", display)
+            self.assertIn(b"[#----]", display)
+            self.assertIn(b"[#####]", display)
+            self.assertIn(b"[OK] Kakoi is ready", display)
         finally:
             os.close(master)
             if slave != -1:
