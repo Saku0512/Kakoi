@@ -891,6 +891,13 @@ fn odds_accepts_pure_helpers_but_rejects_hidden_randomness() {
     let source = b"fn hidden()->bool{return ?bool;}fn main(){print(odds{hidden()});}";
     assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
 
+    for source in [
+        &b"fn change()->bool{let mut x:int=0;x=1;return true;}fn main(){print(odds{change()});}"[..],
+        &b"fn noisy()->bool{print(1);return true;}fn main(){print(odds{noisy()});}"[..],
+    ] {
+        assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
+    }
+
     let source = b"fn chance()->rational{return odds{?bool};}fn main(){print(odds{chance()==rational(1)/rational(2)});}";
     let program = check(source).unwrap();
     let mut output = Vec::new();

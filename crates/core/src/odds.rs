@@ -150,6 +150,16 @@ fn bindings<'a>(statements: &'a [Stmt<'a>], found: &mut Vec<(&'a str, bool, Span
     }
 }
 
+fn helper_has_effect(statements: &[Stmt<'_>]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Bind(true, ..) | Stmt::Set(..) | Stmt::Update(..) => true,
+        Stmt::Call(name, _) => name.0 == "print",
+        Stmt::If(_, arms) => arms.iter().any(|arm| helper_has_effect(&arm.body)),
+        Stmt::For(_, _, _, body) => helper_has_effect(body),
+        _ => false,
+    })
+}
+
 fn captures(
     source: &str,
     file: &File<'_>,
@@ -454,6 +464,19 @@ pub(crate) fn expand(
             continue;
         }
         let (prefix, helpers) = declarations(source, &tokens, file, &source[start..end]);
+        if file.functions.iter().any(|function| {
+            helpers.iter().any(|(name, _)| *name == function.name.0)
+                && function
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| helper_has_effect(&body.body))
+        }) {
+            return Err(problem(
+                at,
+                DiagnosticCode::InvalidEffect,
+                "odds helper cannot mutate values or produce output",
+            ));
+        }
         if file.functions.iter().any(|function| {
             function.body.as_ref().is_some_and(|body| {
                 function.name.1.0 < at.0
