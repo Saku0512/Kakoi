@@ -28,9 +28,14 @@ fn declarations<'a>(
     let mut result = String::new();
     let mut depth = 0usize;
     let mut start = None;
+    let mut contains_odds = false;
     for token in tokens {
         if depth == 0 && token.raw == "type" {
             start = Some(token.span.0);
+            contains_odds = false;
+        }
+        if start.is_some() && token.raw == "odds" {
+            contains_odds = true;
         }
         if token.raw == "{" {
             depth += 1;
@@ -40,8 +45,10 @@ fn declarations<'a>(
         }
         if token.raw == ";" && depth == 0 {
             if let Some(begin) = start.take() {
-                result.push_str(&source[begin..token.span.1]);
-                result.push('\n');
+                if !contains_odds {
+                    result.push_str(&source[begin..token.span.1]);
+                    result.push('\n');
+                }
             }
         }
     }
@@ -557,7 +564,23 @@ pub(crate) fn expand(
             &source[start..end],
             at,
             start,
-        )?;
+        )
+        .map_err(|error| {
+            if error.code == "UnknownType"
+                && file
+                    .decls
+                    .iter()
+                    .any(|decl| error.message.contains(&format!("'{}'", decl.name.0)))
+            {
+                problem(
+                    at,
+                    DiagnosticCode::InvalidOdds,
+                    "odds depends on a type with an unmodeled probability predicate",
+                )
+            } else {
+                error
+            }
+        })?;
         let text = format!(
             "rational({})/rational({})",
             probability.numer(),

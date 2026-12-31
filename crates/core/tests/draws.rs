@@ -966,3 +966,12 @@ fn independent_diagnostics_take_priority_over_odds_model_errors() {
         "DuplicateBinding"
     );
 }
+
+#[test]
+fn odds_in_a_type_predicate_does_not_recursively_expand_its_own_declaration() {
+    let source = b"type T is int where odds{true}==rational(1);fn main(){}";
+    assert!(check(source).is_ok());
+
+    let source = b"type T is int[1..2] where odds{?T==1}>rational(0);fn main(){}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+}
