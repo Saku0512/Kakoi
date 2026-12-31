@@ -37,7 +37,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "var を let mut に書き換えてください。",
         ),
         UnsupportedExtension => (
-            "A required extension is disabled. This compiler enables none. Use a core operation such as a single draw instead of an odds calculation when you only need a sample.",
+            "A requested extension is unavailable. Exact odds is supported; check whether this compiler supports the feature you requested. Use a single draw when you only need one sample.",
             "fn main(){print(?bool);}",
             "この版では拡張機能を有効にできません。対応する基本機能で書き直してください。",
         ),

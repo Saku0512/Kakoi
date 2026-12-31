@@ -289,7 +289,7 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
 fn version(tool: &str) -> String {
     let target = Target::host().map_or("unsupported", |target| target.triple);
     format!(
-        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {target} | LLVM {LLVM} (required)",
+        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: odds | {target} | LLVM {LLVM} (required)",
         env!("CARGO_PKG_VERSION")
     )
 }

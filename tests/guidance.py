@@ -177,6 +177,12 @@ class Guidance(unittest.TestCase):
         self.assertEqual(record["message"],
                          "boundary policy is outside the supported compiler subset")
 
+    def test_version_and_extension_help_describe_supported_odds(self):
+        self.assertIn("extensions: odds", self.cli("--version"))
+        description = self.cli("explain", "UnsupportedExtension")
+        self.assertIn("Exact odds is supported", description)
+        self.assertNotIn("enables none", description)
+
     def test_help_io_and_json_precedence(self):
         help_text = self.cli("--help")
         self.assertIn("explain CODE", help_text)
