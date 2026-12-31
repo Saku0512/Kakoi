@@ -185,12 +185,12 @@ enum Source<'a> {
     Ranks(Box<dyn Iterator<Item = Option<BigInt>> + 'a>),
     Trace(Box<dyn Iterator<Item = String> + 'a>),
     TraceError,
-    Unavailable,
 }
 
 pub struct Choices<'a> {
     source: Source<'a>,
     record: Option<Box<dyn Write + 'a>>,
+    record_path: Option<std::ffi::OsString>,
     model: bool,
     next: Option<Population>,
     visited: Vec<(Population, BigInt)>,
@@ -207,6 +207,7 @@ impl<'a> Choices<'a> {
                 .unwrap_or(Self {
                     source: Source::TraceError,
                     record: None,
+                    record_path: None,
                     model: false,
                     next: None,
                     visited: Vec::new(),
@@ -226,6 +227,7 @@ impl<'a> Choices<'a> {
                 .unwrap_or(Self {
                     source: Source::TraceError,
                     record: None,
+                    record_path: None,
                     model: false,
                     next: None,
                     visited: Vec::new(),
@@ -237,12 +239,7 @@ impl<'a> Choices<'a> {
     }
 
     fn with_env_record(mut self) -> Self {
-        if let Some(path) = std::env::var_os("KAKOI_TRACE_OUT") {
-            match std::fs::File::create(path) {
-                Ok(file) => self.record = Some(Box::new(file)),
-                Err(_) => self.source = Source::Unavailable,
-            }
-        }
+        self.record_path = std::env::var_os("KAKOI_TRACE_OUT");
         self
     }
 
@@ -258,6 +255,7 @@ impl<'a> Choices<'a> {
         Self {
             source,
             record: None,
+            record_path: None,
             model: false,
             next: None,
             visited: Vec::new(),
@@ -274,6 +272,7 @@ impl<'a> Choices<'a> {
         Self {
             source: Source::Entropy(Box::new(reader)),
             record: None,
+            record_path: None,
             model: false,
             next: None,
             visited: Vec::new(),
@@ -290,6 +289,7 @@ impl<'a> Choices<'a> {
         Self {
             source: Source::Ranks(Box::new(ranks.into_iter().fuse().map(Some))),
             record: None,
+            record_path: None,
             model: false,
             next: None,
             visited: Vec::new(),
@@ -320,6 +320,7 @@ impl<'a> Choices<'a> {
         Self {
             source: Source::Ranks(Box::new(ranks)),
             record: None,
+            record_path: None,
             model: false,
             next: None,
             visited: Vec::new(),
@@ -354,6 +355,11 @@ impl<'a> Choices<'a> {
                 return Err("InvalidRank");
             }
         }
+        if let Some(path) = self.record_path.take() {
+            self.record = Some(Box::new(
+                std::fs::File::create(path).map_err(|_| "ChoiceUnavailable")?,
+            ));
+        }
         if let Some(record) = &mut self.record {
             write!(record, "KAKOI-TRACE-2\nprogram:{id:016x}\n")
                 .map_err(|_| "ChoiceUnavailable")?;
@@ -367,7 +373,9 @@ impl<'a> Choices<'a> {
     }
 
     pub fn draw(&mut self, population: &Population) -> Result<Value, &'static str> {
-        if (matches!(self.source, Source::Trace(_)) || self.record.is_some())
+        if (matches!(self.source, Source::Trace(_))
+            || self.record.is_some()
+            || self.record_path.is_some())
             && self.program_id.is_none()
         {
             return Err("InvalidRank");
@@ -381,7 +389,6 @@ impl<'a> Choices<'a> {
         };
         let rank = match &mut self.source {
             Source::TraceError => return Err("InvalidRank"),
-            Source::Unavailable => return Err("ChoiceUnavailable"),
             Source::Entropy(reader) => random_rank(reader, &size)?,
             Source::Ranks(ranks) => match ranks.next() {
                 Some(Some(rank)) => rank,
@@ -424,9 +431,6 @@ impl<'a> Choices<'a> {
     pub fn finish(&mut self) -> Result<(), &'static str> {
         if matches!(self.source, Source::TraceError) {
             return Err("InvalidRank");
-        }
-        if matches!(self.source, Source::Unavailable) {
-            return Err("ChoiceUnavailable");
         }
         if let Source::Trace(lines) = &mut self.source {
             if lines.next().is_some() {

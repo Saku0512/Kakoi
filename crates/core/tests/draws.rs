@@ -135,6 +135,7 @@ fn invalid_kir_does_not_write_a_trace_header() {
         return;
     }
     let path = std::env::temp_dir().join(format!("kakoi-invalid-trace-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "invalid_kir_does_not_write_a_trace_header"])
         .env(CHILD, "1")
@@ -143,8 +144,7 @@ fn invalid_kir_does_not_write_a_trace_header() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert_eq!(std::fs::read(&path).unwrap(), b"");
-    std::fs::remove_file(path).unwrap();
+    assert!(!path.exists());
 }
 
 #[test]
