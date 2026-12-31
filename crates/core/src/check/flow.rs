@@ -295,7 +295,6 @@ struct Flow<'c, 'a> {
     ranks: Vec<u32>,
     invalid: HashSet<Span>,
     witnesses: HashMap<usize, text::TextRules>,
-    metadata: HashMap<Span, Option<Fact>>,
     random_support: HashMap<Span, Fact>,
     closed: HashSet<(Span, &'static str)>,
 }
@@ -322,7 +321,6 @@ pub(super) fn function_body<'a>(
 fn new_flow<'c, 'a>(c: &'c mut Checker<'a>) -> Flow<'c, 'a> {
     Flow {
         witnesses: HashMap::new(),
-        metadata: HashMap::new(),
         random_support: HashMap::new(),
         invalid: c
             .errors
@@ -1252,29 +1250,13 @@ impl<'a> Flow<'_, 'a> {
                 };
                 same(fact)
             }
-            Node::Metadata(name, member) => {
-                if let Some(cached) = self.metadata.get(&e.span) {
-                    return Ok(same(cached.clone()));
-                }
-                if let Ok(Some(d)) = resolve(&self.c.types, *name) {
-                    if let Some(set) = d.rational {
-                        return Ok(same(set.metadata(member.0).map(Fact::exact)));
-                    }
-                }
-                let value = resolve(&self.c.types, *name)
-                    .ok()
-                    .flatten()
-                    .filter(|d| d.ty == Type::Int)
-                    .and_then(|d| d.bounds)
-                    .and_then(|s| match member.0 {
-                        "min" => s.minimum().cloned(),
-                        "max" => s.maximum(),
-                        _ => s.cardinality(),
-                    });
-                let value = value.map(|n| Fact::exact(Value::Int(n)));
-                self.metadata.insert(e.span, value.clone());
-                same(value)
-            }
+            Node::Metadata(..) => same(
+                self.c
+                    .metadata_values
+                    .get(&e.span)
+                    .cloned()
+                    .map(Fact::exact),
+            ),
             Node::Call(name, args) => {
                 let result = self.c.call_sigs.get(name.0).map(|sig| sig.result.clone());
                 let mut out = None;

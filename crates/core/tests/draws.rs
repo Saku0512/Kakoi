@@ -640,3 +640,35 @@ fn enum_aliases_remain_available_in_set_operands_and_aggregates() {
     .unwrap();
     assert_eq!(out, b"3 A B C B C\n");
 }
+
+#[test]
+fn flow_uses_the_exact_filtered_metadata_value() {
+    for (predicate, member, invalid, valid) in [
+        ("value!=2", "size", "0|3", "0|2"),
+        ("value>1", "min", "0|1", "0|2"),
+        ("value<3", "max", "0|3", "0|2"),
+    ] {
+        let build = |target: &str| {
+            format!(
+                "type P is int[1..3] where {predicate};fn f(b:bool)->int{{let mut n:int=0;if(b){{n=base(P::{member});}}let x:int[{target}]=n;return x;}}fn main(){{print(f(true));}}"
+            )
+        };
+        let invalid_source = build(invalid);
+        let errors = kakoi_core::validate(invalid_source.as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| matches!(error.code, "ConstraintViolation" | "MissingEvidence")),
+            "{invalid_source}: {errors:?}"
+        );
+        let valid_source = build(valid);
+        let ir = check(valid_source.as_bytes())
+            .unwrap_or_else(|error| panic!("{valid_source}: {error:?}"));
+        let mut output = Vec::new();
+        ir.interpret_with(&mut output, &mut Choices::from_ranks([]))
+            .unwrap();
+        assert_eq!(output, b"2\n");
+    }
+    let source = b"type P is int[1..3] where value!=2;fn main(){let mut n:int=0;for(i in int[0..1]){if(?bool){n=P::size;}}let x:int[0|3]=n;print(x);}";
+    assert!(check(source).is_err());
+}

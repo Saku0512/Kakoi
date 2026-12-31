@@ -2250,6 +2250,7 @@ impl<'a> Checker<'a> {
         };
         let result = self.emit_value(span, &value);
         let id = record(&mut self.errors, result)?;
+        self.metadata_values.insert(span, value);
         if matches!(d.ty, Type::Array(_) | Type::Record(_)) {
             self.aggregate_domains.insert(id, d.clone());
         }

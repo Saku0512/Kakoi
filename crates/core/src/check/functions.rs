@@ -959,7 +959,9 @@ impl<'a> Returns<'a, '_> {
                     ));
                     return None;
                 }
-                let constant = self.scalar.constant(expr.span, Value::Int(value?));
+                let value = Value::Int(value?);
+                self.scalar.metadata_values.insert(expr.span, value.clone());
+                let constant = self.scalar.constant(expr.span, value);
                 let id = record(self.errors, constant)?;
                 self.remember(expr.span, id);
                 if member.0 == "size" {

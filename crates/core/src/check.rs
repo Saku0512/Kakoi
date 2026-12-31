@@ -118,6 +118,7 @@ struct Checker<'a> {
     // diagnostic. An incomplete rank may revisit any of these sites.
     flow_sites: HashSet<usize>,
     constants: HashSet<Span>,
+    metadata_values: HashMap<Span, Value>,
     known_guards: HashMap<Span, bool>,
     empty_loops: HashSet<Span>,
     invalid_exprs: HashSet<Span>,
@@ -398,6 +399,7 @@ impl<'a> Checker<'a> {
             symbolic: false,
             flow_sites: HashSet::new(),
             constants: HashSet::new(),
+            metadata_values: HashMap::new(),
             known_guards: HashMap::new(),
             empty_loops: HashSet::new(),
             invalid_exprs: HashSet::new(),
