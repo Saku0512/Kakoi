@@ -448,6 +448,55 @@ fn model(
     Ok(result)
 }
 
+fn ranges(tokens: &[&Token<'_>]) -> Vec<(Span, usize, usize, usize)> {
+    let mut ranges = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if token.raw != "odds" || tokens.get(i + 1).is_none_or(|next| next.raw != "{") {
+            continue;
+        }
+        let mut depth = 0usize;
+        for next in tokens.iter().skip(i + 1) {
+            if next.raw == "{" {
+                depth += 1;
+            }
+            if next.raw == "}" {
+                depth -= 1;
+                if depth == 0 {
+                    ranges.push((token.span, tokens[i + 1].span.1, next.span.0, next.span.1));
+                    break;
+                }
+            }
+        }
+    }
+    ranges
+}
+
+pub(crate) fn erase(source: &str) -> Result<(String, Vec<Replacement>), Diagnostic> {
+    let scanned = lex::scan_text(source)?;
+    let tokens: Vec<_> = scanned
+        .iter()
+        .filter(|t| t.kind != Kind::Trivia && t.kind != Kind::End)
+        .collect();
+    let mut result = String::new();
+    let mut last = 0;
+    let mut replacements = Vec::new();
+    for (at, _, _, close) in ranges(&tokens) {
+        if at.0 < last {
+            continue;
+        }
+        result.push_str(&source[last..at.0]);
+        let start = result.len();
+        result.push_str("rational(0)");
+        replacements.push(Replacement {
+            old: Span(at.0, close),
+            new: Span(start, result.len()),
+        });
+        last = close;
+    }
+    result.push_str(&source[last..]);
+    Ok((result, replacements))
+}
+
 pub(crate) fn expand(
     source: &str,
     file: &File<'_>,
@@ -457,35 +506,10 @@ pub(crate) fn expand(
         .iter()
         .filter(|t| t.kind != Kind::Trivia && t.kind != Kind::End)
         .collect();
-    let mut ranges = Vec::new();
-    for (i, token) in tokens.iter().enumerate() {
-        if token.raw != "odds" || tokens.get(i + 1).is_none_or(|next| next.raw != "{") {
-            continue;
-        }
-        let mut depth = 0usize;
-        for (j, next) in tokens.iter().enumerate().skip(i + 1) {
-            if next.raw == "{" {
-                depth += 1;
-            }
-            if next.raw == "}" {
-                depth -= 1;
-                if depth == 0 {
-                    ranges.push((
-                        token.span,
-                        tokens[i + 1].span.1,
-                        next.span.0,
-                        next.span.1,
-                        j,
-                    ));
-                    break;
-                }
-            }
-        }
-    }
     let mut result = String::new();
     let mut last = 0usize;
     let mut replacements = Vec::new();
-    for (at, start, end, close, _) in ranges {
+    for (at, start, end, close) in ranges(&tokens) {
         if at.0 < last {
             continue;
         }

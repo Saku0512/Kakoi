@@ -858,7 +858,7 @@ fn odds_captures_only_closed_immutable_values() {
         .unwrap();
     assert_eq!(output, b"1/6\n");
 
-    let source = b"type Die is int[1..6];fn main(){let target:int=?Die;print(odds{?Die==target});}";
+    let source = b"type Die is int[1..6];fn main(){let target:Die=?Die;print(odds{?Die==target});}";
     assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
 
     let source =
@@ -878,7 +878,7 @@ fn odds_captures_only_closed_immutable_values() {
         .unwrap();
     assert_eq!(output, b"1/6\n");
 
-    let source = b"type Die is int[1..6];fn main(){let target:int=1;if(true){let target:int=?Die;print(odds{?Die<target});}}";
+    let source = b"type Die is int[1..6];fn main(){let target:int=1;if(true){let target:Die=?Die;print(odds{?Die<target});}}";
     assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
 }
 
@@ -943,4 +943,26 @@ fn odds_preserves_the_span_of_an_adjacent_operator() {
         assert_eq!(error.code, "InvalidOperation");
         assert_eq!(&source[error.span.0..error.span.1], b"+");
     }
+}
+
+#[test]
+fn independent_diagnostics_take_priority_over_odds_model_errors() {
+    let source = b"fn main(){let x:int=1;let x:int=2;print(odds{x==2});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "DuplicateBinding");
+    assert_eq!(&source[error.span.0..error.span.1], b"x");
+
+    let source = b"fn main(){let x:int=missing;print(odds{1/?int[0..1]==1});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "UnknownName");
+    assert_eq!(&source[error.span.0..error.span.1], b"missing");
+
+    let source = b"fn main(){print(rational(1)/odds{1/?int[0..1]==1});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+
+    let source = b"fn f()->rational{let x:int=1;let x:int=2;return odds{x==2};}";
+    assert_eq!(
+        kakoi_core::validate_declarations(source).unwrap_err()[0].code,
+        "DuplicateBinding"
+    );
 }

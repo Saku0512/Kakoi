@@ -210,7 +210,20 @@ pub fn check_all(bytes: &[u8]) -> std::result::Result<ir::Program, Vec<Diagnosti
     if source.contains("odds") {
         let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
         let file = parse::file(&tokens).map_err(|e| vec![e])?;
-        let (expanded, replacements) = odds::expand(source, &file).map_err(|e| vec![e])?;
+        let (skeleton, skeleton_replacements) = odds::erase(source).map_err(|e| vec![e])?;
+        let independent = if skeleton_replacements.is_empty() {
+            None
+        } else {
+            check_plain(&skeleton).err().map(|mut errors| {
+                odds::remap_errors(&mut errors, &skeleton_replacements);
+                errors
+            })
+        };
+        let (expanded, replacements) = odds::expand(source, &file).map_err(|error| {
+            independent
+                .filter(|errors| errors[0].phase <= 5 && errors[0].order() <= error.order())
+                .unwrap_or_else(|| vec![error])
+        })?;
         if !replacements.is_empty() {
             let mut program = check_plain(&expanded).map_err(|mut errors| {
                 odds::remap_errors(&mut errors, &replacements);
@@ -249,7 +262,24 @@ pub fn validate_declarations(bytes: &[u8]) -> std::result::Result<(), Vec<Diagno
     let tokens = lex::scan_text(source).map_err(|e| vec![e])?;
     let file = parse::file(&tokens).map_err(|e| vec![e])?;
     if source.contains("odds") {
-        let (expanded, replacements) = odds::expand(source, &file).map_err(|e| vec![e])?;
+        let (skeleton, skeleton_replacements) = odds::erase(source).map_err(|e| vec![e])?;
+        let independent = if skeleton_replacements.is_empty() {
+            None
+        } else {
+            let skeleton_tokens = lex::scan_text(&skeleton).map_err(|e| vec![e])?;
+            let skeleton_file = parse::file(&skeleton_tokens).map_err(|e| vec![e])?;
+            check::declarations_only(skeleton_file)
+                .err()
+                .map(|mut errors| {
+                    odds::remap_errors(&mut errors, &skeleton_replacements);
+                    errors
+                })
+        };
+        let (expanded, replacements) = odds::expand(source, &file).map_err(|error| {
+            independent
+                .filter(|errors| errors[0].phase <= 5 && errors[0].order() <= error.order())
+                .unwrap_or_else(|| vec![error])
+        })?;
         if !replacements.is_empty() {
             let expanded_tokens = lex::scan_text(&expanded).map_err(|e| vec![e])?;
             let expanded_file = parse::file(&expanded_tokens).map_err(|e| vec![e])?;
