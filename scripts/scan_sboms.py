@@ -29,6 +29,13 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def sbom_paths(source):
+    # The sealed Debian candidate is named sbom.spdx.json. Native release
+    # documents carry a target stem before .sbom.spdx.json.
+    return sorted(set(source.rglob("sbom.spdx.json")) |
+                  set(source.rglob("*.sbom.spdx.json")))
+
+
 def vex_statements(path):
     source = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(source, dict) or set(source) != {"schema", "statements"}
@@ -91,7 +98,7 @@ def scan(grype, path, reviews):
 def run(grype, source, output, count, review_path=VEX):
     output.mkdir(parents=True, exist_ok=True)
     reviews = vex_statements(review_path)
-    sboms = sorted(source.rglob("*.sbom.spdx.json"))
+    sboms = sbom_paths(source)
     if len(sboms) != count or any(path.is_symlink() for path in sboms):
         raise ValueError(f"expected {count} regular SPDX documents, got {len(sboms)}")
     version = json.loads(command(grype, "version", "-o", "json"))

@@ -52,6 +52,9 @@ class SCA(unittest.TestCase):
                     sca.run("grype", source, output, 1)
             with self.assertRaisesRegex(ValueError, "expected 2 regular SPDX"):
                 sca.run("grype", source, output, 2)
+            sealed = source / "sbom.spdx.json"
+            sealed.write_text("{}", encoding="utf-8")
+            self.assertEqual(sca.sbom_paths(source), [sealed, target])
 
     def test_impact_states_require_independent_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
