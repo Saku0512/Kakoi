@@ -117,6 +117,37 @@ fn invalid_kir_is_rejected_before_consuming_a_choice() {
 }
 
 #[test]
+fn invalid_kir_does_not_write_a_trace_header() {
+    const CHILD: &str = "KAKOI_INVALID_TRACE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let ir = Program(vec![Step {
+            span: Span(0, 1),
+            ty: Some(Type::Int),
+            inst: Inst::Draw(Population::Bool),
+        }]);
+        let mut choices = Choices::from_env();
+        assert_eq!(
+            ir.interpret_with(std::io::sink(), &mut choices)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("kakoi-invalid-trace-{}", std::process::id()));
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "invalid_kir_does_not_write_a_trace_header"])
+        .env(CHILD, "1")
+        .env("KAKOI_TRACE_OUT", &path)
+        .env_remove("KAKOI_TRACE_IN")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn invalid_draw_domains_are_not_executable() {
     for (expr, code) in [
         ("?int", "InvalidDomain"),

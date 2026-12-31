@@ -1217,13 +1217,6 @@ impl Program {
     /// Use the supplied stream in execution order. Verification is independent
     /// of the stream and completes before the first observable effect.
     pub fn interpret_with(&self, out: impl Write, choices: &mut Choices) -> io::Result<()> {
-        if !choices.has_program() {
-            choices
-                .bind_program(crate::sampling::trace_fingerprint(
-                    self.to_string().as_bytes(),
-                ))
-                .map_err(|code| io::Error::other(RuntimeError(code)))?;
-        }
         self.execute(out, choices, None)?;
         choices
             .finish()
@@ -1238,6 +1231,13 @@ impl Program {
     ) -> io::Result<Vec<Value>> {
         self.verify()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if !choices.has_program() {
+            choices
+                .bind_program(crate::sampling::trace_fingerprint(
+                    self.to_string().as_bytes(),
+                ))
+                .map_err(|code| io::Error::other(RuntimeError(code)))?;
+        }
         let _predicate_scope = predicate_scope(self.0.len());
         if self.has_functions() {
             return self.execute_functions(out, choices, capture);
