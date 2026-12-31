@@ -75,7 +75,7 @@ def wxs(payload, manifest, license_rtf=None):
     element(path_component, "Environment", Id="KakoiPath", Name="PATH", Action="set",
             Part="last", System="no", Permanent="no", Value="[INSTALLFOLDER]bin")
     optional = element(package, "Feature", Id="PathFeature", Title="Add Kakoi to user PATH",
-                       Description="Add the Kakoi bin directory to your user PATH", Level="2")
+                       Description="Add the Kakoi bin directory to your user PATH", Level="1")
     element(optional, "ComponentRef", Id="UserPath")
     ET.SubElement(package, f"{{{UI}}}WixUI", {"Id": "WixUI_FeatureTree",
                                                "InstallDirectory": "INSTALLFOLDER"})

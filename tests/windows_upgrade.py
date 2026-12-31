@@ -133,8 +133,7 @@ def main():
         mock_curl = root / "bin" / "curl.exe"
         installed = False
         try:
-            run("msiexec", "/i", str(current), "/qn", "/norestart",
-                "ADDLOCAL=Core,PathFeature")
+            run("msiexec", "/i", str(current), "/qn", "/norestart")
             installed = True
             copied = subprocess.run([manual_root / "bin/kakoi.exe", "upgrade"],
                                     env={**os.environ, "KAKOI_OFFLINE": "1"},
