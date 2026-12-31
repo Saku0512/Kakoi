@@ -77,6 +77,42 @@ fn family_origin_survives_a_typed_function_call() {
 }
 
 #[test]
+fn function_family_boundaries_prove_unnamed_values() {
+    let declarations = "type A is int[0]{overflow=>evolve(B);};\
+        type B is int[1]{underflow=>evolve(A);};family F is A|B;";
+    for function in [
+        "fn bad(x:int)->F{return x;}",
+        "fn bad(x:int)->F{let y:F=x;return y;}",
+        "fn bad(x:int)->F{return base(x);}",
+    ] {
+        let source = format!("{declarations}{function}fn main(){{}}");
+        assert!(check(source.as_bytes()).is_err(), "{source}");
+        assert!(
+            kakoi_core::validate_declarations(source.as_bytes()).is_err(),
+            "{source}"
+        );
+    }
+    run(
+        &format!(
+            "{declarations}fn make(x:int[0..1])->F{{return x;}}\
+             fn main(){{let x:int[0..1]=1;let y:F=make(x);print(typeof(y),y);}}"
+        ),
+        "B 1\n",
+    );
+    let predicate = "type Even is int[0..2] where value%2==0 {overflow=>evolve(Three);};\
+        type Three is int[3]{underflow=>evolve(Even);};family G is Even|Three;";
+    run(
+        &format!(
+            "{predicate}fn make(x:int[0])->G{{return x;}}\
+             fn main(){{let x:int[0]=0;let y:G=make(x);print(typeof(y),y);}}"
+        ),
+        "Even 0\n",
+    );
+    let invalid = format!("{predicate}fn bad(x:int[1])->G{{return x;}}fn main(){{}}");
+    assert!(check(invalid.as_bytes()).is_err());
+}
+
+#[test]
 fn two_reads_of_the_same_family_value_share_an_origin() {
     run(
         "type A is int[0..9]{overflow=>evolve(B);};\

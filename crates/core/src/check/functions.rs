@@ -875,7 +875,57 @@ impl<'a> Returns<'a, '_> {
         span: Span,
         actual: Option<&Domain<'a>>,
     ) -> Option<Option<Reg>> {
-        if domain.family_members.is_none() {
+        // A named member or family value can cross this boundary through the
+        // transition router. An unnamed value has no starting member, so its
+        // full domain still needs a flow proof before entering the family.
+        let unnamed_family_input =
+            domain.family_members.is_some() && actual.is_some_and(|actual| actual.name.is_none());
+        // A finite untagged domain may already be contained in the exact
+        // admitted family values, even when predicates prevent the ordinary
+        // interval proof from seeing that containment.
+        let finite_family_input = unnamed_family_input
+            && (domain.stages.has_predicates()
+                || domain.stages.has_sets()
+                || domain.integer.is_some())
+            && actual.is_some_and(|actual| {
+                let mut budget = self.scalar.budget.clone();
+                let admitted = domains::finite::values(
+                    domain,
+                    &self.scalar.predicate_functions,
+                    name.1,
+                    &mut budget,
+                    true,
+                );
+                let candidates = domains::finite::values(
+                    actual,
+                    &self.scalar.predicate_functions,
+                    name.1,
+                    &mut budget,
+                    true,
+                );
+                let (Ok(Some(admitted)), Ok(Some(candidates))) = (admitted, candidates) else {
+                    return false;
+                };
+                let admitted = admitted
+                    .into_iter()
+                    .filter_map(|value| match value {
+                        Value::Int(value) => Some(value),
+                        _ => None,
+                    })
+                    .collect::<HashSet<_>>();
+                let proven = candidates.into_iter().all(|value| match value {
+                    Value::Int(value) => admitted.contains(&value),
+                    _ => false,
+                });
+                if proven {
+                    self.scalar.budget = budget;
+                }
+                proven
+            });
+        if finite_family_input {
+            return Some(None);
+        }
+        if domain.family_members.is_none() || unnamed_family_input {
             self.scalar
                 .destinations
                 .insert(name.1, (name, domain.clone()));
@@ -884,7 +934,7 @@ impl<'a> Returns<'a, '_> {
             // A family completion is checked by the transition router when
             // the function body is lowered. Its candidate need not lie in
             // the union before the boundary action is applied.
-            if domain.family_members.is_some() {
+            if domain.family_members.is_some() && !unnamed_family_input {
                 return Some(None);
             }
             if let Some(actual) = actual {
