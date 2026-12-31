@@ -2919,7 +2919,12 @@ impl<'a> Checker<'a> {
             }
             None => rhs,
         };
-        let result = self.write(Name(dest.0, expr.span), &domain, candidate);
+        let result = self.write_with_origin(
+            Name(dest.0, expr.span),
+            &domain,
+            candidate,
+            Some(current.id),
+        );
         let Some(mut replacement) = record(&mut self.errors, result) else {
             return;
         };

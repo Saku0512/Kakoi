@@ -297,3 +297,36 @@ fn an_integer_envelope_does_not_make_an_empty_member_valid() {
         "InvalidDeclaration"
     );
 }
+
+#[test]
+fn nested_family_writes_use_the_active_member() {
+    let strict = "type A is int[0..9];\
+        type B is int[10..19]{underflow=>evolve(A);};family F is A|B;\
+        type Box is struct{item:F;};";
+    for body in [
+        "fn main(){let mut box:Box={item:A(0)};box.item=10;}",
+        "fn main(){let mut xs:array<F>=[A(0)];xs[0]=10;}",
+    ] {
+        assert!(
+            check(format!("{strict}{body}").as_bytes()).is_err(),
+            "{body}"
+        );
+    }
+    let evolving = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{underflow=>evolve(A);};family F is A|B;\
+        type Box is struct{item:F;};";
+    run(
+        &format!(
+            "{evolving}fn main(){{let mut box:Box={{item:A(0)}};\
+            box.item=10;print(typeof(box.item),box.item);}}"
+        ),
+        "B 10\n",
+    );
+    run(
+        &format!(
+            "{evolving}fn main(){{let mut xs:array<F>=[A(0)];\
+            xs[0]=10;print(typeof(xs[0]),xs[0]);}}"
+        ),
+        "B 10\n",
+    );
+}
