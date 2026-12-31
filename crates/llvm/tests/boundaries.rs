@@ -62,7 +62,7 @@ fn native_composite_weighted_and_random_draws_match_interpreter() {
 #[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
 fn filtered_set_random_corrections_replay_at_every_level() {
     use kakoi_core::{BigInt, sampling::Choices};
-    let source = b"type P is int[1..2] where value==1;type U is P|int[3];type R is U=>random;type D is int[1..3]=>random;fn main(){let a:D=2;let n:int[2]=base(a);print(n,?U,R(9));}";
+    let source = b"type P is int[1..2] where value==1;type U is P|int[3];type R is U=>random;type D is int[1..3]=>random;fn count()->int{return U::size;}fn main(){let a:D=2;let n:int[2]=base(a);print(count(),n,?U,R(9));}";
     let ir = kakoi_core::check(source).unwrap();
     for level in [
         Optimization::O0,
@@ -77,7 +77,7 @@ fn filtered_set_random_corrections_replay_at_every_level() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{level:?}: {output:?}");
-        assert_eq!(output.stdout, b"2 3 1\n");
+        assert_eq!(output.stdout, b"2 2 3 1\n");
         for seed in [0, 42, u64::MAX] {
             let seeded = TestDir::new("filtered-random-seeded");
             let exe = kakoi_llvm::emit_for_run(&ir, &seeded.0, level, Some(seed)).unwrap();

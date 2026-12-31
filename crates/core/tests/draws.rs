@@ -603,3 +603,20 @@ fn nested_random_corrections_cannot_hide_in_predicate_helpers() {
         assert_eq!(output, b"true\n");
     }
 }
+
+#[test]
+fn function_metadata_uses_complete_admitted_set() {
+    let source = b"type P is int[1..2] where value==1;type U is P|int[3];fn f()->int{return U::size;}fn main(){print(U::size,f());}";
+    let ir = check(source).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(out, b"2 2\n");
+
+    let source = b"type E is enum{A @weight(2),B,C};type P is E where value!=E.A;fn f()->int{let n:int[2]=P::size;return n;}fn main(){print(P::size,f());}";
+    let ir = check(source).unwrap();
+    let mut out = Vec::new();
+    ir.interpret_with(&mut out, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(out, b"2 2\n");
+}

@@ -926,17 +926,10 @@ impl<'a> Returns<'a, '_> {
             }
             Node::Metadata(name, member) => {
                 let d = record(self.errors, resolve(self.types, *name))??;
-                if let Type::Enum(_) = d.ty {
-                    if member.0 == "size" {
-                        return Some(Self::plain(Type::Int));
-                    }
-                    self.errors.push(member.1.error(
-                        DiagnosticCode::InvalidDomain,
-                        format!("enum '{}' has no {} metadata", name.0, member.0),
-                    ));
-                    return None;
-                }
-                if d.ty == Type::Rational {
+                if matches!(d.ty, Type::Enum(_) | Type::Rational)
+                    || d.stages.has_predicates()
+                    || d.stages.has_sets()
+                {
                     let value = self.scalar.metadata(*name, *member, expr.span);
                     self.errors.append(&mut self.scalar.errors);
                     let value = value?;
