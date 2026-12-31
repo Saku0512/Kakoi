@@ -209,7 +209,7 @@ fn model(
                         "odds population exceeds the model budget",
                     )
                 })?;
-                if count == 0 || count > 100_000 - paths {
+                if count == 0 || count > 100_000 - paths - pending.len() {
                     return Err(problem(
                         at,
                         DiagnosticCode::ResourceLimit,
@@ -221,6 +221,18 @@ fn model(
                     next.push(rank.into());
                     pending.push(next);
                 }
+            }
+            Err(error)
+                if matches!(
+                    error.to_string().as_str(),
+                    "ResourceLimit" | "RecursionLimit"
+                ) =>
+            {
+                return Err(problem(
+                    at,
+                    DiagnosticCode::ResourceLimit,
+                    "odds evaluation budget exceeded",
+                ));
             }
             Err(_) => {
                 return Err(problem(
