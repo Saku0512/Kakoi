@@ -5,7 +5,7 @@ use crate::{
     BigInt, Diagnostic, DiagnosticCode, Rational, Span,
     ir::{Inst, Program},
     lex::{self, Kind, Token},
-    parse::{File, Stmt},
+    parse::{Expr, File, Node, Stmt},
     sampling::Choices,
 };
 use std::collections::HashSet;
@@ -199,6 +199,89 @@ fn helper_has_effect(statements: &[Stmt<'_>]) -> bool {
     })
 }
 
+fn event_split(block: &str) -> Result<usize, Diagnostic> {
+    let tokens = lex::scan_text(block)?;
+    let mut depth = 0usize;
+    let mut split = 0usize;
+    for token in tokens
+        .iter()
+        .filter(|t| t.kind != Kind::Trivia && t.kind != Kind::End)
+    {
+        if matches!(token.raw, "{" | "(" | "[") {
+            depth += 1;
+        }
+        if matches!(token.raw, "}" | ")" | "]") {
+            depth = depth.saturating_sub(1);
+        }
+        if token.raw == ";" && depth == 0 {
+            split = token.span.1;
+        }
+    }
+    Ok(split)
+}
+
+fn blocked_read(
+    expr: &Expr<'_>,
+    source: &str,
+    blocked: &HashSet<&str>,
+    locals: &HashSet<&str>,
+    depth: usize,
+) -> bool {
+    match &expr.node {
+        Node::Read(name) => blocked.contains(name.0) && !locals.contains(name.0),
+        Node::Draw(..) | Node::Lit(_) | Node::Metadata(..) => false,
+        Node::Unsupported(_, "odds", _) => {
+            if depth >= 64 {
+                return true;
+            }
+            let expression = &source[expr.span.0..expr.span.1];
+            expression.find('{').is_none_or(|open| {
+                expression.rfind('}').is_none_or(|close| {
+                    blocked_reads(&expression[open + 1..close], blocked, depth + 1).unwrap_or(true)
+                })
+            })
+        }
+        Node::Array(elements) | Node::Apply(_, _, elements) | Node::Unsupported(_, _, elements) => {
+            elements
+                .iter()
+                .any(|e| blocked_read(e, source, blocked, locals, depth))
+        }
+        Node::Record(entries) => entries
+            .iter()
+            .any(|(_, e)| blocked_read(e, source, blocked, locals, depth)),
+        Node::Select(value, _, _) | Node::Membership(_, value, _) => {
+            blocked_read(value, source, blocked, locals, depth)
+        }
+        Node::Call(_, args) => args
+            .iter()
+            .any(|e| blocked_read(e, source, blocked, locals, depth)),
+        Node::Logic { terms, .. } => terms
+            .iter()
+            .any(|e| blocked_read(e, source, blocked, locals, depth)),
+    }
+}
+
+fn blocked_reads(block: &str, blocked: &HashSet<&str>, depth: usize) -> Result<bool, Diagnostic> {
+    let split = event_split(block)?;
+    let event = block[split..].trim();
+    let synthetic = format!(
+        "fn main(){{{}let __odds_event:bool={event};}}",
+        &block[..split]
+    );
+    let tokens = lex::scan_text(&synthetic)?;
+    let parsed = crate::parse::file(&tokens)?;
+    let mut locals = HashSet::new();
+    for statement in &parsed.entries[0].body {
+        if let Stmt::Bind(_, name, _, expr) = statement {
+            if blocked_read(expr, &synthetic, blocked, &locals, depth) {
+                return Ok(true);
+            }
+            locals.insert(name.0);
+        }
+    }
+    Ok(false)
+}
+
 fn captures(
     source: &str,
     file: &File<'_>,
@@ -271,8 +354,7 @@ fn captures(
             blocked.insert(name);
         }
     }
-    let block_tokens = lex::scan_text(block)?;
-    if block_tokens.iter().any(|token| blocked.contains(token.raw)) {
+    if blocked_reads(block, &blocked, 0).unwrap_or(true) {
         return Err(problem(
             at,
             DiagnosticCode::InvalidOdds,
@@ -291,24 +373,8 @@ fn model(
     at: Span,
     body_start: usize,
 ) -> Result<Rational, Diagnostic> {
-    let tokens = lex::scan_text(block)
+    let split = event_split(block)
         .map_err(|_| problem(at, DiagnosticCode::InvalidOdds, "invalid odds body"))?;
-    let mut depth = 0usize;
-    let mut split = 0usize;
-    for token in tokens
-        .iter()
-        .filter(|t| t.kind != Kind::Trivia && t.kind != Kind::End)
-    {
-        if matches!(token.raw, "{" | "(" | "[") {
-            depth += 1;
-        }
-        if matches!(token.raw, "}" | ")" | "]") {
-            depth = depth.saturating_sub(1);
-        }
-        if token.raw == ";" && depth == 0 {
-            split = token.span.1;
-        }
-    }
     let event = block[split..].trim();
     if event.is_empty() {
         return Err(problem(

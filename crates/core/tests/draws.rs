@@ -888,6 +888,25 @@ fn odds_rejects_failing_paths_and_runtime_captures() {
 }
 
 #[test]
+fn odds_distinguishes_type_names_from_runtime_values() {
+    let source = b"type Die is int[1..6];fn main(){let Die:int=?int[1..2];print(odds{?Die==1});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"fn main(){let x:int=?int[0..1];print(odds{let x:int=1;x==1});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+}
+
+#[test]
 fn odds_captures_only_closed_immutable_values() {
     let source = b"type Die is int[1..6];fn main(){let one:int=1;let target:int=one;print(odds{?Die==target});}";
     let program = check(source).unwrap();
