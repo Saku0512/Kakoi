@@ -1557,7 +1557,11 @@ fn validate_family<'a>(
         }
         // A set involving a predicate has no interval envelope. Its finite
         // admitted values still provide an exact routing boundary.
-        if member.bounds.is_none() || member.stages.has_predicates() {
+        if member.bounds.is_none()
+            || member.stages.has_predicates()
+            || member.integer.is_some()
+            || member.stages.has_sets()
+        {
             match record(
                 errors,
                 finite::values(&member, functions, name.1, budget, true),

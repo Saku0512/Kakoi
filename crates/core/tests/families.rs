@@ -287,3 +287,13 @@ fn finite_set_member_can_join_a_family() {
         assert_eq!(out, expected.as_bytes());
     }
 }
+
+#[test]
+fn an_integer_envelope_does_not_make_an_empty_member_valid() {
+    let source = "type A is int[0..2 step 2]&int[1]{overflow=>evolve(B);};\
+        type B is int[2]{underflow=>evolve(A);};family F is A|B;fn main(){}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "InvalidDeclaration"
+    );
+}
