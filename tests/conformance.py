@@ -305,7 +305,7 @@ class Conformance(unittest.TestCase):
                 (b"\xe3\x80", 1, "InvalidEncoding"),
                 (b"fn main(){let x:int=1;x=2;}", 1, "NotMutable"),
                 (b"type T is int[1..3]{overflow=>random;};fn main(){}", 3, "UnsupportedCore"),
-                (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
+                (b"fn main(){print(typeof(1));}", 3, "UnsupportedExtension"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
             ]:
                 with self.subTest(tool=tool, code=code):
@@ -663,8 +663,8 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         self.assert_rejected("fn main(x:int){if (true) {", 1, "SyntaxError", "")
         self.assert_rejected("fn main(){print(?int[bad]);}",
                              1, "SyntaxError", "bad")
-        self.assert_rejected("fn main(){if(false){let n:int=odds{true};}}",
-                             3, "UnsupportedExtension", "odds")
+        self.assert_rejected("fn main(){if(false){let value:int=odds{true};}}",
+                             1, "WrongType", "value")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/full")
     def test_cli_output_errors(self):
@@ -951,7 +951,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             (b"fn main(){let x:int=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
             (b"type T is int[1..3]{overflow=>random;};fn main(){}", b"UnsupportedCore", 3),
-            (b"fn main(){let x:int=odds{true};}", b"UnsupportedExtension", 3),
+            (b"fn main(){print(typeof(1));}", b"UnsupportedExtension", 3),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:
             self.src.write_bytes(data)

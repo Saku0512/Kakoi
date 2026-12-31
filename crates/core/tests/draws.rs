@@ -117,6 +117,37 @@ fn invalid_kir_is_rejected_before_consuming_a_choice() {
 }
 
 #[test]
+fn invalid_kir_does_not_write_a_trace_header() {
+    const CHILD: &str = "KAKOI_INVALID_TRACE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let ir = Program(vec![Step {
+            span: Span(0, 1),
+            ty: Some(Type::Int),
+            inst: Inst::Draw(Population::Bool),
+        }]);
+        let mut choices = Choices::from_env();
+        assert_eq!(
+            ir.interpret_with(std::io::sink(), &mut choices)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("kakoi-invalid-trace-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "invalid_kir_does_not_write_a_trace_header"])
+        .env(CHILD, "1")
+        .env("KAKOI_TRACE_OUT", &path)
+        .env_remove("KAKOI_TRACE_IN")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(!path.exists());
+}
+
+#[test]
 fn invalid_draw_domains_are_not_executable() {
     for (expr, code) in [
         ("?int", "InvalidDomain"),
@@ -797,4 +828,246 @@ fn set_stage_writes_require_real_membership_evidence() {
             .unwrap();
         assert_eq!(out, b"true\n", "{source}");
     }
+}
+
+#[test]
+fn exact_odds_preserves_independence_and_short_circuit_paths() {
+    let cases = [
+        ("odds { ?Die + ?Die == 7 }", "1/6\n"),
+        ("odds { let x:Die=?Die; x+x==7 }", "0\n"),
+        ("odds { ?bool && ?Die == 1 }", "1/12\n"),
+        ("odds { true }", "1\n"),
+        ("odds { ?Rarity == Rarity.C }", "1/20\n"),
+        ("odds { ?Die == 1 || ?Die == 1 }", "11/36\n"),
+    ];
+    for (expr, expected) in cases {
+        let source = format!(
+            "type Die is int[1..6];type Rarity is enum{{A @weight(70),B @weight(25),C @weight(5)}};fn main(){{print({expr});}}"
+        );
+        let program =
+            check(source.as_bytes()).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let mut output = Vec::new();
+        program
+            .interpret_with(&mut output, &mut Choices::from_ranks([]))
+            .unwrap();
+        assert_eq!(output, expected.as_bytes(), "{source}");
+    }
+}
+
+#[test]
+fn odds_rejects_failing_paths_and_runtime_captures() {
+    for (body, code) in [
+        ("odds { 1 / ?int[0..1] == 1 }", "InvalidOdds"),
+        ("odds { ?int == 1 }", "InvalidDomain"),
+        ("odds { d == 1 }", "InvalidOdds"),
+    ] {
+        let source = format!("fn main(){{let d:int=?int[1..2];print({body});}}");
+        assert_eq!(check(source.as_bytes()).unwrap_err().code, code, "{source}");
+    }
+    let source = b"type D is int[1..2]=>random;fn main(){print(odds{D(9)==1});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
+
+    let source = b"fn main(){print(odds{1/?int[0..1]==1});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "InvalidOdds");
+    assert!(
+        error.message.contains("ranks [0]: ZeroDivisor"),
+        "{error:?}"
+    );
+
+    let source = b"fn main(){print(odds{missing==1});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "UnknownName");
+    assert_eq!(&source[error.span.0..error.span.1], b"missing");
+
+    let source = b"fn f(x:int)->rational{return odds{?int[1..2]==x};}fn main(){print(f(1));}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+
+    let source = b"fn main(){for(i in int[1..2]){print(odds{?int[1..2]==i});}}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+}
+
+#[test]
+fn odds_distinguishes_type_names_from_runtime_values() {
+    let source = b"type Die is int[1..6];fn main(){let Die:int=?int[1..2];print(odds{?Die==1});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"fn main(){let x:int=?int[0..1];print(odds{let x:int=1;x==1});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+
+    let source =
+        b"fn main(){let x:int=?int[0..1];print(odds{let x:int=1;odds{x==1}==rational(1)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+
+    let source = b"fn main(){print(odds{let __odds_event:bool=?bool;__odds_event});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/2\n");
+
+    let source = b"fn main(){let p:rational=odds{true};print(odds{p==rational(1)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+
+    use std::fmt::Write as _;
+    let mut bindings = String::new();
+    for i in 0..50 {
+        write!(bindings, "let x{i}:rational=odds{{true}};").unwrap();
+    }
+    let source = format!("fn main(){{{bindings}print(odds{{x49==rational(1)}});}}");
+    let program = check(source.as_bytes()).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+}
+
+#[test]
+fn odds_captures_only_closed_immutable_values() {
+    let source = b"type Die is int[1..6];fn main(){let one:int=1;let target:int=one;print(odds{?Die==target});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"type Die is int[1..6];fn main(){let target:Die=?Die;print(odds{?Die==target});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+
+    let source =
+        b"type Die is int[1..6];fn main(){if(true){let target:int=2;print(odds{?Die<target});}}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"type Die is int[1..6];fn main(){let target:int=1;if(true){let target:int=2;print(odds{?Die<target});}}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/6\n");
+
+    let source = b"type Die is int[1..6];fn main(){let target:int=1;if(true){let target:Die=?Die;print(odds{?Die<target});}}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+}
+
+#[test]
+fn odds_reports_an_exhausted_model_without_approximating() {
+    let source = b"fn main(){print(odds{?int[0..100001]==0});}";
+    assert_eq!(check(source).unwrap_err().code, "ResourceLimit");
+}
+
+#[test]
+fn odds_accepts_pure_helpers_but_rejects_hidden_randomness() {
+    let source =
+        b"fn positive(x:int)->bool{return x>0;}fn main(){print(odds{positive(?int[0..1])});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/2\n");
+
+    let source = b"fn hidden()->bool{return ?bool;}fn main(){print(odds{hidden()});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
+
+    for source in [
+        &b"fn change()->bool{let mut x:int=0;x=1;return true;}fn main(){print(odds{change()});}"[..],
+        &b"fn noisy()->bool{print(1);return true;}fn main(){print(odds{noisy()});}"[..],
+    ] {
+        assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
+    }
+
+    let source = b"fn chance()->rational{return odds{?bool};}fn main(){print(odds{chance()==rational(1)/rational(2)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+
+    let source = b"fn f()->bool{return odds{f()}==rational(1);}fn main(){print(f());}";
+    assert_eq!(check(source).unwrap_err().code, "ResourceLimit");
+}
+
+#[test]
+fn odds_can_use_an_independent_nested_probability() {
+    let source =
+        b"fn main(){print(odds{?bool && odds{?int[1..2]==1} == rational(1)/rational(2)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/2\n");
+}
+
+#[test]
+fn odds_preserves_the_span_of_an_adjacent_operator() {
+    for source in [
+        &b"fn main(){print(odds{true}+1);}"[..],
+        &b"fn main(){print(1+odds{true});}"[..],
+    ] {
+        let error = check(source).unwrap_err();
+        assert_eq!(error.code, "InvalidOperation");
+        assert_eq!(&source[error.span.0..error.span.1], b"+");
+    }
+}
+
+#[test]
+fn independent_diagnostics_take_priority_over_odds_model_errors() {
+    let source = b"fn main(){let x:int=1;let x:int=2;print(odds{x==2});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "DuplicateBinding");
+    assert_eq!(&source[error.span.0..error.span.1], b"x");
+
+    let source = b"fn main(){let x:int=missing;print(odds{1/?int[0..1]==1});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "UnknownName");
+    assert_eq!(&source[error.span.0..error.span.1], b"missing");
+
+    let source = b"fn main(){print(rational(1)/odds{1/?int[0..1]==1});}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+
+    let source = b"fn f()->rational{let x:int=1;let x:int=2;return odds{x==2};}";
+    assert_eq!(
+        kakoi_core::validate_declarations(source).unwrap_err()[0].code,
+        "DuplicateBinding"
+    );
+}
+
+#[test]
+fn odds_in_a_type_predicate_does_not_recursively_expand_its_own_declaration() {
+    let source = b"type T is int where odds{true}==rational(1);fn main(){}";
+    assert!(check(source).is_ok());
+
+    let source = b"type T is int[1..2] where odds{?T==1}>rational(0);fn main(){}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
 }

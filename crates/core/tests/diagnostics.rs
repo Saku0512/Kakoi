@@ -314,8 +314,8 @@ fn validate_disabled_syntax_and_contextual_policies() {
     }
     reject(
         "fn main(){if(false){let x:int=odds{true};}}",
-        "UnsupportedExtension",
-        "odds",
+        "WrongType",
+        "x",
     );
 }
 
@@ -343,7 +343,6 @@ fn well_formed_features_still_stop_before_lowering() {
         "type T is int @expires(10s) @writes(2);",
         "family Living is A | B | C;",
         "fn main(){print(typeof(a));}",
-        "fn main(){print(odds{let x:int=?int[1..3];x==1});}",
     ] {
         assert_eq!(
             check(src.as_bytes()).unwrap_err().code,
@@ -351,6 +350,7 @@ fn well_formed_features_still_stop_before_lowering() {
             "{src}"
         )
     }
+    assert!(check(b"fn main(){print(odds{let x:int=?int[1..3];x==1});}").is_ok());
 }
 
 #[test]

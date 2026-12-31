@@ -37,7 +37,7 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "var を let mut に書き換えてください。",
         ),
         UnsupportedExtension => (
-            "A required extension is disabled. This compiler enables none. Use a core operation such as a single draw instead of an odds calculation when you only need a sample.",
+            "A requested extension is unavailable. Exact odds is supported; check whether this compiler supports the feature you requested. Use a single draw when you only need one sample.",
             "fn main(){print(?bool);}",
             "この版では拡張機能を有効にできません。対応する基本機能で書き直してください。",
         ),
@@ -110,6 +110,11 @@ pub fn source(code: DiagnosticCode) -> Entry {
             "The domain cannot support this draw, loop or metadata query. For an integer draw use a finite nonempty population.",
             "fn main(){print(?int[1..6]);}",
             "範囲の上下限と空集合の扱いを確認してください。整数の抽選には有限で空でない集合が必要です。",
+        ),
+        InvalidOdds => (
+            "An exact probability model has a failing or unproved path. Keep every choice finite and every modeled operation valid.",
+            "fn main(){print(odds { ?int[1..6] == 1 });}",
+            "すべての抽選経路が有限で、演算が失敗しないことを確認してください。",
         ),
         InvalidCorrection => (
             "A boundary action produced a value outside its complete destination domain. Correct the action expression so every applied result is valid.",

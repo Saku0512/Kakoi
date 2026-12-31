@@ -18,7 +18,8 @@ SOURCES = {
     "InvalidEncoding": b"fn main(){\xff}",
     "InvalidToken": b"fn main(){\x1b}",
     "SyntaxError": b"fn main(){\r\n",
-    "UnsupportedExtension": b"fn main(){print(odds{true});}",
+    "UnsupportedExtension": b"fn main(){print(typeof(1));}",
+    "InvalidOdds": b"fn main(){print(odds{1/?int[0..1]==1});}",
     "DuplicateBinding": b"fn main(){let x:int=1;let x:int=2;}",
     "InvalidEntry": b"fn main(x:int){}",
     "UnknownType": b"type T is Absent;fn main(){}",
@@ -175,6 +176,12 @@ class Guidance(unittest.TestCase):
         record = json.loads(self.cli("check", self.src, JSON, status=3))
         self.assertEqual(record["message"],
                          "boundary policy is outside the supported compiler subset")
+
+    def test_version_and_extension_help_describe_supported_odds(self):
+        self.assertIn("extensions: odds", self.cli("--version"))
+        description = self.cli("explain", "UnsupportedExtension")
+        self.assertIn("Exact odds is supported", description)
+        self.assertNotIn("enables none", description)
 
     def test_help_io_and_json_precedence(self):
         help_text = self.cli("--help")

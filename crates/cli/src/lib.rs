@@ -197,7 +197,12 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         }
     };
     if opts.interpret {
-        let mut choices = opts.seed.map_or_else(Choices::from_env, Choices::from_seed);
+        let mut choices = opts
+            .seed
+            .map_or_else(Choices::from_env, Choices::seeded_from_env);
+        choices
+            .bind_program(kakoi_core::sampling::trace_fingerprint(&input))
+            .map_err(|code| (1, format!("Kakoi runtime error: {code}")))?;
         ir.interpret_with(io::stdout().lock(), &mut choices)
             .map_err(|e| {
                 if let Some(cause) = e
@@ -214,8 +219,14 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
     if opts.command == "run" {
         // Never select an existing executable by its source basename.
         let temp = Temp::make(&env::temp_dir()).map_err(failed)?;
-        let exe =
-            kakoi_llvm::emit_for_run(&ir, &temp.0, opts.optimization, opts.seed).map_err(failed)?;
+        let exe = kakoi_llvm::emit_for_run_traced(
+            &ir,
+            &temp.0,
+            opts.optimization,
+            opts.seed,
+            kakoi_core::sampling::trace_fingerprint(&input),
+        )
+        .map_err(failed)?;
         if json {
             let output = Command::new(exe)
                 .stdout(process::Stdio::inherit())
@@ -263,8 +274,14 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let temp = Temp::make(parent).map_err(failed)?;
-    let built =
-        kakoi_llvm::emit_with(&ir, opts.emit, &temp.0, opts.optimization).map_err(failed)?;
+    let built = kakoi_llvm::emit_with_trace(
+        &ir,
+        opts.emit,
+        &temp.0,
+        opts.optimization,
+        kakoi_core::sampling::trace_fingerprint(&input),
+    )
+    .map_err(failed)?;
     fs::rename(built, &out).map_err(failed)?;
     Ok(0)
 }
@@ -272,7 +289,7 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
 fn version(tool: &str) -> String {
     let target = Target::host().map_or("unsupported", |target| target.triple);
     format!(
-        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: none | {target} | LLVM {LLVM} (required)",
+        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: odds | {target} | LLVM {LLVM} (required)",
         env!("CARGO_PKG_VERSION")
     )
 }

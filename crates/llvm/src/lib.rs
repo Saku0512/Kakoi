@@ -371,7 +371,7 @@ fn global_bytes(header: &mut String, name: &str, id: usize, bytes: &[u8]) {
 }
 
 pub fn lower(ir: &Program) -> Result<String, String> {
-    lower_with_seed(ir, None)
+    lower_with_seed(ir, None, None)
 }
 
 /// Inspect the verified representation and effect plan without invoking LLVM.
@@ -744,8 +744,14 @@ fn unbox_runtime_scalar(body: &mut String, plan: &Plan, id: usize) {
     }
 }
 
-fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
+fn lower_with_seed(
+    ir: &Program,
+    seed: Option<u64>,
+    trace_id: Option<u64>,
+) -> Result<String, String> {
     let plan = Plan::build(ir)?;
+    let trace_id = trace_id
+        .unwrap_or_else(|| kakoi_core::sampling::trace_fingerprint(ir.to_string().as_bytes()));
     let functions = function_abis(ir, &plan);
     let variants =
         ir.0.iter()
@@ -770,6 +776,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         "target datalayout = \"{}\"\n\
         target triple = \"{}\"\n\
         declare void @koi_v1_init()\n\
+        declare void @koi_v1_trace_program(i64)\n\
         declare void @koi_v1_predicate_scope(i64)\n\
         declare i64 @koi_v1_literal(ptr, i64, i8 zeroext)\n\
         declare void @koi_v1_print(i64, i8 zeroext)\n\
@@ -808,6 +815,9 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
     }
     if let Some(seed) = seed.filter(|_| !module) {
         writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
+    }
+    if !module {
+        writeln!(body, "  call void @koi_v1_trace_program(i64 {trace_id})").unwrap();
     }
     if ir.has_blocks() {
         header.push_str("declare void @koi_v1_stage(i64)\ndeclare void @koi_v1_enter()\n");
@@ -1173,6 +1183,7 @@ fn lower_with_seed(ir: &Program, seed: Option<u64>) -> Result<String, String> {
         if let Some(seed) = seed {
             writeln!(body, "  call void @koi_v1_seed(i64 {seed})").unwrap();
         }
+        writeln!(body, "  call void @koi_v1_trace_program(i64 {trace_id})").unwrap();
         let main = main_index.unwrap();
         if functions[main].native_only {
             body.push_str("  call void @koi_v1_depth_enter()\n");
@@ -1242,7 +1253,17 @@ pub fn emit_with(
     dir: &Path,
     optimization: Optimization,
 ) -> Result<PathBuf, String> {
-    emit_artifact(ir, kind, dir, optimization, None)
+    emit_artifact(ir, kind, dir, optimization, None, None)
+}
+
+pub fn emit_with_trace(
+    ir: &Program,
+    kind: Emit,
+    dir: &Path,
+    optimization: Optimization,
+    trace_id: u64,
+) -> Result<PathBuf, String> {
+    emit_artifact(ir, kind, dir, optimization, None, Some(trace_id))
 }
 
 /// Only the temporary executable used by `run` can carry a replay seed.
@@ -1253,7 +1274,17 @@ pub fn emit_for_run(
     optimization: Optimization,
     seed: Option<u64>,
 ) -> Result<PathBuf, String> {
-    emit_artifact(ir, Emit::Exe, dir, optimization, seed)
+    emit_artifact(ir, Emit::Exe, dir, optimization, seed, None)
+}
+
+pub fn emit_for_run_traced(
+    ir: &Program,
+    dir: &Path,
+    optimization: Optimization,
+    seed: Option<u64>,
+    trace_id: u64,
+) -> Result<PathBuf, String> {
+    emit_artifact(ir, Emit::Exe, dir, optimization, seed, Some(trace_id))
 }
 
 fn emit_artifact(
@@ -1262,6 +1293,7 @@ fn emit_artifact(
     dir: &Path,
     optimization: Optimization,
     seed: Option<u64>,
+    trace_id: Option<u64>,
 ) -> Result<PathBuf, String> {
     let target = Target::host()?;
     let result = dir.join(format!(
@@ -1283,7 +1315,7 @@ fn emit_artifact(
     }
     // lower verifies the entire KIR before creating even the first file.
     let raw = dir.join("input.ll");
-    fs::write(&raw, lower_with_seed(ir, seed)?).map_err(|e| e.to_string())?;
+    fs::write(&raw, lower_with_seed(ir, seed, trace_id)?).map_err(|e| e.to_string())?;
     let module = dir.join("module.ll");
     let opt = llvm("opt")?;
     let level = optimization.level();
