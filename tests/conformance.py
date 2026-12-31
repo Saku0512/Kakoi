@@ -305,7 +305,7 @@ class Conformance(unittest.TestCase):
                 (b"\xe3\x80", 1, "InvalidEncoding"),
                 (b"fn main(){let x:int=1;x=2;}", 1, "NotMutable"),
                 (b"type T is int[1..3]{overflow=>random;};fn main(){}", 3, "UnsupportedCore"),
-                (b"fn main(){print(typeof(1));}", 3, "UnsupportedExtension"),
+                (b"fn main(){print(typeof(1));}", 1, "WrongType"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
             ]:
                 with self.subTest(tool=tool, code=code):
@@ -951,7 +951,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
             (b"fn main(){let x:int=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
             (b"type T is int[1..3]{overflow=>random;};fn main(){}", b"UnsupportedCore", 3),
-            (b"fn main(){print(typeof(1));}", b"UnsupportedExtension", 3),
+            (b"fn main(){print(typeof(1));}", b"WrongType", 1),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:
             self.src.write_bytes(data)

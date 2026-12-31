@@ -25,6 +25,7 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
     let mut heads = file
         .decls
         .iter()
+        .filter(|decl| decl.family_members.is_none())
         .map(|decl| (decl.name, Kind::Type))
         .chain(file.functions.iter().map(|fun| (fun.name, Kind::Function)))
         .chain(
@@ -88,9 +89,6 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
         }
         if kind == Kind::Function {
             functions.insert(name, Some(span));
-        } else if kind == Kind::Family {
-            // The feature is disabled, but its type-position name is reserved.
-            invalid_types.insert(name);
         }
     }
     Modules {
@@ -385,7 +383,15 @@ impl<'a> Resolver<'a, '_> {
             ));
         } else if !matches!(
             name.0,
-            "" | "print" | "base" | "int" | "rational" | "float" | "bool" | "char" | "string"
+            "" | "print"
+                | "base"
+                | "typeof"
+                | "int"
+                | "rational"
+                | "float"
+                | "bool"
+                | "char"
+                | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
             && FixedInt::parse(name.0).is_none()
@@ -643,7 +649,13 @@ impl<'a> Returns<'a, '_> {
                 (None, None) => true,
                 _ => false,
             }
-            && actual.name.is_none_or(|n| expected.name == Some(n))
+            && actual.name.is_none_or(|n| {
+                expected.name == Some(n)
+                    || expected
+                        .family_members
+                        .as_ref()
+                        .is_some_and(|members| members.iter().any(|(member, _)| member.0 == n))
+            })
             && (matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)))
                 .then(|| Self::same_record_components(expected, actual))
                 .unwrap_or(true)
@@ -798,6 +810,25 @@ impl<'a> Returns<'a, '_> {
                 value
             });
         }
+        if name.0 == "typeof" {
+            if args.len() != 1 {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::WrongArity,
+                    format!("typeof expects one argument, got {}", args.len()),
+                ));
+                return None;
+            }
+            let actual = values.into_iter().next().flatten()?;
+            if actual.family_members.is_none() {
+                self.errors.push(
+                    args[0]
+                        .span
+                        .error(DiagnosticCode::WrongType, "typeof requires a family value"),
+                );
+                return None;
+            }
+            return Some(Domain::plain(Type::String, None));
+        }
         let target = resolve(self.types, name).ok().flatten();
         if target.is_some() && args.len() != 1 {
             self.errors.push(name.1.error(
@@ -844,10 +875,68 @@ impl<'a> Returns<'a, '_> {
         span: Span,
         actual: Option<&Domain<'a>>,
     ) -> Option<Option<Reg>> {
-        self.scalar
-            .destinations
-            .insert(name.1, (name, domain.clone()));
+        // A named member or family value can cross this boundary through the
+        // transition router. An unnamed value has no starting member, so its
+        // full domain still needs a flow proof before entering the family.
+        let unnamed_family_input =
+            domain.family_members.is_some() && actual.is_some_and(|actual| actual.name.is_none());
+        // A finite untagged domain may already be contained in the exact
+        // admitted family values, even when predicates prevent the ordinary
+        // interval proof from seeing that containment.
+        let finite_family_input = unnamed_family_input
+            && (domain.stages.has_predicates()
+                || domain.stages.has_sets()
+                || domain.integer.is_some())
+            && actual.is_some_and(|actual| {
+                let mut budget = self.scalar.budget.clone();
+                let admitted = domains::finite::values(
+                    domain,
+                    &self.scalar.predicate_functions,
+                    name.1,
+                    &mut budget,
+                    true,
+                );
+                let candidates = domains::finite::values(
+                    actual,
+                    &self.scalar.predicate_functions,
+                    name.1,
+                    &mut budget,
+                    true,
+                );
+                let (Ok(Some(admitted)), Ok(Some(candidates))) = (admitted, candidates) else {
+                    return false;
+                };
+                let admitted = admitted
+                    .into_iter()
+                    .filter_map(|value| match value {
+                        Value::Int(value) => Some(value),
+                        _ => None,
+                    })
+                    .collect::<HashSet<_>>();
+                let proven = candidates.into_iter().all(|value| match value {
+                    Value::Int(value) => admitted.contains(&value),
+                    _ => false,
+                });
+                if proven {
+                    self.scalar.budget = budget;
+                }
+                proven
+            });
+        if finite_family_input {
+            return Some(None);
+        }
+        if domain.family_members.is_none() || unnamed_family_input {
+            self.scalar
+                .destinations
+                .insert(name.1, (name, domain.clone()));
+        }
         let Some(&id) = self.closed.get(&span) else {
+            // A family completion is checked by the transition router when
+            // the function body is lowered. Its candidate need not lie in
+            // the union before the boundary action is applied.
+            if domain.family_members.is_some() && !unnamed_family_input {
+                return Some(None);
+            }
             if let Some(actual) = actual {
                 let guaranteed = record(
                     self.errors,
@@ -1458,24 +1547,28 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
-                                if matches!(
-                                    record(
-                                        self.errors,
-                                        expected.guaranteed_by(
-                                            &result,
-                                            name.1,
-                                            &mut self.scalar.budget,
+                                if expected.family_members.is_none() {
+                                    if matches!(
+                                        record(
+                                            self.errors,
+                                            expected.guaranteed_by(
+                                                &result,
+                                                name.1,
+                                                &mut self.scalar.budget,
+                                            ),
                                         ),
-                                    ),
-                                    Some(false)
-                                ) {
-                                    self.scalar.proof_sites.insert(name.1);
+                                        Some(false)
+                                    ) {
+                                        self.scalar.proof_sites.insert(name.1);
+                                    }
+                                    self.scalar.destinations.insert(name.1, (*name, expected));
                                 }
-                                self.scalar.destinations.insert(name.1, (*name, expected));
                             }
                         } else {
                             self.require(name.1, &expected, &actual);
-                            if Self::compatible(&expected, &actual) {
+                            if Self::compatible(&expected, &actual)
+                                && expected.family_members.is_none()
+                            {
                                 self.write(*name, &expected, value.span, Some(&actual));
                             }
                         }
@@ -1503,12 +1596,14 @@ impl<'a> Returns<'a, '_> {
                         if let Some(candidate) = candidate {
                             self.require(value.span, &expected, &candidate);
                             if Self::compatible(&expected, &candidate) {
-                                self.write(
-                                    Name(name.0, value.span),
-                                    &expected,
-                                    value.span,
-                                    Some(&candidate),
-                                );
+                                if expected.family_members.is_none() {
+                                    self.write(
+                                        Name(name.0, value.span),
+                                        &expected,
+                                        value.span,
+                                        Some(&candidate),
+                                    );
+                                }
                                 for (at, parent) in parents.into_iter().rev() {
                                     self.scalar
                                         .destinations

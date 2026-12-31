@@ -17,6 +17,7 @@ from reservation_cases import SHARED as RESERVATION_SHARED
 from scalar import diagnostics
 from scalar_cases import CASES, Case
 from v040_cases import CASES as V040_SHARED, NAMES as V040_NAMES
+from v050_cases import MATCHING as V050_SHARED, BOUNDARIES as V050_BOUNDARIES, NAMES as V050_NAMES
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -40,11 +41,12 @@ EXPANDED_NAMES = (
     *(row.name for row in SHARED),
     *(row.name for row in RESERVATION_SHARED),
     *V040_NAMES,
+    *V050_NAMES,
 )
 
 
 def expanded_inventory():
-    rows = [*expanded(), *SHARED, *RESERVATION_SHARED, *V040_SHARED]
+    rows = [*expanded(), *SHARED, *RESERVATION_SHARED, *V040_SHARED, *V050_SHARED]
     cases = {row.name: row for row in rows}
     if len(cases) != len(rows) or any(name not in cases for name in EXPANDED_NAMES):
         raise ValueError("missing or duplicate expanded shared fixture")
@@ -67,7 +69,7 @@ def inventory():
             *CASES, Case("depth-limit", "Conformance and limits",
                          b"fn main(){let a:string=" + b"!" * 64 + b"true;}", "limit",
                          ((None, "ResourceLimit", 87, 91),)), *DIAGNOSTIC_CASES,
-            *expanded_inventory()]
+            *V050_BOUNDARIES, *expanded_inventory()]
     if len({row.name for row in rows}) != len(rows):
         raise ValueError("duplicate fixture name")
     if any(row.mode not in ("executable", "fragment") or row.extensions for row in rows):
@@ -80,7 +82,8 @@ def inventory():
 
 def judgment(i, row):
     mode = "true" if row.mode == "fragment" else "false"
-    return f"summary {mode} input{i}"
+    profile = "Checking.allFeatures" if row.name.startswith("v050-") else "Checking.core"
+    return f"summary {mode} {profile} input{i}"
 
 
 def generate_prelude(path):
@@ -90,8 +93,8 @@ Require Import Verdicts Modules Checking.
 Import ListNotations.
 Open Scope string_scope.
 Set Printing Width 10000.
-Definition summary (fragment : bool) s :=
-  match check03 (if fragment then Fragment else Executable) core None s with
+Definition summary (fragment : bool) (profile : features) s :=
+  match check03 (if fragment then Fragment else Executable) profile None s with
   | Ready _ => if fragment then "unexpected-executable" else "accept"
   | Refused d span => stableCode (cause d) ++ " " ++ positionText span
   | Incomplete c span _ _ => stableCode c ++ " " ++ positionText span
@@ -103,7 +106,7 @@ def generate(rows, path, offset=0, shared_prelude=False):
     with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
         if shared_prelude:
             print("""From Coq Require Import Ascii String List.
-Require Import SharedPrelude.
+Require Import SharedPrelude Checking.
 Import ListNotations.
 Open Scope string_scope.""")
         else:
@@ -112,8 +115,8 @@ Require Import Verdicts Modules Checking.
 Import ListNotations.
 Open Scope string_scope.
 Set Printing Width 10000.
-Definition summary (fragment : bool) s :=
-  match check03 (if fragment then Fragment else Executable) core None s with
+Definition summary (fragment : bool) (profile : features) s :=
+  match check03 (if fragment then Fragment else Executable) profile None s with
   | Ready _ => if fragment then "unexpected-executable" else "accept"
   | Refused d span => stableCode (cause d) ++ " " ++ positionText span
   | Incomplete c span _ _ => stableCode c ++ " " ++ positionText span
@@ -128,7 +131,7 @@ def generate_obligations(rows, path, modules=("SharedCases",)):
     """Prove the pinned primary result for each newly shared obligation."""
     with path.open("w", encoding="ascii") as stream, redirect_stdout(stream):
         print("From Coq Require Import String.")
-        print(f"Require Import SharedPrelude {' '.join(modules)}.")
+        print(f"Require Import SharedPrelude Checking {' '.join(modules)}.")
         print("Open Scope string_scope.")
         for i, row in enumerate(rows):
             if row.name not in EXPANDED_NAMES:
@@ -259,7 +262,7 @@ def result(row, decision, records, coq):
 
 def report(rows, cases):
     counts = dict(Counter(r["comparison"] for r in cases.values()))
-    return {"modes": sorted({r.mode for r in rows}), "extensions": [],
+    return {"modes": sorted({r.mode for r in rows}), "extensions": ["v0.5.0"],
             "inventory_sha256": fingerprint(rows),
             "execution_only": [r.name for r in EXECUTION],
             "unproved": ["Rust compiler", "LLVM lowering", "runtime", "installed binaries"],
@@ -278,8 +281,13 @@ def expected_report():
         if row.name in known:
             clause, digest, rust_record, coq = known.pop(row.name)
             if (clause != row.clause or digest != hashlib.sha256(row.source).hexdigest()
-                    or rust_record != decision or row.verdict not in ("limit", "unsupported", "accept")
-                    or classify(decision, coq) != ("unsupported" if row.verdict == "accept" else row.verdict)):
+                    or rust_record != decision
+                    or (row.name.startswith("v050-") and row.verdict == "reject"
+                        and classify(decision, coq) not in ("code", "verdict"))
+                    or (not row.name.startswith("v050-") or row.verdict != "reject")
+                        and (row.verdict not in ("limit", "unsupported", "accept")
+                             or classify(decision, coq) !=
+                                ("unsupported" if row.verdict == "accept" else row.verdict))):
                 raise ValueError(f"invalid baseline difference for {row.name}")
         elif row.verdict in ("limit", "unsupported"):
             raise ValueError(f"missing baseline for {row.name}")

@@ -244,8 +244,8 @@ Add signed and unsigned fixed-width integers, exact rationals, binary64, open an
 
 Complete finite sets, ordered enumeration, composite and weighted draws, sampling without replacement and random replacement policies. Implement the exact probability and type transition extensions. Record and replay choices independently of the random seed.
 
-- [ ] Run the specification's five-turn [attack example](docs/language-specification.md#statements) unchanged. Replay the same choices in the interpreter and native builds. Diagnose exhausted or incompatible traces.
-- [ ] Verify that two independent dice sum to seven with probability `1/6` and one die added to itself does so with probability `0`. Check the [type transition](docs/language-specification.md#type-transitions) example and prevent a partial update on a transition cycle.
+- [x] Run the specification's five-turn [attack example](docs/language-specification.md#statements) unchanged. Replay the same choices in the interpreter and native builds. Diagnose exhausted or incompatible traces.
+- [x] Verify that two independent dice sum to seven with probability `1/6` and one die added to itself does so with probability `0`. Check the [type transition](docs/language-specification.md#type-transitions) example and prevent a partial update on a transition cycle.
 
 ## v0.6.0
 

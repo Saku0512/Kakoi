@@ -268,7 +268,7 @@ id(4)
                 (b"fn main(){let x:int=1}", 1, b"SyntaxError"),
                 (b"fn main(){let x:int[2]=3;}", 1, b"ConstraintViolation"),
                 (b"type T is int[1..3]{overflow=>random;};fn main(){}", 3, b"UnsupportedCore"),
-                (b"fn main(){print(typeof(1));}", 3, b"UnsupportedExtension"),
+                (b"type T is int @expires(10s) @writes(2);fn main(){}", 3, b"UnsupportedExtension"),
                 (b"fn main(){print(" + b"!" * 100 + b"true);}", 4, b"ResourceLimit")]:
             with self.subTest(code=code):
                 self.file.write_bytes(raw)

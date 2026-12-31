@@ -86,7 +86,7 @@ source_codes! {
     DependencyCycle => 4, InvalidDeclaration => 4,
     WrongArity => 5, NotMutable => 5, WrongType => 5, InvalidOperation => 5, InvalidPolicy => 5, InvalidEffect => 5,
     ZeroDivisor => 6, InvalidDomain => 6, InvalidCorrection => 6, ConstraintViolation => 6, MissingEvidence => 6, PredicateError => 6,
-    MissingReturn => 7,
+    MissingReturn => 7, InvalidOrigin => 7,
     InvalidOdds => 6,
     UnsupportedCore => 0, ResourceLimit => 0, InternalError => 0,
 }

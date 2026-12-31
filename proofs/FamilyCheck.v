@@ -280,6 +280,17 @@ Definition activate rs test z : result value :=
 Definition advance rs test i z :=
   if present i rs then Families.resolve (router rs test) z i (length rs) []
   else fail CorrectionFailed.
+(* A failed route never replaces the destination cell. In particular a
+   repeated visit is detected while the candidate is still temporary. *)
+Definition atomicAdvance rs test i z (old : value) :=
+  match advance rs test i z with
+  | ok next => next
+  | _ => old
+  end.
+Lemma failed_advance_preserves rs test i z old :
+  advance rs test i z = fail CorrectionFailed ->
+  atomicAdvance rs test i z old = old.
+Proof. unfold atomicAdvance. now intros ->. Qed.
 Definition uniqueResult rs test v :=
   exists i z, v = Tagged i z /\ matches rs i z = true /\ test z = true /\
     (forall j, matches rs j z = true -> j = i).

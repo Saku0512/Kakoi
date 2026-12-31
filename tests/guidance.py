@@ -18,7 +18,7 @@ SOURCES = {
     "InvalidEncoding": b"fn main(){\xff}",
     "InvalidToken": b"fn main(){\x1b}",
     "SyntaxError": b"fn main(){\r\n",
-    "UnsupportedExtension": b"fn main(){print(typeof(1));}",
+    "UnsupportedExtension": b"type T is int @expires(10s) @writes(2);fn main(){}",
     "InvalidOdds": b"fn main(){print(odds{1/?int[0..1]==1});}",
     "DuplicateBinding": b"fn main(){let x:int=1;let x:int=2;}",
     "InvalidEntry": b"fn main(x:int){}",

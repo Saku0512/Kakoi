@@ -5,8 +5,12 @@ from pathlib import Path
 import random
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proofs"))
+from source_input import attack
 
 
 LEVELS = ("-O0", "-O1", "-O2", "-O3")
@@ -511,6 +515,37 @@ esac""")
                     self.assertEqual((result.returncode, result.stdout), (1, expected))
                     self.assertIn(b"InvalidRank", result.stderr)
 
+    def test_specification_attack_trace_replays_and_rejects_bad_inputs(self):
+        self.src.write_bytes(attack())
+        trace = self.root / "attack.trace"
+        expected = b"1 100\n2 64\n3 47\n4 7\n5 1\n"
+        ranks = "0,13,12,15,1"
+        self.assertEqual(self.cli("kakoi", "run", self.src, "--interpret",
+                                  env={"KAKOI_TEST_RANKS": ranks,
+                                       "KAKOI_TRACE_OUT": str(trace)}), expected)
+        recorded = trace.read_text(encoding="ascii").splitlines()
+        self.assertEqual(len(recorded), 7)
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TRACE_IN": str(trace)}), expected)
+        trace.write_text("\n".join(recorded[:-1]) + "\n", encoding="ascii")
+        for mode in ("--interpret", *LEVELS):
+            result = subprocess.run(["kakoi", "run", self.src, mode], cwd=self.root,
+                capture_output=True, timeout=45,
+                env={**self.env, "KAKOI_TRACE_IN": str(trace)})
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"1 100\n2 64\n3 47\n4 7\n")
+            self.assertIn(b"ChoiceExhausted", result.stderr)
+        trace.write_text("\n".join([*recorded[:-1], "999:0"]) + "\n", encoding="ascii")
+        for mode in ("--interpret", *LEVELS):
+            result = subprocess.run(["kakoi", "run", self.src, mode], cwd=self.root,
+                capture_output=True, timeout=45,
+                env={**self.env, "KAKOI_TRACE_IN": str(trace)})
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"1 100\n2 64\n3 47\n4 7\n")
+            self.assertIn(b"InvalidRank", result.stderr)
+
     def test_odds_is_exact_and_does_not_consume_live_choices(self):
         self.src.write_text("""type Die is int[1..6];
             fn main(){let target:int=1;
@@ -639,6 +674,72 @@ esac""")
                     expected = f"Kakoi runtime error: {error}\n".encode() if error else b""
                     self.assertEqual((p.returncode, p.stdout, p.stderr),
                                      (1 if error else 0, output, expected))
+
+    def test_family_transitions_match_all_engines(self):
+        self.src.write_text("""
+            type Egg is int[0..9] { overflow => evolve(Chicken); };
+            type Chicken is int[10..99] {
+                underflow => evolve(Egg); overflow => evolve(Phoenix);
+            };
+            type Phoenix is int[100..999] {
+                underflow => evolve(Chicken); overflow => clamp;
+            };
+            family Pet is Egg | Chicken | Phoenix;
+            fn main(){
+                let mut pet:Pet=Egg(0);
+                pet+=15;print(typeof(pet));
+                pet+=100;print(typeof(pet));
+                pet-=110;print(typeof(pet),pet);
+            }
+        """, encoding="utf-8")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 b"Chicken\nPhoenix\nEgg 5\n")
+
+        self.src.write_text("""
+            type A is int[0..9]{overflow=>evolve(B);};
+            type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};
+            family F is A|B;
+            fn step(x:F,n:int[10|30])->F{return x+n;}
+            fn main(){let x:F=A(0);let n:int[10|30]=?int[10|30];
+                let y:F=step(x,n);print(typeof(y),y,typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"B 10 A 0\n", None),
+                              ("1", b"B 19 A 0\n", None)])
+        self.src.write_text("""
+            type A is int[0..9]{overflow=>evolve(B);};
+            type B is int[10..19]{overflow=>respawn(10);};
+            family F is A|B;
+            fn main(){let mut f:F=A(0);f+=?int[10|30];print(typeof(f),f);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"B 10\n", None), ("1", b"B 10\n", None)])
+
+        self.src.write_text("""
+            type A is int[0]{overflow=>evolve(B);};
+            type B is int[1]{underflow=>evolve(A);};
+            family F is A|B where value>=0;
+            fn main(){let mut x:F=A(0);x+=?int[0|1];print(typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"A 0\n", None), ("1", b"B 1\n", None)])
+
+        self.src.write_text("""
+            type A is int[0..4 step 2]{overflow=>wrap;underflow=>evolve(B);};
+            type B is int[5]{underflow=>evolve(A);};
+            family F is A|B;
+            fn main(){let mut x:F=A(0);x+=?int[5];print(typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"A 0\n", None)])
+        self.src.write_text(self.src.read_text(encoding="utf-8").replace("?int[5]", "?int[6]"),
+                            encoding="utf-8")
+        self.assertIn(b"MissingEvidence", self.cli("kakoi", "check", self.src, status=1))
+        self.src.write_text("""
+            type A is int[0..9]{overflow=>evolve(B);};
+            type B is int[10..19]{overflow=>value/3;};
+            family F is A|B;
+            fn main(){let mut f:F=A(0);f+=?int[10|30];print(typeof(f),f);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"B 10\n", None), ("1", b"B 10\n", None)])
 
     def test_draw_order_at_every_level(self):
         self.src.write_text("""type Face is int[1..6]=>wrap;

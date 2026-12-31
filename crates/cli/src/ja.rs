@@ -155,6 +155,7 @@ pub fn cause(d: &Diagnostic, code: DiagnosticCode, input: &[u8]) -> String {
             _ => "この型には指定された制約を適用できません。",
         },
         MissingReturn => "値を返さずに関数の末尾に到達する経路があります。",
+        InvalidOrigin => "family の演算で開始時のメンバーを一意に特定できません。",
         InvalidOperation if message.starts_with("void function ") => {
             return format!("関数「{}」は値を返しません。", name());
         }

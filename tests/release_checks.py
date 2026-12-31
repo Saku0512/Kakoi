@@ -275,6 +275,17 @@ class SBOMGraph(unittest.TestCase):
 
 
 class Comparison(unittest.TestCase):
+    def test_v050_shared_judgments_and_boundaries(self):
+        self.assertEqual(set(compare.V050_NAMES), {
+            "v050-set", "v050-draw", "v050-odds",
+            "v050-random-replacement", "v050-family-route",
+        })
+        self.assertEqual({row.name for row in compare.V050_BOUNDARIES},
+                         {"v050-transition-cycle", "v050-origin-code"})
+        expected = compare.expected_report()["cases"]
+        self.assertEqual(expected["v050-transition-cycle"]["comparison"], "verdict")
+        self.assertEqual(expected["v050-origin-code"]["comparison"], "code")
+
     def test_v040_shared_judgments_cover_every_completed_workstream(self):
         expected = {
             "v040-width-boundary", "v040-width-overflow",
