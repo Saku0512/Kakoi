@@ -443,11 +443,11 @@ fn model(
                     "odds evaluation budget exceeded",
                 ));
             }
-            Err(_) => {
+            Err(error) => {
                 return Err(problem(
                     at,
                     DiagnosticCode::InvalidOdds,
-                    "positive-probability odds path failed",
+                    &format!("positive-probability odds path failed at ranks {ranks:?}: {error}"),
                 ));
             }
         }

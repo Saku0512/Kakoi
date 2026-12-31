@@ -144,7 +144,7 @@ def main():
         if clause not in headings:
             sys.exit(f"Unknown specification clause {clause}")
         print(f"UNTESTED {clause} / {obligation}")
-    print(f"Kakoi v0.3.0 executable, extensions none: {passed} passed, "
+    print(f"Kakoi v0.3.0 executable, odds extension: {passed} passed, "
           f"{unsupported} unsupported, {limits} limit, {len(UNTESTED)} untested, {failures} disagreements")
     return int(bool(failures))
 

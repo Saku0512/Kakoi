@@ -867,6 +867,14 @@ fn odds_rejects_failing_paths_and_runtime_captures() {
     let source = b"type D is int[1..2]=>random;fn main(){print(odds{D(9)==1});}";
     assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
 
+    let source = b"fn main(){print(odds{1/?int[0..1]==1});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "InvalidOdds");
+    assert!(
+        error.message.contains("ranks [0]: ZeroDivisor"),
+        "{error:?}"
+    );
+
     let source = b"fn main(){print(odds{missing==1});}";
     let error = check(source).unwrap_err();
     assert_eq!(error.code, "UnknownName");
