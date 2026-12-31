@@ -510,7 +510,8 @@ class Conformance(unittest.TestCase):
                 "ConstraintViolation", (b'""',), (b'""',),
             ),
             "reservation-swapped-ids.koi": (
-                "WrongType", (b"UserId(7)",), (b"UserId(7)", b"RoomId(101)"),
+                "WrongType", (b"UserId(7)", b"RoomId(101)"),
+                (b"UserId(7)", b"RoomId(101)"),
             ),
         }
         flag = "--diagnostic-format=json"
