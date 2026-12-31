@@ -1547,26 +1547,33 @@ fn validate_family<'a>(
             return None;
         }
         first.insert(name.0, name.1);
-        let member = types.get(name.0).and_then(Option::as_ref)?.clone();
-        if member.ty != Type::Int
-            || member.family_members.is_some()
-            || member
-                .bounds
-                .as_ref()
-                .is_none_or(|bounds| bounds.cardinality() == Some(BigInt::ZERO))
-        {
+        let mut member = types.get(name.0).and_then(Option::as_ref)?.clone();
+        if member.ty != Type::Int || member.family_members.is_some() {
             errors.push(name.1.error(
                 DiagnosticCode::InvalidDeclaration,
                 "family members require nonempty integer domains",
             ));
             return None;
         }
-        if member.stages.has_predicates() {
+        // A set involving a predicate has no interval envelope. Its finite
+        // admitted values still provide an exact routing boundary.
+        if member.bounds.is_none() || member.stages.has_predicates() {
             match record(
                 errors,
                 finite::values(&member, functions, name.1, budget, true),
             )? {
-                Some(values) if !values.is_empty() => {}
+                Some(values) if !values.is_empty() => {
+                    if member.bounds.is_none() {
+                        let points = values
+                            .into_iter()
+                            .map(|value| match value {
+                                Value::Int(value) => Some((value.clone(), value)),
+                                _ => None,
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        member.bounds = Some(Arc::new(IntegerSet::from_intervals(points)));
+                    }
+                }
                 Some(_) => {
                     errors.push(name.1.error(
                         DiagnosticCode::InvalidDeclaration,
@@ -1582,6 +1589,17 @@ fn validate_family<'a>(
                     return None;
                 }
             }
+        }
+        if member
+            .bounds
+            .as_ref()
+            .is_none_or(|bounds| bounds.cardinality() == Some(BigInt::ZERO))
+        {
+            errors.push(name.1.error(
+                DiagnosticCode::InvalidDeclaration,
+                "family members require nonempty integer domains",
+            ));
+            return None;
         }
         if let Some((_, prior)) = members.first() {
             if member.width != prior.width {
@@ -1604,7 +1622,13 @@ fn validate_family<'a>(
                 .ok()?;
             let intersects = if overlap.cardinality() == Some(BigInt::ZERO) {
                 false
-            } else if member.stages.has_predicates() || previous.stages.has_predicates() {
+            } else if member.stages.has_predicates()
+                || previous.stages.has_predicates()
+                || member.stages.has_sets()
+                || previous.stages.has_sets()
+                || member.integer.is_some()
+                || previous.integer.is_some()
+            {
                 let actual = record(
                     errors,
                     finite::values(&member, functions, name.1, budget, true),

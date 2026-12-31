@@ -261,3 +261,29 @@ fn disjoint_member_predicates_determine_the_starting_tag() {
         "MissingEvidence"
     );
 }
+
+#[test]
+fn strided_member_gap_cannot_pass_a_dynamic_route() {
+    let source = "type A is int[0..4 step 2];\
+        type B is int[5]{underflow=>evolve(A);};family F is A|B;\
+        fn main(){let mut f:F=A(0);f+=?int[0|1];print(f);}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "MissingEvidence"
+    );
+}
+
+#[test]
+fn finite_set_member_can_join_a_family() {
+    let source = "type P is int[0..1] where value==0;\
+        type A is P|int[2];type B is int[3]{underflow=>evolve(A);};\
+        family F is A|B;fn main(){let a:F=A(0);let mut b:F=B(3);\
+        b-=?int[1|3];print(typeof(a),typeof(b),b);}";
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "A A 2\n"), (1, "A A 0\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}

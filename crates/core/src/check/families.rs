@@ -446,7 +446,10 @@ impl<'a> Checker<'a> {
         };
         if let (Some(a), Some(b)) = (interior_lo, interior_hi) {
             if a <= b {
-                if member.stages.has_predicates() {
+                if member.stages.has_predicates()
+                    || member.integer.is_some()
+                    || member.stages.has_sets()
+                {
                     proven &= if a == b {
                         predicates::replacement_satisfies(
                             &Value::Int(a.clone()),
