@@ -22,7 +22,7 @@ The distribution package's SPDX `OTHER` external reference names the matching `N
 
 ## Public Linux and macOS installer
 
-The project site serves a POSIX `install.sh` that selects the architecture and, on Linux, GNU or musl libc. It resolves the latest published stable tag once, downloads assets only from that tag, and verifies the release checksums, archive metadata, and extracted files before activation. It installs into `$HOME/.local/opt/kakoi/versions` and puts managed launchers in `$HOME/.local/bin`. It needs `curl`, `tar`, `awk`, and `sha256sum` (or `shasum`); no Python, Bash, jq, sudo, or interactive input is required.
+The project site serves a POSIX `install.sh` that selects the architecture and, on Linux, GNU or musl libc. It resolves the latest published stable tag once, downloads assets only from that tag, and verifies the release checksums, archive metadata, and extracted files before activation. On an interactive terminal it shows a compact framed banner, five-step progress meter and completion panel. Color is used only when `NO_COLOR` is unset; piped output and logs are plain text, and errors go to stderr. It installs into `$HOME/.local/opt/kakoi/versions` and puts managed launchers in `$HOME/.local/bin`. It needs `curl`, `tar`, `awk`, and `sha256sum` (or `shasum`); no Python, Bash, jq, sudo, or interactive input is required.
 
 ```sh
 curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh
