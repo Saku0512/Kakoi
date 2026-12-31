@@ -335,6 +335,32 @@ fn finite_record_draws_can_be_selected() {
 }
 
 #[test]
+fn nested_record_draws_cover_each_complete_value() {
+    let source = b"type Inner is struct{x:bool;};type Outer is struct{inner:Inner;y:bool;};fn main(){let v:Outer=?Outer;print(v.inner.x,v.y);}";
+    let ir = check(source).unwrap();
+    for (rank, expected) in [
+        (0, "false false\n"),
+        (1, "false true\n"),
+        (2, "true false\n"),
+        (3, "true true\n"),
+    ] {
+        let mut out = Vec::new();
+        ir.interpret_with(&mut out, &mut Choices::from_ranks([rank.into()]))
+            .unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn impossible_unique_array_draws_are_rejected_even_when_count_is_zero() {
+    for draw in ["?A", "0?A"] {
+        let source =
+            format!("type A is array<bool>[len:3,unique:true];fn main(){{print({draw});}}");
+        assert_eq!(check(source.as_bytes()).unwrap_err().code, "InvalidDomain");
+    }
+}
+
+#[test]
 fn random_enum_correction_uses_filtered_weights() {
     let src = b"type R is enum{A @weight(70),B @weight(25),C @weight(5)};type Pick is R where value!=R.A=>random;fn main(){print(Pick(base(R.A)),Pick(base(R.B)));}";
     let ir = check(src).unwrap();

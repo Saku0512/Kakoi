@@ -503,6 +503,17 @@ esac""")
             ("-1,1", b"", "InvalidRank"),
         ])
 
+    def test_nested_record_draws_cover_each_complete_value(self):
+        self.src.write_text("""type Inner is struct{x:bool;};
+            type Outer is struct{inner:Inner;y:bool;};
+            fn main(){let v:Outer=?Outer;print(v.inner.x,v.y);}""")
+        self.check_draw_runs([
+            ("0", b"false false\n", None),
+            ("1", b"false true\n", None),
+            ("2", b"true false\n", None),
+            ("3", b"true true\n", None),
+        ])
+
     def test_battle_at_every_level(self):
         battle = Path(__file__).resolve().parents[1] / "examples/battle.koi"
         self.cli("kakoi", "check", battle)
