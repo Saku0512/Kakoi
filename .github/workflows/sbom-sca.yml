@@ -1,0 +1,45 @@
+name: Published SBOM vulnerability scan
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '43 22 * * *'
+permissions:
+  contents: read
+jobs:
+  published:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the latest published SBOM inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo Saku0512/Kakoi --json tagName --jq .tagName)
+          test -n "$tag"
+          mkdir -p "$RUNNER_TEMP/published"
+          gh release download "$tag" --repo Saku0512/Kakoi --pattern '*.sbom.spdx.json' --dir "$RUNNER_TEMP/published"
+          gh release download "$tag" --repo Saku0512/Kakoi --pattern SHA256SUMS --dir "$RUNNER_TEMP/published"
+          awk '$2 ~ /\.sbom\.spdx\.json$/ { print }' "$RUNNER_TEMP/published/SHA256SUMS" > "$RUNNER_TEMP/published/sbom-sums"
+          test "$(wc -l < "$RUNNER_TEMP/published/sbom-sums")" -eq 7
+          (cd "$RUNNER_TEMP/published" && sha256sum -c sbom-sums)
+          printf '%s\n' "$tag" > "$RUNNER_TEMP/published-tag"
+      - name: Scan published SPDX documents
+        run: |
+          mkdir -p "$RUNNER_TEMP/sca-published"
+          cp "$RUNNER_TEMP/published-tag" "$RUNNER_TEMP/sca-published/release-tag.txt"
+          if ! sh scripts/install_grype.sh "$RUNNER_TEMP/scanner"; then
+            printf '{"error":"scanner download or verification failed"}\n' > "$RUNNER_TEMP/sca-published/failure.json"
+            exit 1
+          fi
+          python3 -B scripts/scan_sboms.py "$RUNNER_TEMP/published" "$RUNNER_TEMP/sca-published" --count 7 --grype "$RUNNER_TEMP/scanner/grype"
+      - name: Retain results even if a scan fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sca-published-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sca-published/
+          if-no-files-found: warn
+          retention-days: 90
