@@ -534,6 +534,8 @@ esac""")
                                   env={"KAKOI_TRACE_IN": str(trace),
                                        "KAKOI_TRACE_OUT": str(copied)}), b"A\n")
         self.assertEqual(copied.read_bytes(), trace.read_bytes())
+        self.cli("kakoic", self.src, "--emit", "exe", "-o", self.out)
+        self.assertEqual(self.cli(self.out, env={"KAKOI_TRACE_IN": str(trace)}), b"A\n")
         self.src.write_text("type Choice is enum{C @weight(1),D @weight(1)};"
                             "fn main(){print(?Choice);}")
         for mode in ["--interpret", "-O3"]:
