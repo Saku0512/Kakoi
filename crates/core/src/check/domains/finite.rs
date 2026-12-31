@@ -715,7 +715,7 @@ pub(super) fn cover(
     }
 }
 
-pub(super) fn admits<'a>(
+pub(crate) fn admits<'a>(
     value: &Value,
     domain: &Domain<'a>,
     functions: &predicates::ClosedFunctions<'a>,

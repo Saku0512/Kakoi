@@ -1634,8 +1634,10 @@ pub(super) fn declarations<'a>(
         let Some(domain) = types.get(decl.name.0).and_then(Option::as_ref) else {
             continue;
         };
-        let plain_int =
-            domain.ty == Type::Int && domain.integer.is_none() && !domain.stages.has_predicates();
+        let plain_int = domain.ty == Type::Int
+            && domain.integer.is_none()
+            && !domain.stages.has_predicates()
+            && !domain.stages.has_sets();
         let plain_bool =
             domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets();
         let eligible = if plain_int {
@@ -1651,7 +1653,18 @@ pub(super) fn declarations<'a>(
             add_enum_aliases(&mut domain, &types);
             match finite::values(&domain, &closed_functions, *at, budget, true) {
                 Ok(Some(values)) => !values.is_empty() && !values.iter().any(finite::contains_nan),
-                Ok(None) => false,
+                Ok(None) => {
+                    errors.push(at.error(
+                        if finite::missing_finite_evidence(&domain) {
+                            DiagnosticCode::MissingEvidence
+                        } else {
+                            DiagnosticCode::InvalidDomain
+                        },
+                        "random correction requires a proven nonempty finite domain",
+                    ));
+                    invalid_random.push(decl.name.0);
+                    continue;
+                }
                 Err(error) => {
                     errors.push(error);
                     invalid_random.push(decl.name.0);

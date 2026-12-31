@@ -34,6 +34,123 @@ fn nonempty(set: &IntegerSet) -> bool {
     set.inverted() || set.minimum().is_some()
 }
 
+fn singleton_value(fact: &Fact, domain: &Domain<'_>) -> Option<Value> {
+    match (fact.raw(), domain.ty) {
+        (Fact::Int(set), Type::Int) if set.cardinality().as_ref() == Some(&BigInt::from(1u8)) => {
+            Some(Value::Int(set.minimum()?.clone()))
+        }
+        (Fact::Char(set), Type::Char) if set.cardinality().as_ref() == Some(&BigInt::from(1u8)) => {
+            Some(Value::Char(rank_char(set.minimum()?)))
+        }
+        (Fact::Rational(set), Type::Rational) if set.finite() => {
+            let mut points = set.points.iter().filter(|(_, (included, _))| *included);
+            let (value, _) = points.next()?;
+            points
+                .next()
+                .is_none()
+                .then(|| Value::Rational(value.clone()))
+        }
+        (Fact::Exact(value), _) if value.ty() == domain.ty => Some(value.clone()),
+        (Fact::Array(parts), Type::Array(ty)) => {
+            let element = domain.element.as_deref()?;
+            let values = parts
+                .iter()
+                .map(|part| singleton_value(part.as_ref()?, element))
+                .collect::<Option<Vec<_>>>()?;
+            Some(Value::Array(ty, values.into()))
+        }
+        (Fact::Record(parts), Type::Record(owner)) => {
+            let fields = domain.fields.as_ref()?;
+            if fields.len() != parts.len() {
+                return None;
+            }
+            let values = parts
+                .iter()
+                .zip(fields.iter())
+                .map(|(part, (_, field))| singleton_value(part.as_ref()?, field))
+                .collect::<Option<Vec<_>>>()?;
+            Some(Value::Record(owner, values.into()))
+        }
+        _ => None,
+    }
+}
+
+// Represent the possible projections of a finite population without assuming
+// correlations between its members. Variable-length arrays remain unknown.
+fn finite_support(values: &[&Value]) -> Option<Fact> {
+    let first = *values.first()?;
+    if values.iter().all(|value| *value == first) {
+        return Some(Fact::exact(first.clone()));
+    }
+    match first {
+        Value::Int(_) => {
+            let intervals = values
+                .iter()
+                .map(|value| match value {
+                    Value::Int(n) => Some((n.clone(), n.clone())),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(Fact::Int(Arc::new(IntegerSet::from_intervals(intervals))))
+        }
+        Value::Char(_) => {
+            let intervals = values
+                .iter()
+                .map(|value| match value {
+                    Value::Char(c) => {
+                        let n = scalar_rank(*c);
+                        Some((n.clone(), n))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(Fact::Char(Arc::new(IntegerSet::from_intervals(intervals))))
+        }
+        Value::Bool(_) if values.iter().all(|v| matches!(v, Value::Bool(_))) => Some(Fact::Either),
+        Value::Array(ty, parts) => {
+            let arrays = values
+                .iter()
+                .map(|value| match value {
+                    Value::Array(other_ty, other)
+                        if other_ty == ty && other.len() == parts.len() =>
+                    {
+                        Some(other)
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(Fact::Array(
+                (0..parts.len())
+                    .map(|i| {
+                        finite_support(&arrays.iter().map(|array| &array[i]).collect::<Vec<_>>())
+                    })
+                    .collect(),
+            ))
+        }
+        Value::Record(owner, parts) => {
+            let records = values
+                .iter()
+                .map(|value| match value {
+                    Value::Record(other_owner, other)
+                        if other_owner == owner && other.len() == parts.len() =>
+                    {
+                        Some(other)
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(Fact::Record(
+                (0..parts.len())
+                    .map(|i| {
+                        finite_support(&records.iter().map(|record| &record[i]).collect::<Vec<_>>())
+                    })
+                    .collect(),
+            ))
+        }
+        _ => None,
+    }
+}
+
 impl Fact {
     fn exact(v: Value) -> Self {
         match v {
@@ -179,6 +296,7 @@ struct Flow<'c, 'a> {
     invalid: HashSet<Span>,
     witnesses: HashMap<usize, text::TextRules>,
     metadata: HashMap<Span, Option<Fact>>,
+    random_support: HashMap<Span, Fact>,
     closed: HashSet<(Span, &'static str)>,
 }
 
@@ -205,6 +323,7 @@ fn new_flow<'c, 'a>(c: &'c mut Checker<'a>) -> Flow<'c, 'a> {
     Flow {
         witnesses: HashMap::new(),
         metadata: HashMap::new(),
+        random_support: HashMap::new(),
         invalid: c
             .errors
             .iter()
@@ -367,6 +486,92 @@ impl Pending<'_, '_> {
 }
 
 impl<'a> Flow<'_, 'a> {
+    fn random_support(&mut self, at: Span, domain: &Domain<'a>) -> Result<Fact> {
+        if let Some(fact) = self.random_support.get(&at) {
+            return Ok(fact.clone());
+        }
+        let plain_int = domain.ty == Type::Int
+            && domain.integer.is_none()
+            && !domain.stages.has_predicates()
+            && !domain.stages.has_sets();
+        let plain_bool =
+            domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets();
+        let fact = if plain_int || plain_bool {
+            self.declared(at, domain)
+        } else {
+            let mut enriched = domain.clone();
+            domains::add_enum_aliases(&mut enriched, &self.c.types);
+            let functions = self.c.predicate_functions.clone();
+            let values =
+                domains::finite::values(&enriched, &functions, at, &mut self.c.budget, true)?;
+            values
+                .as_ref()
+                .and_then(|values| finite_support(&values.iter().collect::<Vec<_>>()))
+                .unwrap_or_else(|| self.declared(at, domain))
+        };
+        self.random_support.insert(at, fact.clone());
+        Ok(fact)
+    }
+
+    // A random policy runs only for candidates that fail the destination.
+    // Preserve the incoming facts when all candidates are known to pass.
+    fn random_keeps_input(&mut self, at: Span, fact: &Fact, domain: &Domain<'a>) -> Result<bool> {
+        match (fact.raw(), domain.ty) {
+            (Fact::Either | Fact::Exact(Value::Bool(_)), Type::Bool)
+                if !domain.stages.has_predicates() && !domain.stages.has_sets() =>
+            {
+                return Ok(true);
+            }
+            (Fact::Int(input), Type::Int)
+                if domain.integer.is_none()
+                    && !domain.stages.has_predicates()
+                    && !domain.stages.has_sets() =>
+            {
+                if let Some(target) = &domain.bounds {
+                    self.cost(at, input.cost() + target.cost())?;
+                    return Ok(!nonempty(&input.difference(target)));
+                }
+            }
+            _ => {}
+        }
+        if let (Fact::Int(input), Type::Int) = (fact.raw(), domain.ty) {
+            if !input.inverted() {
+                if let Some(size) = input.cardinality() {
+                    let size = usize::try_from(size).map_err(|_| at.limit())?;
+                    self.c.budget.charge_domain(size, at)?;
+                    let mut domain = domain.clone();
+                    domains::add_enum_aliases(&mut domain, &self.c.types);
+                    let functions = self.c.predicate_functions.clone();
+                    let mut admitted = true;
+                    for (lo, hi) in input.runs() {
+                        let mut value = lo.clone();
+                        while value <= hi {
+                            admitted &= domains::finite::admits(
+                                &Value::Int(value.clone()),
+                                &domain,
+                                &functions,
+                                at,
+                                &mut self.c.budget,
+                            )? == Some(true);
+                            value += 1u8;
+                        }
+                    }
+                    return Ok(admitted);
+                }
+            }
+        }
+        let Some(candidate) = singleton_value(fact, domain) else {
+            return Ok(false);
+        };
+        let mut domain = domain.clone();
+        domains::add_enum_aliases(&mut domain, &self.c.types);
+        let functions = self.c.predicate_functions.clone();
+        Ok(
+            domains::finite::admits(&candidate, &domain, &functions, at, &mut self.c.budget)?
+                == Some(true),
+        )
+    }
+
     // None is reserved for a failed prerequisite, never an open signature.
     fn declared(&mut self, at: Span, domain: &Domain<'a>) -> Fact {
         if domain.bounds.as_deref().is_some_and(|s| !nonempty(s)) {
@@ -1448,14 +1653,16 @@ impl<'a> Flow<'_, 'a> {
                 .policy
                 .as_ref()
                 .is_some_and(|policy| matches!(policy.fallback, Some((BoundaryAction::Random, _))));
-            let random_fact = random.then(|| self.declared(at, &d));
             for (slot, path) in values.iter_mut().zip(paths.iter()) {
                 if path.stopped || path.failed || slot.is_none() {
                     continue;
                 }
-                let corrected = match (random_fact.as_ref(), d.ty, d.bounds.as_ref()) {
-                    (Some(fact), _, _) => fact.clone(),
-                    (_, Type::Int, Some(bounds)) => Fact::Int(Arc::clone(bounds)),
+                let original = slot.as_ref().unwrap();
+                let keeps_input = random && self.random_keeps_input(at, original, &d)?;
+                let corrected = match (random, keeps_input, d.ty, d.bounds.as_ref()) {
+                    (true, true, _, _) => original.clone(),
+                    (true, false, _, _) => self.random_support(at, &d)?,
+                    (false, _, Type::Int, Some(bounds)) => Fact::Int(Arc::clone(bounds)),
                     _ => slot.as_ref().unwrap().clone(),
                 };
                 *slot = Some(corrected.with_witnesses(&predicates, &constraints));

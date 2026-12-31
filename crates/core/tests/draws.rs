@@ -165,6 +165,32 @@ fn weighted_enum_draws_use_only_admitted_weights() {
 }
 
 #[test]
+fn every_weighted_rank_maps_to_its_expected_variant() {
+    let source = b"type E is enum{A @weight(70),B @weight(25),C @weight(5)};type P is E where value!=E.A;fn main(){print(?E,?P);}";
+    let program = check(source).unwrap();
+    for rank in 0..100 {
+        for filtered in 0..30 {
+            let mut output = Vec::new();
+            program
+                .interpret_with(
+                    &mut output,
+                    &mut Choices::from_ranks([rank.into(), filtered.into()]),
+                )
+                .unwrap();
+            let first = if rank < 70 {
+                "A"
+            } else if rank < 95 {
+                "B"
+            } else {
+                "C"
+            };
+            let second = if filtered < 25 { "B" } else { "C" };
+            assert_eq!(output, format!("{first} {second}\n").as_bytes());
+        }
+    }
+}
+
+#[test]
 fn random_correction_draws_only_for_invalid_values() {
     let src = b"type Die is int[1..3]=>random;fn main(){let a:Die=2;let b:Die=9;print(a,b,?bool);}";
     let ir = check(src).unwrap();
@@ -186,6 +212,47 @@ fn random_correction_branches_before_consuming_choices() {
         )
         .unwrap();
         assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn random_correction_preserves_proven_valid_input_facts() {
+    let source = b"type D is int[1..3]=>random;fn main(){let a:D=2;let x:int[2]=base(a);let n:int=?int[2];let b:D=n;let y:int[2]=base(b);print(x,y,?bool);}";
+    let program = check(source).unwrap();
+    let mut out = Vec::new();
+    program
+        .interpret_with(&mut out, &mut Choices::from_ranks([0.into(), 1.into()]))
+        .unwrap();
+    assert_eq!(out, b"2 2 true\n");
+    let mixed = b"type D is int[1..3]=>random;fn main(){let n:int=?int[2|9];let b:D=n;let y:int[2]=base(b);}";
+    assert_eq!(check(mixed).unwrap_err().code, "MissingEvidence");
+    let array = b"type A is array<int[1..2]>[len:1]=>random;fn main(){let x:A=[1];let y:int[1]=x[0];print(y);}";
+    let program = check(array).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
+    let filtered = b"type D is int[1..3] where value!=3=>random;fn main(){let n:int=?int[1..2];let x:D=n;let y:int[1..2]=base(x);print(y);}";
+    let program = check(filtered).unwrap();
+    for rank in 0..2 {
+        let mut output = Vec::new();
+        program
+            .interpret_with(&mut output, &mut Choices::from_ranks([rank.into()]))
+            .unwrap();
+        assert_eq!(output, format!("{}\n", rank + 1).as_bytes());
+    }
+    let support = b"type P is int[1..2] where value==1;type U is P|int[3];type R is U=>random;fn main(){let n:int=?int[9];let x:R=n;let y:int[1|3]=base(x);print(y);}";
+    let program = check(support).unwrap();
+    for (rank, expected) in [(0, b"1\n".as_slice()), (1, b"3\n".as_slice())] {
+        let mut output = Vec::new();
+        program
+            .interpret_with(
+                &mut output,
+                &mut Choices::from_ranks([0.into(), rank.into()]),
+            )
+            .unwrap();
+        assert_eq!(output, expected);
     }
 }
 
@@ -220,6 +287,31 @@ fn random_corrections_are_not_pure_predicate_helpers() {
         errors.iter().any(|e| e.code == "InvalidEffect"),
         "{errors:?}"
     );
+}
+
+#[test]
+fn provably_valid_random_constructions_remain_pure() {
+    for source in [
+        "type E is enum{A,B};type P is E where value!=E.A=>random;fn f()->bool{return P.B==P.B;}type Q is E where f();fn main(){print(?Q);}",
+        "type D is int[1..2]=>random;fn f()->bool{return base(D(1+0))==1;}type T is int where f();fn main(){print(0 in T);}",
+        "type E is enum{A,B};type P is E where value!=E.A=>random;fn f()->bool{return true||P.A==P.B;}type Q is E where f();fn main(){print(?Q);}",
+    ] {
+        assert!(
+            check(source.as_bytes()).is_ok(),
+            "{source}: {:?}",
+            check(source.as_bytes()).err()
+        );
+    }
+    for source in [
+        "type E is enum{A,B};type P is E where value!=E.A=>random;fn f()->bool{return P.A==P.B;}type Q is E where f();fn main(){print(?Q);}",
+        "type D is int[1..2]=>random;fn f()->bool{return base(D(1-1))==1;}type T is int where f();fn main(){print(0 in T);}",
+    ] {
+        let errors = kakoi_core::validate(source.as_bytes()).unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.code == "InvalidEffect"),
+            "{source}: {errors:?}"
+        );
+    }
 }
 
 #[test]
@@ -339,6 +431,31 @@ fn finite_composite_draws_use_one_uniform_rank() {
 }
 
 #[test]
+fn finite_predicate_sets_work_for_draws_and_random_replacement() {
+    let source = b"type P is int[1..2] where value==1;type U is P|int[3];type R is U=>random;fn main(){print(U::size,0?U,?U,R(9));}";
+    let program = check(source).unwrap();
+    let mut out = Vec::new();
+    program
+        .interpret_with(&mut out, &mut Choices::from_ranks([1.into(), 0.into()]))
+        .unwrap();
+    assert_eq!(out, b"2 [] 3 1\n");
+}
+
+#[test]
+fn random_policy_distinguishes_missing_evidence_from_invalid_domain() {
+    for (source, code) in [
+        (
+            "type T is int where value>0=>random;fn main(){}",
+            "MissingEvidence",
+        ),
+        ("type T is int=>random;fn main(){}", "InvalidDomain"),
+        ("type T is int[2..1]=>random;fn main(){}", "InvalidDomain"),
+    ] {
+        assert_eq!(check(source.as_bytes()).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
 fn valid_draw_initializes_a_loop_carried_register() {
     let body = "let mut x:int=?int[0..1];for(i in int[1..3]){print(x);x=i;}print(x);";
     assert_eq!(execute(body, &[0]), (b"0\n1\n2\n3\n".to_vec(), None));
@@ -439,4 +556,10 @@ fn draw_refinements_are_strict_until_a_constructor_corrects() {
         check(raw.as_bytes()).unwrap_err().code,
         "ConstraintViolation"
     );
+}
+
+#[test]
+fn random_correction_preserves_composite_support_projections() {
+    let source = b"type A is array<int[1..3]>[len:2,sorted:asc,unique:true]=>random;fn main(){let x:A=[1,1];let n:int[1..2]=x[0];print(n);}";
+    assert!(check(source).is_ok(), "{:?}", check(source).err());
 }

@@ -1860,7 +1860,11 @@ impl<'a> Checker<'a> {
     }
 
     fn draw_plan(&mut self, at: Span, domain: &Domain<'a>) -> Option<DrawPlan> {
-        if domain.ty == Type::Int && domain.integer.is_none() && !domain.stages.has_predicates() {
+        if domain.ty == Type::Int
+            && domain.integer.is_none()
+            && !domain.stages.has_predicates()
+            && !domain.stages.has_sets()
+        {
             let set = domain
                 .bounds
                 .clone()

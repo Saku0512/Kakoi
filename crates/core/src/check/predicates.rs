@@ -12,6 +12,9 @@ struct NodeInfo<'a> {
 struct Scanner<'a, 'b> {
     names: &'b HashMap<&'a str, usize>,
     random_types: &'b HashMap<&'a str, &'b Domain<'a>>,
+    types: &'b Types<'a>,
+    functions: &'b ClosedFunctions<'a>,
+    budget: &'b mut Budget,
     scopes: Vec<HashSet<&'a str>>,
     integer_bounds: Vec<HashMap<&'a str, (BigInt, BigInt)>>,
     // An operation is reachable when at least one normal path can execute it.
@@ -163,28 +166,67 @@ impl<'a> Scanner<'a, '_> {
         self.reference(name.0, name.1);
     }
 
-    fn may_correct(&self, name: &str, value: Option<&Expr<'a>>) -> bool {
-        let Some(domain) = self.random_types.get(name) else {
+    fn closed_candidate(&mut self, expr: &Expr<'a>) -> Option<Value> {
+        fn closed(expr: &Expr<'_>) -> bool {
+            match &expr.node {
+                Node::Lit(_) => true,
+                Node::Apply(_, _, args) => args.iter().all(closed),
+                Node::Logic { terms, .. } => terms.iter().all(closed),
+                Node::Call(name, args) if name.0 == "base" => args.iter().all(closed),
+                _ => false,
+            }
+        }
+        if let Some((lo, hi)) = self.known_integer(expr) {
+            if lo == hi {
+                return Some(Value::Int(lo));
+            }
+        }
+        if !closed(expr) {
+            return None;
+        }
+        let domain = Domain::plain(Type::Int, None);
+        evaluate_closed_value(
+            expr,
+            &Value::Int(BigInt::ZERO),
+            &domain,
+            self.functions,
+            self.budget,
+        )
+        .ok()
+        .flatten()
+    }
+
+    fn may_correct_value(&mut self, name: &str, value: Option<Value>) -> bool {
+        let Some(mut domain) = self.random_types.get(name).map(|domain| (*domain).clone()) else {
             return false;
         };
         if domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets() {
             return false;
         }
-        if domain.ty == Type::Int && domain.integer.is_none() && !domain.stages.has_predicates() {
-            if let (Some((lo, hi)), Some(set)) = (
-                value.and_then(|v| self.known_integer(v)),
-                domain.bounds.as_deref(),
-            ) {
-                if lo == hi && set.contains(&lo) {
-                    return false;
-                }
-            }
+        let Some(value) = value else {
+            return true;
+        };
+        domains::add_enum_aliases(&mut domain, self.types);
+        domains::finite::admits(&value, &domain, self.functions, Span(0, 0), self.budget)
+            .ok()
+            .flatten()
+            != Some(true)
+    }
+
+    fn may_correct(&mut self, name: &str, value: Option<&Expr<'a>>) -> bool {
+        if !self.random_types.contains_key(name) {
+            return false;
         }
-        true
+        let value = value.and_then(|expr| self.closed_candidate(expr));
+        self.may_correct_value(name, value)
     }
 
     fn random_type(&mut self, ty: &TypeExpr<'a>, at: Span, value: Option<&Expr<'a>>) {
-        fn contains(scan: &Scanner<'_, '_>, ty: &TypeExpr<'_>, value: Option<&Expr<'_>>) -> bool {
+        fn contains<'a>(
+            scan: &mut Scanner<'a, '_>,
+            ty: &TypeExpr<'a>,
+            value: Option<&Expr<'a>>,
+        ) -> bool {
             ty.0.iter().any(|part| match part {
                 TypePart::Atom(name, _) => scan.may_correct(name.0, value),
                 TypePart::Array(element, _, _) => contains(scan, element, None),
@@ -336,15 +378,18 @@ impl<'a> Scanner<'a, '_> {
                 self.expr(value);
                 self.ty(ty);
             }
-            Node::Select(value, _, at) => {
+            Node::Select(value, field, at) => {
                 if let Node::Read(name) = &value.node {
-                    if self.certain
-                        && !self.local(name.0)
-                        && self.random_types.get(name.0).is_some_and(|domain| {
-                            domain.stages.has_predicates() || domain.stages.has_sets()
-                        })
-                    {
-                        self.effects.push((*at, "random correction"));
+                    if self.certain && !self.local(name.0) {
+                        let candidate = self.random_types.get(name.0).and_then(|domain| {
+                            let Type::Enum(owner) = domain.ty else {
+                                return None;
+                            };
+                            Some(Value::Enum(owner, field.0.into()))
+                        });
+                        if self.may_correct_value(name.0, candidate) {
+                            self.effects.push((*at, "random correction"));
+                        }
                     }
                 }
                 self.expr(value)
@@ -523,6 +568,7 @@ pub(super) fn validate<'a>(
         return;
     }
     let mut names = HashMap::new();
+    let functions = closed_functions(file);
     let random_types = types
         .iter()
         .filter_map(|(name, domain)| {
@@ -566,6 +612,9 @@ pub(super) fn validate<'a>(
         let mut scan = Scanner {
             names: &names,
             random_types: &random_types,
+            types,
+            functions: &functions,
+            budget,
             scopes: vec![HashSet::from(["value"])],
             integer_bounds: vec![
                 integer_bounds(types, &decl.ty)
@@ -604,6 +653,9 @@ pub(super) fn validate<'a>(
         let mut scan = Scanner {
             names: &names,
             random_types: &random_types,
+            types,
+            functions: &functions,
+            budget,
             scopes: vec![
                 function
                     .parameters
@@ -680,6 +732,9 @@ pub(super) fn validate<'a>(
             let mut scan = Scanner {
                 names: &names,
                 random_types: &random_types,
+                types,
+                functions: &functions,
+                budget,
                 scopes: vec![HashSet::from(["value"])],
                 integer_bounds: vec![
                     integer_bounds(types, &decl.ty)
