@@ -195,7 +195,12 @@ impl<'a> Checker<'a> {
                     .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
                     .map(|(_, field)| field);
                 let candidate = self.contextual(value, field);
-                let checked = match (field, candidate) {
+                let inferred = if expected.is_none() {
+                    candidate.and_then(|candidate| self.infer(candidate))
+                } else {
+                    None
+                };
+                let checked = match (field.or(inferred.as_ref()), candidate) {
                     (Some(field), Some(candidate)) => {
                         let result = self.write(Name(name.0, value.span), field, candidate);
                         record(&mut self.errors, result)
@@ -264,18 +269,12 @@ impl<'a> Checker<'a> {
             let slot = write_order
                 .as_ref()
                 .map_or(position, |order| order[position]);
-            let (name, field) = &fields[slot];
-            let (index, (_, value)) = entries
+            let (name, _) = &fields[slot];
+            let (index, _) = entries
                 .iter()
                 .enumerate()
                 .find(|(_, (entry, _))| entry.0 == *name)?;
-            let checked = if expected.is_some() {
-                checked_entries[index]?
-            } else {
-                let candidate = values[index]?;
-                let result = self.write(Name(name, value.span), field, candidate);
-                record(&mut self.errors, result)?
-            };
+            let checked = checked_entries[index]?;
             knowledge = knowledge.max(checked.knowledge);
             regs[slot] = checked.id;
         }

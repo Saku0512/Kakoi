@@ -503,6 +503,15 @@ esac""")
             ("-1,1", b"", "InvalidRank"),
         ])
 
+    def test_standalone_record_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            fn main(){print({a:D(2)+1,b:?bool});}""")
+        self.check_draw_runs([
+            ("0,1", b"{1, true}\n", None),
+            ("0", b"", "ChoiceExhausted"),
+            ("-1,1", b"", "InvalidRank"),
+        ])
+
     def test_nested_record_draws_cover_each_complete_value(self):
         self.src.write_text("""type Inner is struct{x:bool;};
             type Outer is struct{inner:Inner;y:bool;};

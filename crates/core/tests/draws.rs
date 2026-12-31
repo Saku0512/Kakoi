@@ -532,6 +532,35 @@ fn record_field_corrections_are_finalized_in_source_order() {
 }
 
 #[test]
+fn standalone_record_fields_are_finalized_before_the_next_entry() {
+    let prefix = "type D is int[1..2]=>random;";
+    for (entries, expected) in [
+        ("a:D(2)+1,b:?bool", "{1, true}\n"),
+        ("b:?bool,a:D(2)+1", "{2, false}\n"),
+    ] {
+        let source = format!("{prefix}fn main(){{print({{{entries}}});}}");
+        let ir = check(source.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        ir.interpret_with(&mut output, &mut Choices::from_ranks([0.into(), 1.into()]))
+            .unwrap();
+        assert_eq!(output, expected.as_bytes(), "{source}");
+    }
+    let source = format!("{prefix}fn main(){{print({{a:D(2)+1,b:?bool}});}}");
+    let ir = check(source.as_bytes()).unwrap();
+    let mut choices = Choices::from_ranks([(-1).into(), 1.into()]);
+    assert_eq!(
+        ir.interpret_with(std::io::sink(), &mut choices)
+            .unwrap_err()
+            .to_string(),
+        "InvalidRank"
+    );
+    assert_eq!(
+        choices.draw(&Population::Bool),
+        Ok(kakoi_core::ir::Value::Bool(true))
+    );
+}
+
+#[test]
 fn function_arguments_are_finalized_before_the_next_argument() {
     let source = b"type D is int[1..2]=>random;fn f(a:D,b:bool)->int{print(a,b);return 3;}fn main(){print(f(9,?bool));}";
     let ir = check(source).unwrap();
