@@ -8,7 +8,7 @@ use crate::{
     parse::{Expr, File, Node, Stmt},
     sampling::Choices,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Replacement {
     old: Span,
@@ -332,9 +332,10 @@ fn captures(
     prefix: &str,
     helpers: &[(&str, Span)],
     tokens: &[&Token<'_>],
-    at: Span,
-    block: &str,
+    current: (Span, &str),
+    closed_cache: &mut HashMap<usize, String>,
 ) -> Result<(String, usize), Diagnostic> {
+    let (at, block) = current;
     let mut accepted = String::new();
     let entry = file
         .functions
@@ -369,8 +370,15 @@ fn captures(
             continue;
         }
         let nested = scope.len() - 1;
-        let binding = format!("let {};", &source[name_span.0..value_span.1]);
         let opening = "if(true){".repeat(nested.saturating_sub(depth));
+        if let Some(modeled_binding) = closed_cache.get(&name_span.0) {
+            accepted.push_str(&opening);
+            accepted.push_str(modeled_binding);
+            depth = nested;
+            blocked.remove(name);
+            continue;
+        }
+        let binding = format!("let {};", &source[name_span.0..value_span.1]);
         let candidate = format!(
             "{prefix}\nfn main(){{{accepted}{opening}{binding}print(true);{}}}",
             "}".repeat(nested)
@@ -389,6 +397,7 @@ fn captures(
         if let Some(modeled_binding) = modeled {
             accepted.push_str(&opening);
             accepted.push_str(&modeled_binding);
+            closed_cache.insert(name_span.0, modeled_binding);
             depth = nested;
             blocked.remove(name);
         } else {
@@ -630,6 +639,7 @@ pub(crate) fn expand(
     let mut result = String::new();
     let mut last = 0usize;
     let mut replacements = Vec::new();
+    let mut closed_cache = HashMap::new();
     for (at, start, end, close) in ranges(&tokens) {
         if at.0 < last {
             continue;
@@ -667,8 +677,8 @@ pub(crate) fn expand(
             &prefix,
             &helpers,
             &tokens,
-            at,
-            &source[start..end],
+            (at, &source[start..end]),
+            &mut closed_cache,
         )?;
         let probability = model(
             &prefix,
