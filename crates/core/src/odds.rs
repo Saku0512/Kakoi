@@ -558,7 +558,10 @@ fn position(pos: usize, replacements: &[Replacement], end: bool) -> usize {
         if pos < replacement.new.0 {
             break;
         }
-        if pos <= replacement.new.1 {
+        if pos == replacement.new.0 {
+            return replacement.old.0;
+        }
+        if pos < replacement.new.1 || (end && pos == replacement.new.1) {
             return if end {
                 replacement.old.1
             } else {

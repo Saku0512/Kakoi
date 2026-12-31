@@ -932,3 +932,15 @@ fn odds_can_use_an_independent_nested_probability() {
         .unwrap();
     assert_eq!(output, b"1/2\n");
 }
+
+#[test]
+fn odds_preserves_the_span_of_an_adjacent_operator() {
+    for source in [
+        &b"fn main(){print(odds{true}+1);}"[..],
+        &b"fn main(){print(1+odds{true});}"[..],
+    ] {
+        let error = check(source).unwrap_err();
+        assert_eq!(error.code, "InvalidOperation");
+        assert_eq!(&source[error.span.0..error.span.1], b"+");
+    }
+}
