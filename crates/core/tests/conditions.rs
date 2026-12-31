@@ -261,17 +261,11 @@ fn independent_errors_survive_unsupported_control_flow_features() {
             "{source}: {errors:?}"
         );
     }
-    for body in [
-        "if(false){print(2?bool);}else{print(3);}",
-        "print(true||2?bool);",
-    ] {
-        let src = format!("fn main(){{{body}}}");
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
-            "{src}"
-        );
-    }
+    assert!(check(b"fn main(){if(false){print(2?bool);}else{print(3);}}").is_ok());
+    assert_eq!(
+        check(b"fn main(){print(true||2?bool);}").unwrap_err().code,
+        "InvalidOperation"
+    );
     assert!(check(b"fn main(){if(true){return;}else{print(1);}}").is_ok());
 }
 

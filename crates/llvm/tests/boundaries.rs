@@ -9,6 +9,94 @@ use std::{env, fs, io::ErrorKind, path::PathBuf};
 
 struct TestDir(PathBuf);
 
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn native_composite_weighted_and_random_draws_match_interpreter() {
+    use kakoi_core::{BigInt, sampling::Choices};
+    let source = br#"type Letter is char['a'|'b'];
+        type Word is string[len:1..2,chars:Letter];
+        type Rarity is enum{Normal @weight(70),Rare @weight(25),Legendary @weight(5)};
+        type Die is int[1..3]=>random;
+        fn main(){let n:int=?int[1..4];let d:Die=n;print(?Word,?Rarity,d,2?Rarity);}"#;
+    let ir = kakoi_core::check(source).unwrap();
+    let cases: [(&[i32], &[u8]); 2] = [
+        (&[0, 5, 95, 0, 99], b"bb Legendary 1 [Normal, Legendary]\n"),
+        (
+            &[3, 2, 5, 95, 0, 99],
+            b"bb Legendary 3 [Normal, Legendary]\n",
+        ),
+    ];
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("native-composite-draws");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        for (ranks, expected) in cases {
+            let mut interpreted = Vec::new();
+            ir.interpret_with(
+                &mut interpreted,
+                &mut Choices::from_ranks(ranks.iter().copied().map(BigInt::from)),
+            )
+            .unwrap();
+            assert_eq!(interpreted, expected, "{level:?}");
+            let choices = ranks
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let actual = std::process::Command::new(&exe)
+                .env("KAKOI_TEST_RANKS", choices)
+                .output()
+                .unwrap();
+            assert!(actual.status.success(), "{level:?}: {actual:?}");
+            assert_eq!(actual.stdout, expected, "{level:?}");
+            assert!(actual.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
+fn filtered_set_random_corrections_replay_at_every_level() {
+    use kakoi_core::{BigInt, sampling::Choices};
+    let source = b"type P is int[1..2] where value==1;type U is P|int[3];type R is U=>random;type D is int[1..3]=>random;type E is enum{A @weight(2),B,C};type Alias is E;type Pick is E where value!=base(Alias.A);type Q is E where value!=E.C;type Union is Pick|Q;type Rec is struct{e:Pick;};type RecAlias is Rec;type RecUnion is Rec|RecAlias;fn count()->int{let n:int[2]=Pick::size;return U::size+n+Union::size;}fn safe(b:bool)->int{let mut v:int=0;if(b){v=P::size;}let n:int[0|1]=v;return n;}fn main(){let r:RecUnion=?RecUnion;let guard:U[1..3]=?U;let a:D=2;let n:int[2]=base(a);print(count(),safe(true),n,guard,?U,R(9),?Union,r.e);}";
+    let ir = kakoi_core::check(source).unwrap();
+    for level in [
+        Optimization::O0,
+        Optimization::O1,
+        Optimization::O2,
+        Optimization::O3,
+    ] {
+        let scratch = TestDir::new("filtered-random-draw");
+        let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
+        let output = std::process::Command::new(exe)
+            .env("KAKOI_TEST_RANKS", "0,1,1,0,0")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{level:?}: {output:?}");
+        assert_eq!(output.stdout, b"7 1 2 3 3 1 A B\n");
+        for seed in [0, 42, u64::MAX] {
+            let seeded = TestDir::new("filtered-random-seeded");
+            let exe = kakoi_llvm::emit_for_run(&ir, &seeded.0, level, Some(seed)).unwrap();
+            let mut expected = Vec::new();
+            ir.interpret_with(&mut expected, &mut Choices::from_seed(seed))
+                .unwrap();
+            let output = std::process::Command::new(exe).output().unwrap();
+            assert!(output.status.success(), "{level:?} seed {seed}: {output:?}");
+            assert_eq!(output.stdout, expected, "{level:?} seed {seed}");
+        }
+    }
+    let mut out = Vec::new();
+    let error = ir
+        .interpret_with(&mut out, &mut Choices::from_ranks([BigInt::from(0)]))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "ChoiceExhausted");
+    assert!(out.is_empty());
+}
+
 impl TestDir {
     fn new(label: &str) -> Self {
         // PIDs can be reused after an interrupted run. Only clean up a

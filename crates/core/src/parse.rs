@@ -15,7 +15,7 @@ pub struct TypeExpr<'a>(pub Vec<TypePart<'a>>);
 pub enum TypePart<'a> {
     Atom(Name<'a>, Option<Constraint>),
     Record(Vec<Parameter<'a>>, Span),
-    Enum(Vec<Name<'a>>, Span),
+    Enum(Vec<Name<'a>>, Vec<BigInt>, Span),
     Array(Box<TypeExpr<'a>>, Span, Option<Box<Constraint>>),
     Combine(SetOp, Span),
 }
@@ -137,6 +137,7 @@ pub enum Correction {
 #[derive(Clone)]
 pub enum BoundaryAction<'a> {
     Strict,
+    Random,
     Builtin(Correction),
     Respawn(std::rc::Rc<Expr<'a>>),
     Custom(std::rc::Rc<Expr<'a>>),
@@ -227,7 +228,7 @@ pub struct Expr<'a> {
     pub span: Span,
 }
 pub enum Node<'a> {
-    Draw(Span, TypeExpr<'a>),
+    Draw(Span, TypeExpr<'a>, Option<BigInt>),
     Lit(Value),
     Unsupported(Span, &'static str, Vec<Expr<'a>>),
     Array(Vec<Expr<'a>>),
@@ -817,9 +818,15 @@ impl<'a> Parser<'a> {
                 let n = self.number()?;
                 if self.peek().raw == "?" && t.span.1 == self.peek().span.0 {
                     self.pos += 1;
-                    self.draw_type()?;
                     draw = true;
-                    Node::Unsupported(t.span, "counted draw", vec![])
+                    match self.single_draw_type()? {
+                        Some(ty) => {
+                            self.draw.get_or_insert(t.span);
+                            self.recover_gaps = true;
+                            Node::Draw(t.span, ty, Some(n))
+                        }
+                        None => Node::Unsupported(t.span, "counted draw", vec![]),
+                    }
                 } else {
                     Node::Lit(Value::Int(n))
                 }
@@ -830,7 +837,7 @@ impl<'a> Parser<'a> {
                     Some(ty) => {
                         self.draw.get_or_insert(t.span);
                         self.recover_gaps = true;
-                        Node::Draw(t.span, ty)
+                        Node::Draw(t.span, ty, None)
                     }
                     None => Node::Unsupported(t.span, "draw", vec![]),
                 }
@@ -1094,7 +1101,7 @@ mod function_tests {
                 source.find("name: string").unwrap() + 4
             )
         );
-        let TypePart::Enum(variants, _) = &file.decls[1].ty.0[0] else {
+        let TypePart::Enum(variants, _, _) = &file.decls[1].ty.0[0] else {
             panic!("enum type lost")
         };
         assert_eq!(

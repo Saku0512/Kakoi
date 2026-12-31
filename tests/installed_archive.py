@@ -98,7 +98,9 @@ def reservations(driver, run, prefix):
     ).encode()
     recovered = run(driver, "repl", data=session, status=1)
     require(recovered.stdout == b"101\nConfirmed\n"
-            and recovered.stderr.count(b"WrongType") == 1,
+            and recovered.stderr.count(b"WrongType") == 2
+            and b"'room' expects RoomId" in recovered.stderr
+            and b"'user' expects UserId" in recovered.stderr,
             recovered)
 
 

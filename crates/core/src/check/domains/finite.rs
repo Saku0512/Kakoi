@@ -715,7 +715,48 @@ pub(super) fn cover(
     }
 }
 
-pub(super) fn admits<'a>(
+// Set operands retain their own constraints and predicates. Carry known
+// aliases of the same enum into those operands when evaluating membership.
+fn admits_operand<'a>(
+    value: &Value,
+    parent: &Domain<'a>,
+    operand: &Domain<'a>,
+    functions: &predicates::ClosedFunctions<'a>,
+    at: Span,
+    budget: &mut Budget,
+) -> Result<Option<bool>> {
+    fn inherit<'a>(
+        source: &Domain<'a>,
+        target: &mut Domain<'a>,
+        at: Span,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        budget.charge_domain(1, at)?;
+        if source.enum_origin.is_some() && source.enum_origin == target.enum_origin {
+            for name in source.enum_names.iter() {
+                if !target.enum_names.contains(name) {
+                    Arc::make_mut(&mut target.enum_names).push(*name);
+                }
+            }
+        }
+        if let (Some(source), Some(target)) = (&source.element, &mut target.element) {
+            inherit(source, Rc::make_mut(target), at, budget)?;
+        }
+        if let (Some(source), Some(target)) = (&source.fields, &mut target.fields) {
+            for (name, field) in Rc::make_mut(target) {
+                if let Some((_, source)) = source.iter().find(|(key, _)| key == name) {
+                    inherit(source, field, at, budget)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut enriched = operand.clone();
+    inherit(parent, &mut enriched, at, budget)?;
+    admits(value, &enriched, functions, at, budget)
+}
+
+pub(crate) fn admits<'a>(
     value: &Value,
     domain: &Domain<'a>,
     functions: &predicates::ClosedFunctions<'a>,
@@ -789,20 +830,24 @@ pub(super) fn admits<'a>(
                 matches!(value, Value::Array(_, values) if rules.violation(values).is_none())
             }
             ValidationStage::Set(op, left, right) => {
-                let Some(lhs) = admits(value, left, functions, at, budget)? else {
+                let Some(lhs) = admits_operand(value, domain, left, functions, at, budget)? else {
                     return Ok(None);
                 };
                 match op {
                     SetOp::Union if lhs => true,
                     SetOp::Intersection | SetOp::Difference if !lhs => false,
                     SetOp::Union | SetOp::Intersection => {
-                        let Some(rhs) = admits(value, right, functions, at, budget)? else {
+                        let Some(rhs) =
+                            admits_operand(value, domain, right, functions, at, budget)?
+                        else {
                             return Ok(None);
                         };
                         rhs
                     }
                     SetOp::Difference => {
-                        let Some(rhs) = admits(value, right, functions, at, budget)? else {
+                        let Some(rhs) =
+                            admits_operand(value, domain, right, functions, at, budget)?
+                        else {
                             return Ok(None);
                         };
                         !rhs
@@ -1012,7 +1057,7 @@ pub(super) fn extremum(values: &[Value], domain: &Domain<'_>, min: bool) -> Opti
     }
 }
 
-pub(super) fn contains_nan(value: &Value) -> bool {
+pub(crate) fn contains_nan(value: &Value) -> bool {
     match value {
         Value::Float(n) => n.get().is_nan(),
         Value::Array(_, values) | Value::Record(_, values) => values.iter().any(contains_nan),

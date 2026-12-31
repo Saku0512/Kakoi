@@ -219,9 +219,13 @@ class Conformance(unittest.TestCase):
                              1, "WrongType", "x")
         self.assert_rejected("fn main(){print(?int);}", 1, "InvalidDomain", "?")
         self.assert_rejected("fn main(){print(?int[2..1]);}", 1, "InvalidDomain", "?")
-        self.assert_rejected("fn main(){print(1?bool);}", 3, "UnsupportedCore", "1")
-        self.assert_rejected("fn main(){print(?char['a'..'z']);}", 3, "UnsupportedCore", "?")
         self.assert_rejected("fn main(){print(1/?int[0]);}", 1, "ZeroDivisor", "/")
+
+    def test_counted_and_character_draws(self):
+        self.src.write_text("fn main(){print(1?bool,?char['a'..'z']);}")
+        for mode in [("--interpret",), ()]:
+            self.assertEqual(self.cli("kakoi", "run", self.src, *mode,
+                                      env={"KAKOI_TEST_RANKS": "1,2"}), b"[true] c\n")
 
     def test_draw_runtime_json(self):
         self.src.write_text('fn main(){print(42);print("partial",6/?int[0..2],?bool);}')
@@ -300,7 +304,7 @@ class Conformance(unittest.TestCase):
             for data, status, code in [
                 (b"\xe3\x80", 1, "InvalidEncoding"),
                 (b"fn main(){let x:int=1;x=2;}", 1, "NotMutable"),
-                (b"fn main(){print(2?bool);}", 3, "UnsupportedCore"),
+                (b"type T is int[1..3]{overflow=>random;};fn main(){}", 3, "UnsupportedCore"),
                 (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
             ]:
@@ -506,7 +510,8 @@ class Conformance(unittest.TestCase):
                 "ConstraintViolation", (b'""',), (b'""',),
             ),
             "reservation-swapped-ids.koi": (
-                "WrongType", (b"UserId(7)",), (b"UserId(7)", b"RoomId(101)"),
+                "WrongType", (b"UserId(7)", b"RoomId(101)"),
+                (b"UserId(7)", b"RoomId(101)"),
             ),
         }
         flag = "--diagnostic-format=json"
@@ -945,7 +950,7 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         for data, code, status in [
             (b"fn main(){let x:int=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
-            (b"fn main(){print(2?bool);}", b"UnsupportedCore", 3),
+            (b"type T is int[1..3]{overflow=>random;};fn main(){}", b"UnsupportedCore", 3),
             (b"fn main(){let x:int=odds{true};}", b"UnsupportedExtension", 3),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:

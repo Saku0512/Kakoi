@@ -218,11 +218,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(super) fn draw_type(&mut self) -> Result<()> {
-        self.type_atom(0)?;
-        Ok(())
-    }
-
     fn type_expr(&mut self, depth: usize) -> Result<Form<'a>> {
         let mut form = self.set_term(depth)?;
         while self.peek().raw == "|" {
@@ -286,6 +281,7 @@ impl<'a> Parser<'a> {
         if self.take("enum") {
             self.expect("{")?;
             let mut variants = vec![];
+            let mut weights = vec![];
             let mut first = HashMap::new();
             if self.peek().raw == "}" {
                 return Err(self.syntax("expected enum variant"));
@@ -304,13 +300,23 @@ impl<'a> Parser<'a> {
                     );
                 }
                 variants.push(variant);
-                if self.take("@") {
-                    self.disable_at(self.tokens[self.pos - 1].span);
+                let weight = if self.take("@") {
+                    let at = self.tokens[self.pos - 1].span;
                     self.expect("weight")?;
                     self.expect("(")?;
-                    self.number()?;
+                    let value = self.number()?;
                     self.expect(")")?;
-                }
+                    if value <= BigInt::ZERO {
+                        self.defer(at.error(
+                            DiagnosticCode::InvalidDeclaration,
+                            "enum weight must be positive",
+                        ));
+                    }
+                    value
+                } else {
+                    BigInt::from(1u8)
+                };
+                weights.push(weight);
                 if !self.take(",") || self.peek().raw == "}" {
                     break;
                 }
@@ -318,6 +324,7 @@ impl<'a> Parser<'a> {
             self.expect("}")?;
             return Ok(Form::Scalar(TypeExpr(vec![TypePart::Enum(
                 variants,
+                weights,
                 Span(t.span.0, self.tokens[self.pos - 1].span.1),
             )])));
         }
@@ -648,7 +655,7 @@ impl<'a> Parser<'a> {
                                 }
                                 TypePart::Combine(op, span) => CharPart::Combine(op, span),
                                 TypePart::Record(_, span)
-                                | TypePart::Enum(_, span)
+                                | TypePart::Enum(_, _, span)
                                 | TypePart::Array(_, span, _) => CharPart::Other(span),
                             })
                             .collect();

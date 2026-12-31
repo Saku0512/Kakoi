@@ -267,11 +267,7 @@ fn failed_operands_do_not_create_dependent_call_errors() {
 #[test]
 fn declaration_check_rejects_unsupported_and_closed_errors_in_uncalled_bodies() {
     for source in ["fn f() { print(3?bool); }", "fn main() { print(3?bool); }"] {
-        let errors = validate_declarations(source.as_bytes()).unwrap_err();
-        assert!(
-            errors.iter().any(|d| d.code == "UnsupportedCore"),
-            "{source}: {errors:?}"
-        );
+        assert!(validate_declarations(source.as_bytes()).is_ok(), "{source}");
     }
     for source in [
         "fn f() { let x: int = 1 / (1 - 1); }",
@@ -426,10 +422,6 @@ fn closed_operations_and_domain_errors_match_in_both_modes() {
     for (source, code) in [
         ("fn f(){print(?int[1..]);}", "InvalidDomain"),
         ("fn f(){for(i in int[..1]){}}", "InvalidDomain"),
-        (
-            "type A is int[1..2]; fn f(){print(?A[1..]);}",
-            "UnsupportedCore",
-        ),
         ("fn f(){let x:int[1..2]=3;}", "ConstraintViolation"),
         ("fn f(){let mut x:int[1..2]=1; x=3;}", "ConstraintViolation"),
         ("type T is int[1]; fn f(){T(3);}", "ConstraintViolation"),

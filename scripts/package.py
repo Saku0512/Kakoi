@@ -245,8 +245,10 @@ def smoke(path, version):
                 ["kakoi", "check", rejected, "--diagnostic-format=json"],
                 cwd=root, capture_output=True, timeout=60, env=env,
             )
+            records = [json.loads(line) for line in result.stderr.splitlines()]
+            count = 2 if name == "reservation-swapped-ids.koi" else 1
             if (result.returncode != 1 or result.stdout or not result.stderr.endswith(b"\n")
-                    or json.loads(result.stderr)["code"] != code):
+                    or [record["code"] for record in records] != [code] * count):
                 raise RuntimeError(f"invalid reservation diagnostic: {result!r}")
         for name, expected in (
             ("prorated-charge.koi", PRORATED_CHARGE_OUTPUT),

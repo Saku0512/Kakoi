@@ -482,6 +482,47 @@ esac""")
                 self.assertEqual(self.cli("kakoi", "run", self.src, "--seed", "1", mode),
                                  b"Saku 0\n")
 
+    def test_record_field_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            type R is struct{a:D;b:bool;};
+            fn main(){
+                let first:R={a:9,b:?bool};
+                let second:R={b:?bool,a:9};
+                let valid:R={a:1,b:?bool};
+                print(first.a,first.b,second.a,second.b,valid.a,valid.b);
+            }""")
+        self.check_draw_runs([("0,1,0,1,0", b"1 true 2 false 1 false\n", None)])
+
+    def test_typed_call_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            fn f(a:D,b:bool)->int{print(a,b);return 3;}
+            fn main(){print(f(9,?bool));}""")
+        self.check_draw_runs([
+            ("0,1", b"1 true\n3\n", None),
+            ("0", b"", "ChoiceExhausted"),
+            ("-1,1", b"", "InvalidRank"),
+        ])
+
+    def test_standalone_record_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            fn main(){print({a:D(2)+1,b:?bool});}""")
+        self.check_draw_runs([
+            ("0,1", b"{1, true}\n", None),
+            ("0", b"", "ChoiceExhausted"),
+            ("-1,1", b"", "InvalidRank"),
+        ])
+
+    def test_nested_record_draws_cover_each_complete_value(self):
+        self.src.write_text("""type Inner is struct{x:bool;};
+            type Outer is struct{inner:Inner;y:bool;};
+            fn main(){let v:Outer=?Outer;print(v.inner.x,v.y);}""")
+        self.check_draw_runs([
+            ("0", b"false false\n", None),
+            ("1", b"false true\n", None),
+            ("2", b"true false\n", None),
+            ("3", b"true true\n", None),
+        ])
+
     def test_battle_at_every_level(self):
         battle = Path(__file__).resolve().parents[1] / "examples/battle.koi"
         self.cli("kakoi", "check", battle)
@@ -772,7 +813,9 @@ esac""")
                     raw = self.cli(
                         "kakoi", "run", source, mode, "--diagnostic-format=json", status=1,
                     )
-                    self.assertEqual(json.loads(raw)["code"], code)
+                    records = [json.loads(line) for line in raw.splitlines()]
+                    count = 2 if name == "reservation-swapped-ids.koi" else 1
+                    self.assertEqual([record["code"] for record in records], [code] * count)
                     if reference is None:
                         reference = raw
                     else:
