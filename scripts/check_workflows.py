@@ -136,6 +136,11 @@ def candidate(doc):
     require('test "$SITE" = success' in gate["steps"][0].get("run", "").splitlines(),
             "candidate gate must require a successful documentation build")
     guard = verify["steps"][0]
+    tools = next((s for s in verify["steps"] if s.get("name") == "Install checkout tools"), None)
+    require(tools is not None and
+            "apt-get install -y --no-install-recommends ca-certificates curl git python3" in
+            tools.get("run", "").splitlines(),
+            "candidate scanner needs curl in the Debian container")
     require(jobs["security"] == {"uses": "./.github/workflows/security.yml"}
             and verify.get("needs") == "security" and verify.get("if") == "${{ !cancelled() }}"
             and guard.get("if") == "${{ !cancelled() }}"
