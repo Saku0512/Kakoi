@@ -74,6 +74,8 @@ class WindowsInstallerAuthoring(unittest.TestCase):
             self.assertEqual(package.find(base + "Feature").attrib["AllowAbsent"], "no")
             self.assertEqual([feature.attrib["Title"] for feature in package.findall(base + "Feature")],
                              ["Kakoi", "Add Kakoi to user PATH"])
+            self.assertEqual(package.find(base + "Feature[@Id='PathFeature']").attrib["Level"],
+                             "1")
             with self.assertRaisesRegex(ValueError, "three-part"):
                 windows_msi.wxs(payload, {"version": "0.3.0-dev"})
 import sbom

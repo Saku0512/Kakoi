@@ -176,11 +176,17 @@ def main():
             "-ext", "WixToolset.UI.wixext/6.0.2",
             "-out", str(old_msi), str(old_wxs))
         args = ("msiexec", "/i", str(msi), "/qn", "/norestart", "ADDLOCAL=Core")
+        before = path_entries(user_path())
+        selected_bin = str(default / "bin")
+        if selected_bin in before:
+            raise AssertionError("test user PATH already contains the Kakoi bin directory")
         try:
             run("msiexec", "/i", str(old_msi), "/qn", "/norestart", "ADDLOCAL=Core")
             if command_output(str(default / "bin/kakoi.exe")).strip() != older_banner:
                 raise AssertionError("older MSI did not install its distinct compiler fixture")
             run(*args)
+            if path_entries(user_path()) != before:
+                raise AssertionError("explicit Core-only install changed the user PATH")
             if manifest["version"].encode() not in command_output(str(default / "bin/kakoi.exe"), "--version"):
                 raise AssertionError("MSI upgrade did not replace the older compiler fixture")
             if not (default / "manifest.json").is_file():
@@ -250,24 +256,19 @@ def main():
             raise AssertionError("MSI uninstall left installed files")
         if sentinel.read_text() != "unrelated":
             raise AssertionError("MSI removed unrelated files")
-        before = path_entries(user_path())
-        selected_bin = str(default / "bin")
-        if selected_bin in before:
-            raise AssertionError("test user PATH already contains the Kakoi bin directory")
         path_installed = False
         try:
-            run("msiexec", "/i", str(msi), "/qn", "/norestart",
-                "ADDLOCAL=Core,PathFeature")
+            run("msiexec", "/i", str(msi), "/qn", "/norestart")
             path_installed = True
             selected = path_entries(user_path())
             if selected.count(selected_bin) != 1 or any(entry not in selected for entry in before):
-                raise AssertionError("MSI did not append to the user PATH")
+                raise AssertionError("default MSI install did not append to the user PATH")
         finally:
             if path_installed:
                 run("msiexec", "/x", str(msi), "/qn", "/norestart")
         if path_entries(user_path()) != before:
             raise AssertionError("MSI uninstall did not restore the user PATH")
-    print("Upgraded, repeated, and uninstalled the exact tested MSI payload and PATH feature")
+    print("Upgraded, repeated, and uninstalled the MSI with default PATH and Core-only opt-out")
 
 
 if __name__ == "__main__":
