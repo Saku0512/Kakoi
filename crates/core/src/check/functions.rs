@@ -1596,12 +1596,14 @@ impl<'a> Returns<'a, '_> {
                         if let Some(candidate) = candidate {
                             self.require(value.span, &expected, &candidate);
                             if Self::compatible(&expected, &candidate) {
-                                self.write(
-                                    Name(name.0, value.span),
-                                    &expected,
-                                    value.span,
-                                    Some(&candidate),
-                                );
+                                if expected.family_members.is_none() {
+                                    self.write(
+                                        Name(name.0, value.span),
+                                        &expected,
+                                        value.span,
+                                        Some(&candidate),
+                                    );
+                                }
                                 for (at, parent) in parents.into_iter().rev() {
                                     self.scalar
                                         .destinations

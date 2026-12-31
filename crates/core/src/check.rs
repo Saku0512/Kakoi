@@ -3202,7 +3202,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
                 && error.message == "predicate is outside the supported compiler subset")
         });
     }
-    if let Some(gap) = file.family_gap {
+    if let Some(gap) = file.family_gap.take() {
         errors.push(gap);
     }
     if let Some(at) = budget.exhausted {
@@ -3229,6 +3229,34 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
     }
     let errors = ordered_diagnostics(errors);
     if errors.is_empty() {
+        // The structural function pass cannot establish a routed family
+        // update from its union envelope alone. Verify those bodies through
+        // the same transition lowering used by executable checking, even
+        // when this fragment has no main entry.
+        if types
+            .values()
+            .any(|domain| domain.as_ref().is_some_and(|d| d.family_members.is_some()))
+        {
+            if file.main.is_none() {
+                let marker = Span(file.end.0.saturating_sub(1), file.end.0);
+                file.functions.push(Function {
+                    name: Name("main", marker),
+                    parameters: vec![],
+                    result: ReturnType::Void,
+                    body: Some(Entry {
+                        end: marker,
+                        draw: None,
+                        recovery: false,
+                        recover_gaps: false,
+                        gap: None,
+                        type_uses: vec![],
+                        parameters: vec![],
+                        body: vec![],
+                    }),
+                });
+            }
+            return lower_module(&file, types, modules.functions, budget, None).map(drop);
+        }
         Ok(())
     } else {
         Err(errors)

@@ -171,6 +171,14 @@ fn function_family_updates_route_and_report_the_destination() {
         ),
         "B 19\n",
     );
+    run(
+        &format!(
+            "{family}type Box is struct{{item:F;}};\
+             fn grow()->Box{{let mut box:Box={{item:A(0)}};box.item+=30;return box;}}\
+             fn main(){{let x:Box=grow();print(typeof(x.item),x.item);}}"
+        ),
+        "B 19\n",
+    );
     let strict = "type A is int[0..9]{overflow=>strict;underflow=>evolve(B);};\
         type B is int[10..19]{underflow=>evolve(A);};family F is A|B;";
     let source = format!("{strict}fn main(){{let mut x:F=A(0);x+=30;}}");
@@ -180,6 +188,15 @@ fn function_family_updates_route_and_report_the_destination() {
     assert_eq!(error.span, Span(at, at + 1));
     let uncalled = format!("{strict}fn bad()->F{{let mut x:F=A(0);x+=30;return x;}}fn main(){{}}");
     assert!(check(uncalled.as_bytes()).is_err());
+    assert!(kakoi_core::validate_declarations(uncalled.as_bytes()).is_err());
+    let nested = format!(
+        "{strict}type Box is struct{{item:F;}};\
+         fn bad()->Box{{let mut box:Box={{item:A(0)}};box.item+=30;return box;}}fn main(){{}}"
+    );
+    assert!(check(nested.as_bytes()).is_err());
+    assert!(kakoi_core::validate_declarations(nested.as_bytes()).is_err());
+    let fragment = format!("{family}fn identity(x:F)->F{{return x;}}");
+    assert!(kakoi_core::validate_declarations(fragment.as_bytes()).is_ok());
 }
 
 #[test]
