@@ -50,12 +50,38 @@ crates.io sources. The private local path exception is documented in
 [deny.toml](../deny.toml). Record the reason, scope and review date for any exception.
 The separate package checks still validate exact Linux notices and shipped assets.
 
+## Released SBOM vulnerability scans
+
+The full Debian candidate and each of the seven transferred native packages are
+scanned with Grype 0.124.0 after their SPDX checks. The scanner archive is pinned
+by SHA-256 in `scripts/install_grype.sh`. A separate read-only workflow scans all
+seven SBOMs from the latest published release daily. Both paths retain the raw
+Grype JSON, target SBOM hashes, scanner version, database version and build time.
+The scheduled artifact also records the release tag. Candidate/native reports are
+retained for 30/90 days; scheduled published reports for 90 days.
+
+`scripts/scan_sboms.py` first scans a known-vulnerable Cargo PURL fixture. It fails
+if that finding disappears, if the scanner or advisory database is unavailable,
+if the expected SBOM inventory is incomplete, or if any scan errors. Network and
+database failures therefore block qualification and leave a failure record.
+Detected vulnerabilities remain findings, not claims that Kakoi is affected.
+Inspect the retained report, trace the package's shipped code and call path,
+and document the impact review in `security/vex.json` with the advisory ID,
+exact PURL, SBOM SHA-256, reviewed date, justification and HTTPS evidence.
+The digest scopes a review to a specific release artifact. Supported states
+are `affected`, `not affected`, and `under investigation`. A review without
+evidence is rejected; unreviewed findings have no impact status. The SBOM and
+a scan with no findings do not prove that the product has no vulnerabilities.
+Older published SBOMs may lack PURLs; inspect the reported package ecosystem
+and advisory namespace before making an impact claim.
+
 ## Events and token permissions
 
 | Workflow and job | Events | Grants and purpose |
 | --- | --- | --- |
 | Native compiler / linux | Push and PR | Contents read for checkout and installed tests |
 | Security / policy | Called by Compiler candidate, push to main, manual and daily at 21:17 UTC on main | Contents read for source and dependency checks. Scheduled refresh starts when the workflow reaches main. |
+| Published SBOM vulnerability scan | Daily at 22:43 UTC on main, or manual | Contents read to fetch released SBOMs and retain scanner results. |
 | Compiler candidate / verify | PR to main or a release branch, release push, manual | Contents read for verification. The security job must succeed and report the exact SHA under test. |
 | Compiler candidate / publish | Manual dispatch on main with a tag, after verification and compiler-release approval | Contents write, identity, attestations and artifact metadata write for the exact tested distribution. Empty tags run verification only. |
 | Remove merged release work branch / cleanup | Closed and merged same-repository PR into release/v* | Contents write for the exact source ref and pull requests read to check for other open work. No permissions by default. |

@@ -113,6 +113,15 @@ jobs:
         if: steps.scope.outputs.mode == 'full' && steps.candidate.outcome == 'success'
         run: |
           "$RUNNER_TEMP/spdx-venv/bin/python" -B scripts/spdx_upstream.py "$RUNNER_TEMP/candidate" 1
+      - name: Scan the sealed Debian SBOM for known vulnerabilities
+        if: steps.scope.outputs.mode == 'full' && steps.candidate.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence/sca-debian"
+          if ! sh scripts/install_grype.sh "$RUNNER_TEMP/scanner"; then
+            printf '{"error":"scanner download or verification failed"}\n' > "$RUNNER_TEMP/evidence/sca-debian/failure.json"
+            exit 1
+          fi
+          python3 -B scripts/scan_sboms.py "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/evidence/sca-debian" --count 1 --grype "$RUNNER_TEMP/scanner/grype"
       - name: Stage candidate evidence
         if: always() && steps.scope.outputs.mode == 'full'
         run: |

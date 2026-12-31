@@ -151,6 +151,14 @@ def candidate(doc):
             and "workflow_dispatch" in events, "missing candidate coverage")
     stage, retain = (next((s for s in verify["steps"] if s.get("name") == name), None)
                      for name in ("Stage candidate evidence", "Retain evidence even on failure"))
+    sca = next((s for s in verify["steps"] if s.get("name") ==
+                "Scan the sealed Debian SBOM for known vulnerabilities"), None)
+    require(sca is not None and sca.get("if") ==
+            "steps.scope.outputs.mode == 'full' && steps.candidate.outcome == 'success'" and
+            "scripts/install_grype.sh" in sca.get("run", "") and
+            "scripts/scan_sboms.py" in sca.get("run", "") and
+            "--count 1" in sca.get("run", ""),
+            "full candidate must scan its sealed SBOM")
     require(stage is not None and retain is not None and
             stage.get("if") == retain.get("if") == "always() && steps.scope.outputs.mode == 'full'" and
             retain.get("with", {}).get("path") == "${{ runner.temp }}/evidence/" and
@@ -213,6 +221,7 @@ def security(doc):
             and workflows.get("id") == "workflows" and deps.get("id") == "dependencies"
             and "/usr/bin/python3 -B scripts/check_workflows.py" in workflows["run"].splitlines()
             and "/usr/bin/python3 -B tests/security.py -v" in workflows["run"].splitlines()
+            and "/usr/bin/python3 -B tests/sbom_sca.py -v" in workflows["run"].splitlines()
             and "/usr/bin/python3 -B tests/close_release_issues.py -v" in workflows["run"].splitlines()
             and deps.get("run") == "sh scripts/check_dependencies.sh"
             and done.get("id") == "complete" and done.get("if") ==
@@ -332,6 +341,17 @@ def native_outputs(doc, slots):
                 and doc["on"]["workflow_call"]["outputs"].get(key, {}).get("value") ==
                 "${{ jobs.complete.outputs." + key + " }}", "incorrect native gate output")
     validate = complete["steps"][-1]
+    sca = next((s for s in complete["steps"] if s.get("name") ==
+                "Scan all seven tested native SBOMs"), None)
+    retained = next((s for s in complete["steps"] if s.get("name") ==
+                     "Retain native SBOM scan reports"), None)
+    require(sca is not None and sca.get("if") == "inputs.transfer" and
+            "scripts/install_grype.sh" in sca.get("run", "") and
+            "scripts/scan_sboms.py" in sca.get("run", "") and
+            "--count 7" in sca.get("run", "") and
+            retained is not None and retained.get("if") == "always() && inputs.transfer" and
+            retained.get("uses", "").startswith("actions/upload-artifact@"),
+            "every transferred target SBOM must be scanned and retained")
     require(validate.get("if") == "inputs.transfer"
             and validate.get("env") == {"KAKOI_NATIVE_RECEIPTS": "${{ steps.all.outputs.receipts }}",
                                         "KAKOI_INSTALLER_RECEIPT": "${{ steps.all.outputs.installer_receipt }}"}
@@ -348,7 +368,8 @@ def workflow(name, doc):
         permissions = job.get("permissions", defaults)
         label = (name, job_id)
         if name in {"candidate.yml", "cleanup.yml", "close-release-issues.yml",
-                    "security.yml", "compiler.yml", "portability.yml", "docs-site.yml", "pages-preview.yml"}:
+                    "security.yml", "compiler.yml", "portability.yml", "docs-site.yml",
+                    "pages-preview.yml", "sbom-sca.yml"}:
             require_enforced(job, label)
         if label == ("candidate.yml", "publish"):
             require(permissions == ATTEST and job.get("if") == PUBLISH
@@ -454,6 +475,19 @@ def workflow(name, doc):
     if name == "compiler.yml":
         require("linux" in doc["jobs"] and "if" not in doc["jobs"]["linux"]
                 and set(doc["on"]) == {"push", "pull_request"}, "missing required linux job")
+    if name == "sbom-sca.yml":
+        require(doc["on"] == {"workflow_dispatch": "", "schedule": [{"cron": "43 22 * * *"}]}
+                and set(doc["jobs"]) == {"published"},
+                "published SBOMs need a scheduled scan")
+        steps = doc["jobs"]["published"]["steps"]
+        checkout(steps[0])
+        require(len(steps) == 4 and
+                "gh release download" in steps[1].get("run", "") and
+                "scripts/scan_sboms.py" in steps[2].get("run", "") and
+                "--count 7" in steps[2]["run"] and
+                steps[3].get("if") == "always()" and
+                steps[3].get("uses", "").startswith("actions/upload-artifact@"),
+                "published SBOM scan and retained reports are required")
 
 
 def dependencies(config):
@@ -506,7 +540,7 @@ def audit(root=ROOT):
     directory = root / ".github/workflows"
     files = {p.name: p for p in directory.iterdir() if p.suffix.lower() in (".yaml", ".yml")}
     require({"compiler.yml", "candidate.yml", "security.yml", "cleanup.yml", "portability.yml",
-             "docs-site.yml", "pages-preview.yml", "close-release-issues.yml"} <= files.keys(),
+             "docs-site.yml", "pages-preview.yml", "close-release-issues.yml", "sbom-sca.yml"} <= files.keys(),
             "missing workflow")
     for name, path in files.items():
         workflow(name, read(path))

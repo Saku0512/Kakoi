@@ -13,6 +13,27 @@ temp=
 activation=
 stage=
 lock=
+fancy=
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    fancy=1
+fi
+banner() {
+    if [ -n "$fancy" ]; then printf '\033[1;36m'; fi
+    cat <<'EOF'
+ _  __     _         _
+| |/ /__ _| | _____ (_)
+| ' // _` | |/ / _ \| |
+| . \ (_| |   < (_) | |
+|_|\_\__,_|_|\_\___/|_|
+EOF
+    if [ -n "$fancy" ]; then printf '\033[0m'; fi
+    printf 'Kakoi compiler installer\n'
+}
+progress() {
+    if [ -n "$fancy" ]; then printf '\033[1;32m'; fi
+    printf '  %s\n' "$1"
+    if [ -n "$fancy" ]; then printf '\033[0m'; fi
+}
 fail() { printf 'Kakoi install: %s\n' "$*" >&2; exit 1; }
 cleanup() {
     if [ -n "$temp" ]; then rm -rf "$temp"; fi
@@ -271,14 +292,18 @@ if [ "$action" = rollback ] || [ "$action" = uninstall ]; then
     exit 0
 fi
 
+banner
+progress 'Finding the requested release'
 if [ "$#" -eq 2 ]; then tag=$2; valid_tag "$tag" || fail 'expected version vX.Y.Z'
 else
     effective=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 15 -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || fail 'cannot resolve latest stable release'
     case $effective in "$repo/releases/tag/"*) tag=${effective##*/} ;; *) fail "unexpected latest-release redirect: $effective" ;; esac
     valid_tag "$tag" || fail "invalid release tag: $tag"
 fi
+progress "Downloading $tag for $target"
 download SHA256SUMS
 download candidate.json
+progress 'Verifying release checksums'
 verify_hash "$temp/SHA256SUMS" "$temp/candidate.json" candidate.json
 [ "$(field "$temp/candidate.json" tag)" = "$tag" ] || fail 'release tag mismatch'
 [ "$(field "$temp/candidate.json" compiler)" = "${tag#v}" ] || fail 'compiler version mismatch'
@@ -302,6 +327,7 @@ verify_hash "$temp/SHA256SUMS" "$temp/$metadata" "$metadata"
 [ "$(field "$temp/$metadata" revision)" = "$revision" ] || fail 'metadata revision mismatch'
 [ "$(field "$temp/$metadata" archive_sha256)" = "$(hash_file "$temp/$archive")" ] || fail 'metadata archive mismatch'
 
+progress 'Checking the package contents'
 tar -tzf "$temp/$archive" > "$temp/entries" || fail 'invalid archive'
 entry_count=$(wc -l < "$temp/entries" | tr -d ' ')
 case $entry_count in 12|17|26) ;; *) fail 'wrong archive inventory' ;; esac
@@ -332,4 +358,5 @@ else
     fi
     mv "$stage/package" "$versions/$stem" || fail 'cannot publish staged version'
 fi
+progress 'Activating Kakoi'
 activate "$stem"

@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import subprocess
 import sys
 import tempfile
@@ -187,7 +189,9 @@ class PublicInstaller(unittest.TestCase):
         self.run_install("install", "v0.2.0")
         first = self.active()
         launcher = (self.prefix / "bin/kakoi").read_bytes()
-        self.run_install("install", "v0.2.1", ok=False, MOCK_MISSING="candidate.json")
+        failed = self.run_install("install", "v0.2.1", ok=False, MOCK_MISSING="candidate.json")
+        self.assertIn("Kakoi install: download failed", failed.stderr)
+        self.assertNotIn("Kakoi install:", failed.stdout)
         self.assert_prior_intact(first, launcher)
         newer = self.assets / "v0.2.1"
         archive = next(newer.glob("*.tar.gz"))
@@ -240,6 +244,11 @@ class PublicInstaller(unittest.TestCase):
                                  "curl -fsSL https://saku0512.github.io/Kakoi/install.sh | sh"],
                                 env=self.env, text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Kakoi compiler installer", result.stdout)
+        self.assertIn("Downloading v0.2.0", result.stdout)
+        self.assertIn("Verifying release checksums", result.stdout)
+        self.assertIn("Activating Kakoi", result.stdout)
+        self.assertNotIn("\x1b", result.stdout + result.stderr)
         self.assertEqual(self.log.read_text().splitlines()[:2],
                          ["https://saku0512.github.io/Kakoi/install.sh",
                           "https://github.com/Saku0512/Kakoi/releases/latest"])
@@ -250,6 +259,35 @@ class PublicInstaller(unittest.TestCase):
         self.assertEqual(self.active(), active)
         self.run_install("uninstall", ok=False)
         self.assertEqual(self.active(), active)
+
+    def test_terminal_color_and_plain_accessible_output(self):
+        master, slave = pty.openpty()
+        try:
+            process = subprocess.Popen(["sh", str(SCRIPT), "install", "v0.2.0"],
+                                       env={**self.env, "TERM": "xterm", "NO_COLOR": ""},
+                                       stdin=subprocess.DEVNULL,
+                                       stdout=slave, stderr=slave)
+            os.close(slave)
+            slave = -1
+            chunks = []
+            while True:
+                ready, _, _ = select.select([master], [], [], 30)
+                self.assertTrue(ready, "interactive installer stopped producing output")
+                try:
+                    data = os.read(master, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+            self.assertEqual(process.wait(timeout=30), 0)
+            self.assertIn(b"\x1b[1;36m", b"".join(chunks))
+        finally:
+            os.close(master)
+            if slave != -1:
+                os.close(slave)
+        plain = self.run_install("install", "v0.2.0", NO_COLOR="1")
+        self.assertNotIn("\x1b", plain.stdout + plain.stderr)
 
     def test_extra_package_directory_is_not_removed(self):
         self.run_install("install", "v0.2.0")
