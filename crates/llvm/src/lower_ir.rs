@@ -2,6 +2,7 @@
 //! retains the language contract; this layer decides where boxing occurs.
 use crate::facts::{self, Fact};
 use kakoi_core::ir::{Inst, Op, Program, Type, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +302,310 @@ pub(crate) struct Plan {
     pub steps: Vec<Step>,
 }
 
+/// A post-check, register-preserving rewrite of native scalar instructions.
+/// All effectful and possibly failing KIR steps retain their original order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Rewrite {
+    Keep,
+    Constant(Value),
+    Reuse(usize),
+    Hoist { before: usize, args: Vec<usize> },
+    Dead,
+}
+
+pub(crate) struct Rewrites(pub Vec<Rewrite>);
+
+fn known_scalar(ir: &Program, plan: &Plan, id: usize) -> Option<Value> {
+    match &ir.0[id].inst {
+        Inst::Const(value @ (Value::Bool(_) | Value::Char(_) | Value::Int(_))) => {
+            Some(value.clone())
+        }
+        _ => match &plan.steps[id].fact {
+            Fact::Bool(Some(value)) => Some(Value::Bool(*value)),
+            Fact::Int(fact) => fact
+                .singleton()
+                .and_then(|n| i64::try_from(n).ok())
+                .map(|n| Value::Int(n.into())),
+            _ => None,
+        },
+    }
+}
+
+fn folded(ir: &Program, plan: &Plan, id: usize) -> Option<Value> {
+    let Inst::Apply(op, args) = &ir.0[id].inst else {
+        return None;
+    };
+    if plan.steps[id].kind != Kind::NativeApply
+        || plan.steps[id].effect != Effect::Pure
+        || !plan.steps[id].failures.is_empty()
+    {
+        return None;
+    }
+    let values = args
+        .iter()
+        .map(|arg| known_scalar(ir, plan, *arg))
+        .collect::<Option<Vec<_>>>()?;
+    let refs = values.iter().collect::<Vec<_>>();
+    let result = op.eval(&refs).ok()?;
+    if result.ty() != ir.0[id].ty? {
+        return None;
+    }
+    // Do not turn arbitrary-precision or host-dependent floating work into a
+    // compile-time computation. Small exact integers and predicates are safe.
+    match &result {
+        Value::Int(n) if i64::try_from(n).is_ok() => {}
+        Value::Bool(_) | Value::Char(_) => {}
+        _ => return None,
+    }
+    Some(result)
+}
+
+fn forwarded_params(ir: &Program, anchor: usize) -> BTreeSet<usize> {
+    let mut equivalent = BTreeSet::from([anchor]);
+    loop {
+        let mut changed = false;
+        for (id, step) in ir.0.iter().enumerate() {
+            if !matches!(step.inst, Inst::Param) || equivalent.contains(&id) {
+                continue;
+            }
+            let Some(block) = (0..id).rev().find(|&n| matches!(ir.0[n].inst, Inst::Block)) else {
+                continue;
+            };
+            let position = id - block - 1;
+            let incoming =
+                ir.0.iter()
+                    .flat_map(|step| match &step.inst {
+                        Inst::Jump(edge) if edge.target == block => vec![edge.args[position]],
+                        Inst::Branch(_, yes, no) => [yes, no]
+                            .into_iter()
+                            .filter(|edge| edge.target == block)
+                            .map(|edge| edge.args[position])
+                            .collect(),
+                        _ => vec![],
+                    })
+                    .collect::<Vec<_>>();
+            if !incoming.is_empty() && incoming.iter().all(|reg| equivalent.contains(reg)) {
+                changed |= equivalent.insert(id);
+            }
+        }
+        if !changed {
+            return equivalent;
+        }
+    }
+}
+
+fn hoist_candidate(ir: &Program, plan: &Plan, id: usize) -> Option<(usize, Vec<usize>)> {
+    if plan.steps[id].kind != Kind::NativeApply
+        || plan.steps[id].effect != Effect::Pure
+        || !plan.steps[id].failures.is_empty()
+    {
+        return None;
+    }
+    let Inst::Apply(_, args) = &ir.0[id].inst else {
+        return None;
+    };
+    if ir.0[id].ty == Some(Type::Float) || args.iter().any(|&arg| ir.0[arg].ty == Some(Type::Float))
+    {
+        return None;
+    }
+    let header = (0..id)
+        .rev()
+        .find(|&n| matches!(ir.0[n].inst, Inst::Block))?;
+    let params = (header + 1..id)
+        .take_while(|&n| matches!(ir.0[n].inst, Inst::Param))
+        .collect::<Vec<_>>();
+    let positions = args
+        .iter()
+        .map(|arg| params.iter().position(|p| p == arg))
+        .collect::<Option<Vec<_>>>()?;
+    let forwarded = args
+        .iter()
+        .map(|&param| forwarded_params(ir, param))
+        .collect::<Vec<_>>();
+    let entry = (0..header)
+        .rev()
+        .find(|&n| matches!(ir.0[n].inst, Inst::Function { .. }))
+        .map_or(0, |n| n + 1);
+    let mut before = None;
+    let mut backedges = 0;
+    for (source, step) in ir.0.iter().enumerate() {
+        let edge = match &step.inst {
+            Inst::Jump(edge) if edge.target == header => edge,
+            Inst::Branch(_, yes, no) if yes.target == header || no.target == header => return None,
+            _ => continue,
+        };
+        if source < header {
+            if source < entry || before.replace((source, edge)).is_some() {
+                return None;
+            }
+        } else {
+            backedges += 1;
+            if positions
+                .iter()
+                .zip(&forwarded)
+                .any(|(&position, equivalent)| !equivalent.contains(&edge.args[position]))
+            {
+                return None;
+            }
+        }
+    }
+    let (before, edge) = before?;
+    if backedges == 0 {
+        return None;
+    }
+    // An external edge must dominate the header. Removing it must make the
+    // header unreachable even through another later block or loop path.
+    let mut seen = vec![false; ir.0.len()];
+    let mut work = vec![entry];
+    while let Some(block) = work.pop() {
+        if block == header {
+            return None;
+        }
+        if seen[block] {
+            continue;
+        }
+        seen[block] = true;
+        let terminator = (block + 1..ir.0.len()).find(|&n| {
+            matches!(
+                ir.0[n].inst,
+                Inst::Jump(_)
+                    | Inst::Branch(..)
+                    | Inst::Exit
+                    | Inst::Return(_)
+                    | Inst::Trap
+                    | Inst::Function { .. }
+            )
+        })?;
+        if terminator == before {
+            continue;
+        }
+        match &ir.0[terminator].inst {
+            Inst::Jump(next) => work.push(next.target),
+            Inst::Branch(_, yes, no) => work.extend([yes.target, no.target]),
+            _ => {}
+        }
+    }
+    let mapped = positions
+        .iter()
+        .map(|&position| edge.args[position])
+        .collect::<Vec<_>>();
+    if args.iter().zip(&mapped).any(|(param, source)| {
+        plan.steps[*param].repr != plan.steps[*source].repr
+            || !plan.steps[*source].repr.is_some_and(Repr::native)
+    }) {
+        return None;
+    }
+    Some((before, mapped))
+}
+
+impl Rewrites {
+    pub(crate) fn build(ir: &Program, plan: &Plan) -> Result<Self, String> {
+        plan.verify(ir)?;
+        let mut actions = vec![Rewrite::Keep; ir.0.len()];
+        let mut expressions: BTreeMap<(u8, Vec<usize>), usize> = BTreeMap::new();
+        for (id, source) in ir.0.iter().enumerate() {
+            if matches!(source.inst, Inst::Block | Inst::Function { .. }) {
+                expressions.clear();
+            }
+            let Inst::Apply(op, args) = &source.inst else {
+                continue;
+            };
+            if plan.steps[id].kind != Kind::NativeApply
+                || plan.steps[id].effect != Effect::Pure
+                || !plan.steps[id].failures.is_empty()
+            {
+                continue;
+            }
+            if let Some(value) = folded(ir, plan, id) {
+                actions[id] = Rewrite::Constant(value);
+                continue;
+            }
+            let key = (*op as u8, args.clone());
+            if let Some(previous) = expressions.get(&key).copied() {
+                if plan.steps[previous].repr == plan.steps[id].repr {
+                    actions[id] = Rewrite::Reuse(previous);
+                    continue;
+                }
+            }
+            if let Some((before, args)) = hoist_candidate(ir, plan, id) {
+                actions[id] = Rewrite::Hoist { before, args };
+            }
+            expressions.insert(key, id);
+        }
+        let mut used = vec![false; ir.0.len()];
+        for step in &plan.steps {
+            for operand in &step.uses {
+                used[operand.reg] = true;
+            }
+        }
+        for action in &actions {
+            if let Rewrite::Reuse(previous) = action {
+                used[*previous] = true;
+            }
+        }
+        for (id, action) in actions.iter_mut().enumerate() {
+            if !used[id]
+                && matches!(plan.steps[id].kind, Kind::NativeConst | Kind::NativeApply)
+                && plan.steps[id].effect == Effect::Pure
+                && plan.steps[id].failures.is_empty()
+            {
+                *action = Rewrite::Dead;
+            }
+        }
+        let result = Self(actions);
+        result.verify(ir, plan)?;
+        Ok(result)
+    }
+
+    pub(crate) fn verify(&self, ir: &Program, plan: &Plan) -> Result<(), String> {
+        plan.verify(ir)?;
+        if self.0.len() != ir.0.len() {
+            return Err("rewrite length differs from KIR".into());
+        }
+        let mut block = 0;
+        let mut blocks = vec![0; ir.0.len()];
+        for (id, source) in ir.0.iter().enumerate() {
+            if matches!(source.inst, Inst::Block | Inst::Function { .. }) {
+                block = id;
+            }
+            blocks[id] = block;
+        }
+        for (id, action) in self.0.iter().enumerate() {
+            match action {
+                Rewrite::Keep => {}
+                Rewrite::Constant(value) if folded(ir, plan, id).as_ref() == Some(value) => {}
+                Rewrite::Reuse(previous)
+                    if *previous < id
+                        && blocks[*previous] == blocks[id]
+                        && plan.steps[id].kind == Kind::NativeApply
+                        && plan.steps[id].effect == Effect::Pure
+                        && plan.steps[id].failures.is_empty()
+                        && plan.steps[*previous].repr == plan.steps[id].repr
+                        && matches!((&ir.0[*previous].inst, &ir.0[id].inst),
+                        (Inst::Apply(a, x), Inst::Apply(b, y)) if a == b && x == y)
+                        && self.0[*previous] != Rewrite::Dead => {}
+                Rewrite::Hoist { before, args }
+                    if hoist_candidate(ir, plan, id).as_ref() == Some(&(*before, args.clone())) => {
+                }
+                Rewrite::Dead
+                    if matches!(plan.steps[id].kind, Kind::NativeConst | Kind::NativeApply)
+                        && plan.steps[id].effect == Effect::Pure
+                        && plan.steps[id].failures.is_empty()
+                        && !plan
+                            .steps
+                            .iter()
+                            .skip(id + 1)
+                            .any(|step| step.uses.iter().any(|operand| operand.reg == id))
+                        && !self.0.iter().any(
+                            |other| matches!(other, Rewrite::Reuse(source) if *source == id),
+                        ) => {}
+                _ => return Err(format!("unproven scalar rewrite at %{id}")),
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Plan {
     pub(crate) fn build(ir: &Program) -> Result<Self, String> {
         ir.verify()?;
@@ -558,7 +863,85 @@ fn expected_uses(ir: &Program, id: usize, kind: Kind, prior: &[Step], facts: &[F
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kakoi_core::{Span, ir::Step};
+    use kakoi_core::{Span, ir::Step, sampling::Population};
+
+    #[test]
+    fn scalar_rewrites_preserve_draw_and_reject_effect_changes() {
+        let step = |inst, ty| Step {
+            span: Span(0, 1),
+            inst,
+            ty,
+        };
+        let ir = Program(vec![
+            step(Inst::Draw(Population::Bool), Some(Type::Bool)),
+            step(Inst::Apply(Op::Not, vec![0]), Some(Type::Bool)),
+            step(Inst::Apply(Op::Not, vec![0]), Some(Type::Bool)),
+            step(Inst::Print(vec![2]), None),
+            step(Inst::Const(Value::Int(4.into())), Some(Type::Int)),
+            step(Inst::Const(Value::Int(5.into())), Some(Type::Int)),
+            step(Inst::Apply(Op::Add, vec![4, 5]), Some(Type::Int)),
+        ]);
+        let plan = Plan::build(&ir).unwrap();
+        let rewrites = Rewrites::build(&ir, &plan).unwrap();
+        assert_eq!(rewrites.0[0], Rewrite::Keep);
+        assert_eq!(rewrites.0[2], Rewrite::Reuse(1));
+        assert_eq!(rewrites.0[6], Rewrite::Dead);
+        let mut invalid = rewrites;
+        invalid.0[0] = Rewrite::Dead;
+        assert!(invalid.verify(&ir, &plan).is_err());
+    }
+
+    #[test]
+    fn singleton_draw_value_propagates_but_draw_remains_live() {
+        use kakoi_core::integer_set::IntegerSet;
+        use std::sync::Arc;
+        let set = IntegerSet::from_intervals(vec![(3.into(), 3.into())]);
+        let step = |inst, ty| Step {
+            span: Span(0, 1),
+            inst,
+            ty,
+        };
+        let ir = Program(vec![
+            step(Inst::Draw(Population::Int(Arc::new(set))), Some(Type::Int)),
+            step(Inst::Const(Value::Int(2.into())), Some(Type::Int)),
+            step(Inst::Apply(Op::Add, vec![0, 1]), Some(Type::Int)),
+            step(Inst::Print(vec![2]), None),
+        ]);
+        let plan = Plan::build(&ir).unwrap();
+        let rewrites = Rewrites::build(&ir, &plan).unwrap();
+        assert_eq!(rewrites.0[0], Rewrite::Keep);
+        assert_eq!(rewrites.0[2], Rewrite::Constant(Value::Int(5.into())));
+    }
+
+    #[test]
+    fn invariant_loop_expression_moves_to_dominating_edge() {
+        let source = b"fn main(){let x:bool=?bool;for(i in int[1..3]){print(!x,i);}}";
+        let ir = kakoi_core::check_all(source).unwrap();
+        let plan = Plan::build(&ir).unwrap();
+        let rewrites = Rewrites::build(&ir, &plan).unwrap();
+        let (id, _) =
+            ir.0.iter()
+                .enumerate()
+                .find(|(_, step)| matches!(step.inst, Inst::Apply(Op::Not, _)))
+                .unwrap();
+        assert!(
+            matches!(rewrites.0[id], Rewrite::Hoist { .. }),
+            "{:?}",
+            rewrites.0[id]
+        );
+        assert!(
+            rewrites
+                .0
+                .iter()
+                .any(|action| matches!(action, Rewrite::Keep))
+        );
+        let mut invalid = rewrites;
+        invalid.0[id] = Rewrite::Hoist {
+            before: usize::MAX,
+            args: vec![],
+        };
+        assert!(invalid.verify(&ir, &plan).is_err());
+    }
 
     #[test]
     fn typed_kir_with_invalid_encoded_strings_retains_failure_obligations() {
