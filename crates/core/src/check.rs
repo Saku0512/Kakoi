@@ -683,7 +683,7 @@ impl<'a> Checker<'a> {
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
         }
-        if d.stages.has_predicates() {
+        if d.stages.has_predicates() || d.stages.has_sets() {
             if d.correction.is_none() && v.knowledge == Knowledge::Constant {
                 if let Err(error) =
                     self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())

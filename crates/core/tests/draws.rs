@@ -672,3 +672,35 @@ fn flow_uses_the_exact_filtered_metadata_value() {
     let source = b"type P is int[1..3] where value!=2;fn main(){let mut n:int=0;for(i in int[0..1]){if(?bool){n=P::size;}}let x:int[0|3]=n;print(x);}";
     assert!(check(source).is_err());
 }
+
+#[test]
+fn set_stage_writes_require_real_membership_evidence() {
+    let prefix = "type P is int[1..2] where value==1;type U is P|int[3];";
+    for body in [
+        "let x:U=2;",
+        "let n:int=?int[1..3];let x:U=n;",
+        "let mut n:int=1;if(?bool){n=2;}let x:U=n;",
+    ] {
+        let source = format!("{prefix}fn main(){{{body}}}");
+        let errors = kakoi_core::validate(source.as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| matches!(error.code, "ConstraintViolation" | "MissingEvidence")),
+            "{source}: {errors:?}"
+        );
+    }
+    for body in [
+        "let x:U=1;print(x in U);",
+        "let x:U=?U;print(x in U);",
+        "let x:U[1..3]=?U;print(x in U);",
+        "let n:int=?int[1..3];if(n in U){let x:U=n;print(x in U);}",
+    ] {
+        let source = format!("{prefix}fn main(){{{body}}}");
+        let ir = check(source.as_bytes()).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let mut out = Vec::new();
+        ir.interpret_with(&mut out, &mut Choices::from_ranks([0.into()]))
+            .unwrap();
+        assert_eq!(out, b"true\n", "{source}");
+    }
+}

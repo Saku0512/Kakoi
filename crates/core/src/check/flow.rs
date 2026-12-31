@@ -1239,7 +1239,16 @@ impl<'a> Flow<'_, 'a> {
                 .collect(),
             Node::Draw(at, ty, count) => {
                 let domain = self.c.draw_domain(ty);
-                let fact = domain.as_ref().map(|domain| self.declared(*at, domain));
+                let fact = if let Some(domain) = domain.as_ref() {
+                    let predicates = domain.stages.predicate_ids().collect::<Vec<_>>();
+                    let constraints = domain.flow_constraints();
+                    Some(
+                        self.random_support(*at, domain)?
+                            .with_witnesses(&predicates, &constraints),
+                    )
+                } else {
+                    None
+                };
                 let fact = match count {
                     None => fact,
                     Some(count) => {

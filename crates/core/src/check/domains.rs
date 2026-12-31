@@ -391,6 +391,16 @@ impl Domain<'_> {
 
     pub(super) fn flow_constraints(&self) -> Vec<String> {
         let mut keys = self.stages.array_rule_keys();
+        // A refinement retains its inherited set stage. Identify that stage,
+        // rather than the end of the chain, so the evidence survives adding
+        // a separate constraint while never proving an unrelated set.
+        for node in
+            std::iter::successors(self.stages.tail.as_deref(), |node| node.previous.as_deref())
+        {
+            if matches!(node.stage, ValidationStage::Set(..)) {
+                keys.push(format!("set:{node:p}"));
+            }
+        }
         if self.integer.is_some() || self.float.is_some() {
             if let Some(structure) = &self.structure {
                 keys.push(format!("scalar:{structure}"));

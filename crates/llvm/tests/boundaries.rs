@@ -62,7 +62,7 @@ fn native_composite_weighted_and_random_draws_match_interpreter() {
 #[ignore = "requires LLVM 19 and a matching KAKOI_RUNTIME"]
 fn filtered_set_random_corrections_replay_at_every_level() {
     use kakoi_core::{BigInt, sampling::Choices};
-    let source = b"type P is int[1..2] where value==1;type U is P|int[3];type R is U=>random;type D is int[1..3]=>random;type E is enum{A @weight(2),B,C};type Alias is E;type Pick is E where value!=base(Alias.A);type Q is E where value!=E.C;type Union is Pick|Q;type Rec is struct{e:Pick;};type RecAlias is Rec;type RecUnion is Rec|RecAlias;fn count()->int{let n:int[2]=Pick::size;return U::size+n+Union::size;}fn safe(b:bool)->int{let mut v:int=0;if(b){v=P::size;}let n:int[0|1]=v;return n;}fn main(){let r:RecUnion=?RecUnion;let a:D=2;let n:int[2]=base(a);print(count(),safe(true),n,?U,R(9),?Union,r.e);}";
+    let source = b"type P is int[1..2] where value==1;type U is P|int[3];type R is U=>random;type D is int[1..3]=>random;type E is enum{A @weight(2),B,C};type Alias is E;type Pick is E where value!=base(Alias.A);type Q is E where value!=E.C;type Union is Pick|Q;type Rec is struct{e:Pick;};type RecAlias is Rec;type RecUnion is Rec|RecAlias;fn count()->int{let n:int[2]=Pick::size;return U::size+n+Union::size;}fn safe(b:bool)->int{let mut v:int=0;if(b){v=P::size;}let n:int[0|1]=v;return n;}fn main(){let r:RecUnion=?RecUnion;let guard:U[1..3]=?U;let a:D=2;let n:int[2]=base(a);print(count(),safe(true),n,guard,?U,R(9),?Union,r.e);}";
     let ir = kakoi_core::check(source).unwrap();
     for level in [
         Optimization::O0,
@@ -73,11 +73,11 @@ fn filtered_set_random_corrections_replay_at_every_level() {
         let scratch = TestDir::new("filtered-random-draw");
         let exe = emit_with(&ir, Emit::Exe, &scratch.0, level).unwrap();
         let output = std::process::Command::new(exe)
-            .env("KAKOI_TEST_RANKS", "0,1,0,0")
+            .env("KAKOI_TEST_RANKS", "0,1,1,0,0")
             .output()
             .unwrap();
         assert!(output.status.success(), "{level:?}: {output:?}");
-        assert_eq!(output.stdout, b"7 1 2 3 1 A B\n");
+        assert_eq!(output.stdout, b"7 1 2 3 3 1 A B\n");
         for seed in [0, 42, u64::MAX] {
             let seeded = TestDir::new("filtered-random-seeded");
             let exe = kakoi_llvm::emit_for_run(&ir, &seeded.0, level, Some(seed)).unwrap();
