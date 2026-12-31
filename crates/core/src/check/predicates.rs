@@ -196,10 +196,8 @@ impl<'a> Scanner<'a, '_> {
         .flatten()
     }
 
-    fn may_correct_value(&mut self, name: &str, value: Option<Value>) -> bool {
-        let Some(mut domain) = self.random_types.get(name).map(|domain| (*domain).clone()) else {
-            return false;
-        };
+    fn may_correct_domain_value(&mut self, domain: &Domain<'a>, value: Option<Value>) -> bool {
+        let mut domain = domain.clone();
         if domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets() {
             return false;
         }
@@ -213,12 +211,80 @@ impl<'a> Scanner<'a, '_> {
             != Some(true)
     }
 
-    fn may_correct(&mut self, name: &str, value: Option<&Expr<'a>>) -> bool {
-        if !self.random_types.contains_key(name) {
+    fn may_correct_value(&mut self, name: &str, value: Option<Value>) -> bool {
+        let Some(domain) = self.random_types.get(name).map(|domain| (*domain).clone()) else {
             return false;
+        };
+        self.may_correct_domain_value(&domain, value)
+    }
+
+    fn candidate_for(&mut self, domain: &Domain<'a>, expr: &Expr<'a>) -> Option<Value> {
+        match (domain.ty, &expr.node) {
+            (Type::Array(ty), Node::Array(items)) => {
+                let element = domain.element.as_deref()?;
+                let items = items
+                    .iter()
+                    .map(|item| self.candidate_for(element, item))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Value::Array(ty, items.into()))
+            }
+            (Type::Record(owner), Node::Record(entries)) => {
+                let fields = domain.fields.as_ref()?;
+                if entries.len() != fields.len() {
+                    return None;
+                }
+                let values = fields
+                    .iter()
+                    .map(|(name, field)| {
+                        let (_, expr) = entries.iter().find(|(entry, _)| entry.0 == *name)?;
+                        self.candidate_for(field, expr)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Value::Record(owner, values.into()))
+            }
+            _ => self.closed_candidate(expr),
         }
-        let value = value.and_then(|expr| self.closed_candidate(expr));
-        self.may_correct_value(name, value)
+    }
+
+    fn domain_may_correct(&mut self, domain: &Domain<'a>, value: Option<&Expr<'a>>) -> bool {
+        if domain
+            .policy
+            .as_ref()
+            .is_some_and(|policy| matches!(policy.fallback, Some((BoundaryAction::Random, _))))
+        {
+            let candidate = value.and_then(|expr| self.candidate_for(domain, expr));
+            if self.may_correct_domain_value(domain, candidate) {
+                return true;
+            }
+        }
+        if let Some(element) = domain.element.as_deref() {
+            return match value.map(|expr| &expr.node) {
+                Some(Node::Array(items)) => items
+                    .iter()
+                    .any(|item| self.domain_may_correct(element, Some(item))),
+                _ => self.domain_may_correct(element, None),
+            };
+        }
+        if let Some(fields) = &domain.fields {
+            return fields.iter().any(|(name, field)| {
+                let candidate = match value.map(|expr| &expr.node) {
+                    Some(Node::Record(entries)) => entries
+                        .iter()
+                        .find(|(entry, _)| entry.0 == *name)
+                        .map(|(_, expr)| expr),
+                    _ => None,
+                };
+                self.domain_may_correct(field, candidate)
+            });
+        }
+        false
+    }
+
+    fn may_correct(&mut self, name: &str, value: Option<&Expr<'a>>) -> bool {
+        let Some(domain) = self.types.get(name).and_then(Option::as_ref).cloned() else {
+            return false;
+        };
+        self.domain_may_correct(&domain, value)
     }
 
     fn random_type(&mut self, ty: &TypeExpr<'a>, at: Span, value: Option<&Expr<'a>>) {
@@ -229,10 +295,25 @@ impl<'a> Scanner<'a, '_> {
         ) -> bool {
             ty.0.iter().any(|part| match part {
                 TypePart::Atom(name, _) => scan.may_correct(name.0, value),
-                TypePart::Array(element, _, _) => contains(scan, element, None),
-                TypePart::Record(fields, _) => fields
-                    .iter()
-                    .any(|field| field.ty.as_ref().is_some_and(|ty| contains(scan, ty, None))),
+                TypePart::Array(element, _, _) => match value.map(|expr| &expr.node) {
+                    Some(Node::Array(items)) => {
+                        items.iter().any(|item| contains(scan, element, Some(item)))
+                    }
+                    _ => contains(scan, element, None),
+                },
+                TypePart::Record(fields, _) => fields.iter().any(|field| {
+                    let candidate = match value.map(|expr| &expr.node) {
+                        Some(Node::Record(entries)) => entries
+                            .iter()
+                            .find(|(name, _)| name.0 == field.name.0)
+                            .map(|(_, expr)| expr),
+                        _ => None,
+                    };
+                    field
+                        .ty
+                        .as_ref()
+                        .is_some_and(|ty| contains(scan, ty, candidate))
+                }),
                 _ => false,
             })
         }

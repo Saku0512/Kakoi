@@ -563,3 +563,43 @@ fn random_correction_preserves_composite_support_projections() {
     let source = b"type A is array<int[1..3]>[len:2,sorted:asc,unique:true]=>random;fn main(){let x:A=[1,1];let n:int[1..2]=x[0];print(n);}";
     assert!(check(source).is_ok(), "{:?}", check(source).err());
 }
+
+#[test]
+fn nested_random_corrections_cannot_hide_in_predicate_helpers() {
+    let declarations = "type D is int[1..2]=>random;type A is array<D>;type Alias is A;type R is struct{x:D;};type Wrap is struct{row:Alias;};";
+    for body in [
+        "let a:array<D>=[9];",
+        "let a:A=[9];",
+        "let a:Alias=[9];",
+        "let a:R={x:9};",
+        "let a:Wrap={row:[9]};",
+        "let a:Alias=Alias([9]);",
+    ] {
+        let source = format!(
+            "{declarations}fn f()->bool{{{body}return true;}}type T is int where f();fn main(){{print(0 in T);}}"
+        );
+        let errors = kakoi_core::validate(source.as_bytes()).unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.code == "InvalidEffect"),
+            "{source}: {errors:?}"
+        );
+    }
+    for body in [
+        "let a:array<D>=[1];",
+        "let a:A=[1,2];",
+        "let a:Alias=[];",
+        "let a:R={x:1};",
+        "let a:Wrap={row:[1]};",
+    ] {
+        let source = format!(
+            "{declarations}fn f()->bool{{{body}return true;}}type T is int where f();fn main(){{print(0 in T);}}"
+        );
+        let program =
+            check(source.as_bytes()).unwrap_or_else(|error| panic!("{source}: {error:?}"));
+        let mut output = Vec::new();
+        program
+            .interpret_with(&mut output, &mut Choices::from_ranks([]))
+            .unwrap();
+        assert_eq!(output, b"true\n");
+    }
+}
