@@ -921,6 +921,14 @@ fn odds_distinguishes_type_names_from_runtime_values() {
         .interpret_with(&mut output, &mut Choices::from_ranks([]))
         .unwrap();
     assert_eq!(output, b"1/2\n");
+
+    let source = b"fn main(){let p:rational=odds{true};print(odds{p==rational(1)});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1\n");
 }
 
 #[test]

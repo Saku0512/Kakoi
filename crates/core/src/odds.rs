@@ -343,7 +343,7 @@ fn captures(
             .any(|function| calls(&binding, function.name.0));
         let closed = !mutable
             && !helper_call
-            && super::check_plain(&candidate).is_ok_and(|program| {
+            && super::check_all(candidate.as_bytes()).is_ok_and(|program| {
                 !program.0.iter().any(|step| {
                     matches!(step.inst, Inst::Draw(_))
                         && !helpers
