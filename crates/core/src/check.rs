@@ -184,6 +184,9 @@ impl<'a> Checker<'a> {
         let Node::Record(entries) = &e.node else {
             return self.expr(e);
         };
+        // A field is a destination: finish its write before evaluating the
+        // next entry, so corrections and failures occur in source order.
+        let mut checked_entries = Vec::with_capacity(entries.len());
         let values = entries
             .iter()
             .map(|(name, value)| {
@@ -191,7 +194,16 @@ impl<'a> Checker<'a> {
                     .and_then(|d| d.fields.as_ref())
                     .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
                     .map(|(_, field)| field);
-                self.contextual(value, field)
+                let candidate = self.contextual(value, field);
+                let checked = match (field, candidate) {
+                    (Some(field), Some(candidate)) => {
+                        let result = self.write(Name(name.0, value.span), field, candidate);
+                        record(&mut self.errors, result)
+                    }
+                    _ => None,
+                };
+                checked_entries.push(checked);
+                candidate
             })
             .collect::<Vec<_>>();
         let domain = if let Some(expected) = expected {
@@ -257,9 +269,13 @@ impl<'a> Checker<'a> {
                 .iter()
                 .enumerate()
                 .find(|(_, (entry, _))| entry.0 == *name)?;
-            let candidate = values[index]?;
-            let result = self.write(Name(name, value.span), field, candidate);
-            let checked = record(&mut self.errors, result)?;
+            let checked = if expected.is_some() {
+                checked_entries[index]?
+            } else {
+                let candidate = values[index]?;
+                let result = self.write(Name(name, value.span), field, candidate);
+                record(&mut self.errors, result)?
+            };
             knowledge = knowledge.max(checked.knowledge);
             regs[slot] = checked.id;
         }

@@ -284,7 +284,9 @@ fn anonymous_record_arrays_share_layouts_across_calls() {
     let src = "type S is int[0..1];type R is struct{z:S;a:S;};
         fn main(){let xs:array<R>=[{a:2,z:3}];}";
     let error = kakoi_core::check(src.as_bytes()).unwrap_err();
-    assert_eq!(&src[error.span.0..error.span.1], "3");
+    // Equal-phase diagnostics select the earlier source occurrence, even
+    // when the fields were declared in a different order.
+    assert_eq!(&src[error.span.0..error.span.1], "2");
 }
 
 #[test]

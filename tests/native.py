@@ -482,6 +482,17 @@ esac""")
                 self.assertEqual(self.cli("kakoi", "run", self.src, "--seed", "1", mode),
                                  b"Saku 0\n")
 
+    def test_record_field_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            type R is struct{a:D;b:bool;};
+            fn main(){
+                let first:R={a:9,b:?bool};
+                let second:R={b:?bool,a:9};
+                let valid:R={a:1,b:?bool};
+                print(first.a,first.b,second.a,second.b,valid.a,valid.b);
+            }""")
+        self.check_draw_runs([("0,1,0,1,0", b"1 true 2 false 1 false\n", None)])
+
     def test_battle_at_every_level(self):
         battle = Path(__file__).resolve().parents[1] / "examples/battle.koi"
         self.cli("kakoi", "check", battle)

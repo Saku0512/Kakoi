@@ -489,6 +489,23 @@ fn rank_source_advances_only_when_a_draw_executes() {
 }
 
 #[test]
+fn record_field_corrections_are_finalized_in_source_order() {
+    let prefix = "type D is int[1..2]=>random;type R is struct{a:D;b:bool;};";
+    for (body, expected) in [
+        ("{a:9,b:?bool}", "1 true\n"),
+        ("{b:?bool,a:9}", "2 false\n"),
+        ("{a:1,b:?bool}", "1 false\n"),
+    ] {
+        let source = format!("{prefix}fn main(){{let r:R={body};print(r.a,r.b);}}");
+        let ir = check(source.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        ir.interpret_with(&mut output, &mut Choices::from_ranks([0.into(), 1.into()]))
+            .unwrap();
+        assert_eq!(output, expected.as_bytes(), "{source}");
+    }
+}
+
+#[test]
 fn unbounded_draws_preserve_domain_and_type_diagnostics() {
     for (ty, code) in [
         ("int[1..]", "InvalidDomain"),
