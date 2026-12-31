@@ -133,6 +133,38 @@ fn braces_before(tokens: &[&Token<'_>], pos: usize) -> Vec<usize> {
     braces
 }
 
+fn active_loop_names<'a>(tokens: &[&'a Token<'a>], active: &[usize]) -> HashSet<&'a str> {
+    let mut names = HashSet::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.raw != "for" || tokens.get(index + 1).is_none_or(|next| next.raw != "(") {
+            continue;
+        }
+        let Some(name) = tokens.get(index + 2) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        for (offset, next) in tokens.iter().enumerate().skip(index + 1) {
+            match next.raw {
+                "(" => depth += 1,
+                ")" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if tokens
+                            .get(offset + 1)
+                            .is_some_and(|brace| brace.raw == "{" && active.contains(&brace.span.0))
+                        {
+                            names.insert(name.raw);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
 fn bindings<'a>(statements: &'a [Stmt<'a>], found: &mut Vec<(&'a str, bool, Span, Span)>) {
     for statement in statements {
         match statement {
@@ -192,7 +224,8 @@ fn captures(
     bindings(&entry.body, &mut found);
     found.sort_by_key(|(_, _, name, _)| name.0);
     let mut depth = 0;
-    let mut blocked = HashSet::new();
+    let mut blocked: HashSet<&str> = entry.parameters.iter().map(|name| name.0).collect();
+    blocked.extend(active_loop_names(tokens, &active));
     for (name, mutable, name_span, value_span) in found {
         if value_span.1 >= at.0 {
             continue;
@@ -284,13 +317,6 @@ fn model(
     );
     let program = super::check_all(program_source.as_bytes()).map_err(|mut errors| {
         let mut error = errors.remove(0);
-        if error.code == "UnknownName" || error.code == "UnsupportedExtension" {
-            return problem(
-                at,
-                DiagnosticCode::InvalidOdds,
-                "odds cannot capture runtime values or use unsupported extensions",
-            );
-        }
         let body_offset = prefix.len() + "\nfn main(){".len() + captures.len();
         let event_offset = body_offset + split + "let __odds_event:bool=".len();
         let event_trim = block[split..].len() - block[split..].trim_start().len();

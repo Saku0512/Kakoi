@@ -835,6 +835,17 @@ fn odds_rejects_failing_paths_and_runtime_captures() {
     }
     let source = b"type D is int[1..2]=>random;fn main(){print(odds{D(9)==1});}";
     assert_eq!(check(source).unwrap_err().code, "InvalidEffect");
+
+    let source = b"fn main(){print(odds{missing==1});}";
+    let error = check(source).unwrap_err();
+    assert_eq!(error.code, "UnknownName");
+    assert_eq!(&source[error.span.0..error.span.1], b"missing");
+
+    let source = b"fn f(x:int)->rational{return odds{?int[1..2]==x};}fn main(){print(f(1));}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
+
+    let source = b"fn main(){for(i in int[1..2]){print(odds{?int[1..2]==i});}}";
+    assert_eq!(check(source).unwrap_err().code, "InvalidOdds");
 }
 
 #[test]
