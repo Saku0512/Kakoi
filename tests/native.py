@@ -783,7 +783,9 @@ esac""")
                     raw = self.cli(
                         "kakoi", "run", source, mode, "--diagnostic-format=json", status=1,
                     )
-                    self.assertEqual(json.loads(raw)["code"], code)
+                    records = [json.loads(line) for line in raw.splitlines()]
+                    count = 2 if name == "reservation-swapped-ids.koi" else 1
+                    self.assertEqual([record["code"] for record in records], [code] * count)
                     if reference is None:
                         reference = raw
                     else:
