@@ -3238,7 +3238,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
             .any(|domain| domain.as_ref().is_some_and(|d| d.family_members.is_some()))
         {
             if file.main.is_none() {
-                let marker = Span(file.end.0.saturating_sub(1), file.end.0);
+                let marker = file.families.first().expect("family declaration").1;
                 file.functions.push(Function {
                     name: Name("main", marker),
                     parameters: vec![],
