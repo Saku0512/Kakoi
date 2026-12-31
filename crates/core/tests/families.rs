@@ -240,3 +240,24 @@ fn dynamic_custom_must_prove_every_replacement() {
         "MissingEvidence"
     );
 }
+
+#[test]
+fn disjoint_member_predicates_determine_the_starting_tag() {
+    let source = "type A is int[0..4] where value<2 {overflow=>evolve(B);};\
+        type B is int[0..4] where value>=2 {underflow=>evolve(A);};\
+        family F is A|B;fn main(){let a:F=A(1);let b:F=B(3);\
+        print(typeof(a),typeof(b));let mut c:F=B(3);c-=?int[0|1];\
+        print(typeof(c),c);}";
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "A B\nB 3\n"), (1, "A B\nB 2\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+    let rejected = source.replace("c-=?int[0|1]", "c-=?int[2]");
+    assert_eq!(
+        check(rejected.as_bytes()).unwrap_err().code,
+        "MissingEvidence"
+    );
+}

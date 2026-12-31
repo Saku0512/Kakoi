@@ -683,7 +683,6 @@ impl<'a> Checker<'a> {
                 "family routing requires an integer",
             ));
         };
-        let origin_value = exact_origin.unwrap();
         self.facts[candidate.id] = Some(Value::Int(value.clone()));
         let candidate = Candidate {
             knowledge: Knowledge::Constant,
@@ -692,15 +691,7 @@ impl<'a> Checker<'a> {
         let start = candidate
             .name
             .and_then(|name| members.iter().position(|(member, _)| member.0 == name))
-            .or_else(|| match &origin_value {
-                Value::Int(value) => members.iter().position(|(_, member)| {
-                    member
-                        .bounds
-                        .as_ref()
-                        .is_some_and(|bounds| bounds.contains(value))
-                }),
-                _ => None,
-            })
+            .or_else(|| self.family_tag(family, origin))
             .ok_or_else(|| {
                 dest.1.error(
                     DiagnosticCode::InvalidOperation,

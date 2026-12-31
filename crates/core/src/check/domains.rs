@@ -1602,7 +1602,29 @@ fn validate_family<'a>(
                 .charge_domain(overlap.cost(), name.1)
                 .map_err(|error| errors.push(error))
                 .ok()?;
-            if overlap.cardinality() != Some(BigInt::ZERO) {
+            let intersects = if overlap.cardinality() == Some(BigInt::ZERO) {
+                false
+            } else if member.stages.has_predicates() || previous.stages.has_predicates() {
+                let actual = record(
+                    errors,
+                    finite::values(&member, functions, name.1, budget, true),
+                )?;
+                let earlier_values = record(
+                    errors,
+                    finite::values(previous, functions, earlier.1, budget, true),
+                )?;
+                let (Some(actual), Some(earlier_values)) = (actual, earlier_values) else {
+                    errors.push(name.1.error(
+                        DiagnosticCode::MissingEvidence,
+                        "cannot establish disjoint family member domains",
+                    ));
+                    return None;
+                };
+                actual.iter().any(|value| earlier_values.contains(value))
+            } else {
+                true
+            };
+            if intersects {
                 errors.push(name.1.error(
                     DiagnosticCode::InvalidDeclaration,
                     format!("family members '{}' and '{}' overlap", earlier.0, name.0),

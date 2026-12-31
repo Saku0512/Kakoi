@@ -131,6 +131,25 @@ impl<'a> Checker<'a> {
                 .collect()
         };
         if id == origin {
+            if member.stages.has_predicates() {
+                return Ok(domains::finite::values(
+                    member,
+                    &self.predicate_functions,
+                    self.program.0[id].span,
+                    &mut self.budget,
+                    true,
+                )?
+                .filter(|values| values.len() <= MAX_VALUES)
+                .and_then(|values| {
+                    values
+                        .into_iter()
+                        .map(|value| match value {
+                            Value::Int(value) => Some(value),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()
+                }));
+            }
             return Ok(member.bounds.as_deref().and_then(enumerate));
         }
         let result = match &self.program.0[id].inst {
@@ -216,10 +235,16 @@ impl<'a> Checker<'a> {
             .as_ref()?
             .iter()
             .position(|(_, member)| {
-                member
-                    .bounds
-                    .as_ref()
-                    .is_some_and(|bounds| bounds.contains(&value))
+                let mut budget = Budget::default();
+                domains::finite::admits(
+                    &Value::Int(value.clone()),
+                    member,
+                    &self.predicate_functions,
+                    self.program.0[id].span,
+                    &mut budget,
+                )
+                .ok()
+                    == Some(Some(true))
             })
     }
 
