@@ -389,15 +389,22 @@ fn model(
             "odds requires a Boolean event",
         ));
     }
+    let names = format!("{captures}{block}");
+    let occupied = lex::scan_text(&names)
+        .map_err(|_| problem(at, DiagnosticCode::InvalidOdds, "invalid odds body"))?;
+    let mut event_name = "__odds_event".to_owned();
+    while occupied.iter().any(|token| token.raw == event_name) {
+        event_name.push('_');
+    }
     let program_source = format!(
-        "{prefix}\nfn main(){{{captures}{}let __odds_event:bool={event};print(__odds_event);{}}}",
+        "{prefix}\nfn main(){{{captures}{}let {event_name}:bool={event};print({event_name});{}}}",
         &block[..split],
         "}".repeat(capture_depth)
     );
     let program = super::check_all(program_source.as_bytes()).map_err(|mut errors| {
         let mut error = errors.remove(0);
         let body_offset = prefix.len() + "\nfn main(){".len() + captures.len();
-        let event_offset = body_offset + split + "let __odds_event:bool=".len();
+        let event_offset = body_offset + split + format!("let {event_name}:bool=").len();
         let event_trim = block[split..].len() - block[split..].trim_start().len();
         let remap = |pos: usize| {
             if pos < event_offset {

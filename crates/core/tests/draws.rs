@@ -913,6 +913,14 @@ fn odds_distinguishes_type_names_from_runtime_values() {
         .interpret_with(&mut output, &mut Choices::from_ranks([0.into()]))
         .unwrap();
     assert_eq!(output, b"1\n");
+
+    let source = b"fn main(){print(odds{let __odds_event:bool=?bool;__odds_event});}";
+    let program = check(source).unwrap();
+    let mut output = Vec::new();
+    program
+        .interpret_with(&mut output, &mut Choices::from_ranks([]))
+        .unwrap();
+    assert_eq!(output, b"1/2\n");
 }
 
 #[test]
