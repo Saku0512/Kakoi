@@ -214,3 +214,29 @@ fn dynamic_custom_action_runs_only_on_its_selected_route() {
         assert_eq!(out, expected.as_bytes());
     }
 }
+
+#[test]
+fn dynamic_routes_keep_exact_reachable_candidates() {
+    let source = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{underflow=>evolve(A);};\
+        family F is A|B;fn main(){let mut f:F=A(0);\
+        f+=?int[10|11];print(typeof(f),f);}";
+    let program = check(source.as_bytes()).unwrap();
+    for (rank, expected) in [(0, "B 10\n"), (1, "B 11\n")] {
+        let mut out = Vec::new();
+        let mut choices = Choices::from_ranks([BigInt::from(rank)]);
+        program.interpret_with(&mut out, &mut choices).unwrap();
+        assert_eq!(out, expected.as_bytes());
+    }
+}
+
+#[test]
+fn dynamic_custom_must_prove_every_replacement() {
+    let source = "type A is int[0..9]{overflow=>evolve(B);};\
+        type B is int[10..19]{overflow=>value/2;};\
+        family F is A|B;fn main(){let mut f:F=A(0);f+=?int[10|60];}";
+    assert_eq!(
+        check(source.as_bytes()).unwrap_err().code,
+        "MissingEvidence"
+    );
+}

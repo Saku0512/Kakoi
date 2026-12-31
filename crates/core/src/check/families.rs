@@ -104,6 +104,109 @@ impl FamilyRange {
 }
 
 impl<'a> Checker<'a> {
+    // Keep a small exact image when the KIR proves one. An interval hull loses
+    // holes in a draw such as 10|30, which matter to custom corrections.
+    fn family_values(
+        &mut self,
+        id: Reg,
+        origin: Reg,
+        member: &Domain<'a>,
+        depth: usize,
+    ) -> Result<Option<Vec<BigInt>>> {
+        const MAX_VALUES: usize = 256;
+        if depth > 256 {
+            return Err(self.program.0[id].span.limit());
+        }
+        self.budget.charge_domain(1, self.program.0[id].span)?;
+        if let Some(Value::Int(value)) = self.closed_value(id) {
+            return Ok(Some(vec![value]));
+        }
+        let enumerate = |set: &IntegerSet| -> Option<Vec<BigInt>> {
+            let size = usize::try_from(set.cardinality()?).ok()?;
+            if size > MAX_VALUES {
+                return None;
+            }
+            (0..size)
+                .map(|rank| set.select(&BigInt::from(rank)).ok())
+                .collect()
+        };
+        if id == origin {
+            return Ok(member.bounds.as_deref().and_then(enumerate));
+        }
+        let result = match &self.program.0[id].inst {
+            Inst::Draw(Population::Int(set)) => enumerate(set),
+            Inst::Param => self
+                .locals
+                .0
+                .iter()
+                .flat_map(|frame| frame.values())
+                .find(|local| local.value.is_some_and(|value| value.id == id))
+                .and_then(|local| local.domain.as_ref())
+                .and_then(|domain| domain.bounds.as_deref())
+                .and_then(enumerate),
+            Inst::Call { function, .. } => self
+                .call_sigs
+                .values()
+                .find(|sig| sig.index == *function)
+                .and_then(|sig| sig.result.as_ref())
+                .and_then(|domain| domain.bounds.as_deref())
+                .and_then(enumerate),
+            Inst::Apply(op, args) => {
+                let op = *op;
+                let args = args.clone();
+                if op == Op::Choose {
+                    let yes = self.family_values(args[1], origin, member, depth + 1)?;
+                    let no = self.family_values(args[2], origin, member, depth + 1)?;
+                    yes.zip(no)
+                        .map(|(mut yes, no)| {
+                            yes.extend(no);
+                            yes.sort();
+                            yes.dedup();
+                            yes
+                        })
+                        .filter(|values| values.len() <= MAX_VALUES)
+                } else if matches!(
+                    op,
+                    Op::Neg | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem
+                ) {
+                    let left = self.family_values(args[0], origin, member, depth + 1)?;
+                    let right = if args.len() == 2 {
+                        self.family_values(args[1], origin, member, depth + 1)?
+                    } else {
+                        Some(vec![BigInt::ZERO])
+                    };
+                    left.zip(right).and_then(|(left, right)| {
+                        if left.len().saturating_mul(right.len()) > MAX_VALUES {
+                            return None;
+                        }
+                        let mut values = Vec::new();
+                        for a in &left {
+                            for b in &right {
+                                let operands = if op == Op::Neg {
+                                    vec![Value::Int(a.clone())]
+                                } else {
+                                    vec![Value::Int(a.clone()), Value::Int(b.clone())]
+                                };
+                                let refs = operands.iter().collect::<Vec<_>>();
+                                let Value::Int(value) = op.eval(&refs).ok()? else {
+                                    return None;
+                                };
+                                values.push(value);
+                            }
+                        }
+                        values.sort();
+                        values.dedup();
+                        Some(values)
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        Ok(result)
+    }
+
     pub(super) fn family_tag(&self, family: &Domain<'a>, id: Reg) -> Option<usize> {
         let Value::Int(value) = self.closed_value(id)? else {
             return None;
@@ -131,6 +234,12 @@ impl<'a> Checker<'a> {
             return Err(self.program.0[id].span.limit());
         }
         self.budget.charge_domain(1, self.program.0[id].span)?;
+        if let Some(Value::Int(value)) = self.closed_value(id) {
+            return Ok(FamilyRange {
+                lo: Some(value.clone()),
+                hi: Some(value),
+            });
+        }
         if id == origin {
             return Ok(FamilyRange::from_domain(member));
         }
@@ -233,14 +342,65 @@ impl<'a> Checker<'a> {
                             false
                         };
                     }
-                    Some((BoundaryAction::Builtin(_), _)) if !refined => {}
+                    Some((BoundaryAction::Builtin(kind), _)) if !refined => {
+                        if member.stages.has_predicates() {
+                            proven &= match (&side.lo, &side.hi) {
+                                (Some(a), Some(b)) if a == b => {
+                                    let lo = bounds.minimum().unwrap().clone();
+                                    let hi = bounds.maximum().unwrap();
+                                    let corrected = kind.op().eval(&[
+                                        &Value::Int(a.clone()),
+                                        &Value::Int(lo),
+                                        &Value::Int(hi),
+                                    ]);
+                                    match corrected {
+                                        Ok(value) => predicates::replacement_satisfies(
+                                            &value,
+                                            member,
+                                            &self.predicate_functions,
+                                            &mut self.budget,
+                                        )?,
+                                        Err(_) => false,
+                                    }
+                                }
+                                _ => false,
+                            };
+                        }
+                    }
                     Some((BoundaryAction::Respawn(expr), _)) if !refined => {
                         proven &= match &expr.node {
-                            Node::Lit(Value::Int(value)) => bounds.contains(value),
+                            Node::Lit(Value::Int(value)) => predicates::replacement_satisfies(
+                                &Value::Int(value.clone()),
+                                member,
+                                &self.predicate_functions,
+                                &mut self.budget,
+                            )?,
                             _ => false,
                         };
                     }
-                    Some((BoundaryAction::Custom(_), _)) if !refined => {}
+                    Some((BoundaryAction::Custom(expr), _)) if !refined => {
+                        proven &= match (&side.lo, &side.hi) {
+                            (Some(a), Some(b)) if a == b => {
+                                let result = predicates::evaluate_closed_value(
+                                    expr,
+                                    &Value::Int(a.clone()),
+                                    member,
+                                    &self.predicate_functions,
+                                    &mut self.budget,
+                                )?;
+                                match result {
+                                    Some(value) => predicates::replacement_satisfies(
+                                        &value,
+                                        member,
+                                        &self.predicate_functions,
+                                        &mut self.budget,
+                                    )?,
+                                    None => false,
+                                }
+                            }
+                            _ => false,
+                        };
+                    }
                     _ => proven = false,
                 }
             }
@@ -262,7 +422,16 @@ impl<'a> Checker<'a> {
         if let (Some(a), Some(b)) = (interior_lo, interior_hi) {
             if a <= b {
                 if member.stages.has_predicates() {
-                    proven = false;
+                    proven &= if a == b {
+                        predicates::replacement_satisfies(
+                            &Value::Int(a.clone()),
+                            member,
+                            &self.predicate_functions,
+                            &mut self.budget,
+                        )?
+                    } else {
+                        false
+                    };
                 }
                 let interior = IntegerSet::from_intervals(vec![(a, b)]);
                 let gap = interior.difference(bounds);
@@ -304,27 +473,42 @@ impl<'a> Checker<'a> {
             (0..members.len()).collect()
         };
         for index in starts {
-            let range = self.family_range(candidate.id, origin, &members[index].1, 0)?;
-            let refinement_proven = !refined
-                || match (&range.lo, &range.hi, &family.bounds) {
-                    (Some(lo), Some(hi), Some(bounds)) => {
-                        let possible = IntegerSet::from_intervals(vec![(lo.clone(), hi.clone())]);
-                        let outside = possible.difference(bounds);
-                        self.budget.charge_domain(outside.cost(), dest.1)?;
-                        outside.cardinality() == Some(BigInt::ZERO)
-                    }
-                    _ => false,
-                };
-            if !refinement_proven
-                || !self.family_route_proven(
-                    members,
-                    index,
-                    &range,
-                    &mut Vec::new(),
-                    dest.1,
-                    refined,
-                )?
-            {
+            let exact = self.family_values(candidate.id, origin, &members[index].1, 0)?;
+            let ranges = if let Some(values) = exact {
+                values
+                    .into_iter()
+                    .map(|value| FamilyRange {
+                        lo: Some(value.clone()),
+                        hi: Some(value),
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                vec![self.family_range(candidate.id, origin, &members[index].1, 0)?]
+            };
+            let mut proven = true;
+            for range in &ranges {
+                let refinement_proven = !refined
+                    || match (&range.lo, &range.hi, &family.bounds) {
+                        (Some(lo), Some(hi), Some(bounds)) => {
+                            let possible =
+                                IntegerSet::from_intervals(vec![(lo.clone(), hi.clone())]);
+                            let outside = possible.difference(bounds);
+                            self.budget.charge_domain(outside.cost(), dest.1)?;
+                            outside.cardinality() == Some(BigInt::ZERO)
+                        }
+                        _ => false,
+                    };
+                proven &= refinement_proven
+                    && self.family_route_proven(
+                        members,
+                        index,
+                        range,
+                        &mut Vec::new(),
+                        dest.1,
+                        refined,
+                    )?;
+            }
+            if !proven {
                 return Err(dest
                     .1
                     .error(

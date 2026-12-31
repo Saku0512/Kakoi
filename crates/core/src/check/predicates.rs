@@ -1478,7 +1478,7 @@ fn placeholder(domain: &Domain<'_>) -> Value {
     }
 }
 
-fn replacement_satisfies<'a>(
+pub(super) fn replacement_satisfies<'a>(
     value: &Value,
     domain: &Domain<'a>,
     functions: &ClosedFunctions<'a>,
