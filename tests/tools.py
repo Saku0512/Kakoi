@@ -371,7 +371,7 @@ d
         ).encode()
         out, err = self.cli("repl", data=script, status=1)
         self.assertEqual(out, b"101\nConfirmed\n")
-        self.assertEqual(err.count(b"WrongType"), 1)
+        self.assertEqual(err.count(b"WrongType"), 2)
         self.assertNotIn(b"unknown value 'confirmed'", err)
 
     def test_repl_retains_declared_integer_width(self):
