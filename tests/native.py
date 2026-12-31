@@ -714,6 +714,25 @@ esac""")
             fn main(){let mut f:F=A(0);f+=?int[10|30];print(typeof(f),f);}
         """, encoding="utf-8")
         self.check_draw_runs([("0", b"B 10\n", None), ("1", b"B 10\n", None)])
+
+        self.src.write_text("""
+            type A is int[0]{overflow=>evolve(B);};
+            type B is int[1]{underflow=>evolve(A);};
+            family F is A|B where value>=0;
+            fn main(){let mut x:F=A(0);x+=?int[0|1];print(typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"A 0\n", None), ("1", b"B 1\n", None)])
+
+        self.src.write_text("""
+            type A is int[0..4 step 2]{overflow=>wrap;underflow=>evolve(B);};
+            type B is int[5]{underflow=>evolve(A);};
+            family F is A|B;
+            fn main(){let mut x:F=A(0);x+=?int[5];print(typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"A 0\n", None)])
+        self.src.write_text(self.src.read_text(encoding="utf-8").replace("?int[5]", "?int[6]"),
+                            encoding="utf-8")
+        self.assertIn(b"MissingEvidence", self.cli("kakoi", "check", self.src, status=1))
         self.src.write_text("""
             type A is int[0..9]{overflow=>evolve(B);};
             type B is int[10..19]{overflow=>value/3;};
