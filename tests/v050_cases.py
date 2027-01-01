@@ -21,6 +21,12 @@ MATCHING = (
          b"type B is int[10..19]{underflow=>evolve(A);};"
          b"family F is A|B;fn main(){let x:F=A(0);print(typeof(x));}",
          "accept", stdout=b"A\n", exit_status=0),
+    Case("v050-optimized-pure", "Native optimization",
+         b"fn main(){let x:int=2+3;print(x,x+0);}",
+         "accept", stdout=b"5 5\n", exit_status=0),
+    Case("v050-optimized-draw", "Native optimization",
+         b"fn main(){let x:int=?int[1..2];print(x+0);}",
+         "accept", stdout=b"1\n", exit_status=0, ranks="0"),
 )
 
 # Coq's source checker accepts the known cycle and reports the older

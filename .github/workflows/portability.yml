@@ -108,6 +108,20 @@ jobs:
           cargo build --locked --workspace --release
         id: build
         shell: bash
+      - name: Record LLVM and packaged runtime LTO prerequisites
+        env:
+          KAKOI_EXPECT_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/delivery"
+          runtime=target/release/libkakoi_runtime.a
+          python_bin=python3
+          if [ "$RUNNER_OS" = Windows ]; then
+            runtime=target/release/kakoi_runtime.lib
+            python_bin=python
+          fi
+          "$python_bin" -B scripts/lto_compat_v050.py --runtime "$runtime" \
+            --target "$KAKOI_EXPECT_TARGET" --out "$RUNNER_TEMP/delivery/lto-compat.json"
       - name: Test POSIX public installer on macOS
         if: runner.os == 'macOS'
         run: python3 -B tests/public_install.py -v
@@ -161,6 +175,13 @@ jobs:
           path: ${{ runner.temp }}/delivery/packages/
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
+      - name: Retain LLVM LTO compatibility evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lto-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/delivery/lto-compat.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Transfer the tested Windows installer
         if: inputs.transfer && steps.installer.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -226,6 +247,9 @@ jobs:
           cargo test --locked --workspace
           python3 -B tests/public_install.py -v
           cargo build --locked --workspace --release
+          python3 -B scripts/lto_compat_v050.py \
+            --runtime target/release/libkakoi_runtime.a \
+            --target "$KAKOI_EXPECT_TARGET" --out /delivery/lto-compat.json
           python3 -B tests/upgrade_cli.py -v
           python3 -B tests/update_notice.py -v
           python3 -B tests/platform_smoke.py target/release
@@ -241,6 +265,13 @@ jobs:
           path: ${{ runner.temp }}/delivery/packages/
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
+      - name: Retain LLVM LTO compatibility evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lto-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/delivery/lto-compat.json
+          if-no-files-found: error
+          retention-days: 30
 
   complete:
     needs: [apple_windows, linux_hosts]

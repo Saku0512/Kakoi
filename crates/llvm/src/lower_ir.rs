@@ -1043,4 +1043,39 @@ mod tests {
                 .contains("failure obligation mismatch")
         );
     }
+
+    #[test]
+    fn native_call_abi_and_range_facts_cannot_be_rewritten_by_a_plan() {
+        let ir = kakoi_core::check_all(b"fn id(x:i8)->i8{return x;}fn main(){print(id(i8(7)));}")
+            .unwrap();
+        let plan = Plan::build(&ir).unwrap();
+        let call = plan
+            .steps
+            .iter()
+            .position(|step| step.kind == Kind::NativeCall)
+            .unwrap();
+        let mut invalid = Plan::build(&ir).unwrap();
+        invalid.steps[call].repr = Some(Repr::NativeInt {
+            signed: false,
+            bits: 8,
+        });
+        assert!(invalid.verify(&ir).is_err());
+        invalid = Plan::build(&ir).unwrap();
+        invalid.steps[call].uses[0].conversion = Conversion::Box;
+        assert!(invalid.verify(&ir).is_err());
+
+        let constant = plan
+            .steps
+            .iter()
+            .position(|step| {
+                step.kind == Kind::NativeConst && step.repr.is_some_and(|r| r.matches(Type::Int))
+            })
+            .unwrap();
+        invalid = plan;
+        invalid.steps[constant].repr = Some(Repr::NativeInt {
+            signed: false,
+            bits: 64,
+        });
+        assert!(invalid.verify(&ir).is_err());
+    }
 }

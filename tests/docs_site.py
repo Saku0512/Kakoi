@@ -298,6 +298,7 @@ class DocumentationSite(unittest.TestCase):
     def test_repository_source_links_use_the_release_branch(self):
         prefixes = (
             "https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/",
+            "https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/",
             "https://github.com/Saku0512/Kakoi/blob/v0.2.0/",
             "https://github.com/Saku0512/Kakoi/blob/v0.3.0/",
             "https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/",
