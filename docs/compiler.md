@@ -1,16 +1,16 @@
 # Kakoi native compiler
 
-The published **0.3.0** compiler implements reservation records and a scalar subset of [Kakoi language v0.3.0](language-specification.md) on seven native targets. The **compiler v0.4.0 candidate** adds checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates while continuing to target language edition v0.3.0. The [roadmap](../ROADMAP.md#v040) tracks its release checks.
+The published **0.4.0** compiler supports checked numbers, arrays and atomic updates on seven native targets. The **compiler v0.5.0 candidate** adds finite sets, richer sampling, exact odds, choice traces, type transitions and verified native optimizations while continuing to target [Kakoi language edition v0.3.0](language-specification.md). The [roadmap](../ROADMAP.md#v050) tracks its release checks.
 
 Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
 
-See the [tutorial](tutorial.md), [published v0.3.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md), [v0.4.0 candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
+See the [tutorial](tutorial.md), [published v0.4.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md), [v0.5.0 candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 
 The installer below builds the compiler version in the current checkout. On
-the release branch, that is the v0.4.0 candidate for GNU/Linux x86-64 with glibc. To build
-v0.3.0 from source, check out the `v0.3.0` tag first. Start at the repository
+the release branch, that is the v0.5.0 candidate for GNU/Linux x86-64 with glibc. To build
+v0.4.0 from source, check out the `v0.4.0` tag first. Start at the repository
 root. On Debian 13, install the following packages as an administrator.
 
 ```sh
@@ -140,8 +140,8 @@ before resolving signature types and names in every body, including uncalled
 functions. Forward references and recursive function names resolve; type
 dependency cycles, duplicate declarations and invalid local scopes are
 diagnosed. The existing parameterless `fn main()` compiler path is unchanged.
-Family declaration heads participate in collision checks, while family values
-remain disabled.
+At this stage, family declaration heads participated in collision checks,
+while family values were not yet implemented.
 `kakoi check --declarations FILE` checks a fragment without requiring `main`.
 It checks all function bodies, including uncalled functions, for name resolution,
 call arity, nominal types, return types and reachable fallthrough. A valid
@@ -286,7 +286,7 @@ This prints `2 true`. Tests run once in source order until an arm is selected. A
 
 [Conditional lowering](../crates/core/src/check/control.rs) checks every arm in its own scope. For deterministic scalar programs the checker determines the exact outgoing values. Both engines execute the generated branches. A [backward pass](../crates/core/src/check/blocks.rs) carries earlier values needed after a branch, including temporary results from earlier print arguments.
 
-Payload enums, counted draws, random replacement, lifetime features and extensions remain outside the executable subset. In a body with control flow, membership or metadata queries, the compiler resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. A malformed declaration or function body takes precedence over entry-point validation. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
+Payload enums and lifetime features remain outside the executable subset. Counted, weighted and composite draws, random replacement and the `odds` extension are supported within the documented limits. In a body with control flow, membership or metadata queries, the compiler resolves names and checks independent type and closed constant errors, including after a return. A failed guard does not select the fallback arm. For bindings that a possible arm could change, the checker retains the declared type and defers checks that require the unknown value. Unsupported syntax still prevents code generation. A malformed declaration or function body takes precedence over entry-point validation. Ordering for the full core is scheduled for [v0.6.0](../ROADMAP.md#v060).
 
 Pattern scanning stops with `ResourceLimit` when the opening slash and interior exceed 1,048,576 UTF-8 bytes. Repetition counts are retained as decimal values instead of requiring a machine-sized integer. Matching uses a bounded NFA: the compiled representation is limited to 16,384 states and the matcher to 4,194,304 work units per check. An exceeded limit reports `ResourceLimit` rather than a mismatch; execution returns status 4 in either backend. Earlier failing conditions prevent later pattern evaluation.
 
@@ -315,7 +315,7 @@ The [flow checker](../crates/core/src/check/flow.rs) keeps combinations of value
 
 ### Single draws
 
-Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. With the default source of randomness, both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. Counted draws and weighted sampling remain outside this subset.
+Use `?Die` for a named type or `?int[-4..-2 | 2..4]` for an inline set. With the default source of randomness, both forms draw uniformly from the distinct values in the population. A named draw keeps its nominal type. A correction policy applies at writes. It does not change the probability of a value. Empty and unbounded integer populations are errors, including one-sided ranges over all integers or a cofinite base. A one-sided range on a bounded base remains unsupported. [Counted, composite and weighted draws](draws-v050.md) are available for finite supported populations.
 
 ```sh
 kakoi run examples/die.koi
@@ -332,6 +332,18 @@ The [sampler](../crates/core/src/sampling.rs) uses arbitrary-precision ranks and
 For tests without `--seed`, set `KAKOI_TEST_RANKS` to a comma-separated sequence of unsigned ASCII decimal ranks. Each draw consumes one entry, including a singleton. An empty variable supplies zero entries. A missing entry raises `ChoiceExhausted`. A malformed field (including an empty field) or a rank outside the current population raises `InvalidRank`. Unused entries have no effect. The test stream never falls back to random bytes. Rust callers can pass `Choices::from_ranks` or `Choices::from_reader` to `Program::interpret_with` to control the stream directly.
 
 Both engines flush earlier output on a runtime failure, omit the failing print and stop. The CLI exits with status 1 and reports `Kakoi runtime error` followed by the reason. With JSON diagnostics, `kakoi run` uses the version 1 `DriverError` record. Output failures take precedence.
+
+### Finite sampling and exact odds
+
+`n?T` performs `n` independent draws with replacement and returns an `array<T>`; `0?T` consumes no choices but still requires an eligible finite `T`. A single draw of a finite string, array or record is uniform over its distinct values satisfying all constraints, including array uniqueness. Enumeration and filtering must fit the compiler work budget or checking returns `ResourceLimit`.
+
+Enum variants may carry a positive `@weight(n)`; an omitted weight is 1. Direct enum draws, including counted draws, sample by admitted weights. One aggregate draw remains uniform over complete values, regardless of component weights. A whole-type `=> random` policy keeps a valid candidate unchanged and draws once for an invalid candidate. Its destination must have a proven finite, nonempty population. The [language reference](language-specification.md#drawing-values) defines the exact ranking and eligibility rules.
+
+`odds { ... }` computes a `rational` at check time. It contains zero or more `let` bindings and one final Boolean expression without a semicolon. It enumerates each reached draw rank, multiplies path probabilities and sums successful paths. Short-circuited draws do not branch. Captured runtime draws, failing paths and implicit random corrections are rejected. The exact model has a 100,000-path and 64-choice budget; exhaustion reports `ResourceLimit`. See [exact probability](language-specification.md#exact-probability) and the [draw guide](draws-v050.md) for further conditions.
+
+### Integer family transitions
+
+`family F is A | B;` declares a tagged integer family of at least two distinct member types with nonempty, disjoint domains. A member policy such as `overflow => evolve(B);` routes an out-of-domain candidate to a listed member. The transition graph must be connected, and a standalone member binding cannot change member this way. A family binding retains its family type while its active tag changes; `typeof(value)` returns that tag's declared name. A cycle in one update fails before commit. The [type transition rules](language-specification.md#type-transitions) specify origin checking, routing order and family constraints. Lifetime attributes remain outside this compiler subset.
 
 ### Replay a five-turn battle
 
@@ -413,7 +425,7 @@ The [integer set representation](../crates/core/src/integer_set.rs) merges adjac
 
 Integer points and closed endpoints must be integer constants, even in an alternative removed by a later set operation. The checker resolves aliases before checking the literal category.
 
-Metadata uses the type namespace even when a local has the same spelling. `T::size` yields an unnamed integer. `T::min` and `T::max` carry the name of `T`. An empty integer set has size zero. Querying either extremum of an empty set or requesting unavailable metadata on an unbounded integer set reports `InvalidDomain`. Finite domains of booleans, characters, finite rational points, bounded strings, arrays and records also support exact size and attainable ordered extrema. Strided integer ranges support direct enumeration, while counted draws remain unsupported. Predicates filter a finite candidate cover in source order; a required failed predicate propagates. Unknown finiteness reports `MissingEvidence`, and exhausted compiler work reports `ResourceLimit`.
+Metadata uses the type namespace even when a local has the same spelling. `T::size` yields an unnamed integer. `T::min` and `T::max` carry the name of `T`. An empty integer set has size zero. Querying either extremum of an empty set or requesting unavailable metadata on an unbounded integer set reports `InvalidDomain`. Finite domains of booleans, characters, finite rational points, bounded strings, arrays and records also support exact size and attainable ordered extrema. Strided integer ranges support direct enumeration, and counted draws require a finite supported population. Predicates filter a finite candidate cover in source order; a required failed predicate propagates. Unknown finiteness reports `MissingEvidence`, and exhausted compiler work reports `ResourceLimit`.
 
 Membership observes its operand once, compares compatible base values across nominal names and returns an unnamed Boolean. The target never corrects the input. A pending arithmetic value is tested directly. For a string, `len` counts Unicode scalar values. The KIR operations `ScalarCount`, `Between` and `Either` share the saved operand or the pure comparisons derived from it. Source `||` continues to short-circuit.
 
@@ -665,7 +677,7 @@ The interpreter and each native level from `-O0` through `-O3` must match the sa
 
 The [expanded cases](../tests/expanded_cases.py) add a positive, negative and boundary case for each of 20 feature groups. Inputs include exact ranks or a seed where execution needs draws. Other cases receive an empty test stream so an unexpected draw fails. Nested diagnostic cases also pin the primary loop rank. The installed inventory has its own digest over the sources, configuration, outcomes and untested entries. Review any change to this inventory before updating `INVENTORY_SHA256`. The [Rust and Coq comparison](release.md#shared-checker-evidence) has a separate inventory and digest.
 
-The original `if` and pattern probes now execute, and `odds` still needs a disabled extension. Counted draws remain unsupported; strided loops and open character ranges are supported. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
+The original `if` and pattern probes now execute; `odds` requires its explicit extension profile. Counted draws, strided loops and open character ranges are supported. The depth probe reaches a work limit. The [function cases](../tests/function_cases.py) check the same fragment as both a valid declaration and an invalid executable. Accepted executable function fixtures run under the interpreter and native `-O0` through `-O3`.
 
 [The runner](../tests/scalar.py) checks each verdict, validates the complete JSON Lines response for rejected cases and compares each accepted program separately with both interpreted and native execution. CI reports 130 passing judgments, three unsupported probes, one work limit and one untested obligation when all expectations match. Disagreements fail the run. An unsupported probe checks a compiler boundary and earns no language coverage. The map covers selected clauses of the scalar subset. It does not measure coverage of the entire specification.
 

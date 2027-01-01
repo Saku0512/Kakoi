@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>次のステップ · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.4.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.4.0/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.4.0/en/learn/next-steps/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/next-steps/">
+<script src="/Kakoi/v0.4.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.4.0/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.4.0/ja/"><img src="/Kakoi/v0.4.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.4.0/ja/setup/">インストール</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/v0.4.0/ja/playground/">Playground</a></li><li><a href="/Kakoi/v0.4.0/ja/language/">言語</a></li><li><a href="/Kakoi/v0.4.0/ja/tools/">ツール</a></li><li><a href="/Kakoi/v0.4.0/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="version-switcher" aria-label="ドキュメントのバージョン"><a href="/Kakoi/v0.3.0/ja/">v0.3.0</a><span aria-current="page">v0.4.0</span></nav><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/v0.4.0/en/learn/next-steps/">English</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/v0.4.0/ja/learn/">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/boundary-behavior/">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/next-steps/" aria-current="page">次のステップ</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="次のステップ">次のステップ</h1>
+<h2 id="learning-objective">学習目標</h2>
+<p>Book の終点と規範的な言語規則の始点を知り、仕様機能と実装済み機能を混同せずにコンパイラ動作を検証します。</p>
+<h2 id="documentation-map">適切な文書を選ぶ</h2>
+<ul>
+<li><a href="/Kakoi/v0.4.0/ja/reference/language/">言語仕様</a>は v0.3.0 の構文、静的判断、値集合、観測可能な動作、拡張、適合義務を定義します。</li>
+<li><a href="/Kakoi/v0.4.0/ja/reference/compiler/">コンパイラリファレンス</a>は、選択した実装、対応範囲、ネイティブターゲット、最適化契約、作業量上限、リリース適格性を説明します。</li>
+<li><a href="/Kakoi/v0.4.0/ja/reference/cli/">CLI リファレンス</a>は <code>check</code>、<code>run</code>、<code>build</code>、<code>fmt</code>、<code>repl</code>、<code>doctor</code>、<code>explain</code> の正確なコマンド一覧です。</li>
+<li><a href="/Kakoi/v0.4.0/ja/tools/">ツール</a>は、作業手順ごとの短い入口です。</li>
+<li><a href="/Kakoi/v0.4.0/ja/diagnostics/">診断</a>は、安定コードを原因と修正へ対応付けます。</li>
+</ul>
+<p>Book はモデルと、それを学ぶ実用的な経路を示します。境界事例が受理判定や観測出力に影響する場合は仕様が正式な根拠です。現在のバイナリが機能やフラグに対応するかという質問には、コンパイラと CLI のリファレンスが正式な根拠です。</p>
+<h2 id="verify-examples">例を検証する</h2>
+<pre class="text"><code>kakoi --version
+kakoi check example.koi
+kakoi run example.koi --interpret
+kakoi run example.koi -O0</code></pre>
+<p>結果を比較するときはコンパイラのリビジョンを記録します。抽選を含むプログラムでは <code>--seed</code>、自動化では JSON 診断を使い、観測可能な動作の適格性確認では両方の実行経路を試します。成功例が証明するのは、そのビルドでのその事例だけです。</p>
+<h2 id="boundaries">適合性とロードマップの境界</h2>
+<p>言語エディション v0.3.0 は core 規則と、別に有効化される拡張を含みます。コンパイラ v0.4.0 ブランチは固定幅整数、<code>float</code>、<code>rational</code>、制約付き配列、方向付き修正を実行します。ペイロード付き列挙、個数指定抽選、重み付き抽選、寿命値、拡張動作は実行可能範囲外です。<code>UnsupportedCore</code> は実装境界であり、言語定義を書き換えるものではありません。</p>
+<p>適合テスト、Rust テスト、選定した Coq 比較は信頼性を高めますが、コンパイラ全体、LLVM への変換、ランタイム、生成バイナリすべてを証明しません。実装予定の節目はリポジトリのロードマップを参照し、言語構文から提供時期を推測しないでください。</p>
+<h2 id="project-model">プロジェクトのモデルを作る</h2>
+<p>保存用プリミティブではなくドメイン語彙から始めます。</p>
+<ol type="1">
+<li>混在してはいけない概念に名前を付ける。</li>
+<li>正しい領域と部品型を記述する。</li>
+<li>どの失敗を拒否・修正・通常入力として処理するか決める。</li>
+<li>所属判定ガードを変更していない候補の近くへ置く。</li>
+<li>正しい境界、拒否される境界、実装上限をテストする。</li>
+<li>各 <code>base</code> や修正ポリシーが意味上正しい理由を文書化する。</li>
+</ol>
+<h2 id="common-mistake">よくある間違い</h2>
+<p>Book の要約、コンパイラ対応表、ロードマップ項目を規範的な規則の代わりにしないでください。各文書は別の質問に答えます。</p>
+<h2 id="exercise">練習</h2>
+<p>自分のプロジェクトから小さなドメインを1つ選びます。名前付き型と制約を書き、正しい境界と拒否される境界を2つずつ挙げ、v0.4.0 コンパイラ範囲外の機能を特定し、未解決の質問を正確なリファレンス節へリンクしてください。</p>
+<h2 id="reference">リファレンス</h2>
+<p>最後に<a href="/Kakoi/v0.4.0/ja/reference/language/#conformance-and-limits">適合性と上限</a>を確認し、完全な言語・コンパイラ・CLI リファレンスをコードのそばに置いてください。</p>
+<h2 id="next">次の章</h2>
+<p><a href="/Kakoi/v0.4.0/ja/learn/">Kakoi Book</a>へ目次として戻るか、<a href="/Kakoi/v0.4.0/ja/reference/">完全なリファレンス</a>へ直接進みます。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/v0.4.0/ja/learn/reservation/">前へ: 予約チュートリアル</a></nav>
+</main>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#documentation-map">適切な文書を選ぶ</a></li><li><a href="#verify-examples">例を検証する</a></li><li><a href="#boundaries">適合性とロードマップの境界</a></li><li><a href="#project-model">プロジェクトのモデルを作る</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/v0.4.0/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/v0.4.0/ja/tools/">ツール</a>
+<a href="/Kakoi/v0.4.0/ja/reference/">リファレンス</a>
+<a href="/Kakoi/v0.4.0/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/v0.4.0/en/learn/next-steps/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/edit/release/v0.4.0/site/ja/learn/next-steps/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

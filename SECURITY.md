@@ -6,7 +6,7 @@
 
 ## Supported Versions
 
-Compiler v0.3.0 is published for seven Linux, macOS and Windows targets. Compiler v0.4.0 is a release candidate until its tag and complete package set are published. We welcome reports against `main`, `release/v0.4.0` and candidate artifacts. Include the commit to identify a development build precisely.
+Compiler v0.4.0 is published for seven Linux, macOS and Windows targets. Compiler v0.5.0 is a release candidate until its tag and complete package set are published. We welcome reports against `main`, `release/v0.5.0` and candidate artifacts. Include the commit to identify a development build precisely.
 
 The security fix target is the latest published compiler patch, excluding prereleases. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
 

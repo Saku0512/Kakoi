@@ -1,10 +1,10 @@
-# Kakoi compiler v0.5.0 development compatibility
+# Kakoi compiler v0.5.0 candidate compatibility
 
 [Run the examples](guide.md) · [日本語で試す](guide.ja.md)
 
-The compiler targets **language edition v0.3.0** with the v0.5.0 sampling, probability and transition extensions described below. Its development build currently identifies as **v0.4.0** until the v0.5.0 release version is set. Check both with `kakoi --version`; the different numbers identify independently versioned language and compiler contracts. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
+The compiler identifies as **v0.5.0** and targets **language edition v0.3.0** with the sampling, probability and transition extensions described below. Check both with `kakoi --version`; the different numbers identify independently versioned compiler and language contracts. This table describes the Rust compiler and its matching runtime. The language specification and the Coq models cover additional programs.
 
-| Area | Available on the v0.5.0 development branch | Outside this branch |
+| Area | Available in the v0.5.0 candidate | Outside this candidate |
 | --- | --- | --- |
 | Program | Executable `fn main()`, functions with forward calls, recursion and early returns, declaration-only checking, type and `family` declarations, typed `let`, `let mut`, assignment, nested scopes and `print` | Modules and lifetime features |
 | Control flow | `if` chains, short-circuit Boolean operators and specification-order iteration over proven finite scalar and aggregate domains | Unproved or over-budget enumeration |
@@ -17,7 +17,7 @@ The compiler targets **language edition v0.3.0** with the v0.5.0 sampling, proba
 
 ## Release identity
 
-The v0.4.0 release added checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates. This branch adds finite set algebra, enumeration, richer draws, exact odds, recorded replay and integer family routing. Dynamic family predicates without static proof are rejected. The target matrix is in `docs/native-platforms.md`. Calls use a 256-frame limit including the entry. Pattern matching and checking use the limits documented below and in `KNOWN_LIMITS.md`. The workspace and native manifests still identify the development build as 0.4.0; its full source revision distinguishes individual builds.
+The v0.4.0 release added checked integer widths, exact rationals, binary64, open and strided ranges, directional corrections, arrays and atomic nested updates. The v0.5.0 candidate adds finite set algebra, enumeration, richer draws, exact odds, recorded replay and integer family routing. Dynamic family predicates without static proof are rejected. The target matrix is in `docs/native-platforms.md`. Calls use a 256-frame limit including the entry. Pattern matching and checking use the limits documented below and in `KNOWN_LIMITS.md`. The full source revision distinguishes individual candidate builds.
 
 ## Installation and replay
 

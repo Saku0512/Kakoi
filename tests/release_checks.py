@@ -28,18 +28,18 @@ import windows_msi
 
 
 class ReleaseIdentity(unittest.TestCase):
-    def test_workspace_reports_the_v040_compiler_release(self):
-        self.assertEqual(package.compiler_version(), "0.4.0")
+    def test_workspace_reports_the_v050_compiler_release(self):
+        self.assertEqual(package.compiler_version(), "0.5.0")
 
     def test_release_evidence_documents_the_generated_proof_count(self):
         guide = (package.ROOT / "docs/release.md").read_text("utf-8")
         self.assertIn(f"compiles {len(compare.EXPANDED_NAMES)} Coq examples", guide)
 
     def test_readmes_link_published_and_candidate_distribution_guides(self):
-        for name, candidate in (("README.md", "v0.4.0 candidate installation guide"),
-                                ("README.ja.md", "v0.4.0 候補版の導入手順（英語）")):
+        for name, candidate in (("README.md", "v0.5.0 candidate installation guide"),
+                                ("README.ja.md", "v0.5.0 候補版の導入手順（英語）")):
             page = (package.ROOT / name).read_text("utf-8")
-            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md",
+            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md",
                           page)
             self.assertIn(f"[{candidate}](docs/native_distribution.md)", page)
 
@@ -153,7 +153,7 @@ class SBOMGraph(unittest.TestCase):
         roots = ["kakoi-cli", "kakoi-runtime"]
         names = roots + ["normal", "helper", "transitive", "platform-only", "dev-only"]
         packages = [{"id": name, "name": name,
-                     "version": "0.4.0" if name in roots else "1.0.0"} for name in names]
+                     "version": "0.5.0" if name in roots else "1.0.0"} for name in names]
         def dep(name, kind=None, target=None):
             return {"pkg": name, "dep_kinds": [{"kind": kind, "target": target}]}
         dual = {"pkg": "normal", "dep_kinds": [
@@ -165,24 +165,24 @@ class SBOMGraph(unittest.TestCase):
             [dep("transitive")] if name == "helper" else [])} for name in names]
         metadata = {"packages": packages, "workspace_members": roots,
                     "resolve": {"nodes": nodes}}
-        base = {("kakoi-cli", "0.4.0"), ("kakoi-runtime", "0.4.0"),
+        base = {("kakoi-cli", "0.5.0"), ("kakoi-runtime", "0.5.0"),
                 ("normal", "1.0.0"), ("helper", "1.0.0"), ("transitive", "1.0.0")}
         for target, selected in (("x86_64-unknown-linux-gnu", base),
                                  ("x86_64-pc-windows-msvc", base | {("platform-only", "1.0.0")})):
             features = {key: ({"enabled"} if key[0] == "normal" and "windows" in target else set())
                         for key in selected}
-            visible = {("kakoi-cli@0.4.0", "normal@1.0.0"),
-                       ("kakoi-cli@0.4.0", "helper@1.0.0"),
+            visible = {("kakoi-cli@0.5.0", "normal@1.0.0"),
+                       ("kakoi-cli@0.5.0", "helper@1.0.0"),
                        ("helper@1.0.0", "transitive@1.0.0")}
             if "windows" in target:
-                visible.add(("kakoi-cli@0.4.0", "platform-only@1.0.0"))
+                visible.add(("kakoi-cli@0.5.0", "platform-only@1.0.0"))
             cfg = {"windows"} if "windows" in target else {"unix", 'target_os="linux"'}
             graph = resolved_cargo_graph(metadata, selected, features, set(roots), target,
                                          visible, cfg)
             rows = [{"name": name, "version": "1.0.0",
                      "scope": "build-only" if name in ("helper", "transitive") else "normal"}
                     for name, version in sorted(selected) if name not in roots]
-            check_cargo_graph(graph, rows, {(name, "0.4.0") for name in roots}, target)
+            check_cargo_graph(graph, rows, {(name, "0.5.0") for name in roots}, target)
             self.assertNotIn("dev-only@1.0.0", graph["features"])
             self.assertEqual(graph["features"]["normal@1.0.0"],
                              ["enabled"] if "windows" in target else [])
@@ -190,7 +190,7 @@ class SBOMGraph(unittest.TestCase):
                           graph["edges"])
             self.assertEqual(
                 {edge["kind"] for edge in graph["edges"] if
-                 edge["from"] == "kakoi-cli@0.4.0" and edge["to"] == "normal@1.0.0"},
+                 edge["from"] == "kakoi-cli@0.5.0" and edge["to"] == "normal@1.0.0"},
                 {"normal", "build"} if "windows" in target else {"normal"})
 
     def test_target_cfg_and_tree_direct_edges(self):

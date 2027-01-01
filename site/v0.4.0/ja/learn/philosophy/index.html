@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>設計思想 · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.4.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.4.0/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.4.0/en/learn/philosophy/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/philosophy/">
+<script src="/Kakoi/v0.4.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.4.0/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.4.0/ja/"><img src="/Kakoi/v0.4.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.4.0/ja/setup/">インストール</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/v0.4.0/ja/playground/">Playground</a></li><li><a href="/Kakoi/v0.4.0/ja/language/">言語</a></li><li><a href="/Kakoi/v0.4.0/ja/tools/">ツール</a></li><li><a href="/Kakoi/v0.4.0/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="version-switcher" aria-label="ドキュメントのバージョン"><a href="/Kakoi/v0.3.0/ja/">v0.3.0</a><span aria-current="page">v0.4.0</span></nav><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/v0.4.0/en/learn/philosophy/">English</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/v0.4.0/ja/learn/">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/philosophy/" aria-current="page">設計思想</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/boundary-behavior/">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/v0.4.0/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/v0.4.0/ja/learn/next-steps/">次のステップ</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="設計思想">設計思想</h1>
+<h2 id="learning-objective">学習目標</h2>
+<p>Kakoi が最初に問う「どの値が正しく、計算結果がその集合を外れたとき何をするか」を理解します。</p>
+<h2 id="invalid-states">不正な状態を型の外へ置く</h2>
+<p>Kakoi の型は、許される値の集合を表します。<code>int[0..23]</code> は整数に添えた説明ではなく、0 から 23 までの整数領域そのものです。名前付き宣言には別個の同一性が加わるため、<code>Hour</code> は単なる整数にはない意味を持てます。</p>
+<p>これにより、規則を守る必要があるすべての境界の近くに規則を置けます。初期化、代入、引数、戻り値、フィールド、要素は、それぞれの代入先で検査されます。拒否されたプログラムは実行を開始しません。</p>
+<pre class="kakoi"><code>type Hour is int[0..23] =&gt; wrap;
+
+fn main() {
+    let mut hour: Hour = 23;
+    hour += 1;
+    print(hour);
+}</code></pre>
+<h2 id="constraints-and-policies">制約は記述し、ポリシーは応答する</h2>
+<p>制約は領域を狭めます。境界ポリシーは、完了した書き込みや明示的な構築で領域外の候補が生じたときの動作を定めます。<code>strict</code> は拒否し、条件を満たす区間では <code>clamp</code>、<code>wrap</code>、<code>bounce</code> などを使えます。ポリシーが不正な値を正当化することはなく、宣言した領域に属する別の値を生成します。</p>
+<p>所属判定は意図的に別の動作です。<code>24 in Hour</code> は 24 自体を調べるため <code>false</code> です。<code>Hour(24)</code> は構築時に <code>Hour</code> のポリシーを適用するため 0 です。</p>
+<h2 id="proof-boundaries">保守的な証明境界を選ぶ</h2>
+<p>Kakoi は、到達可能な候補がすべて収まると検査器が証明できる場合、または変更していない値への実行時所属判定が根拠を与える場合に、strict な書き込みを受理します。プログラマーの意図を推測しません。根拠が足りないときは、代入先、変換、ガードを明示します。</p>
+<p>この思想により、言語仕様と現在のコンパイラ対応範囲を分けて扱えます。本書は言語エディション v0.3.0 を説明し、v0.4.0 コンパイラでまだ実行できない機能を明記します。</p>
+<h2 id="common-mistake">よくある間違い</h2>
+<p><code>in</code> が値を修復したりポリシーを実行したりするとは考えないでください。所属判定は質問に、修正したい場合はコンストラクタまたは代入先への書き込みを使います。</p>
+<h2 id="exercise">練習</h2>
+<p>例の <code>wrap</code> を <code>clamp</code> に変え、実行前に結果を予想してください。続いて <code>24 in Hour</code> を試し、ポリシーを変えても答えが変わらない理由を説明します。</p>
+<h2 id="reference">リファレンス</h2>
+<p>規範的な規則は<a href="/Kakoi/v0.4.0/ja/reference/language/#types-and-constraints">型と制約</a>と<a href="/Kakoi/v0.4.0/ja/reference/language/#boundary-behavior">境界の動作</a>にあります。</p>
+<h2 id="next">次の章</h2>
+<p><a href="/Kakoi/v0.4.0/ja/learn/getting-started/">はじめに</a>へ進み、完全なプログラムを検査器と2つの実行経路で動かします。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/v0.4.0/ja/learn/">前へ: 学ぶ</a><a href="/Kakoi/v0.4.0/ja/learn/getting-started/">次へ: はじめに</a></nav>
+</main>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#invalid-states">不正な状態を型の外へ置く</a></li><li><a href="#constraints-and-policies">制約は記述し、ポリシーは応答する</a></li><li><a href="#proof-boundaries">保守的な証明境界を選ぶ</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/v0.4.0/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/v0.4.0/ja/tools/">ツール</a>
+<a href="/Kakoi/v0.4.0/ja/reference/">リファレンス</a>
+<a href="/Kakoi/v0.4.0/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/v0.4.0/en/learn/philosophy/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/v0.4.0/edit/release/v0.4.0/site/ja/learn/philosophy/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

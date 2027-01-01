@@ -1,8 +1,8 @@
-# v0.4.0 native platform qualification
+# v0.5.0 native platform qualification
 
 [日本語](#日本語) · [Archive installation and checksums](native_distribution.md)
 
-The seven targets below are for the v0.4.0 release candidate. Use the [v0.3.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md)
+The seven targets below are for the v0.5.0 release candidate. Use the [v0.4.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md)
 for the latest published compiler. The candidate workflow qualifies native
 builds for their own OS, CPU and ABI. Cross-compilation, 32-bit systems,
 Windows ARM64 and MinGW are outside this matrix. Choose GNU for glibc systems
@@ -14,7 +14,7 @@ verification. Only a recognized prose-only change can skip the matrix.
 Manual dispatch always runs full validation. The required `verify` job
 checks both results and the revision from all seven installed tests before
 publication can proceed. The [release workflow](release.md#publication) checks
-the exact transferred bytes against each installed test before signing. Qualification alone does not publish v0.4.0.
+the exact transferred bytes against each installed test before signing. Qualification alone does not publish v0.5.0.
 
 Every host runs workspace tests and exercises the tools from a source build,
 then extracts a fresh candidate, installs it under a Unicode path with spaces,
@@ -105,7 +105,7 @@ quarantine or establish publisher identity.
 
 ## 日本語
 
-v0.4.0 候補版は、ビルドに使う OS・CPU・ABI と実行環境が一致する場合に対応します。
+v0.5.0 候補版は、ビルドに使う OS・CPU・ABI と実行環境が一致する場合に対応します。
 クロスコンパイル、32 ビット、Windows ARM64、MinGW は対象外です。
 Linux は glibc 環境で GNU 版、Alpine では musl 版を使います。
 以下は CI の検証環境です。対応する最小 OS バージョンは未確定です。
