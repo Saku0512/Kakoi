@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 
@@ -74,6 +75,21 @@ def llvm_major(output):
     return int(match.group(1)) if match else None
 
 
+def opt_tool():
+    llvm_bin = os.environ.get("KAKOI_LLVM_BIN")
+    suffix = ".exe" if os.name == "nt" else ""
+    names = ("opt", "opt-19", "opt19") if llvm_bin else ("opt-19", "opt19", "opt")
+    for name in names:
+        executable = name + suffix
+        if llvm_bin:
+            candidate = Path(llvm_bin) / executable
+            if candidate.is_file():
+                return str(candidate)
+        elif candidate := shutil.which(executable):
+            return candidate
+    raise FileNotFoundError("LLVM opt was not found under KAKOI_LLVM_BIN or on PATH")
+
+
 def report(runtime, target):
     data = runtime.read_bytes()
     counts = {"llvm_bitcode": 0, "native_object": 0, "other": 0}
@@ -82,14 +98,7 @@ def report(runtime, target):
     if not sum(counts.values()):
         raise ValueError("runtime archive contains no object members")
     rustc = tool_version(["rustc", "-vV"])
-    llvm_bin = os.environ.get("KAKOI_LLVM_BIN")
-    if llvm_bin:
-        suffix = ".exe" if os.name == "nt" else ""
-        candidates = [Path(llvm_bin) / (name + suffix) for name in ("opt", "opt-19", "opt19")]
-        opt = str(next((path for path in candidates if path.is_file()), candidates[0]))
-    else:
-        opt = "opt-19"
-    llvm = tool_version([opt, "--version"])
+    llvm = tool_version([opt_tool(), "--version"])
     rust_major, opt_major = llvm_major(rustc), llvm_major(llvm)
     # Even an all-bitcode archive needs a matching linker plugin, SDK and ABI.
     # This flag only answers the narrower archive/toolchain prerequisite.

@@ -2,7 +2,9 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+from unittest.mock import patch
 import unittest
 
 
@@ -39,6 +41,13 @@ class ArchiveInspection(unittest.TestCase):
         self.assertEqual(LTO.llvm_major("LLVM version: 23.1.8"), 23)
         self.assertEqual(LTO.llvm_major("Debian LLVM version 19.1.7"), 19)
         self.assertIsNone(LTO.llvm_major("unavailable"))
+
+    def test_unversioned_opt_name_is_supported_on_alpine(self):
+        with patch.dict(os.environ):
+            os.environ.pop("KAKOI_LLVM_BIN", None)
+            with patch.object(LTO.shutil, "which",
+                              side_effect=lambda name: "/usr/bin/opt" if name == "opt" else None):
+                self.assertEqual(LTO.opt_tool(), "/usr/bin/opt")
 
     def test_retained_archive_audits_match_the_measured_runtime(self):
         evidence = ROOT / "docs/performance"
