@@ -23,6 +23,7 @@ class ArchiveInspection(unittest.TestCase):
     def test_gnu_and_bsd_members(self):
         data = (b"!<arch>\n" + member("/", b"symbols") +
                 member("//", b"longname/\n") +
+                member("#1/12", b"__.SYMDEF\x00\x00\x00symbols") +
                 member("object.o/", b"\x7fELFbody") +
                 member("#1/6", b"file.oBC\xc0\xdebody") +
                 member("object2.o/", b"\x64\x86native"))

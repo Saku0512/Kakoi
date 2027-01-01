@@ -50,7 +50,10 @@ def archive_members(data):
                 raise ValueError("invalid BSD archive name") from error
             if length > len(payload):
                 raise ValueError("truncated BSD archive name")
+            embedded_name = payload[:length].decode("ascii", errors="replace")
             payload = payload[length:]
+            if embedded_name.startswith("__.SYMDEF"):
+                continue
         yield payload
     if offset != len(data):
         raise ValueError("invalid archive padding")
