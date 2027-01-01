@@ -10,24 +10,27 @@ import shutil
 PREVIEW_BANNERS = {
     "en": (
         '<p class="preview" role="status">Development preview · '
-        'compiler v0.4.0 is not released</p>'
+        'compiler v0.5.0 is not released</p>'
     ),
     "ja": (
         '<p class="preview" role="status">開発プレビュー · '
-        'コンパイラ v0.4.0 は未リリースです</p>'
+        'コンパイラ v0.5.0 は未リリースです</p>'
     ),
 }
-CURRENT_VERSION = "v0.4.0"
+CURRENT_VERSION = "v0.5.0"
+PREVIOUS_VERSIONS = ("v0.3.0", "v0.4.0")
 VERSION_SWITCHERS = {
     "en": (
         '<nav class="version-switcher" aria-label="Documentation version">'
         '<a href="/Kakoi/v0.3.0/">v0.3.0</a>'
-        '<span aria-current="page">v0.4.0</span></nav>'
+        '<a href="/Kakoi/v0.4.0/">v0.4.0</a>'
+        '<span aria-current="page">v0.5.0</span></nav>'
     ),
     "ja": (
         '<nav class="version-switcher" aria-label="ドキュメントのバージョン">'
         '<a href="/Kakoi/v0.3.0/ja/">v0.3.0</a>'
-        '<span aria-current="page">v0.4.0</span></nav>'
+        '<a href="/Kakoi/v0.4.0/ja/">v0.4.0</a>'
+        '<span aria-current="page">v0.5.0</span></nav>'
     ),
 }
 VERSIONED_FILES = (
@@ -64,10 +67,17 @@ def archive_current_release(site: Path) -> None:
         if path.suffix not in {".html", ".js", ".json", ".css", ".sh"}:
             continue
         source = path.read_text(encoding="utf-8")
-        previous_release = "/Kakoi/v0.3.0/"
-        placeholder = "__KAKOI_PREVIOUS_RELEASE__/"
-        source = source.replace(previous_release, placeholder)
-        source = source.replace(old, new).replace(placeholder, previous_release)
+        preserved = [(f"/Kakoi/{version}/", f"__KAKOI_PRIOR_{index}__/")
+                     for index, version in enumerate(PREVIOUS_VERSIONS)]
+        for previous, placeholder in preserved:
+            source = source.replace(previous, placeholder)
+        source = source.replace(
+            "https://saku0512.github.io/Kakoi/",
+            f"https://saku0512.github.io{new}",
+        )
+        source = source.replace(f'"{old}', f'"{new}')
+        for previous, placeholder in preserved:
+            source = source.replace(placeholder, previous)
         path.write_text(source, encoding="utf-8")
 
 

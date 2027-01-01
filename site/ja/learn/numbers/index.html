@@ -9,10 +9,10 @@
 <link rel="alternate" hreflang="en" href="/Kakoi/en/learn/numbers/">
 <link rel="alternate" hreflang="ja" href="/Kakoi/ja/learn/numbers/">
 <script src="/Kakoi/assets/site.js" defer></script></head>
-<body class="page-book" data-publication="preview" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<body class="page-book" data-publication="preview" data-compiler-version="v0.5.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
 <header class="site-header"><a class="brand" href="/Kakoi/ja/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
 <nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/ja/setup/">インストール</a></li><li><a href="/Kakoi/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/ja/playground/">Playground</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
-<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/learn/numbers/">English</a></nav></header><p class="preview" role="status">開発プレビュー · コンパイラ v0.4.0 は未リリースです</p>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/learn/numbers/">English</a></nav></header><p class="preview" role="status">開発プレビュー · コンパイラ v0.5.0 は未リリースです</p>
 <div class="book-layout">
 <nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/ja/learn/">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/ja/learn/numbers/" aria-current="page">数値</a></li><li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/ja/learn/boundary-behavior/">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a></li></ol></section></nav>
 <main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="数値">数値</h1>
@@ -28,12 +28,12 @@
 }</code></pre>
 <p>このプログラムは 256 を表示します。<code>mathematical</code> を strict な <code>u8</code> へ戻すと、上位ビットを切り捨てず失敗します。</p>
 <h2 id="float">Binary64 の <code>float</code></h2>
-<p><code>float</code> は IEEE 754 binary64 です。10進リテラルは最近接・偶数丸めで一度丸めます。各演算は個別に丸め、無限大、符号付きゼロ、Kakoi から観測できる単一の NaN を生成することがあります。有界区間は NaN を除外し、無制約の型は受理します。コンパイラ v0.4.0 はこの v0.3.0 言語カテゴリをインタプリタとネイティブバックエンドで実行します。</p>
+<p><code>float</code> は IEEE 754 binary64 です。10進リテラルは最近接・偶数丸めで一度丸めます。各演算は個別に丸め、無限大、符号付きゼロ、Kakoi から観測できる単一の NaN を生成することがあります。有界区間は NaN を除外し、無制約の型は受理します。コンパイラ v0.5.0 はこの v0.3.0 言語カテゴリをインタプリタとネイティブバックエンドで実行します。</p>
 <h2 id="rational">正確な <code>rational</code></h2>
 <p><code>rational</code> は分母が0でない正確な整数比を保持します。最大公約数で正規化し、分母を正に保ちます。整数比は明示的に構築し、<code>int</code> から暗黙には昇格しません。</p>
 <pre class="text"><code>let half: rational = rational(1) / rational(2);  // 正確な 1/2
 type Chance is rational[0..1];</code></pre>
-<p><code>1/2</code> のような分数構文は rational の制約定数で使えます。式の中の <code>/</code> は除算なので、正確な分数には rational オペランドを使います。コンパイラ v0.4.0 は正確な rational 値と検査付き変換を実行します。</p>
+<p><code>1/2</code> のような分数構文は rational の制約定数で使えます。式の中の <code>/</code> は除算なので、正確な分数には rational オペランドを使います。コンパイラ v0.5.0 は正確な rational 値と検査付き変換を実行します。</p>
 <h2 id="numeric-categories">暗黙の数値昇格はない</h2>
 <p>算術演算の両辺は同じ数値カテゴリでなければなりません。整数演算は <code>int</code> で計算するため整数幅は混在できますが、<code>float</code> や <code>rational</code> が整数式と暗黙に混ざることはありません。対応する変換はコンストラクタで明示します。</p>
 <h2 id="common-mistake">よくある間違い</h2>
@@ -57,12 +57,12 @@ type Chance is rational[0..1];</code></pre>
 <nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
 <a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
 <a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
-<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/CONTRIBUTING.md">コントリビュート</a></nav>
 <nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
-<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
-<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/LICENSE">ライセンス</a></nav>
 <div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/en/learn/numbers/">English</a>
-<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/ja/learn/numbers/index.html">このページを編集</a></div>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.5.0/site/ja/learn/numbers/index.html">このページを編集</a></div>
 </div></footer>
 <script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
 </body></html>

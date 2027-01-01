@@ -1,6 +1,6 @@
 # From midnight to a guarded bonus
 
-[日本語](guide.ja.md) · [Compiler v0.4.0 candidate compatibility](compatibility.md)
+[日本語](guide.ja.md) · [Compiler v0.5.0 candidate compatibility](compatibility.md)
 
 Use the installed `kakoi` from this build. Start in the repository root or the directory you extracted from the Linux archive. In a POSIX shell, enter each command without the leading `$` prompt. For each session, paste the whole input through the closing `KOI`. Run the two failing checks separately if your shell stops on errors.
 
@@ -104,11 +104,11 @@ KOI
 true
 ```
 
-The [battle](../examples/battle.koi) combines loops and draws in one `fn main()`. Separate user functions, aggregates, counted draws and extensions remain outside compiler v0.1.0.
+The [battle](../examples/battle.koi) combines loops and draws in one `fn main()`. Compiler v0.5.0 also executes the specification's five-turn `attack` program, including its user function, set difference and nominal conversions. The conformance and native suites extract that source directly from the specification and replay it with a fixed seed. Finite counted and weighted draws, unique aggregate draws and exact `odds` are available within documented limits.
 
 ## 6. Follow a return through a loop
 
-Use a v0.4.0 candidate build for this section. Its workspace version is 0.4.0; use the revision to identify the exact build. In [sum.koi](../examples/sum.koi), `main` prints the result of a call to `sum()`. It adds every integer from 1 through 129 exactly once.
+Use a v0.5.0 candidate build for this section. Its workspace version is 0.5.0; use the revision to identify the exact build. In [sum.koi](../examples/sum.koi), `main` prints the result of a call to `sum()`. It adds every integer from 1 through 129 exactly once.
 
 ```console
 $ kakoi run examples/sum.koi --interpret

@@ -194,7 +194,8 @@ def candidate(doc):
     require(preflight.get("id") == "preflight" and preflight["run"].splitlines() == [
                 "python3 -B scripts/release_policy.py",
                 "curl -fsSL --proto '=https' --tlsv1.2 --retry 3 https://saku0512.github.io/Kakoi/install.sh -o \"$RUNNER_TEMP/public-install.sh\"",
-                'cmp site/v0.3.0/install.sh "$RUNNER_TEMP/public-install.sh"',
+                "sed '2s@/Kakoi/v0.4.0/install.sh@/Kakoi/install.sh@' site/v0.4.0/install.sh | cmp - \"$RUNNER_TEMP/public-install.sh\"",
+                "printf '%s  %s\\n' '35be2423c7714dd9bee4f4419e38c5409e2df921f0a7e2704185ed81ac108ff4' \"$RUNNER_TEMP/public-install.sh\" | sha256sum --check --status",
                 'python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"']
             and steps[-1].get("run") == 'python3 -B scripts/release.py publish "$RUNNER_TEMP/candidate" "$TAG"',
             "publication must validate before attestation and verify before release")
@@ -521,7 +522,7 @@ def dependabot(root):
             {"cargo", "github-actions", "npm"},
             "all dependency ecosystems must be covered")
     for update in updates:
-        require(update["directory"] == "/" and update["target-branch"] == "release/v0.4.0"
+        require(update["directory"] == "/" and update["target-branch"] == "release/v0.5.0"
                 and update["schedule"]["interval"] == "weekly"
                 and update.get("open-pull-requests-limit") != "0", "invalid update scope")
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]

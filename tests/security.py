@@ -229,7 +229,7 @@ class Workflows(unittest.TestCase):
                 new.unlink()
             config = root / ".github/dependabot.yml"
             for old, new in [("cargo", "github-actions"), ("directory: /", "directory: /crates"),
-                             ("weekly", "monthly"), ("release/v0.4.0", "main")]:
+                             ("weekly", "monthly"), ("release/v0.5.0", "main")]:
                 config.write_text((ROOT / ".github/dependabot.yml").read_text().replace(old, new))
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     policy.audit(root)
@@ -510,21 +510,21 @@ class Workflows(unittest.TestCase):
 
     def test_pages_wait_for_a_published_release_at_the_checked_revision(self):
         revision = "a" * 40
-        release = {"tag_name": "v0.4.0", "draft": False, "prerelease": False,
+        release = {"tag_name": "v0.5.0", "draft": False, "prerelease": False,
                    "published_at": "2026-12-29T00:00:00Z"}
         tag = {"object": {"type": "commit", "sha": revision}}
-        records = {"releases/tags/v0.4.0": release, "git/ref/tags/v0.4.0": tag}
+        records = {"releases/tags/v0.5.0": release, "git/ref/tags/v0.5.0": tag}
         fetch = records.get
 
         self.assertEqual(site_publication.select_mode(revision, fetch), "release")
         self.assertEqual(site_publication.select_mode("b" * 40, fetch), "none")
-        records["releases/tags/v0.4.0"] = None
+        records["releases/tags/v0.5.0"] = None
         self.assertEqual(site_publication.select_mode(revision, fetch), "none")
         for state in ({"draft": True}, {"prerelease": True}):
-            records["releases/tags/v0.4.0"] = release | state
+            records["releases/tags/v0.5.0"] = release | state
             self.assertEqual(site_publication.select_mode(revision, fetch), "none")
-        records["releases/tags/v0.4.0"] = release
-        records["git/ref/tags/v0.4.0"] = {"object": {"type": "tag", "sha": "c" * 40}}
+        records["releases/tags/v0.5.0"] = release
+        records["git/ref/tags/v0.5.0"] = {"object": {"type": "tag", "sha": "c" * 40}}
         records["git/tags/" + "c" * 40] = {"object": {"type": "commit", "sha": revision}}
         self.assertEqual(site_publication.select_mode(revision, fetch), "release")
         records["git/tags/" + "c" * 40] = {"object": {"type": "tree", "sha": revision}}

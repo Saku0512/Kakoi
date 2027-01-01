@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
-VERSION = "v0.4.0"
+VERSION = "v0.5.0"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 

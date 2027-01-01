@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Next steps · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.4.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.4.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/next-steps/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.4.0/en/learn/next-steps/">
+<script src="/Kakoi/v0.4.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.4.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.4.0/en/"><img src="/Kakoi/v0.4.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.4.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.4.0/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/v0.4.0/en/playground/">Playground</a></li><li><a href="/Kakoi/v0.4.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.4.0/en/tools/">Tools</a></li><li><a href="/Kakoi/v0.4.0/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="version-switcher" aria-label="Documentation version"><a href="/Kakoi/v0.3.0/">v0.3.0</a><span aria-current="page">v0.4.0</span></nav><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/next-steps/">日本語</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/v0.4.0/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/v0.4.0/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/types/">Type map</a></li><li><a href="/Kakoi/v0.4.0/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/v0.4.0/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/v0.4.0/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/v0.4.0/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/v0.4.0/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/v0.4.0/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/v0.4.0/en/learn/next-steps/" aria-current="page">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="next-steps">Next steps</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Know where the Book ends, where normative language rules begin, and how to verify compiler behavior without confusing a specification feature with an implemented one.</p>
+<h2 id="documentation-map">Choose the right document</h2>
+<ul>
+<li><a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a> defines the v0.3.0 syntax, static decisions, value sets, observable behavior, extensions, and conformance obligations.</li>
+<li><a href="/Kakoi/v0.4.0/en/reference/compiler/">Compiler reference</a> documents the selected implementation, supported subset, native targets, optimization contract, work limits, and release qualification.</li>
+<li><a href="/Kakoi/v0.4.0/en/reference/cli/">CLI reference</a> is the exact command directory for <code>check</code>, <code>run</code>, <code>build</code>, <code>fmt</code>, <code>repl</code>, <code>doctor</code>, and <code>explain</code>.</li>
+<li><a href="/Kakoi/v0.4.0/en/tools/">Tools</a> gives the shorter workflow-oriented entry points.</li>
+<li><a href="/Kakoi/v0.4.0/en/diagnostics/">Diagnostics</a> maps stable codes to causes and repairs.</li>
+</ul>
+<p>The Book teaches the model and a useful path through it. When a corner case affects acceptance or observable output, the specification is authoritative. When the question is whether today's binary supports that feature or flag, the compiler and CLI references are authoritative.</p>
+<h2 id="verify-examples">Verify an example</h2>
+<pre class="text"><code>kakoi --version
+kakoi check example.koi
+kakoi run example.koi --interpret
+kakoi run example.koi -O0</code></pre>
+<p>Record the compiler revision when comparing results. Use <code>--seed</code> for programs with draws, JSON diagnostics for automation, and both execution paths when qualifying observable behavior. A successful example proves only that case on that build.</p>
+<h2 id="boundaries">Conformance and roadmap boundaries</h2>
+<p>Language edition v0.3.0 includes core rules and separately gated extensions. The compiler v0.4.0 branch executes fixed-width integers, <code>float</code>, <code>rational</code>, constrained arrays and directional corrections. Payload enums, counted draws, weighted sampling, lifetime values and extension behaviors remain outside executable coverage. <code>UnsupportedCore</code> is an implementation boundary, not a rewrite of the language definition.</p>
+<p>Conformance tests, Rust tests, and selected Coq comparisons increase confidence but do not prove the entire compiler, LLVM lowering, runtime, or all generated binaries. Consult the repository roadmap for planned implementation milestones; do not infer delivery dates from language syntax.</p>
+<h2 id="project-model">Build a project model</h2>
+<p>Start from domain vocabulary rather than storage primitives:</p>
+<ol type="1">
+<li>name concepts that must not mix;</li>
+<li>state their valid domains and component types;</li>
+<li>decide which failures are rejected, repaired, or handled as ordinary input;</li>
+<li>keep membership guards close to unchanged candidates;</li>
+<li>test accepted boundaries, rejected boundaries, and implementation limits;</li>
+<li>document why each explicit <code>base</code> or corrective policy is semantically valid.</li>
+</ol>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not treat a Book summary, compiler support table, or roadmap item as a substitute for the normative rule. Each document answers a different question.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Choose one small domain from your own project. Write its named types and constraints, list two accepted and two rejected boundaries, identify any feature outside the v0.4.0 compiler, and link every open question to the exact reference section.</p>
+<h2 id="reference">Reference</h2>
+<p>Finish with <a href="/Kakoi/v0.4.0/en/reference/language/#conformance-and-limits">Conformance and limits</a>, then keep the complete language, compiler, and CLI references beside your code.</p>
+<h2 id="next">Next chapter</h2>
+<p>Return to <a href="/Kakoi/v0.4.0/en/learn/">The Kakoi Book</a> as a directory, or move directly into the <a href="/Kakoi/v0.4.0/en/reference/">complete Reference</a>.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/v0.4.0/en/learn/reservation/">Previous: Reservation tutorial</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#documentation-map">Choose the right document</a></li><li><a href="#verify-examples">Verify an example</a></li><li><a href="#boundaries">Conformance and roadmap boundaries</a></li><li><a href="#project-model">Build a project model</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/v0.4.0/en/learn/">Documentation</a>
+<a href="/Kakoi/v0.4.0/en/tools/">Tools</a>
+<a href="/Kakoi/v0.4.0/en/reference/">Reference</a>
+<a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/next-steps/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/next-steps/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

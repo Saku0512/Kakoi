@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Reservation tutorial · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.4.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.4.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/reservation/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.4.0/en/learn/reservation/">
+<script src="/Kakoi/v0.4.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.4.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.4.0/en/"><img src="/Kakoi/v0.4.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.4.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.4.0/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/v0.4.0/en/playground/">Playground</a></li><li><a href="/Kakoi/v0.4.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.4.0/en/tools/">Tools</a></li><li><a href="/Kakoi/v0.4.0/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="version-switcher" aria-label="Documentation version"><a href="/Kakoi/v0.3.0/">v0.3.0</a><span aria-current="page">v0.4.0</span></nav><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/reservation/">日本語</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/v0.4.0/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/v0.4.0/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/types/">Type map</a></li><li><a href="/Kakoi/v0.4.0/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/v0.4.0/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/v0.4.0/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/v0.4.0/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/v0.4.0/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/v0.4.0/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/reservation/" aria-current="page">Reservation tutorial</a></li><li><a href="/Kakoi/v0.4.0/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="reservation-tutorial">Reservation tutorial</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Apply nominal identity, component constraints, a record predicate, membership-based input handling, and stable diagnostics in one verified model.</p>
+<h2 id="start-from-clock">Start from the clock</h2>
+<p>Complete <a href="/Kakoi/v0.4.0/en/learn/getting-started/#first-program">Getting started</a> first. A successful <code>kakoi check</code> is silent, and both execution paths print <code>Saku 0</code>. The reservation uses the same destination-first idea across multiple fields.</p>
+<h2 id="model-a-reservation">Model a reservation</h2>
+<p>The complete <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/examples/reservation.koi">accepted reservation source</a> separates identifiers, text, time, and external request shape.</p>
+<pre class="kakoi"><code>type RoomId is int;
+type UserId is int;
+type GuestName is string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
+type Minute is int[0..1440];
+type Reservation is struct {
+    room: RoomId;
+    user: UserId;
+    guest: GuestName;
+    start: Minute;
+    end: Minute;
+} where { value.start &lt; value.end };</code></pre>
+<p><code>RoomId</code> and <code>UserId</code> remain distinct even though both use <code>int</code>. <code>GuestName</code> combines scalar length with a bounded pattern. Each <code>Minute</code> field checks its day boundary before the <code>Reservation</code> predicate compares <code>start</code> and <code>end</code>.</p>
+<p>The separate <code>Request</code> record mirrors external input with wider field types. <code>admit</code> uses <code>raw in Reservation</code> as a question: a valid request enters the accepted branch; ordinary invalid input reaches the rejected branch without applying a correction policy.</p>
+<pre class="console"><code>$ kakoi run examples/reservation.koi --interpret
+confirmed 101 7 Saku 540 600
+accepted 101 7 Saku 540 600
+rejected
+rejected</code></pre>
+<p>The first line is a direct valid construction, and the second is a valid external-shaped request. The equal interval and empty guest name are rejected by membership without aborting the program.</p>
+<h2 id="correct-an-interval">Correct a rejected interval</h2>
+<p>The <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/examples/rejected/reservation-reversed.koi">rejected reversed interval</a> writes <code>start: 600</code> and <code>end: 540</code> directly to <code>Reservation</code>. Its component types are valid, but the final record predicate is false.</p>
+<pre class="console"><code>$ kakoi check examples/rejected/reservation-reversed.koi --diagnostic-format=json
+ConstraintViolation</code></pre>
+<p>Change the entries to <code>start: 540, end: 600</code>. The half-open stay now has positive duration and <code>kakoi check</code> succeeds silently. Keep <code>RoomId(...)</code> and <code>UserId(...)</code> on their matching fields: swapping them is a separate <code>WrongType</code>, not another interval failure.</p>
+<h2 id="exact-charge">Calculate an exact prorated charge</h2>
+<p>The packaged <code>prorated-charge.koi</code> example uses exact <code>rational</code> arithmetic, checked integer conversion, and explicit half-up rounding. Fractions remain exact until the program chooses a cent amount.</p>
+<pre class="console"><code>$ kakoi run examples/prorated-charge.koi --interpret
+rate 2999 cents per 60 minutes
+below 92969/60 1549
+half 2999/2 1500
+above 86971/60 1450
+bounds 0 65535</code></pre>
+<h2 id="booking-batch">Validate and update a booking batch</h2>
+<p>The packaged <code>booking-batch.koi</code> example combines constrained arrays, sorted unique room IDs, copy semantics, and an atomic nested-field update. Candidate qualification separately requires every native optimization level to agree with this interpreter result.</p>
+<pre class="console"><code>$ kakoi run examples/booking-batch.koi --interpret
+rooms [101, 205, 410]
+original [{600, Saku, 101, 540, 7}, {660, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]
+updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 720, 9}]</code></pre>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not “fix” the reversed interval by adding a policy that silently changes business input. Decide whether reversal is invalid input, a user-facing validation case, or a deliberate normalization rule, and model that boundary explicitly.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Add a <code>PartySize</code> from 1 through 8 and a matching request field. Test valid size 2, invalid size 0 through membership, and a direct invalid construction. Predict the branch or diagnostic before each check.</p>
+<h2 id="verification-boundary">What is verified</h2>
+<p>The documentation verifier runs the accepted program and the rejected JSON check with the matching compiler. It compares output bytes and diagnostic code/span behavior across English and Japanese and exercises the checked program under current runtime rules.</p>
+<p>This is evidence for these examples, not a proof of the entire Rust compiler, LLVM lowering, runtime, or every generated executable. The Book marks language features outside the v0.4.0 compiler separately.</p>
+<h2 id="reference">Reference</h2>
+<p>See <a href="/Kakoi/v0.4.0/en/reference/language/#types-and-constraints">Types and constraints</a>, <a href="/Kakoi/v0.4.0/en/reference/language/#static-checking">Static checking</a>, and the <a href="/Kakoi/v0.4.0/en/diagnostics/">Diagnostics directory</a>.</p>
+<h2 id="next">Next chapter</h2>
+<p>Finish with <a href="/Kakoi/v0.4.0/en/learn/next-steps/">Next steps</a> to choose between the Book, exact references, tools, conformance records, and roadmap.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/v0.4.0/en/learn/diagnostics/">Previous: Reading diagnostics</a><a href="/Kakoi/v0.4.0/en/learn/next-steps/">Next: Next steps</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#start-from-clock">Start from the clock</a></li><li><a href="#model-a-reservation">Model a reservation</a></li><li><a href="#correct-an-interval">Correct a rejected interval</a></li><li><a href="#exact-charge">Calculate an exact prorated charge</a></li><li><a href="#booking-batch">Validate and update a booking batch</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#verification-boundary">What is verified</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/v0.4.0/en/learn/">Documentation</a>
+<a href="/Kakoi/v0.4.0/en/tools/">Tools</a>
+<a href="/Kakoi/v0.4.0/en/reference/">Reference</a>
+<a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/reservation/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/reservation/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

@@ -39,13 +39,13 @@ class Compatibility(unittest.TestCase):
                 with self.subTest(target=target):
                     target_dir = root / target
                     target_dir.mkdir()
-                    roots = sorted(cargo_key(name, "0.4.0") for name in native_dist.WORKSPACE)
+                    roots = sorted(cargo_key(name, "0.5.0") for name in native_dist.WORKSPACE)
                     crate = cargo_key(row["name"], row["version"])
                     graph = {"target": target, "profile": "release", "roots": roots,
                              "features": {key: [] for key in [*roots, crate]},
-                             "edges": [{"from": cargo_key("kakoi-cli", "0.4.0"), "to": crate,
+                             "edges": [{"from": cargo_key("kakoi-cli", "0.5.0"), "to": crate,
                                         "kind": "normal"}]}
-                    document = native_dist.sbom("kakoi-fixture", target, "0.4.0", "a" * 40,
+                    document = native_dist.sbom("kakoi-fixture", target, "0.5.0", "a" * 40,
                                                 "1.85.1", b"archive", files, [row], graph)
                     self.validate_upstream(document, target_dir)
                     check_file_checksums(document["files"],
@@ -91,16 +91,16 @@ class Compatibility(unittest.TestCase):
                  "copyright": "Copyright (c) upstream", "source_sha256": "a" * 64,
                  "scope": "normal"} for name, version in (("fs2", "0.4.3"),
                                                     ("winapi", "0.3.9"))]
-        roots = sorted(cargo_key(name, "0.4.0") for name in native_dist.WORKSPACE)
+        roots = sorted(cargo_key(name, "0.5.0") for name in native_dist.WORKSPACE)
         fs2, winapi = (cargo_key(row["name"], row["version"]) for row in rows)
         graph = {"target": "x86_64-pc-windows-msvc", "profile": "release", "roots": roots,
                  "features": {key: [] for key in [*roots, fs2, winapi]},
                  "edges": [{"from": fs2, "to": winapi, "kind": "normal"},
-                           {"from": cargo_key("kakoi-cli", "0.4.0"), "to": fs2,
+                           {"from": cargo_key("kakoi-cli", "0.5.0"), "to": fs2,
                             "kind": "normal"}]}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            document = native_dist.sbom("kakoi-fixture", graph["target"], "0.4.0", "a" * 40,
+            document = native_dist.sbom("kakoi-fixture", graph["target"], "0.5.0", "a" * 40,
                                         "1.85.1", b"archive", {"bin/kakoi.exe": b"fixture"},
                                         rows, graph)
             self.validate_upstream(document, root)
@@ -108,7 +108,7 @@ class Compatibility(unittest.TestCase):
                               if p["name"] in ("fs2", "winapi")}, {"MIT OR Apache-2.0"})
 
     def test_debian_bundle(self):
-        version = "0.4.0"
+        version = "0.5.0"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             archive = root / "fixture.tar.gz"

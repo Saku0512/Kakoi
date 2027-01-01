@@ -1,6 +1,6 @@
 # Installing a native Kakoi archive
 
-Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. The v0.4.0 candidate reports compiler version 0.4.0; the revision suffix identifies the exact tested build. Publication requires the approved main commit and the protected release workflow.
+Each candidate directory contains five files with the same `kakoi-VERSION+gREVISION-TRIPLE` stem: an archive (`.tar.gz` on Linux/macOS, `.zip` on Windows), `.sha256`, `.sbom.spdx.json`, `.dependencies.json`, and `.NOTICES.md`. The filename records the **compiler** version, 12 source commit digits and exact build target. The full commit is in the manifest and dependency metadata. The v0.5.0 candidate reports compiler version 0.5.0; the revision suffix identifies the exact tested build. Publication requires the approved main commit and the protected release workflow.
 
 Choose the archive matching the machine. The manual archive installer requires Python 3.11+; the public Linux/macOS installer and Kakoi itself do not. The package includes `bin/kakoi`, `bin/kakoic`, the matching static runtime under `lib/kakoi`, examples, license/notice, and a manifest. Extract and install in a new, versioned directory outside the source checkout. Do not mix files from different triples or versions.
 
@@ -34,10 +34,10 @@ For a reproducible installation, save the same script first and pin a release ta
 
 ```sh
 curl -fsSL https://saku0512.github.io/Kakoi/install.sh -o install.sh
-sh install.sh install v0.3.0
+sh install.sh install v0.4.0
 ```
 
-To activate an already installed version, run `sh install.sh rollback v0.3.0`. To remove an installed version, run `sh install.sh uninstall v0.3.0`; omitting the version removes the active one. Removal checks the package manifest and refuses modified files. Set `KAKOI_INSTALL_PREFIX` to an absolute directory to use an alternate user-owned prefix. A failed download or checksum does not replace the active version. Running the same install again keeps the same version active.
+To activate an already installed version, run `sh install.sh rollback v0.4.0`. To remove an installed version, run `sh install.sh uninstall v0.4.0`; omitting the version removes the active one. Removal checks the package manifest and refuses modified files. Set `KAKOI_INSTALL_PREFIX` to an absolute directory to use an alternate user-owned prefix. A failed download or checksum does not replace the active version. Running the same install again keeps the same version active.
 
 An installation managed by this public installer can run `kakoi upgrade` on Linux and macOS. The command discovers a published stable **compiler** release (not a language-edition tag), verifies the release's tag commit, then passes the pinned tag and revision to its embedded copy of the installer. The installer checks `SHA256SUMS`, the archive sidecar, target and revision metadata, every package file, and `kakoi doctor` before switching the managed launchers. The previous version remains available for `sh install.sh rollback vX.Y.Z`. An interrupted download, invalid metadata or failed doctor leaves it active. The command finds the install prefix from its own managed package path, including a custom `KAKOI_INSTALL_PREFIX`; it does not require `sudo`. A manually extracted archive or source-built compiler reports that its package manager or the public installer must perform the upgrade.
 

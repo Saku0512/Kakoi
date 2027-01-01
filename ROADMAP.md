@@ -2,7 +2,7 @@
 
 [Language specification v0.3.0](docs/language-specification.md) · [Verification record](docs/type-safety.md) · [English README](README.md) · [日本語](README.ja.md)
 
-**Status** · Compiler [v0.3.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.3.0) is published for seven Linux, macOS and Windows targets with reservation records, predicates, public installers and versioned documentation. Compiler v0.4.0 is in final qualification under [tracker #195](https://github.com/Saku0512/Kakoi/issues/195), adding exact charges, booking batches, numeric categories, arrays and atomic nested updates. See the [native distribution guide](docs/native_distribution.md), [release verification](docs/release.md) and [compiler changelog](CHANGELOG.md).
+**Status** · Compiler [v0.4.0](https://github.com/Saku0512/Kakoi/releases/tag/v0.4.0) is the latest published release for seven Linux, macOS and Windows targets. It adds exact charges, booking batches, numeric categories, arrays and atomic nested updates to the earlier reservation support. Compiler v0.5.0 is in release qualification under [tracker #254](https://github.com/Saku0512/Kakoi/issues/254), adding reproducible simulations, managed upgrades and native optimization. The language edition remains v0.3.0. See the [native distribution guide](docs/native_distribution.md), [release verification](docs/release.md) and [compiler changelog](CHANGELOG.md).
 
 ## What v1.0.0 must deliver
 
@@ -36,11 +36,11 @@ The deployment target is one server handling concurrent requests, with a reverse
 | [v0.18.0](#v0180) | Rehearse compatibility and upgrades | Upgrade a live dataset and roll back safely |
 | [v1.0.0](#v100) | Ship and maintain a small backend using stable interfaces | Pass the [complete service exercise](#v100) with the published toolchain |
 
-The compiler milestones from v0.3.0 onward describe planned capabilities. Each release must pass its own checks and the applicable regression suites from earlier milestones. Track shipping status in the [changelog](CHANGELOG.md).
+The compiler milestones describe delivered and planned capabilities. Each release must pass its own checks and the applicable regression suites from earlier milestones. Track shipping status in the [changelog](CHANGELOG.md).
 
 ## Documentation on GitHub Pages
 
-Publish a clearly marked development preview early at `https://saku0512.github.io/Kakoi/` from the reviewed `release/v0.3.0` branch. Qualify the completed documentation and remove the preview label when the matching [v0.3.0](#v030) release is published. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
+The published site at `https://saku0512.github.io/Kakoi/` serves compiler v0.4.0 from `main`. Pull requests build the v0.5.0 development preview without deploying it. After the matching compiler release is published, deploy the qualified site from `main` and retain the previous versioned documentation. Keep the source in this repository. Build static pages with GitHub Actions and use the same examples as the compiler tests. Link both READMEs to the published site.
 
 Give readers two starting points. **Learn** takes a new user from installation to a running program. **Reference** lets a developer look up a rule, command or diagnostic without reading the tutorial first.
 
@@ -55,8 +55,8 @@ Use a searchable chapter sidebar, an on-page outline with stable heading links, 
 
 ### Publication and maintenance
 
-- Build and check previews on pull requests without deployment. Deploy the checked development site only from `release/v0.3.0`, and verify live paths, assets and language links. Before tagging, verify the full site against the release candidate, including search and installer instructions, then publish the release-qualified site. Check direct visits to nested URLs under `/Kakoi/`.
-- Display the compiler version and language edition separately. Keep a URL for each documented release from v0.3.0 onward. Point the default entry at the latest published release and keep older links working. Offer a version selector once two releases are available.
+- Build and check previews on pull requests without deployment. Publish only from `main` after the protected compiler release exists and its tag points to the checked main revision. Verify live paths, assets, language links, search and installer instructions. Check direct visits to nested URLs under `/Kakoi/`.
+- Display the compiler version and language edition separately. Keep a URL for each documented release from v0.3.0 onward. Point the default entry at the latest published release, keep older links working and offer a version selector.
 - Require each user-visible change to update the relevant guide, reference, diagnostics and migration notes in both languages. Run executable examples with the matching compiler and compare output or expected diagnostic codes. Check links and search in each language before publishing.
 - Extend the tutorial as the compiler grows. Add multi-file projects and tests in [v0.6.0](#v060), data import in [v0.10.0](#v0100), packages and SQLite in [v0.11.0](#v0110), and the reservation service across [v0.13.0](#v0130)–[v0.15.0](#v0150). Integrate generated API documentation in [v0.16.0](#v0160) and the deployment guide in [v0.17.0](#v0170).
 
@@ -236,7 +236,7 @@ Add signed and unsigned fixed-width integers, exact rationals, binary64, open an
 - [x] Compute a prorated room charge with exact arithmetic and an explicit rounding rule. Compare boundary values, invalid corrections, zero divisors and numeric conversions in both execution modes.
 - [x] Validate a batch of bookings and a sorted list of distinct room IDs. Reject a duplicate, an out-of-range index and a nested update that would break a record invariant.
 - [x] Retain v0.3.0 regressions, qualify both documented scenarios in all seven installed archives, and preserve both installer paths.
-- [ ] After release, confirm the published v0.4.0 tag, latest stable installer, and compiler v0.4.0 Pages remain separate from language edition v0.3.0.
+- [x] After release, confirm the published v0.4.0 tag, latest stable installer, and compiler v0.4.0 Pages remain separate from language edition v0.3.0.
 
 ## v0.5.0
 
