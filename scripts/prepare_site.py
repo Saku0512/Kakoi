@@ -71,7 +71,11 @@ def archive_current_release(site: Path) -> None:
                      for index, version in enumerate(PREVIOUS_VERSIONS)]
         for previous, placeholder in preserved:
             source = source.replace(previous, placeholder)
-        source = source.replace(old, new)
+        source = source.replace(
+            "https://saku0512.github.io/Kakoi/",
+            f"https://saku0512.github.io{new}",
+        )
+        source = source.replace(f'"{old}', f'"{new}')
         for previous, placeholder in preserved:
             source = source.replace(placeholder, previous)
         path.write_text(source, encoding="utf-8")

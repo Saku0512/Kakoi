@@ -21,7 +21,7 @@
 <h2 id="start-from-clock">Start from the clock</h2>
 <p>Complete <a href="/Kakoi/v0.4.0/en/learn/getting-started/#first-program">Getting started</a> first. A successful <code>kakoi check</code> is silent, and both execution paths print <code>Saku 0</code>. The reservation uses the same destination-first idea across multiple fields.</p>
 <h2 id="model-a-reservation">Model a reservation</h2>
-<p>The complete <a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/examples/reservation.koi">accepted reservation source</a> separates identifiers, text, time, and external request shape.</p>
+<p>The complete <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/examples/reservation.koi">accepted reservation source</a> separates identifiers, text, time, and external request shape.</p>
 <pre class="kakoi"><code>type RoomId is int;
 type UserId is int;
 type GuestName is string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
@@ -42,7 +42,7 @@ rejected
 rejected</code></pre>
 <p>The first line is a direct valid construction, and the second is a valid external-shaped request. The equal interval and empty guest name are rejected by membership without aborting the program.</p>
 <h2 id="correct-an-interval">Correct a rejected interval</h2>
-<p>The <a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/examples/rejected/reservation-reversed.koi">rejected reversed interval</a> writes <code>start: 600</code> and <code>end: 540</code> directly to <code>Reservation</code>. Its component types are valid, but the final record predicate is false.</p>
+<p>The <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/examples/rejected/reservation-reversed.koi">rejected reversed interval</a> writes <code>start: 600</code> and <code>end: 540</code> directly to <code>Reservation</code>. Its component types are valid, but the final record predicate is false.</p>
 <pre class="console"><code>$ kakoi check examples/rejected/reservation-reversed.koi --diagnostic-format=json
 ConstraintViolation</code></pre>
 <p>Change the entries to <code>start: 540, end: 600</code>. The half-open stay now has positive duration and <code>kakoi check</code> succeeds silently. Keep <code>RoomId(...)</code> and <code>UserId(...)</code> on their matching fields: swapping them is a separate <code>WrongType</code>, not another interval failure.</p>
@@ -83,13 +83,13 @@ updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 72
 <a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a></nav>
 <nav class="footer-group" aria-label="Project"><h2>Project</h2>
 <a href="https://github.com/Saku0512/Kakoi">Repository</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/releases">Releases</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
 <nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/SECURITY.md">Security</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/LICENSE">License</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
 <div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/reservation/">日本語</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/edit/release/v0.4.0/site/en/learn/reservation/index.html">Edit this page</a></div>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/reservation/index.html">Edit this page</a></div>
 </div></footer>
 <script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
 </body></html>

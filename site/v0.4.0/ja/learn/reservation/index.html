@@ -21,7 +21,7 @@
 <h2 id="start-from-clock">時計から始める</h2>
 <p>先に<a href="/Kakoi/v0.4.0/ja/learn/getting-started/#first-program">はじめに</a>を完了してください。<code>kakoi check</code> が成功すると何も表示せず、どちらの実行経路も <code>Saku 0</code> を表示します。予約モデルでは、同じ代入先中心の考え方を複数フィールドへ広げます。</p>
 <h2 id="model-a-reservation">予約をモデル化する</h2>
-<p>完全な<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/examples/reservation.koi">正しい予約ソース</a>は、識別子、テキスト、時刻、外部リクエストの形を分離します。</p>
+<p>完全な<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/examples/reservation.koi">正しい予約ソース</a>は、識別子、テキスト、時刻、外部リクエストの形を分離します。</p>
 <pre class="kakoi"><code>type RoomId is int;
 type UserId is int;
 type GuestName is string[len: 1..40, pattern: /[A-Za-z][A-Za-z ]*/];
@@ -42,7 +42,7 @@ rejected
 rejected</code></pre>
 <p>1行目は直接の正しい構築、2行目は正しい外部形状のリクエストです。長さ0の区間と空の宿泊者名は、プログラムを停止せず所属判定で拒否されます。</p>
 <h2 id="correct-an-interval">拒否された区間を修正する</h2>
-<p><a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/examples/rejected/reservation-reversed.koi">拒否される逆順区間</a>は、<code>Reservation</code> へ <code>start: 600</code> と <code>end: 540</code> を直接書き込みます。各部品型は正しいものの、最後のレコード述語が false です。</p>
+<p><a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/examples/rejected/reservation-reversed.koi">拒否される逆順区間</a>は、<code>Reservation</code> へ <code>start: 600</code> と <code>end: 540</code> を直接書き込みます。各部品型は正しいものの、最後のレコード述語が false です。</p>
 <pre class="console"><code>$ kakoi check examples/rejected/reservation-reversed.koi --diagnostic-format=json
 ConstraintViolation</code></pre>
 <p>値を <code>start: 540, end: 600</code> に変更します。半開区間の滞在時間が正になり、<code>kakoi check</code> は何も表示せず成功します。<code>RoomId(...)</code> と <code>UserId(...)</code> は対応するフィールドに残してください。入れ替えると、区間とは別の <code>WrongType</code> になります。</p>
@@ -83,13 +83,13 @@ updated [{600, Saku, 101, 540, 7}, {690, Mina, 205, 600, 8}, {780, Alex, 410, 72
 <a href="/Kakoi/v0.4.0/ja/reference/language/">言語仕様</a></nav>
 <nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
 <a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/releases">リリース</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">コントリビュート</a></nav>
 <nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">ライセンス</a></nav>
 <div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/v0.4.0/en/learn/reservation/">English</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/edit/release/v0.4.0/site/ja/learn/reservation/index.html">このページを編集</a></div>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/ja/learn/reservation/index.html">このページを編集</a></div>
 </div></footer>
 <script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
 </body></html>

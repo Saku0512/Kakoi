@@ -25,7 +25,7 @@ let midnight: Hour = Hour(24);  // 0
 let valid: bool = 24 in Hour;   // false
 let count: int = Hour::size;    // 24</code></pre>
 <p>Construction applies the type's boundary policy. Membership examines the original value. Counting considers each valid value once.</p>
-<p>This edition fixes the language rules for v0.3.0. A conforming implementation supports the <strong>core</strong>. Each <a href="#extensions">extension</a> is optional. Its rules apply whenever it is enabled. The <a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/ROADMAP.md">compiler roadmap</a> tracks implementation milestones separately. The <a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/docs/type-safety.md">Coq verification record</a> states which properties have been proved.</p>
+<p>This edition fixes the language rules for v0.3.0. A conforming implementation supports the <strong>core</strong>. Each <a href="#extensions">extension</a> is optional. Its rules apply whenever it is enabled. The <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/ROADMAP.md">compiler roadmap</a> tracks implementation milestones separately. The <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/docs/type-safety.md">Coq verification record</a> states which properties have been proved.</p>
 <p>The rules in this edition govern conformance. A change to the grammar, required verdicts or observable behavior requires a new specification version. In this document, <em>must</em> marks a requirement and <em>may</em> permits a choice. Examples are independent unless the text says otherwise.</p>
 <p>The <a href="#conformance-and-limits">conformance rules</a> distinguish required diagnostics from implementation limits. In a block containing negative examples, check each marked error separately with its prerequisites. Successful results describe the corresponding program with erroneous statements omitted. A rejected program never starts execution.</p>
 <p><strong>Migrating from Draft 0.2.</strong> Type and family declarations now use <code>is</code> between the name and definition; <code>=</code> remains the value-assignment operator. The <a href="#reference-facts">reference analysis</a> fixes the evidence used for acceptance. Code that relied on a more powerful solver may need an explicit membership guard. A rejected check has a <a href="#primary-diagnostic">primary diagnostic</a>. A check interrupted by a resource limit is <a href="#completed-and-incomplete-checks">incomplete</a>. Optimizations must preserve both static decisions and observable effects.</p>
@@ -88,7 +88,7 @@ fn main() {
 <p>Identifiers are case-sensitive. The core accepts an ASCII letter or underscore followed by ASCII letters, digits or underscores. Outside literals, <code>//</code> starts a comment through the end of the line and <code>/*</code> opens a block comment ending at the first <code>*/</code>. Block comments do not nest. Reject an unterminated block comment. The <a href="#lexical-rules">pattern scanning rule</a> takes precedence when a pattern is expected. Line breaks and indentation never terminate a statement.</p>
 <p>Integer literals use decimal digits. A decimal point between digits forms a floating-point literal. In <code>1..6</code>, the two dots form a range delimiter. A character literal uses single quotes and contains one Unicode scalar value. String literals use double quotes. Both support escaped quotes, an escaped backslash, <code>\n</code>, <code>\r</code>, <code>\t</code> and <code>\u{hex}</code> for a Unicode scalar value.</p>
 <p>Use ASCII digits for numbers. Outside literals and comments accept space and tab as horizontal whitespace. Reject invalid UTF-8, unescaped delimiters inside a literal, unknown escapes and a decoded character literal of any length other than one scalar. The only escapes in quoted literals are the two escaped quotes, the escaped backslash and the four forms listed above.</p>
-<p>The <a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/ROADMAP.md">compiler roadmap</a> describes the planned <code>kakoi</code> driver, its <code>run</code>, <code>build</code>, <code>check</code>, <code>fmt</code> and <code>test</code> commands, and the <code>kakoic</code> compiler. Command-line behavior is outside the scope of this specification.</p>
+<p>The <a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/ROADMAP.md">compiler roadmap</a> describes the planned <code>kakoi</code> driver, its <code>run</code>, <code>build</code>, <code>check</code>, <code>fmt</code> and <code>test</code> commands, and the <code>kakoic</code> compiler. Command-line behavior is outside the scope of this specification.</p>
 <h2 id="syntax-and-keywords">Syntax and keywords</h2>
 <p>Identifiers follow the spelling rules in <a href="#source-and-execution">Source and execution</a>. The following lowercase spellings are reserved in all identifier positions.</p>
 <pre class="text"><code>type family is fn let mut var if else for in return where struct enum array
@@ -3767,13 +3767,13 @@ print(typeof(s));                  // error, exhausted</code></pre>
 <a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a></nav>
 <nav class="footer-group" aria-label="Project"><h2>Project</h2>
 <a href="https://github.com/Saku0512/Kakoi">Repository</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/releases">Releases</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
 <nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/SECURITY.md">Security</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/blob/release/v0.4.0/LICENSE">License</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
 <div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/reference/language/">日本語</a>
-<a href="https://github.com/Saku0512/Kakoi/v0.4.0/edit/release/v0.4.0/site/en/reference/language/index.html">Edit this page</a></div>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/reference/language/index.html">Edit this page</a></div>
 </div></footer>
 <script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
 </body></html>

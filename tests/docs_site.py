@@ -199,6 +199,12 @@ class DocumentationSite(unittest.TestCase):
                 self.assertEqual(document.body.get("data-publication"), "release", page)
                 self.assertEqual(document.body.get("data-compiler-version"), "v0.5.0", page)
                 self.assertEqual(document.icons, ["/Kakoi/v0.5.0/favicon.svg"], page)
+                original = SITE / page.relative_to(current_archive)
+                for href in parse(original).hrefs:
+                    if href.startswith("https://github.com/Saku0512/Kakoi/"):
+                        self.assertIn(href, document.hrefs, (page, href))
+                self.assertNotIn("https://github.com/Saku0512/Kakoi/v0.5.0/",
+                                 page.read_text("utf-8"), page)
                 for href in document.hrefs:
                     split = urlsplit(href)
                     if split.scheme or split.netloc or href.startswith(("mailto:", "tel:", "#")):
@@ -207,6 +213,9 @@ class DocumentationSite(unittest.TestCase):
                                       "/Kakoi/v0.4.0/", "/Kakoi/v0.4.0/ja/"}:
                         continue
                     self.assertTrue(split.path.startswith("/Kakoi/v0.5.0/"), (page, href))
+            setup = (current_archive / "en/setup/index.html").read_text("utf-8")
+            self.assertIn("https://saku0512.github.io/Kakoi/v0.5.0/install.sh", setup)
+            self.assertNotIn("https://saku0512.github.io/Kakoi/install.sh", setup)
 
     def test_published_v030_routes_remain_self_contained(self):
         archive = SITE / "v0.3.0"
@@ -248,6 +257,8 @@ class DocumentationSite(unittest.TestCase):
         for page, document in parsed.items():
             self.assertEqual(document.body.get("data-compiler-version"), "v0.4.0", page)
             self.assertEqual(document.icons, ["/Kakoi/v0.4.0/favicon.svg"], page)
+            self.assertNotIn("https://github.com/Saku0512/Kakoi/v0.4.0/",
+                             page.read_text("utf-8"), page)
             for href in document.hrefs:
                 split = urlsplit(href)
                 if split.scheme or split.netloc or href.startswith(("mailto:", "tel:")):
