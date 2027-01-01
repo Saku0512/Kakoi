@@ -48,8 +48,8 @@ def archive_members(data):
                 length = int(name[3:])
             except ValueError as error:
                 raise ValueError("invalid BSD archive name") from error
-            if length > len(payload):
-                raise ValueError("truncated BSD archive name")
+            if length <= 0 or length > len(payload):
+                raise ValueError("invalid BSD archive name length")
             embedded_name = payload[:length].decode("ascii", errors="replace")
             payload = payload[length:]
             if embedded_name.startswith("__.SYMDEF"):
@@ -84,13 +84,16 @@ def opt_tool():
     names = ("opt", "opt-19", "opt19") if llvm_bin else ("opt-19", "opt19", "opt")
     for name in names:
         executable = name + suffix
-        if llvm_bin:
-            candidate = Path(llvm_bin) / executable
-            if candidate.is_file():
-                return str(candidate)
-        elif candidate := shutil.which(executable):
-            return candidate
-    raise FileNotFoundError("LLVM opt was not found under KAKOI_LLVM_BIN or on PATH")
+        candidate = Path(llvm_bin) / executable if llvm_bin else shutil.which(executable)
+        if candidate is None or (llvm_bin and not candidate.is_file()):
+            continue
+        try:
+            banner = tool_version([str(candidate), "--version"])
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            continue
+        if re.search(r"\bLLVM version:?\s*19\.1\.7(?:\s|$)", banner):
+            return str(candidate)
+    raise FileNotFoundError("LLVM opt 19.1.7 was not found under KAKOI_LLVM_BIN or on PATH")
 
 
 def report(runtime, target):

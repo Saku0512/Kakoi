@@ -57,6 +57,8 @@ def assess(baseline_paths, candidate_paths):
         raise ValueError("benchmark does not use the predeclared scale, samples and levels")
     if reference["revision"] != "5c37cd5e3f24fb93833c5bfab52d750b340f6adc":
         raise ValueError("baseline is not pinned v0.4.0")
+    if candidate[0][0]["revision"] != "dea37df386041d49a50e0b979098bee0b29bfbb5":
+        raise ValueError("candidate is not the qualified v0.5.0 source")
     common = ("cpu", "libc", "rustc", "opt", "llc", "cc")
     for report, _ in baseline + candidate:
         if any(report["method"][key] != method[key] for key in ("scale", "seed", "repeats", "levels")):

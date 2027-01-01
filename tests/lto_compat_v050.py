@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import tempfile
 from unittest.mock import patch
 import unittest
 
@@ -34,6 +35,8 @@ class ArchiveInspection(unittest.TestCase):
         valid = b"!<arch>\n" + member("x.o/", b"BC\xc0\xde")
         for data in (b"!<thin>\n", valid[:-1], valid[:66] + b"??" + valid[68:],
                      valid[:56] + f"{-1:<10}".encode() + valid[66:],
+                     b"!<arch>\n" + member("#1/0", b"BC\xc0\xde"),
+                     b"!<arch>\n" + member("#1/-1", b"short"),
                      b"!<arch>\n" + member("#1/99", b"short")):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 list(LTO.archive_members(data))
@@ -47,8 +50,20 @@ class ArchiveInspection(unittest.TestCase):
         with patch.dict(os.environ):
             os.environ.pop("KAKOI_LLVM_BIN", None)
             with patch.object(LTO.shutil, "which",
-                              side_effect=lambda name: "/usr/bin/opt" if name == "opt" else None):
+                              side_effect=lambda name: "/usr/bin/opt" if name == "opt" else None), \
+                 patch.object(LTO, "tool_version", return_value="LLVM version: 19.1.7"):
                 self.assertEqual(LTO.opt_tool(), "/usr/bin/opt")
+
+    def test_opt_tool_selects_the_compilers_required_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suffix = ".exe" if LTO.os.name == "nt" else ""
+            for name in ("opt", "opt-19"):
+                (Path(directory) / (name + suffix)).touch()
+            with patch.dict(os.environ, {"KAKOI_LLVM_BIN": directory}), \
+                 patch.object(LTO, "tool_version", side_effect=lambda command:
+                              "LLVM version: 18.1.0" if Path(command[0]).stem == "opt"
+                              else "LLVM version: 19.1.7"):
+                self.assertEqual(LTO.opt_tool(), str(Path(directory) / ("opt-19" + suffix)))
 
     def test_retained_archive_audits_match_the_measured_runtime(self):
         evidence = ROOT / "docs/performance"
