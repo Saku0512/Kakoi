@@ -36,7 +36,7 @@ The deployment target is one server handling concurrent requests, with a reverse
 | [v0.18.0](#v0180) | Rehearse compatibility and upgrades | Upgrade a live dataset and roll back safely |
 | [v1.0.0](#v100) | Ship and maintain a small backend using stable interfaces | Pass the [complete service exercise](#v100) with the published toolchain |
 
-The compiler milestones from v0.3.0 onward describe planned capabilities. Each release must pass its own checks and the applicable regression suites from earlier milestones. Track shipping status in the [changelog](CHANGELOG.md).
+The compiler milestones describe delivered and planned capabilities. Each release must pass its own checks and the applicable regression suites from earlier milestones. Track shipping status in the [changelog](CHANGELOG.md).
 
 ## Documentation on GitHub Pages
 

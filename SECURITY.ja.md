@@ -49,6 +49,8 @@ GitHub にログインして冒頭の非公開報告リンクを開くか、**Sa
 
 ## リリースの検証
 
+v0.4.0 以降の7対象向けリリースは、[ネイティブリリースの検証手順](docs/release.md#verify-a-native-release) に従ってください。以下のコマンドは、単一アーカイブ形式だった v0.1.0 にのみ適用します。
+
 **Saku0512/Kakoi** の [GitHub Releases](https://github.com/Saku0512/Kakoi/releases) で対象のコンパイラのタグを選び、タグが指すコミットと添付の `candidate.json` の `revision` を照合してください。`v0.1.0` では `compiler` が `0.1.0`、`target` が `x86_64-unknown-linux-gnu` であることも確認します。欠落や相違があれば作業を止めてください。
 
 v0.1.0 では、同じリリースから次のアーカイブとチェックサムをダウンロードしてください。展開前にダウンロード先で `sha256sum` と `cmp` を使い、次のブロックをまとめて実行します。

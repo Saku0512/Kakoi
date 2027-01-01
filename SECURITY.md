@@ -49,6 +49,8 @@ The [CI policy](docs/ci-security.md) covers locked dependencies, `cargo-deny`, p
 
 ## Release Verification
 
+For v0.4.0 and later seven-target releases, follow [native release verification](docs/release.md#verify-a-native-release). The commands below apply to the earlier single-archive v0.1.0 release.
+
 Use the [GitHub release](https://github.com/Saku0512/Kakoi/releases) for the intended compiler tag in **Saku0512/Kakoi**. Compare the tag’s commit with `revision` in the attached `candidate.json`. For `v0.1.0`, check that `compiler` is `0.1.0` and `target` is `x86_64-unknown-linux-gnu`. Stop if anything differs or is missing.
 
 Download the v0.1.0 archive and checksum below from that same release. Before extraction, run this block in the download directory with `sha256sum` and `cmp`.
