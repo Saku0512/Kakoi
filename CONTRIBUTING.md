@@ -45,7 +45,7 @@ For changes to the reporting route, confirm that private reporting is enabled in
 
 Push your work branch and select **release/v0.5.0** as the base. Link the issue, describe the behavior before and after the change, identify affected commands and list the checks you ran. Include any remaining limits and relevant proof boundaries. Review the complete diff for unintended changes, error handling and stale examples. Address findings with regression tests and repeat the affected checks.
 
-Update [Unreleased](CHANGELOG.md#unreleased) for user-visible changes. Set the target version during release preparation. Keep the entry under Unreleased until publication and use the actual publication date. Follow the [compiler roadmap](ROADMAP.md#versioning-and-compatibility) for compatibility and versioning.
+Update the active candidate entry in the [compiler changelog](CHANGELOG.md) for user-visible changes. Keep it marked as a candidate until publication and use the actual publication date when finalizing the release notes. Follow the [compiler roadmap](ROADMAP.md#versioning-and-compatibility) for compatibility and versioning.
 
 ## Release handoff
 
