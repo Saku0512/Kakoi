@@ -87,17 +87,19 @@ The choice trace still uses the original, unoptimized program identity.
 `--emit lowered -O1` shows the verified rewrites; `-O0` shows the original
 representation plan.
 
-On Linux, run:
+On Linux with glibc, run:
 
 ```sh
 python3 scripts/benchmark_aggregates_v050.py --compiler PATH/TO/kakoi --runtime PATH/TO/libkakoi_runtime.a --out aggregates.json
 ```
 
 This records element access, repeated unique and shared array writes, record
-access and record writes at `-O0` and `-O2`. The JSON includes run time and
-peak RSS. Run it on the same host and toolchain when comparing revisions;
-shared runner timings are not a CI gate. The runtime tests additionally check
-aligned contiguous element addresses and pointer identity after a unique
+access and record writes at `-O0` and `-O2`. The JSON includes run time,
+peak RSS and successful allocator requests. The allocation counter runs in
+separate instrumented processes and includes process startup; it does not
+measure the number of live objects. Compare revisions on the same host and
+toolchain; shared runner timings are not a CI gate. The runtime tests also
+check aligned contiguous element addresses and pointer identity after a unique
 update, which verifies that the payload allocation is reused.
 
 ### v0.2.0 native portability foundations

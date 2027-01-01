@@ -157,6 +157,7 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
         type C is int[0..2]=>clamp;
         type B is int[0..2]=>bounce;
         type E is enum{A,B};
+        type R is struct{x:int;flag:bool;};
         fn probe(b:bool)->int { if(b){return 1;} if(!b){return 2;} }
         fn native_float(x:float)->float {return x+1.0;}
         fn native_char(x:char)->bool {return x<'z';}
@@ -164,12 +165,17 @@ fn link_probe() -> Result<kakoi_core::ir::Program, String> {
             let mut x:int=0;
             let chars:array<char>=['a'];
             let floats:array<float>=[1.0];
+            let mut ints:array<int>=[1,2];
+            ints[0]=3;
+            let mut record:R={x:1,flag:true};
+            record.x=2;
             if (1 in int[0|2]) { x=1; }
             print(N(18446744073709551616),C(18446744073709551616),B(18446744073709551616),-1,!true,1+2,1-2,1*2,1/2,1%2,
                   1==2,1!=2,1<2,1<=2,1>2,1>=2,"ok" in string[len:2,bytes:2,prefix:"o",suffix:"k",chars:char['a'..'z'],pattern:/o./],
                   'a' in char['a'..'z'],x,?int[1..6],?bool,probe(true),rational(1),1.0,
                   native_float(1.0),native_char('a'),chars[0]<'z',floats[0]+1.0,
-                  ?int[18446744073709551615],18446744073709551615,E.A);
+                  ?int[18446744073709551615],18446744073709551615,E.A,
+                  ints[0],record.x);
         }"#;
     kakoi_core::check(source).map_err(|d| d.message)
 }
@@ -337,6 +343,8 @@ mod tests {
             "@koi_v1_zero_divisor",
             "@koi_v1_depth_enter",
             "@koi_v1_depth_leave",
+            "@koi_v1_array_set_take",
+            "@koi_v1_record_update_take",
         ] {
             assert!(llvm.contains(symbol), "missing {symbol}");
         }

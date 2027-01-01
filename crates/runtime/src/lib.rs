@@ -321,40 +321,40 @@ pub extern "C" fn koi_v1_record(owner: u64, count: u64) -> u64 {
 /// partly modified record. Shared Arc payloads copy on the first mutation.
 #[unsafe(no_mangle)]
 pub extern "C" fn koi_v1_record_update_take(owner: u64, old: u64, count: u64) -> u64 {
-    let fields = INCOMING.with_borrow_mut(std::mem::take);
-    if fields.len() != count as usize {
-        runtime_error("InternalError");
-    }
-    let packed = fields
-        .iter()
-        .map(ScalarField::from_slot)
-        .collect::<Option<Vec<_>>>();
-    let old =
-        ARENA.with_borrow_mut(|arena| std::mem::replace(&mut arena[old as usize], Slot::Vacant));
-    let result = match (old, packed) {
-        (Slot::PackedRecord(id, mut data), Some(values))
-            if id == owner as usize && data.len() == values.len() =>
-        {
-            Arc::make_mut(&mut data).clone_from_slice(&values);
-            Slot::PackedRecord(id, data)
+    let result = INCOMING.with_borrow_mut(|fields| {
+        if fields.len() != count as usize {
+            runtime_error("InternalError");
         }
-        (Slot::Other(Value::Record(id, mut data)), _)
-            if id == owner as usize && data.len() == fields.len() =>
-        {
-            let values = fields.into_iter().map(Slot::into_value).collect::<Vec<_>>();
-            Arc::make_mut(&mut data).clone_from_slice(&values);
-            Slot::Other(Value::Record(id, data))
-        }
-        (Slot::PackedRecord(id, _), None) if id == owner as usize => Slot::Other(Value::Record(
-            id,
-            fields
-                .into_iter()
-                .map(Slot::into_value)
-                .collect::<Vec<_>>()
-                .into(),
-        )),
-        _ => runtime_error("InternalError"),
-    };
+        let packed = fields
+            .iter()
+            .all(|field| ScalarField::from_slot(field).is_some());
+        let old = ARENA
+            .with_borrow_mut(|arena| std::mem::replace(&mut arena[old as usize], Slot::Vacant));
+        let result = match (old, packed) {
+            (Slot::PackedRecord(id, mut data), true)
+                if id == owner as usize && data.len() == fields.len() =>
+            {
+                for (target, field) in Arc::make_mut(&mut data).iter_mut().zip(fields.iter()) {
+                    *target = ScalarField::from_slot(field).expect("validated scalar field");
+                }
+                Slot::PackedRecord(id, data)
+            }
+            (Slot::Other(Value::Record(id, mut data)), _)
+                if id == owner as usize && data.len() == fields.len() =>
+            {
+                for (target, field) in Arc::make_mut(&mut data).iter_mut().zip(fields.drain(..)) {
+                    *target = field.into_value();
+                }
+                Slot::Other(Value::Record(id, data))
+            }
+            (Slot::PackedRecord(id, _), false) if id == owner as usize => Slot::Other(
+                Value::Record(id, fields.drain(..).map(Slot::into_value).collect()),
+            ),
+            _ => runtime_error("InternalError"),
+        };
+        fields.clear();
+        result
+    });
     store_slot(result)
 }
 
@@ -1014,6 +1014,92 @@ fn record_update_reuses_unique_payload_and_copies_shared_payload() {
     });
     assert_eq!(alias.value().to_string(), "{2, true}");
     reset();
+}
+
+#[cfg(test)]
+mod allocation_regression {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    thread_local! {
+        static COUNT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    struct CountingAllocator;
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    fn count_successful_allocation(ptr: *mut u8) {
+        if !ptr.is_null() {
+            let _ = COUNT.try_with(|count| {
+                if let Some(previous) = count.get() {
+                    count.set(Some(previous + 1));
+                }
+            });
+        }
+    }
+
+    // Only the test binary uses this allocator. Production binaries retain
+    // the standard allocator without a counter on their hot paths.
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let result = unsafe { System.alloc(layout) };
+            count_successful_allocation(result);
+            result
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            let result = unsafe { System.alloc_zeroed(layout) };
+            count_successful_allocation(result);
+            result
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            let result = unsafe { System.realloc(ptr, layout, size) };
+            count_successful_allocation(result);
+            result
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[test]
+    fn unique_packed_record_update_needs_no_new_allocation() {
+        reset();
+        let first = store_slot(Slot::Small(1));
+        let second = store_slot(Slot::Small(2));
+        koi_v1_stage(first);
+        let record = koi_v1_record(4, 1);
+        ARENA.with_borrow_mut(|arena| arena.reserve(1));
+        koi_v1_stage(second);
+        COUNT.with(|count| count.set(Some(0)));
+        let updated = koi_v1_record_update_take(4, record, 1);
+        let allocations = COUNT.with(|count| count.take().unwrap());
+        assert_eq!(allocations, 0, "unique packed update allocated");
+        assert_eq!(koi_v1_int_i64(koi_v1_field(updated, 0)), 2);
+        reset();
+    }
+
+    #[test]
+    fn repeated_packed_record_updates_reuse_staging_buffer() {
+        reset();
+        let first = store_slot(Slot::Small(1));
+        let second = store_slot(Slot::Small(2));
+        koi_v1_stage(first);
+        let record = koi_v1_record(4, 1);
+        koi_v1_stage(second);
+        let mut record = koi_v1_record_update_take(4, record, 1);
+        ARENA.with_borrow_mut(|arena| arena.reserve(3));
+        COUNT.with(|count| count.set(Some(0)));
+        for value in [first, second, first] {
+            koi_v1_stage(value);
+            record = koi_v1_record_update_take(4, record, 1);
+        }
+        let allocations = COUNT.with(|count| count.take().unwrap());
+        assert_eq!(allocations, 0, "repeated packed updates allocated");
+        assert_eq!(koi_v1_int_i64(koi_v1_field(record, 0)), 1);
+        reset();
+    }
 }
 
 #[test]

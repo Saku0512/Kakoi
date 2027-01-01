@@ -1,4 +1,4 @@
-"""Measure aggregate access/update latency and peak RSS on a Linux host.
+"""Measure aggregate latency, peak RSS and allocator calls on Linux/glibc.
 
 Run with a matching compiler and runtime archive. This is evidence, not a CI
 timing gate; the compiler, runtime, host and sample counts enter the report.
@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import statistics
 import subprocess
+import sys
 import tempfile
 
 import performance_v050 as measure
@@ -53,6 +54,19 @@ def workloads(scale, width):
     }
 
 
+def allocation_run(executable, env, expected, preload, destination):
+    child_env = {**env, "LD_PRELOAD": str(preload),
+                 "KAKOI_ALLOC_METRICS": str(destination)}
+    result = subprocess.run([executable], env=child_env, capture_output=True, timeout=180)
+    if result.returncode or result.stderr:
+        raise RuntimeError(f"allocation run {executable}: {result.returncode}: {result.stderr[:500]!r}")
+    measure.check_output(result.stdout, expected, "exact-integer")
+    counts = json.loads(destination.read_text())
+    if counts["total"] != sum(counts[key] for key in ("malloc", "calloc", "realloc", "aligned")):
+        raise RuntimeError(f"inconsistent allocation counts: {counts}")
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, required=True)
@@ -64,6 +78,8 @@ def main():
     args = parser.parse_args()
     if args.scale < 1 or args.width < 1 or args.repeats < 2:
         parser.error("scale and width must be positive; repeats must be at least two")
+    if sys.platform != "linux" or platform.libc_ver()[0] != "glibc":
+        parser.error("allocation measurements require Linux with glibc")
     compiler = args.compiler.resolve(strict=True)
     runtime = args.runtime.resolve(strict=True)
     env = {**os.environ, "KAKOI_RUNTIME": str(runtime), "KAKOI_TEST_RANKS": "0"}
@@ -75,8 +91,8 @@ def main():
         "scale": args.scale,
         "width": args.width,
         "repeats": args.repeats,
-        "metrics": "wall_ms and peak_rss_kib measured by measure_child_v050.c",
-        "allocation_note": "The packed layout and unique-update allocation identity are asserted by runtime unit tests; allocator-wide counts are not instrumented.",
+        "metrics": "wall_ms and peak_rss_kib from measure_child_v050.c; successful glibc allocator requests from separate LD_PRELOAD runs",
+        "allocation_note": "Counts include process startup and successful malloc/calloc/realloc/aligned allocation requests, not outstanding objects. Instrumented runs are separate from timing/RSS runs.",
         "workloads": {},
     }
     with tempfile.TemporaryDirectory() as temp:
@@ -84,6 +100,9 @@ def main():
         measure.MEASURE_HELPER = work / "measure-child"
         subprocess.run(["cc", "-O2", "-std=c11", "-o", measure.MEASURE_HELPER,
                         ROOT / "scripts/measure_child_v050.c"], check=True)
+        preload = work / "count-allocations.so"
+        subprocess.run(["cc", "-O2", "-std=c11", "-shared", "-fPIC", "-Wall", "-Wextra", "-Werror",
+                        "-o", preload, ROOT / "scripts/count_allocations_v050.c"], check=True)
         for name, (source, expected) in workloads(args.scale, args.width).items():
             source_path = work / f"{name}.koi"
             source_path.write_text(source)
@@ -97,11 +116,16 @@ def main():
                 measure.run([executable], env, expected, "exact-integer")
                 samples = [measure.run([executable], env, expected, "exact-integer", peak=True)
                            for _ in range(args.repeats)]
+                allocations = [allocation_run(executable, env, expected, preload,
+                               work / f"{name}-{level}-alloc-{index}.json")
+                               for index in range(args.repeats)]
                 report["workloads"][name][level] = {
                     "wall_ms": [row["wall_ms"] for row in samples],
                     "median_wall_ms": statistics.median(row["wall_ms"] for row in samples),
                     "peak_rss_kib": [row["peak_rss_kib"] for row in samples],
                     "median_peak_rss_kib": statistics.median(row["peak_rss_kib"] for row in samples),
+                    "allocation_requests": allocations,
+                    "median_allocation_requests": statistics.median(row["total"] for row in allocations),
                 }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")
