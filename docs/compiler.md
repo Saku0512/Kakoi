@@ -87,6 +87,13 @@ The choice trace still uses the original, unoptimized program identity.
 `--emit lowered -O1` shows the verified rewrites; `-O0` shows the original
 representation plan.
 
+The [v0.5.0 qualification report](performance/v0.5.0-qualification.md)
+records the pinned baseline comparison at every optimization level, the
+seven-target LLVM/Rust LTO compatibility audit, and the remaining formal
+proof boundary. The matching [Japanese summary](performance/v0.5.0-qualification.ja.md)
+is available alongside it. Rust-only ThinLTO does not optimize across the
+generated object and static runtime archive; `-O0` remains the default.
+
 On Linux with glibc, run:
 
 ```sh

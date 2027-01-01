@@ -30,3 +30,4 @@ python3 -B tests/candidate_parallel.py -v
 python3 -B tests/native.py -v
 python3 -B tests/differential.py -v
 python3 -B tests/performance_v050.py
+python3 -B tests/lto_compat_v050.py -v

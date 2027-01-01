@@ -247,6 +247,15 @@ Complete finite sets, ordered enumeration, composite and weighted draws, samplin
 - [x] Run the specification's five-turn [attack example](docs/language-specification.md#statements) unchanged. Replay the same choices in the interpreter and native builds. Diagnose exhausted or incompatible traces.
 - [x] Verify that two independent dice sum to seven with probability `1/6` and one die added to itself does so with probability `0`. Check the [type transition](docs/language-specification.md#type-transitions) example and prevent a partial update on a transition cycle.
 
+### Native execution and release qualification
+
+The v0.5.0 compiler also improves native scalar and aggregate execution without
+changing the v0.3.0 language edition. The [qualification report](docs/performance/v0.5.0-qualification.md)
+compares pinned v0.4.0 and optimized candidate binaries at `-O0` through
+`-O3`, records the LLVM/Rust optimization boundary and proof limits, and
+tracks all seven native package checks. `-O0` remains the default. Final
+publication and live asset verification remain part of the release gate.
+
 ## v0.6.0
 
 ### Projects, modules and tests

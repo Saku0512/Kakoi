@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "target": "x86_64-unknown-linux-gnu",
+  "runtime_sha256": "d044a02a475ec5c2ce43628652279b9f1e0496441d5a0655a07adf742949ba86",
+  "member_count": 273,
+  "members": {
+    "llvm_bitcode": 0,
+    "native_object": 273,
+    "other": 0
+  },
+  "rustc_vv": "rustc 1.85.1 (4eb161250 2025-03-15)\nbinary: rustc\ncommit-hash: 4eb161250e340c8f48f66e2b929ef4a5bed7c181\ncommit-date: 2025-03-15\nhost: x86_64-unknown-linux-gnu\nrelease: 1.85.1\nLLVM version: 19.1.7",
+  "opt_version": "Debian LLVM version 19.1.7\n  Optimized build.\n  Default target: x86_64-pc-linux-gnu\n  Host CPU: znver4",
+  "rust_llvm_major": 19,
+  "kakoi_llvm_major": 19,
+  "cross_module_lto_archive_prerequisite": false,
+  "boundary": "The current linker consumes Kakoi's native object and Rust's static archive. Runtime-only Cargo LTO does not optimize across that boundary."
+}

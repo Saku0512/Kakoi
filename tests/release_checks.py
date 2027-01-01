@@ -279,6 +279,7 @@ class Comparison(unittest.TestCase):
         self.assertEqual(set(compare.V050_NAMES), {
             "v050-set", "v050-draw", "v050-odds",
             "v050-random-replacement", "v050-family-route",
+            "v050-optimized-pure", "v050-optimized-draw",
         })
         self.assertEqual({row.name for row in compare.V050_BOUNDARIES},
                          {"v050-transition-cycle", "v050-origin-code"})
