@@ -10,7 +10,7 @@ mod pe;
 mod target;
 mod toolchain;
 use kakoi_core::ir::{Edge, Inst, Leaf, Op, Program, Type, Value};
-use lower_ir::{Kind, Plan, Repr, integer_repr};
+use lower_ir::{Kind, Plan, Repr, Rewrite, Rewrites, integer_repr};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -371,13 +371,26 @@ fn global_bytes(header: &mut String, name: &str, id: usize, bytes: &[u8]) {
 }
 
 pub fn lower(ir: &Program) -> Result<String, String> {
-    lower_with_seed(ir, None, None)
+    lower_with_seed(ir, None, None, false)
 }
 
 /// Inspect the verified representation and effect plan without invoking LLVM.
 pub fn lowered_ir(ir: &Program) -> Result<String, String> {
     let plan = Plan::build(ir)?;
     Ok(plan.dump(ir))
+}
+
+fn optimized_ir(ir: &Program) -> Result<String, String> {
+    let plan = Plan::build(ir)?;
+    let rewrites = Rewrites::build(ir, &plan)?;
+    let mut dump = plan.dump(ir);
+    dump.push_str("; Verified native scalar rewrites (register order is unchanged)\n");
+    for (id, action) in rewrites.0.iter().enumerate() {
+        if *action != Rewrite::Keep {
+            writeln!(dump, "%{id}: {action:?}").unwrap();
+        }
+    }
+    Ok(dump)
 }
 
 fn native_constant(
@@ -748,8 +761,10 @@ fn lower_with_seed(
     ir: &Program,
     seed: Option<u64>,
     trace_id: Option<u64>,
+    optimize: bool,
 ) -> Result<String, String> {
     let plan = Plan::build(ir)?;
+    let rewrites = optimize.then(|| Rewrites::build(ir, &plan)).transpose()?;
     let trace_id = trace_id
         .unwrap_or_else(|| kakoi_core::sampling::trace_fingerprint(ir.to_string().as_bytes()));
     let functions = function_abis(ir, &plan);
@@ -828,6 +843,14 @@ fn lower_with_seed(
     let mut param = 0;
     let phis = incoming_phis(ir, &plan);
     let mut declared = BTreeSet::new();
+    // KIR operands are SSA registers. A source aggregate may be consumed only
+    // after its final verified use, including edge and return operands.
+    let mut last_use = vec![None; ir.0.len()];
+    for (user, step) in plan.steps.iter().enumerate() {
+        for operand in &step.uses {
+            last_use[operand.reg] = Some(user);
+        }
+    }
     let globals = ir.draw_globals();
     let mut populations = BTreeMap::new();
     let mut function_index = 0;
@@ -835,6 +858,33 @@ fn lower_with_seed(
     let mut current_function = None;
     for (id, step) in ir.0.iter().enumerate() {
         writeln!(body, "  ; bytes {}..{}", step.span.0, step.span.1).unwrap();
+        if let Some(action) = rewrites.as_ref().map(|rewrites| &rewrites.0[id]) {
+            match action {
+                Rewrite::Constant(value) => {
+                    native_constant(
+                        &mut body,
+                        &mut header,
+                        id,
+                        value,
+                        plan.steps[id].repr.unwrap(),
+                        &enum_tags,
+                    );
+                    continue;
+                }
+                Rewrite::Reuse(previous) => {
+                    let ty = plan.steps[id].repr.unwrap().llvm();
+                    writeln!(
+                        body,
+                        "  %n{id} = select i1 true, {ty} %n{previous}, {ty} %n{previous}"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                Rewrite::Hoist { .. } => continue,
+                Rewrite::Dead => continue,
+                Rewrite::Keep => {}
+            }
+        }
         if plan.steps[id].kind == Kind::NativeConst {
             let Inst::Const(value) = &step.inst else {
                 unreachable!()
@@ -909,6 +959,19 @@ fn lower_with_seed(
             }
             Inst::Jump(edge) => {
                 writeln!(body, "  br label %jump{id}\njump{id}:").unwrap();
+                if let Some(rewrites) = &rewrites {
+                    for (hoisted, action) in rewrites.0.iter().enumerate() {
+                        let Rewrite::Hoist { before, args } = action else {
+                            continue;
+                        };
+                        if *before == id {
+                            let Inst::Apply(op, _) = &ir.0[hoisted].inst else {
+                                unreachable!()
+                            };
+                            native_apply(&mut body, ir, &plan, hoisted, *op, args);
+                        }
+                    }
+                }
                 transfer(
                     &mut body,
                     ir,
@@ -1091,22 +1154,37 @@ fn lower_with_seed(
                 .unwrap();
             }
             Inst::Record { owner, fields, .. } => {
+                let reusable = fields.iter().find_map(|&field| {
+                    let Inst::Field { record, .. } = &ir.0[field].inst else {
+                        return None;
+                    };
+                    (ir.0[*record].ty == Some(Type::Record(*owner))
+                        && last_use[*record].is_some_and(|last| last < id))
+                    .then_some(*record)
+                });
                 if declared.insert("record") {
                     header.push_str("declare i64 @koi_v1_record(i64, i64)\n");
                     if !ir.has_blocks() && declared.insert("stage") {
                         header.push_str("declare void @koi_v1_stage(i64)\n");
                     }
                 }
+                if reusable.is_some() && declared.insert("record_update_take") {
+                    header.push_str("declare i64 @koi_v1_record_update_take(i64, i64, i64)\n");
+                }
                 for (index, reg) in fields.iter().enumerate() {
                     let value = handle(&mut body, ir, &plan, *reg, &format!("f{id}_{index}"));
                     writeln!(body, "  call void @koi_v1_stage(i64 {value})").unwrap();
                 }
-                writeln!(
-                    body,
-                    "  %r{id} = call i64 @koi_v1_record(i64 {owner}, i64 {})",
-                    fields.len()
-                )
-                .unwrap();
+                if let Some(old) = reusable {
+                    writeln!(body, "  %r{id} = call i64 @koi_v1_record_update_take(i64 {owner}, i64 %r{old}, i64 {})", fields.len()).unwrap();
+                } else {
+                    writeln!(
+                        body,
+                        "  %r{id} = call i64 @koi_v1_record(i64 {owner}, i64 {})",
+                        fields.len()
+                    )
+                    .unwrap();
+                }
             }
             Inst::Field { record, index, .. } => {
                 if declared.insert("field") {
@@ -1137,7 +1215,11 @@ fn lower_with_seed(
                 .unwrap();
             }
             Inst::Apply(op, args) => {
-                let name = symbol(*op);
+                let name = if *op == Op::ArraySet && last_use[args[0]] == Some(id) {
+                    "array_set_take"
+                } else {
+                    symbol(*op)
+                };
                 if declared.insert(name) {
                     writeln!(
                         header,
@@ -1310,12 +1392,21 @@ fn emit_artifact(
         return Ok(result);
     }
     if kind == Emit::Lowered {
-        fs::write(&result, lowered_ir(ir)?).map_err(|e| e.to_string())?;
+        let dump = if optimization == Optimization::O0 {
+            lowered_ir(ir)?
+        } else {
+            optimized_ir(ir)?
+        };
+        fs::write(&result, dump).map_err(|e| e.to_string())?;
         return Ok(result);
     }
     // lower verifies the entire KIR before creating even the first file.
     let raw = dir.join("input.ll");
-    fs::write(&raw, lower_with_seed(ir, seed, trace_id)?).map_err(|e| e.to_string())?;
+    fs::write(
+        &raw,
+        lower_with_seed(ir, seed, trace_id, optimization != Optimization::O0)?,
+    )
+    .map_err(|e| e.to_string())?;
     let module = dir.join("module.ll");
     let opt = llvm("opt")?;
     let level = optimization.level();
@@ -1397,4 +1488,73 @@ fn emit_artifact(
     }
     toolchain::check_output(&result, Emit::Exe)?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod aggregate_rewrite_tests {
+    use super::*;
+    use kakoi_core::{
+        Span,
+        ir::{ArrayType, Step},
+        sampling::Population,
+    };
+
+    fn step(inst: Inst, ty: Option<Type>) -> Step {
+        Step {
+            span: Span(0, 1),
+            inst,
+            ty,
+        }
+    }
+
+    #[test]
+    fn final_array_use_consumes_only_when_no_alias_is_read_later() {
+        let array = || {
+            vec![
+                step(Inst::Const(Value::Int(0.into())), Some(Type::Int)),
+                step(Inst::Const(Value::Int(7.into())), Some(Type::Int)),
+                step(
+                    Inst::Array {
+                        ty: ArrayType::of(Type::Int),
+                        elements: vec![1],
+                    },
+                    Some(Type::Array(ArrayType::of(Type::Int))),
+                ),
+                step(
+                    Inst::Apply(Op::ArraySet, vec![2, 0, 1]),
+                    Some(Type::Array(ArrayType::of(Type::Int))),
+                ),
+            ]
+        };
+        let mut final_use = array();
+        final_use.push(step(Inst::Print(vec![3]), None));
+        let text = lower_with_seed(&Program(final_use), None, None, false).unwrap();
+        assert!(text.contains("call i64 @koi_v1_array_set_take("));
+        let mut alias = array();
+        alias.push(step(Inst::Print(vec![2, 3]), None));
+        let text = lower_with_seed(&Program(alias), None, None, false).unwrap();
+        assert!(text.contains("call i64 @koi_v1_array_set("));
+        assert!(!text.contains("call i64 @koi_v1_array_set_take("));
+    }
+
+    #[test]
+    fn dead_record_payload_is_reused_after_its_field_reads() {
+        let source = b"type Pair is struct{x:int;y:bool;};fn main(){let mut p:Pair={x:1,y:true};p.x=3;print(p);}";
+        let ir = kakoi_core::check_all(source).unwrap();
+        let text = lower_with_seed(&ir, None, None, false).unwrap();
+        assert!(text.contains("call i64 @koi_v1_record_update_take("));
+    }
+
+    #[test]
+    fn optimized_scalar_code_reuses_pure_work_and_keeps_draw() {
+        let ir = Program(vec![
+            step(Inst::Draw(Population::Bool), Some(Type::Bool)),
+            step(Inst::Apply(Op::Not, vec![0]), Some(Type::Bool)),
+            step(Inst::Apply(Op::Not, vec![0]), Some(Type::Bool)),
+            step(Inst::Print(vec![2]), None),
+        ]);
+        let text = lower_with_seed(&ir, None, None, true).unwrap();
+        assert_eq!(text.matches("call i64 @koi_v1_draw(").count(), 1);
+        assert!(text.contains("%n2 = select i1 true, i1 %n1, i1 %n1"));
+    }
 }

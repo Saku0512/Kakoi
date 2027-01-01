@@ -198,7 +198,8 @@ class Native(unittest.TestCase):
                      "starts_with", "ends_with", "draw", "seed", "to_rational",
                      "call_enter", "call_leave", "depth_enter", "depth_leave",
                      "trap", "zero_divisor", "float", "float_bits",
-                     "bool", "i64", "u64", "int_i64", "int_u64", "enum"):
+                     "bool", "i64", "u64", "int_i64", "int_u64", "enum",
+                     "array_set_take", "record_update_take"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -399,6 +400,46 @@ esac""")
         for mode in ("--interpret", *LEVELS):
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"9 true\n")
+
+    def test_packed_aggregates_keep_copies_independent_at_every_level(self):
+        self.src.write_text(r"""
+            type Pair is struct{x:int;y:bool;};
+            fn main(){
+                let mut a:array<int>=[1,2,3];
+                let b:array<int>=a;
+                a[1]=7;
+                print(a,b,a[0],a[1]);
+                let mut c:array<int>=[0,1];
+                c[0]=18446744073709551616;
+                print(c);
+                let mut p:Pair={x:1,y:true};
+                let q:Pair=p;
+                p.x=3;
+                print(p,q);
+            }
+        """, encoding="utf-8")
+        expected = (b"[1, 7, 3] [1, 2, 3] 1 7\n"
+                    b"[18446744073709551616, 1]\n"
+                    b"{3, true} {1, true}\n")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
+    def test_scalar_rewrites_keep_choice_and_effect_order_at_every_level(self):
+        self.src.write_bytes(b'fn main(){let x:bool=?bool;print(!x,!x,2+3);print(?bool);}')
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TEST_RANKS": "0,1"}), b"true true 5\ntrue\n")
+
+    def test_invariant_boolean_hoist_keeps_loop_and_draw_order(self):
+        self.src.write_bytes(b"fn main(){let x:bool=?bool;for(i in int[1..3]){print(!x,i);}}")
+        self.cli("kakoic", self.src, "-O1", "--emit", "lowered", "-o", self.out)
+        self.assertIn(b"Hoist", self.out.read_bytes())
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TEST_RANKS": "0"}), b"true 1\ntrue 2\ntrue 3\n")
 
     def test_order_and_failure_at_every_level(self):
         self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){let mut h:H=H(23);

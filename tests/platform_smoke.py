@@ -179,6 +179,21 @@ def main():
         assert same_execution(driver, functions, cwd=place, env=env, expected=0).stdout == (
             b"A\n8 6\n")
 
+        # Packed scalar arrays/records, a shared array and a loop-invariant
+        # Boolean use the same layout and update semantics on all seven hosts.
+        aggregates = place / "aggregates with spaces.koi"
+        aggregates.write_text(
+            "type Pair is struct{x:int;y:bool;};"
+            "fn main(){let x:bool=?bool;let mut a:array<int>=[1,2,3];"
+            "let old:array<int>=a;a[1]=9;print(a,old);"
+            "let mut p:Pair={x:4,y:true};let q:Pair=p;p.x=7;print(p,q);"
+            "for(i in int[1..3]){print(!x,i);}}", encoding="utf-8")
+        env["KAKOI_TEST_RANKS"] = "0"
+        assert same_execution(driver, aggregates, cwd=place, env=env, expected=0).stdout == (
+            b"[1, 9, 3] [1, 2, 3]\n{7, true} {4, true}\n"
+            b"true 1\ntrue 2\ntrue 3\n")
+        env.pop("KAKOI_TEST_RANKS")
+
         functions.write_text(
             "fn first()->int{for(i in int[1..1000000000000000]){"
             "for(j in int[3..4]){let ignored:bool=?bool;"

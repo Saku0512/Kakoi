@@ -40,8 +40,8 @@ fn llvm_lowers_atomic_nested_updates() {
     let program = check_all(src.as_bytes()).unwrap();
     program.verify_source(src).unwrap();
     let llvm = kakoi_llvm::lower(&program).unwrap();
-    assert!(llvm.contains("declare i64 @koi_v1_array_set(i64, i64, i64)"));
-    assert!(llvm.contains("call i64 @koi_v1_array_set(i64"));
+    assert!(llvm.contains("declare i64 @koi_v1_array_set_take(i64, i64, i64)"));
+    assert!(llvm.contains("call i64 @koi_v1_array_set_take(i64"));
 }
 
 #[test]

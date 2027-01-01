@@ -47,6 +47,61 @@ The last two commands each print `Saku 0` followed by LF. The linked executable 
 
 The Rust workspace requires Rust 1.85 or later. Building from source requires access to the locked Cargo dependencies. Use the same installation prefix for the compiler and runtime. The private ABI may change between builds.
 
+### v0.5.0 aggregate storage and scalar rewrites
+
+The native runtime stores one-dimensional arrays of machine-sized integers,
+Booleans, Unicode scalars and binary64 bit patterns in aligned, contiguous
+typed slices. Records whose fields all have these scalar representations use
+one contiguous field allocation and retain the nominal record owner. Arrays
+with arbitrary-precision integers, nested arrays, rational numbers, strings,
+enums or mixed values use the general representation. Operations crossing
+from a packed aggregate to a general operation reconstruct the typed Kakoi
+value; narrowing or changing an element type is never implicit. A packed
+integer array widens to the general representation when a new element exceeds
+the machine range.
+
+Every array index is checked before reading or writing. A write consumes the
+old array only when the verified register-use plan proves it has no later use;
+otherwise the runtime keeps the old value and uses copy-on-write. A record
+reconstruction that reads fields of a dead source record can likewise reuse
+its payload; shared records copy on write. Old array and record values remain
+independent after updates, including across block transfers and function
+calls. Failed writes produce the same
+`IndexOutOfBounds` result before any replacement is published. The generic
+representation remains the fallback for nested and non-scalar values.
+
+At `-O1` through `-O3`, lowering verifies KIR, computes representation and
+effect facts, then verifies a register-preserving scalar rewrite plan. Only
+native scalar operations proven pure and free of failure obligations are
+eligible. Small exact integer and Boolean facts permit constant propagation;
+equal expressions in the same block may reuse a result; unused native pure
+calculations may be omitted. A native scalar expression in a loop header may
+move to its unique dominating entry edge when every operand is an invariant
+block parameter, including parameters forwarded unchanged through other loop
+blocks. Division, remainder, bounds checks, pattern
+matching, random draws, output, calls, transitions and cleanup retain their
+execution order. Floating arithmetic is never evaluated at compile time.
+LLVM's verified `default<O1>` through `default<O3>` passes may hoist other
+loop-invariant native arithmetic when its SSA operands and effects allow it.
+The choice trace still uses the original, unoptimized program identity.
+`--emit lowered -O1` shows the verified rewrites; `-O0` shows the original
+representation plan.
+
+On Linux with glibc, run:
+
+```sh
+python3 scripts/benchmark_aggregates_v050.py --compiler PATH/TO/kakoi --runtime PATH/TO/libkakoi_runtime.a --out aggregates.json
+```
+
+This records element access, repeated unique and shared array writes, record
+access and record writes at `-O0` and `-O2`. The JSON includes run time,
+peak RSS and successful allocator requests. The allocation counter runs in
+separate instrumented processes and includes process startup; it does not
+measure the number of live objects. Compare revisions on the same host and
+toolchain; shared runner timings are not a CI gate. The runtime tests also
+check aligned contiguous element addresses and pointer identity after a unique
+update, which verifies that the payload allocation is reused.
+
 ### v0.2.0 native portability foundations
 
 The native backend now selects the current host from seven descriptors:
