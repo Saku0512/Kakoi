@@ -4001,7 +4001,7 @@ booking = { path = "../booking" }
         assert_eq!(cycle.code, Some("DependencyCycle"));
         assert_eq!(cycle.phase, Some(4));
         assert!(cycle.span.is_some());
-        assert_eq!(cycle.file, lib.join("Kakoi.toml"));
+        assert_eq!(cycle.file, lib.join("Kakoi.toml").canonicalize().unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -4157,7 +4157,7 @@ booking = { path = "../booking" }
         assert_eq!(cycle.code, Some("DependencyCycle"));
         assert_eq!(cycle.phase, Some(4));
         assert!(cycle.span.is_some());
-        assert_eq!(cycle.file, root.join("src/b.koi"));
+        assert_eq!(cycle.file, root.join("src/b.koi").canonicalize().unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -4203,7 +4203,7 @@ booking = { path = "../booking" }
         let project = Project::load(&root.join("Kakoi.toml")).unwrap();
         let error = project.compose(Target::Main).unwrap_err();
         assert_eq!(error.code, Some("SyntaxError"));
-        assert_eq!(error.file, root.join("src/a.koi"));
+        assert_eq!(error.file, root.join("src/a.koi").canonicalize().unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 
