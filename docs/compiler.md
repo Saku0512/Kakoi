@@ -49,9 +49,14 @@ overwrites an existing manifest, source file, or `.gitignore`.
 
 Without a source argument, `check`, `build`, `run`, and `clean` search the
 current directory and its parents for the nearest `Kakoi.toml`.
-`--manifest-path PATH` selects one explicitly. `check` and `build` process the
-library, `src/main.koi`, and every `src/bin/NAME.koi`; `run` selects
-`src/main.koi`, or an additional executable with `--bin NAME`.
+`--manifest-path PATH` selects one explicitly. `check` processes the library,
+`src/main.koi`, every `src/bin/NAME.koi`, and every `tests/**/*.koi` integration
+test. It also validates inline `test fn` declarations. Tests can import public
+production declarations, and integration tests can additionally import public
+helpers below the package's explicit `tests` namespace. `build` excludes all
+test declarations and processes only production targets; `run` selects
+`src/main.koi`, or an additional executable with `--bin NAME`. v0.6.0 checks
+tests statically but does not execute them; the test runner is tracked by #295.
 
 Project executables are written atomically to `target/<target-name>` and
 internal fingerprints live under `target/.kakoi/`. `-o` remains a single-file

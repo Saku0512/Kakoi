@@ -31,7 +31,13 @@
 <li><code>kakoi build FILE -o OUTPUT</code> — 実行ファイルを生成します。</li>
 <li><code>kakoi fmt FILE</code> — Kakoi ソースを整形します。</li>
 <li><code>kakoi explain CODE</code> — 診断コードをオフラインで説明します。</li>
+<li><code>kakoi new hello_world</code> — <code>Kakoi.toml</code> と標準ソース配置を生成します。</li>
+<li><code>kakoi check</code> — 最寄りのプロジェクトにある本体、追加バイナリ、インラインテスト、<code>tests/**/*.koi</code> を検査します。</li>
+<li><code>kakoi build</code> — テスト宣言を除外してプロジェクト成果物を <code>target/</code> に生成します。</li>
+<li><code>kakoi run</code> — <code>src/main.koi</code> の非公開 <code>fn main()</code> を実行します。</li>
+<li><code>kakoi clean</code> — 選択したプロジェクトの <code>target/</code> だけを削除します。</li>
 </ul>
+<p>v0.6.0 のプロジェクト検査はテストを静的に検証しますが、まだ実行しません。テストランナーは #295 で追跡しています。</p>
 <h2 id="results-and-limits">結果と上限</h2>
 <p>終了コード 0 は成功、1 はソース拒否、2 は利用方法の誤り、3 は未対応コア、4 は資源上限による未完了、5 はドライバーまたは実行時の失敗です。正確な上限と診断順序は英語版完全リファレンスに掲載しています。</p>
 </article>

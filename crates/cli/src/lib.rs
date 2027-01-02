@@ -391,7 +391,9 @@ pub fn main_run(tool: &str) -> ExitCode {
     let result = match dispatch(tool, &mut json, &mut file) {
         Ok(code) => ExitCode::from(code),
         Err((code, msg)) => {
-            diagnostics::driver(json, file.as_deref(), code, &msg);
+            if msg != diagnostics::REPORTED_ERROR {
+                diagnostics::driver(json, file.as_deref(), code, &msg);
+            }
             ExitCode::from(code)
         }
     };

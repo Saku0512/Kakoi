@@ -1,5 +1,7 @@
 use semver::Version;
+use std::io::Write as _;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     ffi::OsString,
     fmt, fs, io,
@@ -18,6 +20,8 @@ pub(crate) struct ProjectError {
     pub file: PathBuf,
     pub span: Option<Range<usize>>,
     pub message: String,
+    pub code: Option<&'static str>,
+    pub phase: Option<u8>,
 }
 
 impl ProjectError {
@@ -30,6 +34,18 @@ impl ProjectError {
             file: file.into(),
             span,
             message: message.into(),
+            code: None,
+            phase: None,
+        }
+    }
+
+    fn source(file: impl Into<PathBuf>, diagnostic: kakoi_core::Diagnostic) -> Self {
+        Self {
+            file: file.into(),
+            span: Some(diagnostic.span.0..diagnostic.span.1),
+            message: diagnostic.message,
+            code: Some(diagnostic.code),
+            phase: (diagnostic.phase != 0).then_some(diagnostic.phase),
         }
     }
 
@@ -291,6 +307,20 @@ impl PackageGraph {
         }
         let source = fs::read_to_string(&path).map_err(|error| ProjectError::io(&path, error))?;
         let manifest = parse_manifest(path.clone(), &source)?;
+        let root = path.parent().expect("manifest has parent");
+        for reserved in [root.join("src/tests.koi"), root.join("src/tests")] {
+            match fs::symlink_metadata(&reserved) {
+                Ok(_) => {
+                    return Err(ProjectError::new(
+                        reserved,
+                        None,
+                        "src/tests.koi and src/tests/ are reserved for the test namespace",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ProjectError::io(reserved, error)),
+            }
+        }
         if let Some(prior) = self.names.get(&manifest.package.name) {
             if prior != &path {
                 return Err(ProjectError::new(
@@ -556,6 +586,9 @@ struct Declaration {
     name: String,
     public: bool,
     private_fields: Option<BTreeSet<String>>,
+    parameter_types: Vec<String>,
+    result_type: Option<String>,
+    alias_type: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -568,6 +601,7 @@ struct Surface {
     declarations: BTreeMap<String, Declaration>,
     public_spans: Vec<Range<usize>>,
     test_spans: Vec<Range<usize>>,
+    member_spans: Vec<Range<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -575,6 +609,7 @@ struct ResolvedUse {
     binding: String,
     target: ModuleId,
     symbol: Option<String>,
+    span: Range<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -583,11 +618,51 @@ struct ModuleRecord {
     imports: Vec<ResolvedUse>,
 }
 
+fn private_struct_identity(
+    record: &ModuleRecord,
+    records: &BTreeMap<ModuleId, ModuleRecord>,
+    name: &str,
+) -> Option<(BTreeSet<String>, String)> {
+    fn resolve(
+        record: &ModuleRecord,
+        records: &BTreeMap<ModuleId, ModuleRecord>,
+        name: &str,
+        active: &mut BTreeSet<(ModuleId, String)>,
+    ) -> Option<(BTreeSet<String>, String)> {
+        if !active.insert((record.surface.id.clone(), name.to_owned())) {
+            return None;
+        }
+        if let Some(declaration) = record.surface.declarations.get(name) {
+            if let Some(fields) = declaration
+                .private_fields
+                .as_ref()
+                .filter(|fields| !fields.is_empty())
+            {
+                return Some((fields.clone(), record.surface.id.label()));
+            }
+            if let Some(base) = &declaration.alias_type
+                && let Some(identity) = resolve(record, records, base, active)
+            {
+                return Some(identity);
+            }
+        }
+        let import = record
+            .imports
+            .iter()
+            .find(|import| import.binding == name)?;
+        let symbol = import.symbol.as_ref()?;
+        resolve(records.get(&import.target)?, records, symbol, active)
+    }
+
+    resolve(record, records, name, &mut BTreeSet::new())
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Target {
     Main,
     Bin(String),
     Library,
+    Test(String),
 }
 
 #[derive(Debug)]
@@ -603,10 +678,234 @@ pub(crate) struct ProjectUnit {
     pub package: String,
     pub module: String,
     pub source: String,
+    map: Vec<SourceMapSegment>,
+}
+
+#[derive(Debug)]
+struct SourceMapSegment {
+    generated: Range<usize>,
+    original: Range<usize>,
+}
+
+#[derive(Debug)]
+struct RewrittenSource {
+    source: String,
+    map: Vec<SourceMapSegment>,
+}
+
+fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec<Range<usize>>> {
+    let mut braces = BTreeMap::new();
+    let mut stack = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token.raw {
+            "{" => stack.push(index),
+            "}" => {
+                if let Some(open) = stack.pop() {
+                    braces.insert(open, index);
+                }
+            }
+            _ => {}
+        }
+    }
+    let enclosing_end = |index: usize| {
+        braces
+            .iter()
+            .filter(|(open, close)| **open < index && index < **close)
+            .max_by_key(|(open, _)| **open)
+            .map(|(_, close)| tokens[*close].span.0)
+            .unwrap_or_else(|| tokens.last().map_or(0, |token| token.span.1))
+    };
+    let mut ranges = BTreeMap::<String, Vec<Range<usize>>>::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.raw == "fn" {
+            let Some(open_paren) = (index + 2..tokens.len()).find(|&i| tokens[i].raw == "(") else {
+                continue;
+            };
+            let mut parens = 1usize;
+            let mut close_paren = open_paren + 1;
+            while close_paren < tokens.len() && parens > 0 {
+                match tokens[close_paren].raw {
+                    "(" => parens += 1,
+                    ")" => parens -= 1,
+                    _ => {}
+                }
+                close_paren += 1;
+            }
+            let Some(body) = (close_paren..tokens.len()).find(|&i| tokens[i].raw == "{") else {
+                continue;
+            };
+            let Some(&close) = braces.get(&body) else {
+                continue;
+            };
+            for cursor in open_paren + 1..close_paren.saturating_sub(1) {
+                if tokens[cursor].kind == kakoi_core::Kind::Word
+                    && tokens.get(cursor + 1).is_some_and(|next| next.raw == ":")
+                    && (cursor == open_paren + 1
+                        || tokens.get(cursor - 1).is_some_and(|prior| prior.raw == ","))
+                {
+                    ranges
+                        .entry(tokens[cursor].raw.to_owned())
+                        .or_default()
+                        .push(tokens[body].span.1..tokens[close].span.0);
+                }
+            }
+        } else if token.raw == "let" {
+            let mut name = index + 1;
+            if tokens.get(name).is_some_and(|next| next.raw == "mut") {
+                name += 1;
+            }
+            let Some(binding) = tokens
+                .get(name)
+                .filter(|token| token.kind == kakoi_core::Kind::Word)
+            else {
+                continue;
+            };
+            let start = (name + 1..tokens.len())
+                .find(|&cursor| tokens[cursor].raw == ";")
+                .map_or(binding.span.1, |cursor| tokens[cursor].span.1);
+            ranges
+                .entry(binding.raw.to_owned())
+                .or_default()
+                .push(start..enclosing_end(index));
+        } else if token.raw == "for"
+            && tokens.get(index + 1).is_some_and(|next| next.raw == "(")
+            && let Some(binding) = tokens
+                .get(index + 2)
+                .filter(|token| token.kind == kakoi_core::Kind::Word)
+            && let Some(body) = (index + 3..tokens.len()).find(|&i| tokens[i].raw == "{")
+            && let Some(&close) = braces.get(&body)
+        {
+            ranges
+                .entry(binding.raw.to_owned())
+                .or_default()
+                .push(tokens[body].span.1..tokens[close].span.0);
+        }
+    }
+    ranges
+}
+
+fn wrapped_word_before(tokens: &[&kakoi_core::Token<'_>], end: usize) -> Option<usize> {
+    let last = end.checked_sub(1)?;
+    if tokens[last].kind == kakoi_core::Kind::Word {
+        return Some(last);
+    }
+    if tokens[last].raw != ")" {
+        return None;
+    }
+
+    let mut depth = 0usize;
+    for open in (0..=last).rev() {
+        match tokens[open].raw {
+            ")" => depth += 1,
+            "(" => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    if open > 0 && tokens[open - 1].kind == kakoi_core::Kind::Word {
+                        return (tokens[open - 1].raw == "base")
+                            .then(|| wrapped_word_in(tokens, open + 1, last))
+                            .flatten();
+                    }
+                    return wrapped_word_in(tokens, open + 1, last);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn wrapped_word_in(tokens: &[&kakoi_core::Token<'_>], start: usize, end: usize) -> Option<usize> {
+    if end == start + 1 && tokens[start].kind == kakoi_core::Kind::Word {
+        return Some(start);
+    }
+    if end >= start + 4
+        && tokens[start].raw == "base"
+        && tokens[start + 1].raw == "("
+        && tokens[end - 1].raw == ")"
+    {
+        return wrapped_word_in(tokens, start + 2, end - 1);
+    }
+    if end <= start + 1 || tokens[start].raw != "(" || tokens[end - 1].raw != ")" {
+        return None;
+    }
+
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate().take(end).skip(start) {
+        match token.raw {
+            "(" => depth += 1,
+            ")" => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 && index != end - 1 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    (depth == 0)
+        .then(|| wrapped_word_in(tokens, start + 1, end - 1))
+        .flatten()
+}
+
+fn grouping_parenthesis(tokens: &[&kakoi_core::Token<'_>], open: usize) -> bool {
+    if open == 0 {
+        return true;
+    }
+    let previous = tokens[open - 1];
+    previous.kind != kakoi_core::Kind::Word && !matches!(previous.raw, ")" | "]" | "}")
+}
+
+impl ProjectUnit {
+    fn localize(&self, span: kakoi_core::Span) -> kakoi_core::Span {
+        let local = kakoi_core::Span(
+            span.0.saturating_sub(self.generated.start),
+            span.1.saturating_sub(self.generated.start),
+        );
+        kakoi_core::Span(
+            self.map_offset(local.0, false),
+            self.map_offset(local.1, true),
+        )
+    }
+
+    fn map_offset(&self, offset: usize, end: bool) -> usize {
+        let segment = self
+            .map
+            .iter()
+            .find(|segment| {
+                segment.generated.contains(&offset) || (end && offset == segment.generated.end)
+            })
+            .or_else(|| self.map.last());
+        let Some(segment) = segment else {
+            return offset.min(self.source.len());
+        };
+        if segment.generated.len() == segment.original.len() {
+            return (segment.original.start
+                + offset
+                    .saturating_sub(segment.generated.start)
+                    .min(segment.original.len()))
+            .min(self.source.len());
+        }
+        if end {
+            segment.original.end.min(self.source.len())
+        } else {
+            segment.original.start.min(self.source.len())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ProjectDiagnostic {
+    file: PathBuf,
+    source: String,
+    package: String,
+    module: String,
+    diagnostic: kakoi_core::Diagnostic,
+    cross_file: Vec<crate::diagnostics::ProjectRelated>,
 }
 
 impl CompiledProject {
-    fn report(&self, errors: &[kakoi_core::Diagnostic], json: bool) {
+    fn localized(&self, errors: &[kakoi_core::Diagnostic]) -> Vec<ProjectDiagnostic> {
+        let mut diagnostics = Vec::new();
         for error in errors {
             let Some(unit) = self
                 .units
@@ -617,32 +916,53 @@ impl CompiledProject {
                 continue;
             };
             let mut localized = error.clone();
-            let start = unit.generated.start;
-            localized.span.0 = localized
-                .span
-                .0
-                .saturating_sub(start)
-                .min(unit.source.len());
-            localized.span.1 = localized
-                .span
-                .1
-                .saturating_sub(start)
-                .min(unit.source.len());
+            localized.span = unit.localize(localized.span);
+            let mut cross_file = Vec::new();
             localized.related.retain_mut(|related| {
-                if !unit.generated.contains(&related.span.0) {
+                let Some(related_unit) = self
+                    .units
+                    .iter()
+                    .find(|candidate| candidate.generated.contains(&related.span.0))
+                else {
                     return false;
+                };
+                let span = related_unit.localize(related.span);
+                if related_unit.generated == unit.generated {
+                    related.span = span;
+                    true
+                } else {
+                    cross_file.push(crate::diagnostics::ProjectRelated {
+                        file: related_unit.file.clone(),
+                        package: related_unit.package.clone(),
+                        module: related_unit.module.clone(),
+                        span,
+                        message: related.message.clone(),
+                    });
+                    false
                 }
-                related.span.0 = related.span.0.saturating_sub(start).min(unit.source.len());
-                related.span.1 = related.span.1.saturating_sub(start).min(unit.source.len());
-                true
             });
+            diagnostics.push(ProjectDiagnostic {
+                file: unit.file.clone(),
+                source: unit.source.clone(),
+                package: unit.package.clone(),
+                module: unit.module.clone(),
+                diagnostic: localized,
+                cross_file,
+            });
+        }
+        diagnostics
+    }
+
+    fn report(&self, errors: &[kakoi_core::Diagnostic], json: bool) {
+        for diagnostic in self.localized(errors) {
             let _ = crate::diagnostics::report_project(
-                &unit.file,
-                unit.source.as_bytes(),
-                &[localized],
+                &diagnostic.file,
+                diagnostic.source.as_bytes(),
+                std::slice::from_ref(&diagnostic.diagnostic),
                 json,
-                &unit.package,
-                &unit.module,
+                &diagnostic.package,
+                &diagnostic.module,
+                &diagnostic.cross_file,
             );
         }
     }
@@ -651,15 +971,126 @@ impl CompiledProject {
 #[derive(Debug)]
 pub(crate) struct Project {
     graph: PackageGraph,
+    surface_cache: RefCell<HashMap<PathBuf, Surface>>,
 }
 
 impl Project {
     pub(crate) fn load(manifest: &Path) -> Result<Self, ProjectError> {
-        PackageGraph::load(manifest).map(|graph| Self { graph })
+        let project = Self {
+            graph: PackageGraph::load(manifest)?,
+            surface_cache: RefCell::new(HashMap::new()),
+        };
+        project.validate_all_source_identities()?;
+        Ok(project)
     }
 
     fn root_manifest(&self) -> &Manifest {
         &self.graph.packages[&self.graph.root]
+    }
+
+    fn validate_all_source_identities(&self) -> Result<(), ProjectError> {
+        let mut identities = BTreeMap::new();
+        for manifest in self.graph.packages.values() {
+            let package_root = manifest.path.parent().expect("manifest parent");
+            for source_root in [package_root.join("src"), package_root.join("tests")] {
+                let metadata = match fs::symlink_metadata(&source_root) {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(ProjectError::io(&source_root, error)),
+                };
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(ProjectError::new(
+                        source_root,
+                        None,
+                        "source roots must be regular, non-symlink directories",
+                    ));
+                }
+                let mut pending = vec![source_root];
+                while let Some(directory) = pending.pop() {
+                    let mut entries = fs::read_dir(&directory)
+                        .map_err(|error| ProjectError::io(&directory, error))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|error| ProjectError::io(&directory, error))?;
+                    entries.sort_by_key(|entry| entry.file_name());
+                    for entry in entries {
+                        let path = entry.path();
+                        let metadata = fs::symlink_metadata(&path)
+                            .map_err(|error| ProjectError::io(&path, error))?;
+                        if metadata.file_type().is_symlink() {
+                            return Err(ProjectError::new(
+                                path,
+                                None,
+                                "source files and directories must not be symlinks",
+                            ));
+                        }
+                        if metadata.is_dir() {
+                            pending.push(path);
+                        } else if metadata.is_file()
+                            && path.extension().and_then(|extension| extension.to_str())
+                                == Some("koi")
+                        {
+                            self.validate_source_path(manifest, &path)?;
+                            let snapshot = kakoi_platform::snapshot(&path)
+                                .map_err(|error| ProjectError::io(&path, error))?;
+                            if let Some(first) = identities.insert(snapshot.identity, path.clone())
+                                && first != path
+                            {
+                                return Err(ProjectError::new(
+                                    &path,
+                                    None,
+                                    format!(
+                                        "one physical source file is used by both '{}' and '{}'",
+                                        first.display(),
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn diagnostic_context(&self, path: &Path) -> Option<(PathBuf, String, String)> {
+        let manifest = self
+            .graph
+            .packages
+            .values()
+            .filter(|manifest| path.starts_with(manifest.path.parent().expect("manifest parent")))
+            .max_by_key(|manifest| {
+                manifest
+                    .path
+                    .parent()
+                    .expect("manifest parent")
+                    .components()
+                    .count()
+            })?;
+        let root = manifest.path.parent().expect("manifest parent");
+        let relative = path.strip_prefix(root).ok()?.to_path_buf();
+        let components = relative
+            .iter()
+            .map(|component| component.to_str())
+            .collect::<Option<Vec<_>>>()?;
+        let module = match components.as_slice() {
+            ["src", "lib.koi"] => String::new(),
+            ["src", "main.koi"] => "main".to_owned(),
+            ["src", "bin", name] => format!("bin::{}", name.strip_suffix(".koi")?),
+            ["src", rest @ .., name] if name.ends_with(".koi") => rest
+                .iter()
+                .copied()
+                .chain(std::iter::once(name.strip_suffix(".koi")?))
+                .collect::<Vec<_>>()
+                .join("::"),
+            ["tests", rest @ .., name] if name.ends_with(".koi") => std::iter::once("tests")
+                .chain(rest.iter().copied())
+                .chain(std::iter::once(name.strip_suffix(".koi")?))
+                .collect::<Vec<_>>()
+                .join("::"),
+            _ => return None,
+        };
+        Some((relative, manifest.package.name.clone(), module))
     }
 
     fn manifest_fingerprint(&self) -> Result<u64, ProjectError> {
@@ -674,7 +1105,7 @@ impl Project {
         Ok(kakoi_core::sampling::trace_fingerprint(&bytes))
     }
 
-    fn target_surface(&self, target: &Target) -> Result<Surface, ProjectError> {
+    fn target_location(&self, target: &Target) -> Result<(PathBuf, String), ProjectError> {
         let manifest = self.root_manifest();
         let root = manifest.path.parent().expect("manifest parent");
         let (relative, module) = match target {
@@ -693,8 +1124,19 @@ impl Project {
                     format!("bin::{name}"),
                 )
             }
+            Target::Test(name) => (
+                PathBuf::from("tests")
+                    .join(name.replace("::", "/"))
+                    .with_extension("koi"),
+                format!("tests::{name}"),
+            ),
         };
-        let path = root.join(relative);
+        Ok((root.join(relative), module))
+    }
+
+    fn target_surface(&self, target: &Target) -> Result<Surface, ProjectError> {
+        let manifest = self.root_manifest();
+        let (path, module) = self.target_location(target)?;
         self.read_surface(manifest, module, path)
     }
 
@@ -704,6 +1146,68 @@ impl Project {
 
     fn compose_for_check(&self, target: Target) -> Result<CompiledProject, ProjectError> {
         self.compose_mode(target, true)
+    }
+
+    fn import_findings_for_check(&self, target: &Target) -> Vec<ProjectError> {
+        let root = match self.target_surface(target) {
+            Ok(root) => root,
+            Err(error) => return vec![error],
+        };
+        let root_id = root.id.clone();
+        let mut surfaces = BTreeMap::from([(root_id.clone(), root)]);
+        let mut completed = BTreeSet::new();
+        let mut active = Vec::new();
+        let mut findings = Vec::new();
+        self.collect_import_findings(
+            &root_id,
+            &mut surfaces,
+            &mut completed,
+            &mut active,
+            &mut findings,
+        );
+        findings
+    }
+
+    fn collect_import_findings(
+        &self,
+        id: &ModuleId,
+        surfaces: &mut BTreeMap<ModuleId, Surface>,
+        completed: &mut BTreeSet<ModuleId>,
+        active: &mut Vec<ModuleId>,
+        findings: &mut Vec<ProjectError>,
+    ) {
+        if let Some(start) = active.iter().position(|entry| entry == id) {
+            let mut cycle = active[start..]
+                .iter()
+                .map(ModuleId::label)
+                .collect::<Vec<_>>();
+            cycle.push(id.label());
+            findings.push(ProjectError::new(
+                &surfaces[id].path,
+                None,
+                format!("module import cycle: {}", cycle.join(" -> ")),
+            ));
+            return;
+        }
+        if completed.contains(id) {
+            return;
+        }
+        active.push(id.clone());
+        let surface = surfaces[id].clone();
+        for usage in &surface.uses {
+            match self.resolve_use(&surface, usage, surfaces) {
+                Ok(resolved) => self.collect_import_findings(
+                    &resolved.target,
+                    surfaces,
+                    completed,
+                    active,
+                    findings,
+                ),
+                Err(error) => findings.push(error),
+            }
+        }
+        active.pop();
+        completed.insert(id.clone());
     }
 
     fn compose_mode(
@@ -730,6 +1234,22 @@ impl Project {
         let mut records = BTreeMap::new();
         let mut active = Vec::new();
         self.visit(&root_id, &mut surfaces, &mut records, &mut active)?;
+        let mut identities = BTreeMap::new();
+        for record in records.values() {
+            let snapshot = kakoi_platform::snapshot(&record.surface.path)
+                .map_err(|error| ProjectError::io(&record.surface.path, error))?;
+            if let Some(first) = identities.insert(snapshot.identity, record.surface.path.clone()) {
+                return Err(ProjectError::new(
+                    &record.surface.path,
+                    None,
+                    format!(
+                        "one physical source file is used by both '{}' and '{}'",
+                        first.display(),
+                        record.surface.path.display()
+                    ),
+                ));
+            }
+        }
 
         let all_words = records
             .values()
@@ -751,16 +1271,30 @@ impl Project {
             .values()
             .flat_map(|record| {
                 record.surface.declarations.values().map(|declaration| {
-                    let module = if record.surface.id.module.is_empty() {
-                        "root".to_owned()
-                    } else {
-                        record.surface.id.module.replace("::", "_")
-                    };
+                    let package = &record.surface.id.package;
+                    let components = record
+                        .surface
+                        .id
+                        .module
+                        .split("::")
+                        .filter(|component| !component.is_empty())
+                        .collect::<Vec<_>>();
+                    let module = components.iter().fold(
+                        format!("m{}", components.len()),
+                        |mut encoded, component| {
+                            encoded.push_str(&format!("_{}_{component}", component.len()));
+                            encoded
+                        },
+                    );
                     (
                         (record.surface.id.clone(), declaration.name.clone()),
                         format!(
-                            "{prefix}{}_{}_{}",
-                            record.surface.id.package, module, declaration.name
+                            "{prefix}p{}_{}_{}_d{}_{}",
+                            package.len(),
+                            package,
+                            module,
+                            declaration.name.len(),
+                            declaration.name,
                         ),
                     )
                 })
@@ -779,10 +1313,16 @@ impl Project {
         });
         for id in ordered {
             let record = &records[&id];
-            let keep_main = id == root_id && !matches!(target, Target::Library);
-            let rewritten = self.rewrite(record, &records, &canonical, keep_main, include_tests)?;
+            let keep_main = id == root_id && matches!(target, Target::Main | Target::Bin(_));
+            let rewritten = self.rewrite(
+                record,
+                &records,
+                &canonical,
+                keep_main,
+                include_tests && id.package == root_id.package,
+            )?;
             let start = source.len();
-            source.push_str(&rewritten);
+            source.push_str(&rewritten.source);
             let end = source.len();
             source.push('\n');
             let manifest = &self.graph.packages[&record.surface.manifest];
@@ -797,7 +1337,8 @@ impl Project {
                 file,
                 package: id.package.clone(),
                 module: id.module.clone(),
-                source: rewritten,
+                source: record.surface.source.clone(),
+                map: rewritten.map,
             });
         }
         Ok(CompiledProject { source, units })
@@ -806,11 +1347,26 @@ impl Project {
     pub(crate) fn standard_targets(&self) -> Result<Vec<Target>, ProjectError> {
         let manifest = self.root_manifest();
         let root = manifest.path.parent().expect("manifest parent");
+        for reserved in [root.join("src/tests.koi"), root.join("src/tests")] {
+            match fs::symlink_metadata(&reserved) {
+                Ok(_) => {
+                    return Err(ProjectError::new(
+                        reserved,
+                        None,
+                        "src/tests.koi and src/tests/ are reserved for the test namespace",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ProjectError::io(reserved, error)),
+            }
+        }
         let mut targets = Vec::new();
-        if root.join("src/lib.koi").exists() {
+        let has_library = root.join("src/lib.koi").exists();
+        let has_main = root.join("src/main.koi").exists();
+        if has_library {
             targets.push(Target::Library);
         }
-        if root.join("src/main.koi").exists() {
+        if has_main {
             targets.push(Target::Main);
         }
         let bins = root.join("src/bin");
@@ -835,10 +1391,29 @@ impl Project {
                         format!("invalid executable target name '{name}'"),
                     ));
                 }
+                if root.join("src/main.koi").exists() && name == manifest.package.name {
+                    return Err(ProjectError::new(
+                        &path,
+                        None,
+                        format!(
+                            "binary target '{name}' conflicts with the default executable artifact"
+                        ),
+                    ));
+                }
                 names.push(name.to_owned());
             }
             names.sort();
             targets.extend(names.into_iter().map(Target::Bin));
+        }
+        let has_executable = targets
+            .iter()
+            .any(|target| matches!(target, Target::Main | Target::Bin(_)));
+        if !has_main && has_executable {
+            return Err(ProjectError::new(
+                &manifest.path,
+                None,
+                "src/main.koi is required for executable projects",
+            ));
         }
         if targets.is_empty() {
             return Err(ProjectError::new(
@@ -847,6 +1422,143 @@ impl Project {
                 "project has no standard source target",
             ));
         }
+        self.validate_target_identities(&targets)?;
+        Ok(targets)
+    }
+
+    fn require_run_target(&self, target: &Target) -> Result<(), ProjectError> {
+        let available = self.standard_targets()?;
+        let present = available.iter().any(|candidate| match (candidate, target) {
+            (Target::Main, Target::Main) => true,
+            (Target::Bin(left), Target::Bin(right)) => left == right,
+            _ => false,
+        });
+        if present {
+            return Ok(());
+        }
+        let message = match target {
+            Target::Main => {
+                "project has no default executable target; src/main.koi is required for kakoi run"
+                    .to_owned()
+            }
+            Target::Bin(name) => {
+                format!("requested executable target '{name}' was not found at src/bin/{name}.koi")
+            }
+            Target::Library | Target::Test(_) => unreachable!(),
+        };
+        Err(ProjectError::new(&self.root_manifest().path, None, message))
+    }
+
+    fn validate_target_identities(&self, targets: &[Target]) -> Result<(), ProjectError> {
+        let mut identities = BTreeMap::new();
+        for target in targets {
+            let (path, _) = self.target_location(target)?;
+            self.validate_source_path(self.root_manifest(), &path)?;
+            let snapshot =
+                kakoi_platform::snapshot(&path).map_err(|error| ProjectError::io(&path, error))?;
+            if let Some(first) = identities.insert(snapshot.identity, path.clone()) {
+                return Err(ProjectError::new(
+                    &path,
+                    None,
+                    format!(
+                        "one physical source file is used by both '{}' and '{}'",
+                        first.display(),
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_targets(&self) -> Result<Vec<Target>, ProjectError> {
+        let mut targets = self.standard_targets()?;
+        let manifest = self.root_manifest();
+        let tests = manifest
+            .path
+            .parent()
+            .expect("manifest parent")
+            .join("tests");
+        if tests.exists() {
+            let mut pending = vec![(tests.clone(), Vec::<String>::new())];
+            let mut discovered = Vec::new();
+            while let Some((directory, components)) = pending.pop() {
+                let metadata = fs::symlink_metadata(&directory)
+                    .map_err(|error| ProjectError::io(&directory, error))?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(ProjectError::new(
+                        &directory,
+                        None,
+                        "test source directories must be regular, non-symlink directories",
+                    ));
+                }
+                let mut entries = fs::read_dir(&directory)
+                    .map_err(|error| ProjectError::io(&directory, error))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| ProjectError::io(&directory, error))?;
+                entries.sort_by_key(|entry| entry.file_name());
+                for entry in entries.into_iter().rev() {
+                    let path = entry.path();
+                    let metadata = fs::symlink_metadata(&path)
+                        .map_err(|error| ProjectError::io(&path, error))?;
+                    if metadata.file_type().is_symlink() {
+                        return Err(ProjectError::new(
+                            &path,
+                            None,
+                            "test sources must not be symlinks",
+                        ));
+                    }
+                    if metadata.is_dir() {
+                        let name =
+                            path.file_name()
+                                .and_then(|name| name.to_str())
+                                .ok_or_else(|| {
+                                    ProjectError::new(
+                                        &path,
+                                        None,
+                                        "test directory names must be UTF-8",
+                                    )
+                                })?;
+                        if !package_name(name) {
+                            return Err(ProjectError::new(
+                                &path,
+                                None,
+                                format!("invalid test module path component '{name}'"),
+                            ));
+                        }
+                        let mut child = components.clone();
+                        child.push(name.to_owned());
+                        pending.push((path, child));
+                    } else if metadata.is_file()
+                        && path.extension().and_then(|value| value.to_str()) == Some("koi")
+                    {
+                        let name =
+                            path.file_stem()
+                                .and_then(|name| name.to_str())
+                                .ok_or_else(|| {
+                                    ProjectError::new(
+                                        &path,
+                                        None,
+                                        "test module names must be UTF-8",
+                                    )
+                                })?;
+                        if !package_name(name) {
+                            return Err(ProjectError::new(
+                                &path,
+                                None,
+                                format!("invalid test module path component '{name}'"),
+                            ));
+                        }
+                        let mut child = components.clone();
+                        child.push(name.to_owned());
+                        discovered.push(child.join("::"));
+                    }
+                }
+            }
+            discovered.sort();
+            targets.extend(discovered.into_iter().map(Target::Test));
+        }
+        self.validate_target_identities(&targets)?;
         Ok(targets)
     }
 
@@ -923,12 +1635,46 @@ impl Project {
                 .map_err(|error| ProjectError::io(&from_manifest.path, error))?
         };
         let manifest = &self.graph.packages[&package_manifest];
+        if package_manifest != from.manifest {
+            let library = manifest
+                .path
+                .parent()
+                .expect("manifest parent")
+                .join("src/lib.koi");
+            if !self.source_exists(manifest, &library)? {
+                return Err(ProjectError::new(
+                    &from.path,
+                    Some(usage.span.clone()),
+                    format!(
+                        "dependency package '{}' has no src/lib.koi library root",
+                        manifest.package.name
+                    ),
+                ));
+            }
+        }
         let tail = &usage.path[1..];
         if tail.is_empty() {
             return Err(ProjectError::new(
                 &from.path,
                 Some(usage.span.clone()),
                 "an import must name a module or declaration",
+            ));
+        }
+        if matches!(tail.first().map(String::as_str), Some("main" | "bin")) {
+            return Err(ProjectError::new(
+                &from.path,
+                Some(usage.span.clone()),
+                "executable roots under src/main.koi and src/bin/ are not importable modules",
+            ));
+        }
+        if tail.first().is_some_and(|component| component == "tests")
+            && (manifest.package.name != from_manifest.package.name
+                || !from.id.module.starts_with("tests::"))
+        {
+            return Err(ProjectError::new(
+                &from.path,
+                Some(usage.span.clone()),
+                "the test namespace is available only to tests in the same root package",
             ));
         }
 
@@ -1020,6 +1766,7 @@ impl Project {
             binding,
             target: id,
             symbol,
+            span: usage.span.clone(),
         })
     }
 
@@ -1039,7 +1786,12 @@ impl Project {
                 ));
             }
         }
-        let root = manifest.path.parent().expect("manifest parent").join("src");
+        let project = manifest.path.parent().expect("manifest parent");
+        let (root, components) = if components.first().is_some_and(|part| part == "tests") {
+            (project.join("tests"), &components[1..])
+        } else {
+            (project.join("src"), components)
+        };
         if components.is_empty() {
             Ok(root.join("lib.koi"))
         } else {
@@ -1068,8 +1820,43 @@ impl Project {
         let relative = path
             .strip_prefix(project_root)
             .map_err(|_| ProjectError::new(path, None, "source path escaped its package root"))?;
+        let components = relative.components().collect::<Vec<_>>();
+        for (index, component) in components.iter().enumerate().skip(1) {
+            let value = if index + 1 == components.len() {
+                Path::new(component.as_os_str())
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+            } else {
+                component.as_os_str().to_str()
+            };
+            if value.is_none_or(|value| !package_name(value)) {
+                return Err(ProjectError::new(
+                    path,
+                    None,
+                    format!(
+                        "source path component '{}' must use lowercase package-name syntax",
+                        component.as_os_str().to_string_lossy()
+                    ),
+                ));
+            }
+        }
         let mut current = project_root.to_path_buf();
         for component in relative.components() {
+            let requested = component.as_os_str();
+            let exact = fs::read_dir(&current)
+                .map_err(|error| ProjectError::io(&current, error))?
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name() == requested);
+            if !exact {
+                return Err(ProjectError::new(
+                    path,
+                    None,
+                    format!(
+                        "source path component '{}' does not match its directory entry exactly",
+                        requested.to_string_lossy()
+                    ),
+                ));
+            }
             current.push(component);
             let metadata = fs::symlink_metadata(&current)
                 .map_err(|error| ProjectError::io(&current, error))?;
@@ -1102,9 +1889,13 @@ impl Project {
     ) -> Result<Surface, ProjectError> {
         self.validate_source_path(manifest, &path)?;
         let source = fs::read_to_string(&path).map_err(|error| ProjectError::io(&path, error))?;
-        let tokens = kakoi_core::scan(source.as_bytes()).map_err(|error| {
-            ProjectError::new(&path, Some(error.span.0..error.span.1), error.message)
-        })?;
+        if let Some(surface) = self.surface_cache.borrow().get(&path)
+            && surface.source == source
+        {
+            return Ok(surface.clone());
+        }
+        let tokens = kakoi_core::scan(source.as_bytes())
+            .map_err(|error| ProjectError::source(&path, error))?;
         let tokens = tokens
             .iter()
             .filter(|token| !matches!(token.kind, kakoi_core::Kind::Trivia | kakoi_core::Kind::End))
@@ -1113,6 +1904,7 @@ impl Project {
         let mut declarations = BTreeMap::new();
         let mut public_spans = Vec::new();
         let mut test_spans = Vec::new();
+        let mut member_spans = Vec::new();
         let mut depth = 0usize;
         let mut seen_declaration = false;
         let mut index = 0usize;
@@ -1123,6 +1915,26 @@ impl Project {
                 && tokens.get(index + 1).is_some_and(|next| next.raw == "fn")
             {
                 seen_declaration = true;
+                let Some(name) = tokens
+                    .get(index + 2)
+                    .filter(|token| token.kind == kakoi_core::Kind::Word)
+                else {
+                    return Err(ProjectError::new(
+                        &path,
+                        Some(token.span.0..token.span.1),
+                        "expected a test function name",
+                    ));
+                };
+                declarations
+                    .entry(name.raw.to_owned())
+                    .or_insert(Declaration {
+                        name: name.raw.to_owned(),
+                        public: false,
+                        private_fields: None,
+                        parameter_types: Vec::new(),
+                        result_type: None,
+                        alias_type: None,
+                    });
                 let Some(open) =
                     (index + 2..tokens.len()).find(|&cursor| tokens[cursor].raw == "{")
                 else {
@@ -1245,6 +2057,9 @@ impl Project {
                                 name: name.raw.to_owned(),
                                 public,
                                 private_fields: None,
+                                parameter_types: Vec::new(),
+                                result_type: None,
+                                alias_type: None,
                             });
                     } else if public {
                         return Err(ProjectError::new(
@@ -1261,6 +2076,49 @@ impl Project {
                 _ => {}
             }
             index += 1;
+        }
+        for index in 0..tokens.len().saturating_sub(4) {
+            let keyword = index + usize::from(tokens[index].raw == "pub");
+            if tokens.get(keyword).is_none_or(|token| token.raw != "fn") {
+                continue;
+            }
+            let Some(name) = tokens.get(keyword + 1) else {
+                continue;
+            };
+            if tokens.get(keyword + 2).is_none_or(|token| token.raw != "(") {
+                continue;
+            }
+            let mut parameter_types = Vec::new();
+            let mut depth = 1usize;
+            let mut cursor = keyword + 3;
+            while cursor < tokens.len() && depth > 0 {
+                match tokens[cursor].raw {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    ":" if depth == 1 => {
+                        if let Some(parameter_type) = tokens
+                            .get(cursor + 1)
+                            .filter(|token| token.kind == kakoi_core::Kind::Word)
+                        {
+                            parameter_types.push(parameter_type.raw.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            let result_type = if tokens.get(cursor).is_some_and(|token| token.raw == "->") {
+                tokens
+                    .get(cursor + 1)
+                    .filter(|token| token.kind == kakoi_core::Kind::Word)
+                    .map(|token| token.raw.to_owned())
+            } else {
+                None
+            };
+            if let Some(declaration) = declarations.get_mut(name.raw) {
+                declaration.parameter_types = parameter_types;
+                declaration.result_type = result_type;
+            }
         }
         for index in 0..tokens.len().saturating_sub(5) {
             let keyword = if tokens[index].raw == "pub" {
@@ -1293,9 +2151,11 @@ impl Project {
                         && tokens
                             .get(field_index + 1)
                             .is_some_and(|token| token.raw == ":")
-                        && !public
                     {
-                        private_fields.insert(tokens[field_index].raw.to_owned());
+                        member_spans.push(tokens[field_index].span.0..tokens[field_index].span.1);
+                        if !public {
+                            private_fields.insert(tokens[field_index].raw.to_owned());
+                        }
                     }
                 }
                 match tokens[cursor].raw {
@@ -1307,6 +2167,77 @@ impl Project {
             }
             if let Some(declaration) = declarations.get_mut(name) {
                 declaration.private_fields = Some(private_fields);
+            }
+        }
+        for index in 0..tokens.len().saturating_sub(4) {
+            let keyword = index + usize::from(tokens[index].raw == "pub");
+            if tokens.get(keyword).is_none_or(|token| token.raw != "type")
+                || tokens
+                    .get(keyword + 2)
+                    .is_none_or(|token| token.raw != "is")
+            {
+                continue;
+            }
+            let alias = tokens[keyword + 1].raw;
+            let base = tokens[keyword + 3];
+            if base.kind == kakoi_core::Kind::Word
+                && !matches!(base.raw, "struct" | "enum")
+                && let Some(declaration) = declarations.get_mut(alias)
+            {
+                declaration.alias_type = Some(base.raw.to_owned());
+            }
+        }
+        for _ in 0..declarations.len() {
+            let mut changed = false;
+            for index in 0..tokens.len().saturating_sub(4) {
+                let keyword = index + usize::from(tokens[index].raw == "pub");
+                if tokens.get(keyword).is_none_or(|token| token.raw != "type")
+                    || tokens
+                        .get(keyword + 2)
+                        .is_none_or(|token| token.raw != "is")
+                {
+                    continue;
+                }
+                let alias = tokens[keyword + 1].raw;
+                let base = tokens[keyword + 3].raw;
+                let inherited = declarations
+                    .get(base)
+                    .and_then(|declaration| declaration.private_fields.clone());
+                if let Some(fields) = inherited
+                    && let Some(declaration) = declarations.get_mut(alias)
+                    && declaration.private_fields.is_none()
+                {
+                    declaration.private_fields = Some(fields);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for index in 0..tokens.len().saturating_sub(5) {
+            let keyword = index + usize::from(tokens[index].raw == "pub");
+            if tokens.get(keyword).is_none_or(|token| token.raw != "type")
+                || tokens
+                    .get(keyword + 2)
+                    .is_none_or(|token| token.raw != "is")
+                || tokens
+                    .get(keyword + 3)
+                    .is_none_or(|token| token.raw != "enum")
+                || tokens.get(keyword + 4).is_none_or(|token| token.raw != "{")
+            {
+                continue;
+            }
+            let mut cursor = keyword + 5;
+            let mut expect_variant = true;
+            while cursor < tokens.len() && tokens[cursor].raw != "}" {
+                if expect_variant && tokens[cursor].kind == kakoi_core::Kind::Word {
+                    member_spans.push(tokens[cursor].span.0..tokens[cursor].span.1);
+                    expect_variant = false;
+                } else if tokens[cursor].raw == "," {
+                    expect_variant = true;
+                }
+                cursor += 1;
             }
         }
         let private_types = declarations
@@ -1363,16 +2294,21 @@ impl Project {
             package: manifest.package.name.clone(),
             module,
         };
-        Ok(Surface {
+        let surface = Surface {
             id,
             manifest: manifest.path.clone(),
-            path,
+            path: path.clone(),
             source,
             uses,
             declarations,
             public_spans,
             test_spans,
-        })
+            member_spans,
+        };
+        self.surface_cache
+            .borrow_mut()
+            .insert(path, surface.clone());
+        Ok(surface)
     }
 
     fn rewrite(
@@ -1382,7 +2318,7 @@ impl Project {
         canonical: &BTreeMap<(ModuleId, String), String>,
         keep_main: bool,
         include_tests: bool,
-    ) -> Result<String, ProjectError> {
+    ) -> Result<RewrittenSource, ProjectError> {
         let surface = &record.surface;
         if !keep_main && surface.declarations.contains_key("main") {
             return Err(ProjectError::new(
@@ -1404,46 +2340,126 @@ impl Project {
             })
             .collect::<BTreeMap<_, _>>();
         let mut module_aliases = BTreeMap::new();
-        let mut external_structs = BTreeMap::<String, (&BTreeSet<String>, String)>::new();
+        let mut bindings = surface
+            .declarations
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut external_structs = BTreeMap::<String, (BTreeSet<String>, String)>::new();
+        let mut external_functions = BTreeMap::<
+            String,
+            (
+                Vec<Option<(BTreeSet<String>, String)>>,
+                Option<(BTreeSet<String>, String)>,
+            ),
+        >::new();
         for import in &record.imports {
+            if !bindings.insert(import.binding.clone()) {
+                return Err(ProjectError::new(
+                    &surface.path,
+                    Some(import.span.clone()),
+                    format!("import '{}' conflicts with another binding", import.binding),
+                ));
+            }
             if let Some(symbol) = &import.symbol {
-                if names.contains_key(&import.binding) {
-                    return Err(ProjectError::new(
-                        &surface.path,
-                        None,
-                        format!(
-                            "import '{}' conflicts with a local declaration",
-                            import.binding
-                        ),
-                    ));
-                }
                 names.insert(
                     import.binding.clone(),
                     canonical[&(import.target.clone(), symbol.clone())].clone(),
                 );
-                if let Some(fields) = records
+                if let Some(identity) =
+                    private_struct_identity(&records[&import.target], records, symbol)
+                {
+                    external_structs.insert(import.binding.clone(), identity);
+                }
+                if let Some(declaration) = records
                     .get(&import.target)
                     .and_then(|target| target.surface.declarations.get(symbol))
-                    .and_then(|declaration| declaration.private_fields.as_ref())
+                    .filter(|declaration| {
+                        !declaration.parameter_types.is_empty() || declaration.result_type.is_some()
+                    })
                 {
-                    external_structs
-                        .insert(import.binding.clone(), (fields, import.target.label()));
+                    let target = &records[&import.target];
+                    let private_type = |name: &str| private_struct_identity(target, records, name);
+                    external_functions.insert(
+                        import.binding.clone(),
+                        (
+                            declaration
+                                .parameter_types
+                                .iter()
+                                .map(|name| private_type(name))
+                                .collect(),
+                            declaration.result_type.as_deref().and_then(private_type),
+                        ),
+                    );
                 }
             } else {
                 module_aliases.insert(import.binding.clone(), import.target.clone());
             }
         }
-        let tokens = kakoi_core::scan(surface.source.as_bytes()).map_err(|error| {
-            ProjectError::new(
-                &surface.path,
-                Some(error.span.0..error.span.1),
-                error.message,
-            )
-        })?;
+        let tokens = kakoi_core::scan(surface.source.as_bytes())
+            .map_err(|error| ProjectError::source(&surface.path, error))?;
         let tokens = tokens
             .iter()
             .filter(|token| !matches!(token.kind, kakoi_core::Kind::Trivia | kakoi_core::Kind::End))
             .collect::<Vec<_>>();
+        let mut visible_private_structs = external_structs
+            .iter()
+            .map(|(name, identity)| (name.clone(), identity.clone()))
+            .collect::<BTreeMap<_, _>>();
+        for _ in 0..surface.declarations.len() {
+            let mut changed = false;
+            for index in 0..tokens.len().saturating_sub(4) {
+                let keyword = index + usize::from(tokens[index].raw == "pub");
+                if tokens.get(keyword).is_none_or(|token| token.raw != "type")
+                    || tokens
+                        .get(keyword + 2)
+                        .is_none_or(|token| token.raw != "is")
+                {
+                    continue;
+                }
+                let alias = tokens[keyword + 1].raw;
+                if visible_private_structs.contains_key(alias) {
+                    continue;
+                }
+                let base = tokens[keyword + 3].raw;
+                let direct = visible_private_structs.get(base).cloned();
+                let qualified = module_aliases
+                    .get(base)
+                    .filter(|_| {
+                        tokens
+                            .get(keyword + 4)
+                            .is_some_and(|token| token.raw == "::")
+                    })
+                    .and_then(|target| {
+                        let name = tokens.get(keyword + 5)?.raw;
+                        private_struct_identity(records.get(target)?, records, name)
+                    });
+                if let Some(identity) = direct.or(qualified) {
+                    visible_private_structs.insert(alias.to_owned(), identity);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for declaration in surface.declarations.values().filter(|declaration| {
+            !declaration.parameter_types.is_empty() || declaration.result_type.is_some()
+        }) {
+            let private_type = |name: &str| visible_private_structs.get(name).cloned();
+            external_functions.insert(
+                declaration.name.clone(),
+                (
+                    declaration
+                        .parameter_types
+                        .iter()
+                        .map(|name| private_type(name))
+                        .collect(),
+                    declaration.result_type.as_deref().and_then(private_type),
+                ),
+            );
+        }
+        let local_ranges = local_value_ranges(&tokens);
         let mut removed = surface
             .uses
             .iter()
@@ -1452,45 +2468,157 @@ impl Project {
         if !include_tests {
             removed.extend(surface.test_spans.iter().cloned());
         }
-        let mut typed_values = BTreeMap::<String, (&BTreeSet<String>, String)>::new();
+        let mut typed_values = BTreeMap::<String, (BTreeSet<String>, String)>::new();
         for index in 1..tokens.len().saturating_sub(1) {
             if tokens[index].raw != ":" {
                 continue;
             }
-            let Some((fields, owner)) = external_structs.get(tokens[index + 1].raw) else {
+            let direct = visible_private_structs
+                .get(tokens[index + 1].raw)
+                .map(|(fields, owner)| (fields.clone(), owner.clone(), index + 2));
+            let qualified = module_aliases
+                .get(tokens[index + 1].raw)
+                .filter(|_| tokens.get(index + 2).is_some_and(|token| token.raw == "::"))
+                .and_then(|target| {
+                    let name = tokens.get(index + 3)?.raw;
+                    private_struct_identity(records.get(target)?, records, name)
+                        .map(|(fields, owner)| (fields, owner, index + 4))
+                });
+            let Some((fields, owner, after_type)) = direct.or(qualified) else {
                 continue;
             };
             if tokens[index - 1].kind == kakoi_core::Kind::Word {
-                typed_values.insert(tokens[index - 1].raw.to_owned(), (*fields, owner.clone()));
+                typed_values.insert(
+                    tokens[index - 1].raw.to_owned(),
+                    (fields.clone(), owner.clone()),
+                );
             }
             if !fields.is_empty()
-                && tokens.get(index + 2).is_some_and(|token| token.raw == "=")
-                && tokens.get(index + 3).is_some_and(|token| token.raw == "{")
+                && tokens.get(after_type).is_some_and(|token| token.raw == "=")
+                && tokens
+                    .get(after_type + 1)
+                    .is_some_and(|token| token.raw == "{")
             {
                 return Err(ProjectError::new(
                     &surface.path,
-                    Some(tokens[index + 1].span.0..tokens[index + 1].span.1),
+                    Some(tokens[index + 1].span.0..tokens[after_type - 1].span.1),
                     format!(
                         "cannot construct an imported struct with private fields from '{owner}'"
                     ),
                 ));
             }
         }
-        for window in tokens.windows(3) {
-            if window[1].raw != "." {
-                continue;
-            }
-            let Some((fields, owner)) = typed_values.get(window[0].raw) else {
+        for index in 0..tokens.len() {
+            let direct = external_functions
+                .get(tokens[index].raw)
+                .filter(|_| tokens.get(index + 1).is_some_and(|token| token.raw == "("))
+                .map(|(parameters, result)| (parameters.clone(), result.clone(), index + 1));
+            let qualified = module_aliases
+                .get(tokens[index].raw)
+                .filter(|_| tokens.get(index + 1).is_some_and(|token| token.raw == "::"))
+                .and_then(|target| {
+                    let name = tokens.get(index + 2)?.raw;
+                    if tokens.get(index + 3)?.raw != "(" {
+                        return None;
+                    }
+                    let target_record = records.get(target)?;
+                    let declaration = target_record
+                        .surface
+                        .declarations
+                        .get(name)
+                        .filter(|declaration| declaration.public)?;
+                    let private_type =
+                        |name: &str| private_struct_identity(target_record, records, name);
+                    Some((
+                        declaration
+                            .parameter_types
+                            .iter()
+                            .map(|name| private_type(name))
+                            .collect::<Vec<_>>(),
+                        declaration.result_type.as_deref().and_then(private_type),
+                        index + 3,
+                    ))
+                });
+            let Some((parameters, result, open)) = direct.or(qualified) else {
                 continue;
             };
-            if fields.contains(window[2].raw) {
+            let mut parameter = 0usize;
+            let mut parens = 1usize;
+            let mut braces = 0usize;
+            let mut brackets = 0usize;
+            let mut argument_start = true;
+            let mut cursor = open + 1;
+            while cursor < tokens.len() && parens > 0 {
+                let token = tokens[cursor];
+                if argument_start && token.raw == "{" {
+                    if let Some(Some((fields, owner))) = parameters.get(parameter) {
+                        let field = fields.iter().next().expect("private field set is nonempty");
+                        return Err(ProjectError::new(
+                            &surface.path,
+                            Some(token.span.0..token.span.1),
+                            format!(
+                                "cannot construct an imported struct with private field '{field}' from '{owner}'"
+                            ),
+                        ));
+                    }
+                    argument_start = false;
+                } else if !matches!(token.raw, "(" | "," | ")") {
+                    argument_start = false;
+                }
+                match token.raw {
+                    "(" => parens += 1,
+                    ")" => parens -= 1,
+                    "{" => braces += 1,
+                    "}" => braces = braces.saturating_sub(1),
+                    "[" => brackets += 1,
+                    "]" => brackets = brackets.saturating_sub(1),
+                    "," if parens == 1 && braces == 0 && brackets == 0 => {
+                        parameter += 1;
+                        argument_start = true;
+                    }
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            let mut expression_start = index;
+            while expression_start > 0
+                && tokens[expression_start - 1].raw == "("
+                && grouping_parenthesis(&tokens, expression_start - 1)
+                && tokens.get(cursor).is_some_and(|token| token.raw == ")")
+            {
+                expression_start -= 1;
+                cursor += 1;
+            }
+            if let Some((fields, owner)) = result
+                && tokens.get(cursor).is_some_and(|token| token.raw == ".")
+                && let Some(field) = tokens.get(cursor + 1)
+                && fields.contains(field.raw)
+            {
                 return Err(ProjectError::new(
                     &surface.path,
-                    Some(window[2].span.0..window[2].span.1),
-                    format!(
-                        "private field '{}' belongs to module '{owner}'",
-                        window[2].raw
-                    ),
+                    Some(field.span.0..field.span.1),
+                    format!("private field '{}' belongs to module '{owner}'", field.raw),
+                ));
+            }
+        }
+        for dot in 0..tokens.len() {
+            if tokens[dot].raw != "." {
+                continue;
+            }
+            let Some(base) = wrapped_word_before(&tokens, dot) else {
+                continue;
+            };
+            let Some(field) = tokens.get(dot + 1) else {
+                continue;
+            };
+            let Some((fields, owner)) = typed_values.get(tokens[base].raw) else {
+                continue;
+            };
+            if fields.contains(field.raw) {
+                return Err(ProjectError::new(
+                    &surface.path,
+                    Some(field.span.0..field.span.1),
+                    format!("private field '{}' belongs to module '{owner}'", field.raw),
                 ));
             }
         }
@@ -1510,6 +2638,11 @@ impl Project {
             if token.kind == kakoi_core::Kind::Word
                 && tokens.get(index + 1).is_some_and(|next| next.raw == "::")
             {
+                if let Some(declaration) = names.get(token.raw) {
+                    edits.push((token.span.0..token.span.1, declaration.clone()));
+                    index += 1;
+                    continue;
+                }
                 let Some(member) = tokens
                     .get(index + 2)
                     .filter(|next| next.kind == kakoi_core::Kind::Word)
@@ -1527,8 +2660,10 @@ impl Project {
                         "cross-file qualified access requires an explicit module use",
                     )
                 })?;
-                let declaration = canonical
-                    .get(&(target.clone(), member.raw.to_owned()))
+                let exported = records
+                    .get(target)
+                    .and_then(|record| record.surface.declarations.get(member.raw))
+                    .filter(|declaration| declaration.public)
                     .ok_or_else(|| {
                         ProjectError::new(
                             &surface.path,
@@ -1540,6 +2675,7 @@ impl Project {
                             ),
                         )
                     })?;
+                let declaration = &canonical[&(target.clone(), exported.name.clone())];
                 edits.push((token.span.0..member.span.1, declaration.clone()));
                 index += 3;
                 continue;
@@ -1556,8 +2692,37 @@ impl Project {
                 let test_builtin = in_test
                     && matches!(token.raw, "assert" | "assert_eq")
                     && tokens.get(index + 1).is_some_and(|next| next.raw == "(");
+                let member = surface
+                    .member_spans
+                    .iter()
+                    .any(|span| span.contains(&token.span.0))
+                    || tokens
+                        .get(index.wrapping_sub(1))
+                        .is_some_and(|prior| matches!(prior.raw, "." | "::"))
+                    || tokens.get(index + 1).is_some_and(|next| next.raw == ":");
+                let local = local_ranges
+                    .get(token.raw)
+                    .is_some_and(|ranges| ranges.iter().any(|range| range.contains(&token.span.0)));
+                let local_declaration = tokens
+                    .get(index.wrapping_sub(1))
+                    .is_some_and(|prior| prior.raw == "let")
+                    || (tokens
+                        .get(index.wrapping_sub(1))
+                        .is_some_and(|prior| prior.raw == "mut")
+                        && tokens
+                            .get(index.wrapping_sub(2))
+                            .is_some_and(|prior| prior.raw == "let"))
+                    || (tokens
+                        .get(index.wrapping_sub(1))
+                        .is_some_and(|prior| prior.raw == "(")
+                        && tokens
+                            .get(index.wrapping_sub(2))
+                            .is_some_and(|prior| prior.raw == "for"));
                 if !contextual_test
                     && !test_builtin
+                    && !member
+                    && !local
+                    && !local_declaration
                     && let Some(replacement) = names.get(token.raw)
                 {
                     edits.push((token.span.0..token.span.1, replacement.clone()));
@@ -1567,17 +2732,45 @@ impl Project {
         }
         edits.sort_by_key(|(span, _)| (span.start, span.end));
         let mut output = String::new();
+        let mut map = Vec::new();
         let mut cursor = 0usize;
         for (span, replacement) in edits {
             if span.start < cursor {
                 continue;
             }
+            let unchanged_start = output.len();
             output.push_str(&surface.source[cursor..span.start]);
+            let unchanged_end = output.len();
+            if unchanged_start != unchanged_end {
+                map.push(SourceMapSegment {
+                    generated: unchanged_start..unchanged_end,
+                    original: cursor..span.start,
+                });
+            }
+            let replacement_start = output.len();
             output.push_str(&replacement);
+            let replacement_end = output.len();
+            if replacement_start != replacement_end {
+                map.push(SourceMapSegment {
+                    generated: replacement_start..replacement_end,
+                    original: span.clone(),
+                });
+            }
             cursor = span.end;
         }
+        let unchanged_start = output.len();
         output.push_str(&surface.source[cursor..]);
-        Ok(output)
+        let unchanged_end = output.len();
+        if unchanged_start != unchanged_end {
+            map.push(SourceMapSegment {
+                generated: unchanged_start..unchanged_end,
+                original: cursor..surface.source.len(),
+            });
+        }
+        Ok(RewrittenSource {
+            source: output,
+            map,
+        })
     }
 }
 
@@ -1588,6 +2781,7 @@ impl Target {
             Self::Library => "library".to_owned(),
             Self::Main => "app".to_owned(),
             Self::Bin(name) => name.clone(),
+            Self::Test(name) => format!("test::{name}"),
         }
     }
 }
@@ -1780,6 +2974,33 @@ pub(crate) fn clean_project(manifest: &Path) -> Result<(), ProjectError> {
     }
 }
 
+fn ensure_project_directory(path: &Path) -> Result<(), ProjectError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => Err(
+            ProjectError::new(path, None, "project build directories must not be symlinks"),
+        ),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::create_dir(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let metadata =
+                    fs::symlink_metadata(path).map_err(|error| ProjectError::io(path, error))?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    Err(ProjectError::new(
+                        path,
+                        None,
+                        "project build directories must not be symlinks",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(error) => Err(ProjectError::io(path, error)),
+        },
+        Err(error) => Err(ProjectError::io(path, error)),
+    }
+}
+
 fn optimization_name(value: kakoi_llvm::Optimization) -> &'static str {
     match value {
         kakoi_llvm::Optimization::O0 => "O0",
@@ -1789,16 +3010,226 @@ fn optimization_name(value: kakoi_llvm::Optimization) -> &'static str {
     }
 }
 
-fn project_error(error: ProjectError) -> super::Error {
-    let file = error
-        .file
-        .file_name()
-        .unwrap_or(error.file.as_os_str())
-        .to_string_lossy();
-    let location = error.span.map_or(String::new(), |span| {
-        format!("[bytes {}..{}]: ", span.start, span.end)
+fn compiler_build_fingerprint() -> Result<u64, ProjectError> {
+    static FINGERPRINT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if let Some(fingerprint) = FINGERPRINT.get() {
+        return Ok(*fingerprint);
+    }
+    let executable =
+        std::env::current_exe().map_err(|error| ProjectError::io("compiler executable", error))?;
+    let bytes = fs::read(&executable).map_err(|error| ProjectError::io(&executable, error))?;
+    let fingerprint = kakoi_core::sampling::trace_fingerprint(&bytes);
+    let _ = FINGERPRINT.set(fingerprint);
+    Ok(fingerprint)
+}
+
+fn executable_cache_state(path: &Path, inputs: &str) -> Result<Option<String>, ProjectError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(ProjectError::io(path, error)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(None);
+    }
+    let snapshot = kakoi_platform::snapshot(path).map_err(|error| ProjectError::io(path, error))?;
+    if snapshot.links != 1 {
+        return Ok(None);
+    }
+    let bytes = fs::read(path).map_err(|error| ProjectError::io(path, error))?;
+    Ok(Some(format!(
+        "{inputs}:{}:{}:{}",
+        snapshot.identity.0,
+        snapshot.identity.1,
+        kakoi_core::sampling::trace_fingerprint(&bytes)
+    )))
+}
+
+fn write_project_state(path: &Path, value: &str) -> Result<(), ProjectError> {
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| ProjectError::io(&temporary, error))?;
+    if let Err(error) = output
+        .write_all(value.as_bytes())
+        .and_then(|()| output.sync_all())
+    {
+        drop(output);
+        let _ = fs::remove_file(&temporary);
+        return Err(ProjectError::io(&temporary, error));
+    }
+    drop(output);
+    let backup = path.with_extension(format!("previous-{}", std::process::id()));
+    let existed = path.exists();
+    if existed {
+        let metadata = fs::symlink_metadata(path).map_err(|error| ProjectError::io(path, error))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            let _ = fs::remove_file(&temporary);
+            return Err(ProjectError::new(
+                path,
+                None,
+                "project state files must be regular, non-symlink files",
+            ));
+        }
+        if let Err(error) = fs::rename(path, &backup) {
+            let _ = fs::remove_file(&temporary);
+            return Err(ProjectError::io(path, error));
+        }
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        if existed {
+            let _ = fs::rename(&backup, path);
+        }
+        let _ = fs::remove_file(&temporary);
+        return Err(ProjectError::io(path, error));
+    }
+    if existed {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(())
+}
+
+fn project_error(error: ProjectError, json: bool) -> super::Error {
+    let file = PathBuf::from(error.file.file_name().unwrap_or(error.file.as_os_str()));
+    crate::diagnostics::project_driver(
+        json,
+        &file,
+        error.span,
+        &error.message,
+        None,
+        error.code,
+        error.phase,
+    );
+    (1, crate::diagnostics::REPORTED_ERROR.to_owned())
+}
+
+fn project_error_for(project: &Project, error: ProjectError, json: bool) -> super::Error {
+    let context = project.diagnostic_context(&error.file);
+    let file = context.as_ref().map_or_else(
+        || PathBuf::from(error.file.file_name().unwrap_or(error.file.as_os_str())),
+        |(file, _, _)| file.clone(),
+    );
+    let identity = context
+        .as_ref()
+        .map(|(_, package, module)| (package.as_str(), module.as_str()));
+    crate::diagnostics::project_driver(
+        json,
+        &file,
+        error.span,
+        &error.message,
+        identity,
+        error.code,
+        error.phase,
+    );
+    (1, crate::diagnostics::REPORTED_ERROR.to_owned())
+}
+
+#[derive(Debug)]
+enum CheckFinding {
+    Source(ProjectDiagnostic),
+    Project(ProjectError),
+}
+
+fn check_finding_key(
+    project: &Project,
+    finding: &CheckFinding,
+) -> (u8, usize, String, String, usize, String, String) {
+    match finding {
+        CheckFinding::Source(finding) => (
+            if finding.diagnostic.phase == 0 {
+                u8::MAX
+            } else {
+                finding.diagnostic.phase
+            },
+            usize::from(finding.package != project.root_manifest().package.name),
+            finding.package.clone(),
+            finding.module.clone(),
+            finding.diagnostic.span.0,
+            finding.diagnostic.code.to_owned(),
+            finding.diagnostic.message.clone(),
+        ),
+        CheckFinding::Project(error) => {
+            let context = project.diagnostic_context(&error.file);
+            let package = context
+                .as_ref()
+                .map_or(String::new(), |(_, package, _)| package.clone());
+            let module = context
+                .as_ref()
+                .map_or(String::new(), |(_, _, module)| module.clone());
+            (
+                error.phase.unwrap_or(3),
+                usize::from(!package.is_empty() && package != project.root_manifest().package.name),
+                package,
+                module,
+                error.span.as_ref().map_or(0, |span| span.start),
+                error.code.unwrap_or("ModuleError").to_owned(),
+                error.message.clone(),
+            )
+        }
+    }
+}
+
+fn check_project(project: &Project, targets: Vec<Target>, json: bool) -> Result<u8, super::Error> {
+    let mut findings = Vec::new();
+    for target in targets {
+        let import_findings = project.import_findings_for_check(&target);
+        if !import_findings.is_empty() {
+            findings.extend(import_findings.into_iter().map(CheckFinding::Project));
+            continue;
+        }
+        let compiled = match project.compose_for_check(target.clone()) {
+            Ok(compiled) => compiled,
+            Err(error) => {
+                findings.push(CheckFinding::Project(error));
+                continue;
+            }
+        };
+        let errors = if matches!(target, Target::Library | Target::Test(_)) {
+            kakoi_core::validate_declarations(compiled.source.as_bytes()).err()
+        } else {
+            kakoi_core::check_all(compiled.source.as_bytes()).err()
+        };
+        if let Some(errors) = errors {
+            findings.extend(
+                compiled
+                    .localized(&errors)
+                    .into_iter()
+                    .map(CheckFinding::Source),
+            );
+        }
+    }
+    if findings.is_empty() {
+        return Ok(0);
+    }
+    findings.sort_by_key(|finding| check_finding_key(project, finding));
+    findings.dedup_by(|left, right| {
+        check_finding_key(project, left) == check_finding_key(project, right)
     });
-    (1, format!("{file}: {location}{}", error.message))
+    let status = match &findings[0] {
+        CheckFinding::Source(finding) => crate::diagnostics::status(finding.diagnostic.code),
+        CheckFinding::Project(error) => error.code.map_or(1, crate::diagnostics::status),
+    };
+    for finding in findings {
+        match finding {
+            CheckFinding::Source(finding) => {
+                let _ = crate::diagnostics::report_project(
+                    &finding.file,
+                    finding.source.as_bytes(),
+                    std::slice::from_ref(&finding.diagnostic),
+                    json,
+                    &finding.package,
+                    &finding.module,
+                    &finding.cross_file,
+                );
+            }
+            CheckFinding::Project(error) => {
+                let _ = project_error_for(project, error, json);
+            }
+        }
+    }
+    Err((status, crate::diagnostics::REPORTED_ERROR.to_owned()))
 }
 
 fn compile_target(
@@ -1813,13 +3244,62 @@ fn compile_target(
     } else {
         project.compose(target.clone())
     }
-    .map_err(project_error)?;
-    if matches!(target, Target::Library) {
+    .map_err(|error| project_error_for(project, error, json))?;
+    let manifest = project.root_manifest();
+    let root = manifest.path.parent().expect("manifest parent");
+    if matches!(target, Target::Library | Target::Test(_)) {
+        if emit && matches!(target, Target::Library) {
+            let target_dir = root.join("target");
+            let internal = target_dir.join(".kakoi");
+            ensure_project_directory(&target_dir)
+                .map_err(|error| project_error_for(project, error, json))?;
+            ensure_project_directory(&internal)
+                .map_err(|error| project_error_for(project, error, json))?;
+            let host = kakoi_llvm::Target::host().map_err(super::failed)?;
+            let fingerprint = format!(
+                "{}:{}:{}:{}:{}:{}:{}",
+                compiler_build_fingerprint()
+                    .map_err(|error| project_error_for(project, error, json))?,
+                manifest.package.version,
+                manifest.package.edition,
+                host.triple,
+                optimization_name(options.optimization),
+                project
+                    .manifest_fingerprint()
+                    .map_err(|error| project_error_for(project, error, json))?,
+                kakoi_core::sampling::trace_fingerprint(compiled.source.as_bytes())
+            );
+            let fingerprint_path = internal.join("library.fingerprint");
+            let source_path = internal.join("library.source");
+            let regular = |path: &Path| {
+                fs::symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+            };
+            if regular(&fingerprint_path)
+                && regular(&source_path)
+                && fs::read_to_string(&fingerprint_path).is_ok_and(|stored| stored == fingerprint)
+                && fs::read_to_string(&source_path).is_ok_and(|stored| stored == compiled.source)
+            {
+                return Ok(None);
+            }
+            if let Err(errors) = kakoi_core::validate_declarations(compiled.source.as_bytes()) {
+                compiled.report(&errors, json);
+                return Err((
+                    crate::diagnostics::status(errors[0].code),
+                    crate::diagnostics::REPORTED_ERROR.to_owned(),
+                ));
+            }
+            write_project_state(&source_path, &compiled.source)
+                .map_err(|error| project_error_for(project, error, json))?;
+            write_project_state(&fingerprint_path, &fingerprint)
+                .map_err(|error| project_error_for(project, error, json))?;
+            return Ok(None);
+        }
         if let Err(errors) = kakoi_core::validate_declarations(compiled.source.as_bytes()) {
             compiled.report(&errors, json);
             return Err((
                 crate::diagnostics::status(errors[0].code),
-                "project check failed".into(),
+                crate::diagnostics::REPORTED_ERROR.to_owned(),
             ));
         }
         return Ok(None);
@@ -1830,40 +3310,48 @@ fn compile_target(
             compiled.report(&errors, json);
             return Err((
                 crate::diagnostics::status(errors[0].code),
-                "project check failed".into(),
+                crate::diagnostics::REPORTED_ERROR.to_owned(),
             ));
         }
     };
     if !emit {
         return Ok(None);
     }
-    let manifest = project.root_manifest();
-    let root = manifest.path.parent().expect("manifest parent");
     let target_dir = root.join("target");
     let internal = target_dir.join(".kakoi");
-    fs::create_dir_all(&internal)
-        .map_err(|error| project_error(ProjectError::io(&internal, error)))?;
+    ensure_project_directory(&target_dir)
+        .map_err(|error| project_error_for(project, error, json))?;
+    ensure_project_directory(&internal).map_err(|error| project_error_for(project, error, json))?;
     let host = kakoi_llvm::Target::host().map_err(super::failed)?;
     let name = match &target {
         Target::Main => manifest.package.name.clone(),
         Target::Bin(name) => name.clone(),
-        Target::Library => unreachable!(),
+        Target::Library | Target::Test(_) => unreachable!(),
     };
     let artifact = target_dir.join(format!("{name}{}", host.executable_extension));
     let fingerprint = format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}",
-        env!("CARGO_PKG_VERSION"),
+        "{}:{}:{}:{}:{}:{:?}:{}:{}:{}",
+        compiler_build_fingerprint().map_err(|error| project_error_for(project, error, json))?,
         manifest.package.version,
         manifest.package.edition,
         host.triple,
         optimization_name(options.optimization),
-        project.manifest_fingerprint().map_err(project_error)?,
+        options.seed,
+        project
+            .manifest_fingerprint()
+            .map_err(|error| project_error_for(project, error, json))?,
         compiled.units.len(),
         kakoi_core::sampling::trace_fingerprint(compiled.source.as_bytes())
     );
     let fingerprint_path = internal.join(format!("{name}.fingerprint"));
-    if artifact.is_file()
-        && fs::read_to_string(&fingerprint_path).is_ok_and(|stored| stored == fingerprint)
+    let cached_fingerprint = fs::symlink_metadata(&fingerprint_path)
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink());
+    let cached_state = executable_cache_state(&artifact, &fingerprint)
+        .map_err(|error| project_error_for(project, error, json))?;
+    if cached_fingerprint
+        && cached_state.is_some_and(|state| {
+            fs::read_to_string(&fingerprint_path).is_ok_and(|stored| stored == state)
+        })
     {
         return Ok(Some(artifact));
     }
@@ -1872,13 +3360,18 @@ fn compile_target(
         return Err((5, "project build directory already exists".into()));
     }
     fs::create_dir(&temp).map_err(super::failed)?;
-    let result = kakoi_llvm::emit_with_trace(
-        &program,
-        kakoi_llvm::Emit::Exe,
-        &temp,
-        options.optimization,
-        kakoi_core::sampling::trace_fingerprint(compiled.source.as_bytes()),
-    )
+    let trace = kakoi_core::sampling::trace_fingerprint(compiled.source.as_bytes());
+    let result = if options.command == ProjectCommand::Run {
+        kakoi_llvm::emit_for_run_traced(&program, &temp, options.optimization, options.seed, trace)
+    } else {
+        kakoi_llvm::emit_with_trace(
+            &program,
+            kakoi_llvm::Emit::Exe,
+            &temp,
+            options.optimization,
+            trace,
+        )
+    }
     .map_err(super::failed);
     let built = match result {
         Ok(path) => path,
@@ -1899,40 +3392,89 @@ fn compile_target(
         let _ = fs::remove_dir_all(&temp);
         return Err(super::failed(error));
     }
+    let published_state = match executable_cache_state(&artifact, &fingerprint) {
+        Ok(Some(state)) => state,
+        Ok(None) => {
+            let _ = fs::remove_file(&artifact);
+            if had_previous {
+                let _ = fs::rename(&backup, &artifact);
+            }
+            let _ = fs::remove_dir_all(&temp);
+            return Err((
+                5,
+                "published project artifact is not a private regular file".into(),
+            ));
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&artifact);
+            if had_previous {
+                let _ = fs::rename(&backup, &artifact);
+            }
+            let _ = fs::remove_dir_all(&temp);
+            return Err(project_error_for(project, error, json));
+        }
+    };
+    if let Err(error) = write_project_state(&fingerprint_path, &published_state) {
+        let _ = fs::remove_file(&artifact);
+        if had_previous {
+            let _ = fs::rename(&backup, &artifact);
+        }
+        let _ = fs::remove_dir_all(&temp);
+        return Err(project_error_for(project, error, json));
+    }
     if had_previous {
         let _ = fs::remove_file(backup);
     }
-    fs::write(&fingerprint_path, fingerprint).map_err(super::failed)?;
     let _ = fs::remove_dir_all(temp);
     Ok(Some(artifact))
 }
 
 pub(crate) fn execute_project(options: ProjectOptions, json: bool) -> Result<u8, super::Error> {
     let cwd = std::env::current_dir().map_err(super::failed)?;
-    let manifest = discover_manifest(&cwd, options.manifest.clone()).map_err(project_error)?;
+    let manifest = discover_manifest(&cwd, options.manifest.clone())
+        .map_err(|error| project_error(error, json))?;
     if options.command == ProjectCommand::Clean {
-        clean_project(&manifest).map_err(project_error)?;
+        clean_project(&manifest).map_err(|error| project_error(error, json))?;
         return Ok(0);
     }
-    let project = Project::load(&manifest).map_err(project_error)?;
+    let project = Project::load(&manifest).map_err(|error| project_error(error, json))?;
     if options.command == ProjectCommand::Run {
         let target = options.bin.clone().map_or(Target::Main, Target::Bin);
-        let compiled = project.compose(target.clone()).map_err(project_error)?;
+        project
+            .require_run_target(&target)
+            .map_err(|error| project_error_for(&project, error, json))?;
+        let compiled = project
+            .compose(target.clone())
+            .map_err(|error| project_error_for(&project, error, json))?;
         if options.interpret {
             let program = kakoi_core::check_all(compiled.source.as_bytes()).map_err(|errors| {
                 compiled.report(&errors, json);
                 (
                     crate::diagnostics::status(errors[0].code),
-                    "project check failed".into(),
+                    crate::diagnostics::REPORTED_ERROR.to_owned(),
                 )
             })?;
             let mut choices = options.seed.map_or_else(
                 kakoi_core::sampling::Choices::from_env,
                 kakoi_core::sampling::Choices::seeded_from_env,
             );
+            choices
+                .bind_program(kakoi_core::sampling::trace_fingerprint(
+                    compiled.source.as_bytes(),
+                ))
+                .map_err(|code| (1, format!("Kakoi runtime error: {code}")))?;
             program
                 .interpret_with(io::stdout().lock(), &mut choices)
-                .map_err(kakoi_core::output_failure)?;
+                .map_err(|error| {
+                    if let Some(cause) = error
+                        .get_ref()
+                        .and_then(|cause| cause.downcast_ref::<kakoi_core::ir::RuntimeError>())
+                    {
+                        (cause.exit_status(), format!("Kakoi runtime error: {error}"))
+                    } else {
+                        kakoi_core::output_failure(error)
+                    }
+                })?;
             return Ok(0);
         }
         let executable = compile_target(&project, target, &options, true, json)?
@@ -1946,7 +3488,16 @@ pub(crate) fn execute_project(options: ProjectOptions, json: bool) -> Result<u8,
         return Ok(status.code().unwrap_or(5) as u8);
     }
     let emit = options.command == ProjectCommand::Build;
-    for target in project.standard_targets().map_err(project_error)? {
+    let targets = if options.command == ProjectCommand::Check {
+        project.check_targets()
+    } else {
+        project.standard_targets()
+    }
+    .map_err(|error| project_error_for(&project, error, json))?;
+    if options.command == ProjectCommand::Check {
+        return check_project(&project, targets, json);
+    }
+    for target in targets {
         compile_target(&project, target, &options, emit, json)?;
     }
     Ok(0)
@@ -2269,8 +3820,7 @@ booking = { path = "../booking" }
         .unwrap();
         fs::write(root.join("real.koi"), "pub fn value() {}\n").unwrap();
         symlink(root.join("real.koi"), root.join("src/linked.koi")).unwrap();
-        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
-        let error = project.compose(Target::Main).unwrap_err();
+        let error = Project::load(&root.join("Kakoi.toml")).unwrap_err();
         assert!(error.message.contains("symlink"));
         fs::remove_dir_all(root).unwrap();
     }
@@ -2379,6 +3929,76 @@ booking = { path = "../booking" }
         let project = Project::load(&app.join("Kakoi.toml")).unwrap();
         let error = project.compose(Target::Main).unwrap_err();
         assert!(error.message.contains("not a direct dependency"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_dependency_diagnostics_use_the_deepest_package_root() {
+        let root = temp_dir("nested-diagnostic-context");
+        let dependency = root.join("src/dep");
+        write_project(&root, "app");
+        write_project(&dependency, "dep");
+        fs::write(
+            root.join("Kakoi.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\ndep={path='src/dep'}\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/main.koi"), "fn main() {}\n").unwrap();
+        fs::write(
+            dependency.join("src/lib.koi"),
+            "pub fn value() -> int { return 1; }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let context = project
+            .diagnostic_context(&dependency.join("src/lib.koi"))
+            .unwrap();
+        assert_eq!(context.0, PathBuf::from("src/lib.koi"));
+        assert_eq!(context.1, "dep");
+        assert_eq!(context.2, "");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn executable_only_dependencies_are_not_importable() {
+        let root = temp_dir("executable-dependency");
+        let app = root.join("app");
+        let tool = root.join("tool");
+        write_project(&app, "app");
+        write_project(&tool, "tool");
+        fs::write(
+            app.join("Kakoi.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\ntool={path='../tool'}\n",
+        )
+        .unwrap();
+        fs::write(
+            tool.join("src/util.koi"),
+            "pub fn value() -> int { return 1; }\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.koi"),
+            "use tool::util::value;\nfn main() { print(value()); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("has no src/lib.koi"), "{error:?}");
+
+        fs::write(tool.join("src/lib.koi"), "pub fn library() {}\n").unwrap();
+        fs::write(
+            tool.join("src/main.koi"),
+            "pub fn leaked() -> int { return 2; }\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.koi"),
+            "use tool::main::leaked;\nfn main() { print(leaked()); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("not importable"), "{error:?}");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2517,5 +4137,498 @@ booking = { path = "../booking" }
         let mut output = Vec::new();
         program.interpret(&mut output).unwrap();
         assert_eq!(output, b"Hello, world!\n");
+    }
+
+    #[test]
+    fn module_aliases_enforce_visibility_and_field_names_do_not_capture_declarations() {
+        let root = temp_dir("alias-visibility");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/secret.koi"),
+            "fn hidden() {}\npub type Pair is struct { pub value: int; };\npub type Secret is struct { hidden: int; pub shown: int; };\npub fn pair() -> Pair { return { value: 1 }; }\npub fn secret() -> Secret { return { hidden: 7, shown: 1 }; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret as secret;\nfn main() { secret::hidden(); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("does not export 'hidden'"),
+            "{error:?}"
+        );
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret as secret;\nfn main() { let item: secret::Secret = secret::secret(); print(item.hidden); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("private field 'hidden'"),
+            "{error:?}"
+        );
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret::Secret;\nuse app::secret::secret;\nfn main() { let item: Secret = secret(); print(base(item).hidden); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("private field 'hidden'"),
+            "{error:?}"
+        );
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret as secret;\nfn main() { let item: secret::Secret = secret::secret(); print((item).hidden); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("private field 'hidden'"),
+            "{error:?}"
+        );
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret::Secret;\nuse app::secret::secret;\nfn main() { print((secret()).hidden); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("private field 'hidden'"),
+            "{error:?}"
+        );
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret::Secret;\ntype Alias is Secret;\nfn main() { let item: Alias = { hidden: 7, shown: 1 }; print(item.hidden); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("private field"), "{error:?}");
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret::Pair;\nuse app::secret::pair;\nfn value() -> int { return 2; }\nfn count() -> int { return 3; }\nfn main() { let item: Pair = pair(); let count: int = 4; print(item.value, value(), count); }\n",
+        )
+        .unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        assert!(kakoi_core::check_all(compiled.source.as_bytes()).is_ok());
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::secret::Secret;\ntype Local is struct { hidden: int; };\nfn size() -> int { return 1; }\ntype Status is enum { ready };\nfn main() { let item: Local = { hidden: 2 }; print(item.hidden, Status::size, size()); }\n",
+        )
+        .unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        assert!(kakoi_core::check_all(compiled.source.as_bytes()).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn duplicate_import_bindings_are_rejected() {
+        let root = temp_dir("duplicate-import-binding");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/a.koi"),
+            "pub fn value() -> int { return 1; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/b.koi"),
+            "pub fn value() -> int { return 2; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::a as module;\nuse app::b as module;\nfn main() {}\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("conflicts with another binding"));
+        assert!(error.span.is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn check_collects_independent_import_findings() {
+        let root = temp_dir("multiple-import-findings");
+        write_project(&root, "app");
+        fs::write(root.join("src/a.koi"), "fn hidden_a() {}\n").unwrap();
+        fs::write(root.join("src/b.koi"), "fn hidden_b() {}\n").unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::a::hidden_a;\nuse app::b::hidden_b;\nfn main() {}\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let findings = project.import_findings_for_check(&Target::Main);
+        assert_eq!(findings.len(), 2, "{findings:?}");
+        assert!(
+            findings
+                .iter()
+                .any(|error| error.message.contains("hidden_a"))
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|error| error.message.contains("hidden_b"))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn contextual_record_literals_cannot_construct_imported_private_fields() {
+        let root = temp_dir("private-contextual-record");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/sdk.koi"),
+            "pub type Pair is struct { pub left: int; right: int; };\npub fn consume(value: Pair) { print(value.left); }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::sdk::consume;\nfn main() { consume({ left: 1, right: 2 }); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("private field 'right'"), "{error:?}");
+
+        fs::write(
+            root.join("src/model.koi"),
+            "pub type Secret is struct { hidden: int; };\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/api.koi"),
+            "use app::model::Secret;\npub type Alias is Secret;\npub fn consume(value: Secret) {}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::api::consume;\nfn main() { consume(({ hidden: 1 })); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("private field 'hidden'"),
+            "{error:?}"
+        );
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::api::Alias;\nfn main() { let value: Alias = { hidden: 1 }; print(value.hidden); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("private field"), "{error:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn canonical_module_names_are_injective_and_diagnostics_map_to_original_source() {
+        let root = temp_dir("canonical-modules");
+        write_project(&root, "app");
+        fs::create_dir_all(root.join("src/a")).unwrap();
+        for path in ["src/lib.koi", "src/root.koi", "src/a_b.koi", "src/a/b.koi"] {
+            fs::write(root.join(path), "pub type Thing is int;\n").unwrap();
+        }
+        let main = "use app::Thing as PackageThing;\nuse app::root::Thing as RootThing;\nuse app::a_b::Thing as FlatThing;\nuse app::a::b::Thing as NestedThing;\nfn main() { let a: PackageThing = 1; let b: RootThing = 2; let c: FlatThing = 3; let d: NestedThing = 4; print(a, b, c, d); }\n";
+        fs::write(root.join("src/main.koi"), main).unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        assert!(kakoi_core::check_all(compiled.source.as_bytes()).is_ok());
+
+        let invalid = "use app::Thing;\nfn main() { let value: int = true; }\n";
+        fs::write(root.join("src/main.koi"), invalid).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        let error = kakoi_core::check_all(compiled.source.as_bytes())
+            .unwrap_err()
+            .remove(0);
+        let unit = compiled
+            .units
+            .iter()
+            .find(|unit| unit.module == "main")
+            .unwrap();
+        let localized = unit.localize(error.span);
+        assert_eq!(&unit.source[localized.0..localized.1], "value");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_lexical_errors_keep_the_core_code_and_phase() {
+        let root = temp_dir("lexical-diagnostic");
+        write_project(&root, "app");
+        fs::write(root.join("src/main.koi"), "fn main() { print(\"bad); }\n").unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert_eq!(error.code, Some("InvalidToken"));
+        assert_eq!(error.phase, Some(1));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_check_discovers_integration_tests_and_test_helpers() {
+        let root = temp_dir("integration-tests");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/lib.koi"),
+            "use app::other::value;\npub fn add(a: int, b: int) -> int { return a + b + value(); }\ntest fn same_name() { assert_eq(add(2, 2), 4); }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/other.koi"),
+            "pub fn value() -> int { return 0; }\ntest fn same_name() { assert_eq(value(), 0); }\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("tests/nested")).unwrap();
+        fs::write(
+            root.join("tests/helper.koi"),
+            "pub fn expected() -> int { return 4; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("tests/nested/addition.koi"),
+            "use app::add;\nuse app::tests::helper::expected;\ntest fn addition() { assert_eq(add(2, 2), expected()); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let targets = project.check_targets().unwrap();
+        assert!(
+            targets
+                .iter()
+                .any(|target| matches!(target, Target::Test(name) if name == "helper"))
+        );
+        assert!(
+            targets
+                .iter()
+                .any(|target| matches!(target, Target::Test(name) if name == "nested::addition"))
+        );
+        for target in targets {
+            let compiled = project.compose_for_check(target).unwrap();
+            if compiled
+                .units
+                .iter()
+                .any(|unit| unit.module.starts_with("tests::"))
+            {
+                kakoi_core::validate_declarations(compiled.source.as_bytes()).unwrap();
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn standard_targets_reject_reserved_test_paths_and_artifact_collisions() {
+        let root = temp_dir("reserved-targets");
+        write_project(&root, "app");
+        fs::write(root.join("src/tests.koi"), "pub fn helper() {}\n").unwrap();
+        assert!(
+            Project::load(&root.join("Kakoi.toml"))
+                .unwrap_err()
+                .message
+                .contains("reserved")
+        );
+
+        fs::remove_file(root.join("src/tests.koi")).unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        fs::write(root.join("src/main.koi"), "fn main() {}\n").unwrap();
+        fs::create_dir(root.join("src/bin")).unwrap();
+        fs::write(root.join("src/bin/app.koi"), "fn main() {}\n").unwrap();
+        let error = project.standard_targets().unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("conflicts with the default executable")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn every_source_path_uses_module_name_syntax() {
+        for relative in ["src/Bad.koi", "src/bad-dir/value.koi", "tests/Bad.koi"] {
+            let root = temp_dir("invalid-source-path");
+            write_project(&root, "app");
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "fn unused() {}\n").unwrap();
+            let error = Project::load(&root.join("Kakoi.toml")).unwrap_err();
+            assert!(
+                error.message.contains("lowercase package-name syntax"),
+                "{relative}: {error:?}"
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn executable_packages_require_the_default_main_target() {
+        let root = temp_dir("required-main");
+        write_project(&root, "app");
+        fs::create_dir_all(root.join("src/bin")).unwrap();
+        fs::write(root.join("src/bin/tool.koi"), "fn main() {}\n").unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.standard_targets().unwrap_err();
+        assert!(error.message.contains("src/main.koi is required"));
+
+        fs::write(
+            root.join("src/lib.koi"),
+            "pub fn value() -> int { return 1; }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        assert!(
+            project
+                .standard_targets()
+                .unwrap_err()
+                .message
+                .contains("src/main.koi is required")
+        );
+
+        fs::remove_file(root.join("src/bin/tool.koi")).unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        assert_eq!(project.standard_targets().unwrap().len(), 1);
+        assert!(
+            project
+                .require_run_target(&Target::Main)
+                .unwrap_err()
+                .message
+                .contains("no default executable target")
+        );
+        assert!(
+            project
+                .require_run_target(&Target::Bin("missing".to_owned()))
+                .unwrap_err()
+                .message
+                .contains("requested executable target 'missing'")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_sources_reject_hard_links_and_build_directories_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("project-identities");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/lib.koi"),
+            "pub fn value() -> int { return 1; }\n",
+        )
+        .unwrap();
+        fs::hard_link(root.join("src/lib.koi"), root.join("src/other.koi")).unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::value;\nuse app::other::value as other_value;\nfn main() { print(value(), other_value()); }\n",
+        )
+        .unwrap();
+        let error = Project::load(&root.join("Kakoi.toml")).unwrap_err();
+        assert!(
+            error.message.contains("one physical source file"),
+            "{error:?}"
+        );
+
+        fs::remove_file(root.join("src/other.koi")).unwrap();
+        fs::write(root.join("src/main.koi"), "fn main() {}\n").unwrap();
+        fs::create_dir(root.join("src/bin")).unwrap();
+        fs::hard_link(root.join("src/main.koi"), root.join("src/bin/tool.koi")).unwrap();
+        let error = Project::load(&root.join("Kakoi.toml")).unwrap_err();
+        assert!(error.message.contains("one physical source file"));
+        fs::remove_file(root.join("src/bin/tool.koi")).unwrap();
+        fs::remove_dir(root.join("src/bin")).unwrap();
+
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, root.join("target")).unwrap();
+        let options = ProjectOptions {
+            command: ProjectCommand::Build,
+            manifest: None,
+            bin: None,
+            interpret: false,
+            seed: None,
+            optimization: kakoi_llvm::Optimization::O0,
+        };
+        let error = compile_target(&project, Target::Main, &options, true, false).unwrap_err();
+        assert!(error.1 == crate::diagnostics::REPORTED_ERROR);
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn library_build_records_reusable_project_state() {
+        let root = temp_dir("library-build-state");
+        write_project(&root, "library");
+        fs::write(
+            root.join("src/lib.koi"),
+            "pub fn answer() -> int { return 42; }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let options = ProjectOptions {
+            command: ProjectCommand::Build,
+            manifest: None,
+            bin: None,
+            interpret: false,
+            seed: None,
+            optimization: kakoi_llvm::Optimization::O0,
+        };
+
+        assert!(
+            compile_target(&project, Target::Library, &options, true, false)
+                .unwrap()
+                .is_none()
+        );
+        let fingerprint = root.join("target/.kakoi/library.fingerprint");
+        let cached_source = root.join("target/.kakoi/library.source");
+        let first = fs::read_to_string(&fingerprint).unwrap();
+        assert!(first.contains("0.4.0"));
+        assert!(
+            fs::read_to_string(&cached_source)
+                .unwrap()
+                .contains("answer")
+        );
+
+        fs::write(
+            root.join("src/lib.koi"),
+            "pub fn answer() -> int { return 43; }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        compile_target(&project, Target::Library, &options, true, false).unwrap();
+        assert_ne!(first, fs::read_to_string(fingerprint).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn executable_cache_state_rejects_changed_or_shared_artifacts() {
+        let root = temp_dir("executable-cache-state");
+        let artifact = root.join("app");
+        fs::write(&artifact, b"first").unwrap();
+        let first = executable_cache_state(&artifact, "inputs")
+            .unwrap()
+            .unwrap();
+        fs::write(&artifact, b"second").unwrap();
+        assert_ne!(
+            first,
+            executable_cache_state(&artifact, "inputs")
+                .unwrap()
+                .unwrap()
+        );
+        fs::hard_link(&artifact, root.join("replacement")).unwrap();
+        assert!(
+            executable_cache_state(&artifact, "inputs")
+                .unwrap()
+                .is_none()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

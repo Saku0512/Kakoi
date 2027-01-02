@@ -2,9 +2,9 @@
 
 The v0.6.0 project foundation supports strict `Kakoi.toml` manifests, local
 path dependencies, explicit modules and project `check`, `build`, `run`, and
-`clean`. Project checks validate inline `test fn` declarations and exclude them
-from production builds; the test runner and integration-test discovery are
-tracked by #295. Project formatting is tracked by #294. v0.6.0 does not
+`clean`. Project checks validate inline and `tests/**/*.koi` test declarations
+and exclude them from production builds; test execution, filtering, timeouts,
+and result reporting are tracked by #295. Project formatting is tracked by #294. v0.6.0 does not
 provide registries, lockfiles, workspaces,
 custom target tables, wildcard imports, re-exports, or a stable library ABI.
 
