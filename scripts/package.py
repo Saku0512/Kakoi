@@ -22,7 +22,7 @@ RUNTIME = "lib/kakoi/libkakoi_runtime.a"
 # Update with the upstream notice review described in CONTRIBUTING.md.
 NOTICE_SHA256 = {
     "LICENSE": "71980f6cec6e7f50b58d79944f414f4d0d96cb8756dfb12fac88e01deb619443",
-    "THIRD_PARTY_NOTICES.md": "c2fed4649025886d84128f139f66230edfc99fa515e3fa81228fd286d84d15f7",
+    "THIRD_PARTY_NOTICES.md": "3fe038ba558dd276a4b8b8c6522764144d2ce611f57768a4fcfc5ee845876896",
 }
 NOTICES = set(NOTICE_SHA256)
 GUIDE_FILES = {
