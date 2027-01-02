@@ -252,7 +252,7 @@ pub(super) fn upgrade() -> Result<u8, String> {
     }
     let current =
         version(&format!("v{}", env!("CARGO_PKG_VERSION"))).ok_or("invalid compiler version")?;
-    let Some(release) = latest(current)? else {
+    let Some(release) = latest(current, false)? else {
         println!("Kakoi is already current.");
         return Ok(0);
     };
