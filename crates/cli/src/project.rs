@@ -3099,6 +3099,9 @@ fn write_project_state(path: &Path, value: &str) -> Result<(), ProjectError> {
 }
 
 fn project_error(error: ProjectError, json: bool) -> super::Error {
+    if error.message == "could not find Kakoi.toml in this directory or any parent" {
+        return (2, error.message);
+    }
     let file = PathBuf::from(error.file.file_name().unwrap_or(error.file.as_os_str()));
     crate::diagnostics::project_driver(
         json,

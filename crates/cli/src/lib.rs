@@ -364,7 +364,7 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
     if tool == "kakoi" {
         *json = requests_json(tool, &args);
         if let Some(options) = project::parse_project_command(&args) {
-            let options = options.map_err(failed)?;
+            let options = options.map_err(|error| (2, error.to_string()))?;
             *file = options
                 .manifest
                 .clone()

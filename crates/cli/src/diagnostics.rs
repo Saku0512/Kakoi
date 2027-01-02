@@ -24,7 +24,7 @@ fn span(Span(start, end): Span) -> Value {
     json!({"start":start,"end":end})
 }
 
-fn json_path(path: &Path) -> String {
+fn project_json_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -51,9 +51,13 @@ fn json_record_with_project_context(
     context: Option<(&str, &str)>,
     cross_file: &[ProjectRelated],
 ) -> Value {
+    let file = context.map_or_else(
+        || file.to_string_lossy().into_owned(),
+        |_| project_json_path(file),
+    );
     let mut record = json!({
         "version":1, "severity":"error", "code":d.code, "message":d.message,
-        "file":json_path(file), "span":span(d.span),
+        "file":file, "span":span(d.span),
         "phase": (d.phase!=0).then_some(d.phase),
         "evidence":d.evidence.as_ref().map(|e|json!({
             "destination":e.destination,"expected":e.expected,"actual":e.actual
@@ -70,7 +74,7 @@ fn json_record_with_project_context(
             json!(module)
         };
         record["cross_file_related"] = json!(cross_file.iter().map(|related| json!({
-            "file": json_path(&related.file),
+            "file": project_json_path(&related.file),
             "package": related.package,
             "module": if related.module.is_empty() { Value::Null } else { json!(related.module) },
             "span": span(related.span),
@@ -164,7 +168,7 @@ pub(crate) fn project_driver(
             "severity": "error",
             "code": source_code.unwrap_or(if source_error { "ModuleError" } else { "DriverError" }),
             "message": message,
-            "file": json_path(file),
+            "file": project_json_path(file),
             "span": source_span.map(|span| json!({"start":span.start,"end":span.end})),
             "phase": source_phase.or_else(|| source_error.then_some(3)),
             "related": [],
