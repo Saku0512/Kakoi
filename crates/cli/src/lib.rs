@@ -47,7 +47,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi new PATH [--lib] [--name NAME] | init [--lib] [--name NAME] | check [FILE] [--manifest-path PATH] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build [FILE] [--manifest-path PATH] [-O0..-O3] [-o PATH] | run [FILE] [--manifest-path PATH] [--bin NAME] [--seed N] [--interpret | -O0..-O3] | clean [--manifest-path PATH] | doctor | upgrade | --version\nOptional for compilation commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi new PATH [--lib] [--name NAME] | init [--lib] [--name NAME] | check [FILE] [--manifest-path PATH] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build [FILE] [--manifest-path PATH] [-O0..-O3] [-o PATH] | run [FILE] [--manifest-path PATH] [--bin NAME] [--seed N] [--interpret | -O0..-O3] | clean [--manifest-path PATH] | doctor | upgrade | --version\nOptional for compilation commands: --diagnostic-format=json, --lang en|ja";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|lowered|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
