@@ -3,6 +3,7 @@ mod diagnostics;
 mod explain;
 mod format;
 mod ja;
+mod project;
 mod release_update;
 mod repl;
 use diagnostics::Language;
