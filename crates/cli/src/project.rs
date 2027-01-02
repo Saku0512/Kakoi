@@ -640,10 +640,10 @@ fn private_struct_identity(
             {
                 return Some((fields.clone(), record.surface.id.label()));
             }
-            if let Some(base) = &declaration.alias_type
-                && let Some(identity) = resolve(record, records, base, active)
-            {
-                return Some(identity);
+            if let Some(base) = &declaration.alias_type {
+                if let Some(identity) = resolve(record, records, base, active) {
+                    return Some(identity);
+                }
             }
         }
         let import = record
@@ -767,14 +767,19 @@ fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec
                 .entry(binding.raw.to_owned())
                 .or_default()
                 .push(start..enclosing_end(index));
-        } else if token.raw == "for"
-            && tokens.get(index + 1).is_some_and(|next| next.raw == "(")
-            && let Some(binding) = tokens
+        } else if token.raw == "for" && tokens.get(index + 1).is_some_and(|next| next.raw == "(") {
+            let Some(binding) = tokens
                 .get(index + 2)
                 .filter(|token| token.kind == kakoi_core::Kind::Word)
-            && let Some(body) = (index + 3..tokens.len()).find(|&i| tokens[i].raw == "{")
-            && let Some(&close) = braces.get(&body)
-        {
+            else {
+                continue;
+            };
+            let Some(body) = (index + 3..tokens.len()).find(|&i| tokens[i].raw == "{") else {
+                continue;
+            };
+            let Some(&close) = braces.get(&body) else {
+                continue;
+            };
             ranges
                 .entry(binding.raw.to_owned())
                 .or_default()
@@ -1033,17 +1038,18 @@ impl Project {
                             let snapshot = kakoi_platform::snapshot(&path)
                                 .map_err(|error| ProjectError::io(&path, error))?;
                             if let Some(first) = identities.insert(snapshot.identity, path.clone())
-                                && first != path
                             {
-                                return Err(ProjectError::new(
-                                    &path,
-                                    None,
-                                    format!(
-                                        "one physical source file is used by both '{}' and '{}'",
-                                        first.display(),
-                                        path.display()
-                                    ),
-                                ));
+                                if first != path {
+                                    return Err(ProjectError::new(
+                                        &path,
+                                        None,
+                                        format!(
+                                            "one physical source file is used by both '{}' and '{}'",
+                                            first.display(),
+                                            path.display()
+                                        ),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -1889,10 +1895,10 @@ impl Project {
     ) -> Result<Surface, ProjectError> {
         self.validate_source_path(manifest, &path)?;
         let source = fs::read_to_string(&path).map_err(|error| ProjectError::io(&path, error))?;
-        if let Some(surface) = self.surface_cache.borrow().get(&path)
-            && surface.source == source
-        {
-            return Ok(surface.clone());
+        if let Some(surface) = self.surface_cache.borrow().get(&path) {
+            if surface.source == source {
+                return Ok(surface.clone());
+            }
         }
         let tokens = kakoi_core::scan(source.as_bytes())
             .map_err(|error| ProjectError::source(&path, error))?;
@@ -2180,11 +2186,10 @@ impl Project {
             }
             let alias = tokens[keyword + 1].raw;
             let base = tokens[keyword + 3];
-            if base.kind == kakoi_core::Kind::Word
-                && !matches!(base.raw, "struct" | "enum")
-                && let Some(declaration) = declarations.get_mut(alias)
-            {
-                declaration.alias_type = Some(base.raw.to_owned());
+            if base.kind == kakoi_core::Kind::Word && !matches!(base.raw, "struct" | "enum") {
+                if let Some(declaration) = declarations.get_mut(alias) {
+                    declaration.alias_type = Some(base.raw.to_owned());
+                }
             }
         }
         for _ in 0..declarations.len() {
@@ -2203,12 +2208,13 @@ impl Project {
                 let inherited = declarations
                     .get(base)
                     .and_then(|declaration| declaration.private_fields.clone());
-                if let Some(fields) = inherited
-                    && let Some(declaration) = declarations.get_mut(alias)
-                    && declaration.private_fields.is_none()
-                {
-                    declaration.private_fields = Some(fields);
-                    changed = true;
+                if let Some(fields) = inherited {
+                    if let Some(declaration) = declarations.get_mut(alias) {
+                        if declaration.private_fields.is_none() {
+                            declaration.private_fields = Some(fields);
+                            changed = true;
+                        }
+                    }
                 }
             }
             if !changed {
@@ -2589,16 +2595,21 @@ impl Project {
                 expression_start -= 1;
                 cursor += 1;
             }
-            if let Some((fields, owner)) = result
-                && tokens.get(cursor).is_some_and(|token| token.raw == ".")
-                && let Some(field) = tokens.get(cursor + 1)
-                && fields.contains(field.raw)
-            {
-                return Err(ProjectError::new(
-                    &surface.path,
-                    Some(field.span.0..field.span.1),
-                    format!("private field '{}' belongs to module '{owner}'", field.raw),
-                ));
+            if let Some((fields, owner)) = result {
+                if tokens.get(cursor).is_some_and(|token| token.raw == ".") {
+                    if let Some(field) = tokens.get(cursor + 1) {
+                        if fields.contains(field.raw) {
+                            return Err(ProjectError::new(
+                                &surface.path,
+                                Some(field.span.0..field.span.1),
+                                format!(
+                                    "private field '{}' belongs to module '{owner}'",
+                                    field.raw
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
         }
         for dot in 0..tokens.len() {
@@ -2718,14 +2729,10 @@ impl Project {
                         && tokens
                             .get(index.wrapping_sub(2))
                             .is_some_and(|prior| prior.raw == "for"));
-                if !contextual_test
-                    && !test_builtin
-                    && !member
-                    && !local
-                    && !local_declaration
-                    && let Some(replacement) = names.get(token.raw)
-                {
-                    edits.push((token.span.0..token.span.1, replacement.clone()));
+                if !contextual_test && !test_builtin && !member && !local && !local_declaration {
+                    if let Some(replacement) = names.get(token.raw) {
+                        edits.push((token.span.0..token.span.1, replacement.clone()));
+                    }
                 }
             }
             index += 1;
