@@ -1,5 +1,7 @@
-(* Exercise grammar productions through entire typechecked source files.
-   Only traces of complete parses count. Backtracked prefixes do not. *)
+(* Exercise grammar productions through entire source files. Core entries are
+   typechecked below. Project-only syntax is parsed here because the project
+   loader resolves and removes it before invoking the core checker. Only
+   traces of complete parses count. Backtracked prefixes do not. *)
 From Coq Require Import List String Bool.
 Require Import Recognition Grammar Scanning Modules Attack ExtendedTests.
 Import ListNotations.
@@ -52,7 +54,13 @@ fn main() {
     let p: rational = odds { let n: Die = ?Die; n + ?Die == 7 };
     print(tag.value, p, Color::size, Color.red, Even::max, code);
 }".
-Definition corpus := [attackSource;pet;featureSource].
+Definition projectSource :=
+"use dep::math as math;
+pub type Point is struct { pub x: int; y: int; };
+pub fn main() { print(1); }
+test fn smoke() { assert(true); }".
+Definition coreCorpus := [attackSource;pet;featureSource].
+Definition corpus := coreCorpus ++ [projectSource].
 Definition productionTrace s :=
   match scanFile s with
   | None => []
@@ -60,9 +68,9 @@ Definition productionTrace s :=
       (traces 120 (Link "program") (map terminals xs)) end.
 Definition coverage := flat_map productionTrace corpus.
 Definition covers names := let hit := coverage in forallb (fun x => existsb (String.eqb x) hit) names.
-Example corpus_accepted : forallb (Modules.typeCheck 120) corpus = true.
+Example corpus_accepted : forallb (Modules.typeCheck 120) coreCorpus = true.
 Proof. vm_compute. reflexivity. Qed.
-Theorem corpus_safe : forall s, In s corpus -> Modules.fileSafe 120 s.
+Theorem corpus_safe : forall s, In s coreCorpus -> Modules.fileSafe 120 s.
 Proof.
   intros s I. apply Modules.typecheck_sound. exact (proj1 (forallb_forall _ _) corpus_accepted s I).
 Qed.

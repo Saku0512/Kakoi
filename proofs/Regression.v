@@ -175,7 +175,7 @@ Example hidden_unused_failure : rejects
   "fn yes(x:int)->bool{return true;}fn main(){print(odds{yes(1/?int[0..1])});}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Example hidden_effect : rejects
-  "fn test(x:int)->bool{if(x>0){print(x);}return true;}type T is int where test(value);fn main(){}" = true.
+  "fn probe(x:int)->bool{if(x>0){print(x);}return true;}type T is int where probe(value);fn main(){}" = true.
 Proof. vm_compute. reflexivity. Qed.
 Definition runtimeFuse :=
   "type Fuse is int[0..1]{underflow=>die;} @writes(1);

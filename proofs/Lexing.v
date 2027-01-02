@@ -106,7 +106,7 @@ Proof.
 Qed.
 
 Definition reserved : list string :=
-  ["type";"family";"is";"fn";"let";"mut";"var";"if";"else";"for";"in";"return";"where";
+  ["type";"family";"is";"fn";"test";"pub";"use";"as";"let";"mut";"var";"if";"else";"for";"in";"return";"where";
    "struct";"enum";"array";"true";"false";"odds";"base";"typeof";"int";"i8";
    "i16";"i32";"i64";"u8";"u16";"u32";"u64";"float";"rational";"bool";"char";
    "string";"void"].
