@@ -348,6 +348,9 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         end: tokens.last().unwrap().span,
     };
     while p.peek().kind != Kind::End {
+        // `pub` is contextual: it modifies only a following top-level
+        // declaration and remains an ordinary identifier everywhere else.
+        let public = p.take("pub");
         if p.take("type") {
             if let Some(decl) = p.type_decl()? {
                 f.decls.push(decl);
@@ -412,7 +415,11 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 }
             }
         } else {
-            return Err(p.syntax("expected type or fn"));
+            return Err(p.syntax(if public {
+                "expected type, family, or fn after 'pub'"
+            } else {
+                "expected type or fn"
+            }));
         }
     }
     // A disabled family still reaches module registration. Earlier disabled

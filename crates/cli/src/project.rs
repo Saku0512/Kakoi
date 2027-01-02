@@ -1,6 +1,6 @@
 use semver::Version;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::OsString,
     fmt, fs, io,
     ops::Range,
@@ -527,6 +527,668 @@ pub(crate) fn scaffold_command(args: &[OsString]) -> Option<Result<(), ProjectEr
     }))
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct ModuleId {
+    package: String,
+    module: String,
+}
+
+impl ModuleId {
+    fn label(&self) -> String {
+        if self.module.is_empty() {
+            self.package.clone()
+        } else {
+            format!("{}::{}", self.package, self.module)
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct UseDecl {
+    path: Vec<String>,
+    alias: Option<String>,
+    span: Range<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct Declaration {
+    name: String,
+    public: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Surface {
+    id: ModuleId,
+    manifest: PathBuf,
+    path: PathBuf,
+    source: String,
+    uses: Vec<UseDecl>,
+    declarations: BTreeMap<String, Declaration>,
+    public_spans: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug)]
+struct ResolvedUse {
+    binding: String,
+    target: ModuleId,
+    symbol: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct ModuleRecord {
+    surface: Surface,
+    imports: Vec<ResolvedUse>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Target {
+    Main,
+    Bin(String),
+    Library,
+}
+
+#[derive(Debug)]
+pub(crate) struct CompiledProject {
+    pub source: String,
+    pub modules: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Project {
+    graph: PackageGraph,
+}
+
+impl Project {
+    pub(crate) fn load(manifest: &Path) -> Result<Self, ProjectError> {
+        PackageGraph::load(manifest).map(|graph| Self { graph })
+    }
+
+    fn root_manifest(&self) -> &Manifest {
+        &self.graph.packages[&self.graph.root]
+    }
+
+    fn target_surface(&self, target: &Target) -> Result<Surface, ProjectError> {
+        let manifest = self.root_manifest();
+        let root = manifest.path.parent().expect("manifest parent");
+        let (relative, module) = match target {
+            Target::Main => (PathBuf::from("src/main.koi"), "main".to_owned()),
+            Target::Library => (PathBuf::from("src/lib.koi"), String::new()),
+            Target::Bin(name) => {
+                if !package_name(name) {
+                    return Err(ProjectError::new(
+                        &manifest.path,
+                        None,
+                        format!("invalid executable target name '{name}'"),
+                    ));
+                }
+                (
+                    PathBuf::from("src/bin").join(name).with_extension("koi"),
+                    format!("bin::{name}"),
+                )
+            }
+        };
+        let path = root.join(relative);
+        self.read_surface(manifest, module, path)
+    }
+
+    pub(crate) fn compose(&self, target: Target) -> Result<CompiledProject, ProjectError> {
+        let root = self.target_surface(&target)?;
+        let root_id = root.id.clone();
+        let mut surfaces = BTreeMap::new();
+        surfaces.insert(root.id.clone(), root);
+        let mut records = BTreeMap::new();
+        let mut active = Vec::new();
+        self.visit(&root_id, &mut surfaces, &mut records, &mut active)?;
+
+        let all_words = records
+            .values()
+            .flat_map(|record| {
+                kakoi_core::scan(record.surface.source.as_bytes()).unwrap_or_default()
+            })
+            .filter(|token| token.kind == kakoi_core::Kind::Word)
+            .map(|token| token.raw.to_owned())
+            .collect::<BTreeSet<_>>();
+        let mut serial = 0usize;
+        let prefix = loop {
+            let candidate = format!("__kakoi{serial}_");
+            if all_words.iter().all(|word| !word.starts_with(&candidate)) {
+                break candidate;
+            }
+            serial += 1;
+        };
+        let canonical = records
+            .values()
+            .flat_map(|record| {
+                record.surface.declarations.values().map(|declaration| {
+                    let module = if record.surface.id.module.is_empty() {
+                        "root".to_owned()
+                    } else {
+                        record.surface.id.module.replace("::", "_")
+                    };
+                    (
+                        (record.surface.id.clone(), declaration.name.clone()),
+                        format!(
+                            "{prefix}{}_{}_{}",
+                            record.surface.id.package, module, declaration.name
+                        ),
+                    )
+                })
+            })
+            .collect::<BTreeMap<_, _>>();
+
+        let mut source = String::new();
+        let mut modules = Vec::new();
+        for (id, record) in &records {
+            let keep_main = id == &root_id && !matches!(target, Target::Library);
+            source.push_str(&self.rewrite(record, &canonical, keep_main)?);
+            source.push('\n');
+            modules.push(record.surface.path.clone());
+        }
+        Ok(CompiledProject { source, modules })
+    }
+
+    fn visit(
+        &self,
+        id: &ModuleId,
+        surfaces: &mut BTreeMap<ModuleId, Surface>,
+        records: &mut BTreeMap<ModuleId, ModuleRecord>,
+        active: &mut Vec<ModuleId>,
+    ) -> Result<(), ProjectError> {
+        if let Some(start) = active.iter().position(|entry| entry == id) {
+            let mut cycle = active[start..]
+                .iter()
+                .map(ModuleId::label)
+                .collect::<Vec<_>>();
+            cycle.push(id.label());
+            let surface = &surfaces[id];
+            return Err(ProjectError::new(
+                &surface.path,
+                None,
+                format!("module import cycle: {}", cycle.join(" -> ")),
+            ));
+        }
+        if records.contains_key(id) {
+            return Ok(());
+        }
+        active.push(id.clone());
+        let surface = surfaces[id].clone();
+        let mut imports = Vec::new();
+        for usage in &surface.uses {
+            let resolved = self.resolve_use(&surface, usage, surfaces)?;
+            self.visit(&resolved.target, surfaces, records, active)?;
+            imports.push(resolved);
+        }
+        active.pop();
+        records.insert(id.clone(), ModuleRecord { surface, imports });
+        Ok(())
+    }
+
+    fn resolve_use(
+        &self,
+        from: &Surface,
+        usage: &UseDecl,
+        surfaces: &mut BTreeMap<ModuleId, Surface>,
+    ) -> Result<ResolvedUse, ProjectError> {
+        let Some(package_name) = usage.path.first() else {
+            return Err(ProjectError::new(
+                &from.path,
+                Some(usage.span.clone()),
+                "empty import path",
+            ));
+        };
+        let from_manifest = &self.graph.packages[&from.manifest];
+        let package_manifest = if package_name == &from_manifest.package.name {
+            from.manifest.clone()
+        } else {
+            let dependency = from_manifest
+                .dependencies
+                .get(package_name)
+                .ok_or_else(|| {
+                    ProjectError::new(
+                        &from.path,
+                        Some(usage.span.clone()),
+                        format!("package '{package_name}' is not a direct dependency"),
+                    )
+                })?;
+            from_manifest
+                .path
+                .parent()
+                .expect("manifest parent")
+                .join(&dependency.path)
+                .join(MANIFEST)
+                .canonicalize()
+                .map_err(|error| ProjectError::io(&from_manifest.path, error))?
+        };
+        let manifest = &self.graph.packages[&package_manifest];
+        let tail = &usage.path[1..];
+        if tail.is_empty() {
+            return Err(ProjectError::new(
+                &from.path,
+                Some(usage.span.clone()),
+                "an import must name a module or declaration",
+            ));
+        }
+
+        let module_candidate = tail.join("::");
+        let module_path = self.module_path(manifest, tail)?;
+        let module_exists = self.source_exists(manifest, &module_path)?;
+        let (symbol_module, symbol_name) = tail.split_at(tail.len() - 1);
+        let symbol_path = self.module_path(manifest, symbol_module)?;
+        let symbol_module_exists = self.source_exists(manifest, &symbol_path)?;
+        if module_exists && symbol_module_exists {
+            return Err(ProjectError::new(
+                &from.path,
+                Some(usage.span.clone()),
+                format!(
+                    "ambiguous import '{}': both a module and declaration path exist",
+                    usage.path.join("::")
+                ),
+            ));
+        }
+        let (module, path, symbol) = if module_exists {
+            (module_candidate, module_path, None)
+        } else if symbol_module_exists {
+            (
+                symbol_module.join("::"),
+                symbol_path,
+                Some(symbol_name[0].clone()),
+            )
+        } else {
+            return Err(ProjectError::new(
+                &from.path,
+                Some(usage.span.clone()),
+                format!("unresolved import '{}'", usage.path.join("::")),
+            ));
+        };
+        let id = ModuleId {
+            package: manifest.package.name.clone(),
+            module,
+        };
+        if !surfaces.contains_key(&id) {
+            let loaded = self.read_surface(manifest, id.module.clone(), path)?;
+            surfaces.insert(id.clone(), loaded);
+        }
+        if let Some(name) = &symbol {
+            let declaration = surfaces[&id].declarations.get(name).ok_or_else(|| {
+                ProjectError::new(
+                    &from.path,
+                    Some(usage.span.clone()),
+                    format!("module '{}' does not export '{name}'", id.label()),
+                )
+            })?;
+            if !declaration.public {
+                return Err(ProjectError::new(
+                    &from.path,
+                    Some(usage.span.clone()),
+                    format!("cannot import private declaration '{}::{name}'", id.label()),
+                ));
+            }
+        }
+        let binding = usage.alias.clone().unwrap_or_else(|| {
+            symbol
+                .clone()
+                .unwrap_or_else(|| tail.last().expect("nonempty import").clone())
+        });
+        Ok(ResolvedUse {
+            binding,
+            target: id,
+            symbol,
+        })
+    }
+
+    fn module_path(
+        &self,
+        manifest: &Manifest,
+        components: &[String],
+    ) -> Result<PathBuf, ProjectError> {
+        for component in components {
+            if !package_name(component) {
+                return Err(ProjectError::new(
+                    &manifest.path,
+                    None,
+                    format!(
+                        "module path component '{component}' must use lowercase package-name syntax"
+                    ),
+                ));
+            }
+        }
+        let root = manifest.path.parent().expect("manifest parent").join("src");
+        if components.is_empty() {
+            Ok(root.join("lib.koi"))
+        } else {
+            let mut path = root;
+            for component in &components[..components.len() - 1] {
+                path.push(component);
+            }
+            path.push(format!("{}.koi", components.last().expect("nonempty")));
+            Ok(path)
+        }
+    }
+
+    fn source_exists(&self, manifest: &Manifest, path: &Path) -> Result<bool, ProjectError> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => {
+                self.validate_source_path(manifest, path)?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(ProjectError::io(path, error)),
+        }
+    }
+
+    fn validate_source_path(&self, manifest: &Manifest, path: &Path) -> Result<(), ProjectError> {
+        let project_root = manifest.path.parent().expect("manifest parent");
+        let relative = path
+            .strip_prefix(project_root)
+            .map_err(|_| ProjectError::new(path, None, "source path escaped its package root"))?;
+        let mut current = project_root.to_path_buf();
+        for component in relative.components() {
+            current.push(component);
+            let metadata = fs::symlink_metadata(&current)
+                .map_err(|error| ProjectError::io(&current, error))?;
+            if metadata.file_type().is_symlink() {
+                return Err(ProjectError::new(
+                    &current,
+                    None,
+                    "source files and directories must not be symlinks",
+                ));
+            }
+        }
+        if !fs::metadata(path)
+            .map_err(|error| ProjectError::io(path, error))?
+            .is_file()
+        {
+            return Err(ProjectError::new(
+                path,
+                None,
+                "expected a regular source file",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_surface(
+        &self,
+        manifest: &Manifest,
+        module: String,
+        path: PathBuf,
+    ) -> Result<Surface, ProjectError> {
+        self.validate_source_path(manifest, &path)?;
+        let source = fs::read_to_string(&path).map_err(|error| ProjectError::io(&path, error))?;
+        let tokens = kakoi_core::scan(source.as_bytes()).map_err(|error| {
+            ProjectError::new(&path, Some(error.span.0..error.span.1), error.message)
+        })?;
+        let tokens = tokens
+            .iter()
+            .filter(|token| !matches!(token.kind, kakoi_core::Kind::Trivia | kakoi_core::Kind::End))
+            .collect::<Vec<_>>();
+        let mut uses = Vec::new();
+        let mut declarations = BTreeMap::new();
+        let mut public_spans = Vec::new();
+        let mut depth = 0usize;
+        let mut seen_declaration = false;
+        let mut index = 0usize;
+        while index < tokens.len() {
+            let token = tokens[index];
+            if depth == 0 && token.raw == "use" {
+                if seen_declaration {
+                    return Err(ProjectError::new(
+                        &path,
+                        Some(token.span.0..token.span.1),
+                        "use declarations must precede ordinary declarations",
+                    ));
+                }
+                let start = token.span.0;
+                index += 1;
+                let mut import_path = Vec::new();
+                loop {
+                    let Some(part) = tokens.get(index) else {
+                        return Err(ProjectError::new(
+                            &path,
+                            Some(start..source.len()),
+                            "unterminated use declaration",
+                        ));
+                    };
+                    if part.kind != kakoi_core::Kind::Word {
+                        return Err(ProjectError::new(
+                            &path,
+                            Some(part.span.0..part.span.1),
+                            "expected an import path component",
+                        ));
+                    }
+                    import_path.push(part.raw.to_owned());
+                    index += 1;
+                    if tokens.get(index).is_some_and(|next| next.raw == "::") {
+                        index += 1;
+                        continue;
+                    }
+                    break;
+                }
+                let alias = if tokens.get(index).is_some_and(|next| next.raw == "as") {
+                    index += 1;
+                    let Some(alias) = tokens
+                        .get(index)
+                        .filter(|token| token.kind == kakoi_core::Kind::Word)
+                    else {
+                        return Err(ProjectError::new(
+                            &path,
+                            Some(start..source.len()),
+                            "expected an alias after 'as'",
+                        ));
+                    };
+                    index += 1;
+                    Some(alias.raw.to_owned())
+                } else {
+                    None
+                };
+                let Some(end) = tokens.get(index).filter(|token| token.raw == ";") else {
+                    return Err(ProjectError::new(
+                        &path,
+                        Some(start..source.len()),
+                        "expected ';' after use declaration",
+                    ));
+                };
+                uses.push(UseDecl {
+                    path: import_path,
+                    alias,
+                    span: start..end.span.1,
+                });
+                index += 1;
+                continue;
+            }
+            if depth == 0 {
+                let (public, keyword_index) = if token.raw == "pub" {
+                    public_spans.push(token.span.0..token.span.1);
+                    (true, index + 1)
+                } else {
+                    (false, index)
+                };
+                if let Some(keyword) = tokens.get(keyword_index) {
+                    if matches!(keyword.raw, "type" | "family" | "fn") {
+                        seen_declaration = true;
+                        let Some(name) = tokens
+                            .get(keyword_index + 1)
+                            .filter(|name| name.kind == kakoi_core::Kind::Word)
+                        else {
+                            return Err(ProjectError::new(
+                                &path,
+                                Some(keyword.span.0..keyword.span.1),
+                                "expected declaration name",
+                            ));
+                        };
+                        declarations
+                            .entry(name.raw.to_owned())
+                            .or_insert(Declaration {
+                                name: name.raw.to_owned(),
+                                public,
+                            });
+                    } else if public {
+                        return Err(ProjectError::new(
+                            &path,
+                            Some(token.span.0..token.span.1),
+                            "expected a declaration after 'pub'",
+                        ));
+                    }
+                }
+            }
+            match token.raw {
+                "{" | "(" | "[" => depth += 1,
+                "}" | ")" | "]" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            index += 1;
+        }
+        let id = ModuleId {
+            package: manifest.package.name.clone(),
+            module,
+        };
+        Ok(Surface {
+            id,
+            manifest: manifest.path.clone(),
+            path,
+            source,
+            uses,
+            declarations,
+            public_spans,
+        })
+    }
+
+    fn rewrite(
+        &self,
+        record: &ModuleRecord,
+        canonical: &BTreeMap<(ModuleId, String), String>,
+        keep_main: bool,
+    ) -> Result<String, ProjectError> {
+        let surface = &record.surface;
+        if !keep_main && surface.declarations.contains_key("main") {
+            return Err(ProjectError::new(
+                &surface.path,
+                None,
+                "fn main() is allowed only in an executable root",
+            ));
+        }
+        let mut names = surface
+            .declarations
+            .keys()
+            .map(|name| {
+                let replacement = if keep_main && name == "main" {
+                    "main".to_owned()
+                } else {
+                    canonical[&(surface.id.clone(), name.clone())].clone()
+                };
+                (name.clone(), replacement)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut module_aliases = BTreeMap::new();
+        for import in &record.imports {
+            if let Some(symbol) = &import.symbol {
+                if names.contains_key(&import.binding) {
+                    return Err(ProjectError::new(
+                        &surface.path,
+                        None,
+                        format!(
+                            "import '{}' conflicts with a local declaration",
+                            import.binding
+                        ),
+                    ));
+                }
+                names.insert(
+                    import.binding.clone(),
+                    canonical[&(import.target.clone(), symbol.clone())].clone(),
+                );
+            } else {
+                module_aliases.insert(import.binding.clone(), import.target.clone());
+            }
+        }
+        let tokens = kakoi_core::scan(surface.source.as_bytes()).map_err(|error| {
+            ProjectError::new(
+                &surface.path,
+                Some(error.span.0..error.span.1),
+                error.message,
+            )
+        })?;
+        let tokens = tokens
+            .iter()
+            .filter(|token| !matches!(token.kind, kakoi_core::Kind::Trivia | kakoi_core::Kind::End))
+            .collect::<Vec<_>>();
+        let removed = surface
+            .uses
+            .iter()
+            .map(|usage| usage.span.clone())
+            .collect::<Vec<_>>();
+        let mut edits = removed
+            .iter()
+            .cloned()
+            .chain(surface.public_spans.iter().cloned())
+            .map(|span| (span, String::new()))
+            .collect::<Vec<_>>();
+        let mut index = 0usize;
+        while index < tokens.len() {
+            let token = tokens[index];
+            if removed.iter().any(|span| span.contains(&token.span.0)) {
+                index += 1;
+                continue;
+            }
+            if token.kind == kakoi_core::Kind::Word
+                && tokens.get(index + 1).is_some_and(|next| next.raw == "::")
+            {
+                let Some(member) = tokens
+                    .get(index + 2)
+                    .filter(|next| next.kind == kakoi_core::Kind::Word)
+                else {
+                    return Err(ProjectError::new(
+                        &surface.path,
+                        Some(token.span.0..token.span.1),
+                        "expected a declaration after '::'",
+                    ));
+                };
+                let target = module_aliases.get(token.raw).ok_or_else(|| {
+                    ProjectError::new(
+                        &surface.path,
+                        Some(token.span.0..member.span.1),
+                        "cross-file qualified access requires an explicit module use",
+                    )
+                })?;
+                let declaration = canonical
+                    .get(&(target.clone(), member.raw.to_owned()))
+                    .ok_or_else(|| {
+                        ProjectError::new(
+                            &surface.path,
+                            Some(member.span.0..member.span.1),
+                            format!(
+                                "module '{}' does not export '{}'",
+                                target.label(),
+                                member.raw
+                            ),
+                        )
+                    })?;
+                edits.push((token.span.0..member.span.1, declaration.clone()));
+                index += 3;
+                continue;
+            }
+            if token.kind == kakoi_core::Kind::Word {
+                if let Some(replacement) = names.get(token.raw) {
+                    edits.push((token.span.0..token.span.1, replacement.clone()));
+                }
+            }
+            index += 1;
+        }
+        edits.sort_by_key(|(span, _)| (span.start, span.end));
+        let mut output = String::new();
+        let mut cursor = 0usize;
+        for (span, replacement) in edits {
+            if span.start < cursor {
+                continue;
+            }
+            output.push_str(&surface.source[cursor..span.start]);
+            output.push_str(&replacement);
+            cursor = span.end;
+        }
+        output.push_str(&surface.source[cursor..]);
+        Ok(output)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,6 +1414,98 @@ booking = { path = "../booking" }
         );
         assert!(!occupied.join("Kakoi.toml").exists());
         assert!(!occupied.join(".gitignore").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn write_project(root: &Path, name: &str) {
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("Kakoi.toml"),
+            format!("[package]\nname='{name}'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn module_graph_composes_only_explicitly_reachable_public_declarations() {
+        let root = temp_dir("modules");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::greeting::greet;\nfn main() { greet(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/greeting.koi"),
+            "pub fn greet() { print(\"hello\"); }\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/unused.koi"), "this is not Kakoi").unwrap();
+
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        let program = kakoi_core::check_all(compiled.source.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        program.interpret(&mut output).unwrap();
+        assert_eq!(output, b"hello\n");
+        assert_eq!(compiled.modules.len(), 2);
+        assert!(compiled.source.contains("fn main"));
+        assert!(!compiled.source.contains("use app"));
+        assert!(!compiled.source.contains("pub fn"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn module_graph_rejects_private_imports_and_import_cycles() {
+        let root = temp_dir("module-errors");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::a::hidden;\nfn main() { hidden(); }\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/a.koi"), "fn hidden() {}\n").unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let private = project.compose(Target::Main).unwrap_err();
+        assert!(private.message.contains("private"));
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::a::start;\nfn main() { start(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/a.koi"),
+            "use app::b::finish;\npub fn start() { finish(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/b.koi"),
+            "use app::a::start;\npub fn finish() { start(); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let cycle = project.compose(Target::Main).unwrap_err();
+        assert!(cycle.message.contains("module import cycle"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn module_graph_rejects_symlinked_source_entries() {
+        use std::os::unix::fs::symlink;
+        let root = temp_dir("module-symlink");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::linked::value;\nfn main() { value(); }\n",
+        )
+        .unwrap();
+        fs::write(root.join("real.koi"), "pub fn value() {}\n").unwrap();
+        symlink(root.join("real.koi"), root.join("src/linked.koi")).unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("symlink"));
         fs::remove_dir_all(root).unwrap();
     }
 }
