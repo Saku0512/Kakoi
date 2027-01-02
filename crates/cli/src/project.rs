@@ -5,6 +5,7 @@ use std::{
     fmt, fs, io,
     ops::Range,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     str::FromStr,
 };
 use toml_edit::{DocumentMut, Item, Value};
@@ -591,7 +592,59 @@ pub(crate) enum Target {
 #[derive(Debug)]
 pub(crate) struct CompiledProject {
     pub source: String,
-    pub modules: Vec<PathBuf>,
+    pub units: Vec<ProjectUnit>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ProjectUnit {
+    pub generated: Range<usize>,
+    pub file: PathBuf,
+    pub package: String,
+    pub module: String,
+    pub source: String,
+}
+
+impl CompiledProject {
+    fn report(&self, errors: &[kakoi_core::Diagnostic], json: bool) {
+        for error in errors {
+            let Some(unit) = self
+                .units
+                .iter()
+                .find(|unit| unit.generated.contains(&error.span.0))
+                .or_else(|| self.units.last())
+            else {
+                continue;
+            };
+            let mut localized = error.clone();
+            let start = unit.generated.start;
+            localized.span.0 = localized
+                .span
+                .0
+                .saturating_sub(start)
+                .min(unit.source.len());
+            localized.span.1 = localized
+                .span
+                .1
+                .saturating_sub(start)
+                .min(unit.source.len());
+            localized.related.retain_mut(|related| {
+                if !unit.generated.contains(&related.span.0) {
+                    return false;
+                }
+                related.span.0 = related.span.0.saturating_sub(start).min(unit.source.len());
+                related.span.1 = related.span.1.saturating_sub(start).min(unit.source.len());
+                true
+            });
+            let _ = crate::diagnostics::report_project(
+                &unit.file,
+                unit.source.as_bytes(),
+                &[localized],
+                json,
+                &unit.package,
+                &unit.module,
+            );
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -606,6 +659,18 @@ impl Project {
 
     fn root_manifest(&self) -> &Manifest {
         &self.graph.packages[&self.graph.root]
+    }
+
+    fn manifest_fingerprint(&self) -> Result<u64, ProjectError> {
+        let mut bytes = Vec::new();
+        for manifest in self.graph.packages.values() {
+            bytes.extend_from_slice(manifest.package.name.as_bytes());
+            bytes.extend_from_slice(
+                &fs::read(&manifest.path)
+                    .map_err(|error| ProjectError::io(&manifest.path, error))?,
+            );
+        }
+        Ok(kakoi_core::sampling::trace_fingerprint(&bytes))
     }
 
     fn target_surface(&self, target: &Target) -> Result<Surface, ProjectError> {
@@ -634,6 +699,18 @@ impl Project {
 
     pub(crate) fn compose(&self, target: Target) -> Result<CompiledProject, ProjectError> {
         let root = self.target_surface(&target)?;
+        if !matches!(target, Target::Library)
+            && root
+                .declarations
+                .get("main")
+                .is_some_and(|declaration| declaration.public)
+        {
+            return Err(ProjectError::new(
+                &root.path,
+                None,
+                "the executable entry must be private 'fn main()'",
+            ));
+        }
         let root_id = root.id.clone();
         let mut surfaces = BTreeMap::new();
         surfaces.insert(root.id.clone(), root);
@@ -678,14 +755,86 @@ impl Project {
             .collect::<BTreeMap<_, _>>();
 
         let mut source = String::new();
-        let mut modules = Vec::new();
-        for (id, record) in &records {
-            let keep_main = id == &root_id && !matches!(target, Target::Library);
-            source.push_str(&self.rewrite(record, &records, &canonical, keep_main)?);
+        let mut units = Vec::new();
+        let mut ordered = records.keys().cloned().collect::<Vec<_>>();
+        ordered.sort_by_key(|id| {
+            (
+                usize::from(id.package != root_id.package),
+                id.package.clone(),
+                id.module.clone(),
+            )
+        });
+        for id in ordered {
+            let record = &records[&id];
+            let keep_main = id == root_id && !matches!(target, Target::Library);
+            let rewritten = self.rewrite(record, &records, &canonical, keep_main)?;
+            let start = source.len();
+            source.push_str(&rewritten);
+            let end = source.len();
             source.push('\n');
-            modules.push(record.surface.path.clone());
+            let manifest = &self.graph.packages[&record.surface.manifest];
+            let file = record
+                .surface
+                .path
+                .strip_prefix(manifest.path.parent().expect("manifest parent"))
+                .unwrap_or(&record.surface.path)
+                .to_path_buf();
+            units.push(ProjectUnit {
+                generated: start..end,
+                file,
+                package: id.package.clone(),
+                module: id.module.clone(),
+                source: rewritten,
+            });
         }
-        Ok(CompiledProject { source, modules })
+        Ok(CompiledProject { source, units })
+    }
+
+    pub(crate) fn standard_targets(&self) -> Result<Vec<Target>, ProjectError> {
+        let manifest = self.root_manifest();
+        let root = manifest.path.parent().expect("manifest parent");
+        let mut targets = Vec::new();
+        if root.join("src/lib.koi").exists() {
+            targets.push(Target::Library);
+        }
+        if root.join("src/main.koi").exists() {
+            targets.push(Target::Main);
+        }
+        let bins = root.join("src/bin");
+        if bins.exists() {
+            let mut names = Vec::new();
+            for entry in fs::read_dir(&bins).map_err(|error| ProjectError::io(&bins, error))? {
+                let entry = entry.map_err(|error| ProjectError::io(&bins, error))?;
+                let path = entry.path();
+                if path.extension().and_then(|value| value.to_str()) != Some("koi") {
+                    continue;
+                }
+                let name = path
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .ok_or_else(|| {
+                        ProjectError::new(&path, None, "executable target name must be UTF-8")
+                    })?;
+                if !package_name(name) {
+                    return Err(ProjectError::new(
+                        &path,
+                        None,
+                        format!("invalid executable target name '{name}'"),
+                    ));
+                }
+                names.push(name.to_owned());
+            }
+            names.sort();
+            targets.extend(names.into_iter().map(Target::Bin));
+        }
+        if targets.is_empty() {
+            return Err(ProjectError::new(
+                &manifest.path,
+                None,
+                "project has no standard source target",
+            ));
+        }
+        Ok(targets)
     }
 
     fn visit(
@@ -1364,6 +1513,353 @@ impl Project {
     }
 }
 
+impl Target {
+    #[cfg(test)]
+    pub(crate) fn name(&self) -> String {
+        match self {
+            Self::Library => "library".to_owned(),
+            Self::Main => "app".to_owned(),
+            Self::Bin(name) => name.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProjectCommand {
+    Check,
+    Build,
+    Run,
+    Clean,
+}
+
+#[derive(Debug)]
+pub(crate) struct ProjectOptions {
+    pub command: ProjectCommand,
+    pub manifest: Option<PathBuf>,
+    pub bin: Option<String>,
+    pub interpret: bool,
+    pub seed: Option<u64>,
+    pub optimization: kakoi_llvm::Optimization,
+}
+
+pub(crate) fn parse_project_command(
+    args: &[OsString],
+) -> Option<Result<ProjectOptions, ProjectError>> {
+    let mut position = usize::from(
+        args.first()
+            .is_some_and(|arg| arg == "--diagnostic-format=json"),
+    );
+    let command = match args.get(position)?.to_str()? {
+        "check" => ProjectCommand::Check,
+        "build" => ProjectCommand::Build,
+        "run" => ProjectCommand::Run,
+        "clean" => ProjectCommand::Clean,
+        _ => return None,
+    };
+    position += 1;
+    let mut manifest = None;
+    let mut bin = None;
+    let mut interpret = false;
+    let mut seed = None;
+    let mut optimization = None;
+    let mut source = None;
+    while position < args.len() {
+        let argument = &args[position];
+        match argument.to_str() {
+            Some("--diagnostic-format=json") => {}
+            Some("--manifest-path") if manifest.is_none() => {
+                position += 1;
+                let Some(path) = args.get(position) else {
+                    return Some(Err(ProjectError::new(
+                        ".",
+                        None,
+                        "expected a path after --manifest-path",
+                    )));
+                };
+                manifest = Some(PathBuf::from(path));
+            }
+            Some("--bin") if bin.is_none() => {
+                position += 1;
+                let Some(name) = args.get(position).and_then(|value| value.to_str()) else {
+                    return Some(Err(ProjectError::new(
+                        ".",
+                        None,
+                        "expected a target name after --bin",
+                    )));
+                };
+                bin = Some(name.to_owned());
+            }
+            Some("--interpret") if !interpret => interpret = true,
+            Some("--seed") if seed.is_none() => {
+                position += 1;
+                let Some(value) = args.get(position).and_then(|value| value.to_str()) else {
+                    return Some(Err(ProjectError::new(
+                        ".",
+                        None,
+                        "expected an integer after --seed",
+                    )));
+                };
+                seed = match value.parse() {
+                    Ok(value) => Some(value),
+                    Err(_) => {
+                        return Some(Err(ProjectError::new(
+                            ".",
+                            None,
+                            "--seed requires an unsigned integer",
+                        )));
+                    }
+                };
+            }
+            Some(flag) if flag.starts_with("-O") && optimization.is_none() => {
+                optimization = Some(match flag {
+                    "-O0" => kakoi_llvm::Optimization::O0,
+                    "-O1" => kakoi_llvm::Optimization::O1,
+                    "-O2" => kakoi_llvm::Optimization::O2,
+                    "-O3" => kakoi_llvm::Optimization::O3,
+                    _ => {
+                        return Some(Err(ProjectError::new(
+                            ".",
+                            None,
+                            "expected -O0, -O1, -O2, or -O3",
+                        )));
+                    }
+                });
+            }
+            Some("-o") => {
+                return Some(Err(ProjectError::new(
+                    ".",
+                    None,
+                    "-o is available only in single-file build mode",
+                )));
+            }
+            Some(flag) if flag.starts_with('-') => {
+                return Some(Err(ProjectError::new(
+                    ".",
+                    None,
+                    format!("unsupported project option '{flag}'"),
+                )));
+            }
+            _ if source.is_none() => source = Some(PathBuf::from(argument)),
+            _ => return Some(Err(ProjectError::new(".", None, "too many source paths"))),
+        }
+        position += 1;
+    }
+    if source.is_some() {
+        return None;
+    }
+    if bin.is_some() && command != ProjectCommand::Run {
+        return Some(Err(ProjectError::new(
+            ".",
+            None,
+            "--bin is supported only by kakoi run",
+        )));
+    }
+    if (interpret || seed.is_some()) && command != ProjectCommand::Run {
+        return Some(Err(ProjectError::new(
+            ".",
+            None,
+            "--interpret and --seed are supported only by kakoi run",
+        )));
+    }
+    Some(Ok(ProjectOptions {
+        command,
+        manifest,
+        bin,
+        interpret,
+        seed,
+        optimization: optimization.unwrap_or_default(),
+    }))
+}
+
+pub(crate) fn clean_project(manifest: &Path) -> Result<(), ProjectError> {
+    let manifest = manifest
+        .canonicalize()
+        .map_err(|error| ProjectError::io(manifest, error))?;
+    let source =
+        fs::read_to_string(&manifest).map_err(|error| ProjectError::io(&manifest, error))?;
+    parse_manifest(manifest.clone(), &source)?;
+    let target = manifest.parent().expect("manifest parent").join("target");
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Err(ProjectError::new(
+                &target,
+                None,
+                "refusing to clean a non-directory or symlink target",
+            ))
+        }
+        Ok(_) => fs::remove_dir_all(&target).map_err(|error| ProjectError::io(target, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(ProjectError::io(target, error)),
+    }
+}
+
+fn optimization_name(value: kakoi_llvm::Optimization) -> &'static str {
+    match value {
+        kakoi_llvm::Optimization::O0 => "O0",
+        kakoi_llvm::Optimization::O1 => "O1",
+        kakoi_llvm::Optimization::O2 => "O2",
+        kakoi_llvm::Optimization::O3 => "O3",
+    }
+}
+
+fn project_error(error: ProjectError) -> super::Error {
+    let file = error
+        .file
+        .file_name()
+        .unwrap_or(error.file.as_os_str())
+        .to_string_lossy();
+    let location = error.span.map_or(String::new(), |span| {
+        format!("[bytes {}..{}]: ", span.start, span.end)
+    });
+    (1, format!("{file}: {location}{}", error.message))
+}
+
+fn compile_target(
+    project: &Project,
+    target: Target,
+    options: &ProjectOptions,
+    emit: bool,
+    json: bool,
+) -> Result<Option<PathBuf>, super::Error> {
+    let compiled = project.compose(target.clone()).map_err(project_error)?;
+    if matches!(target, Target::Library) {
+        if let Err(errors) = kakoi_core::validate_declarations(compiled.source.as_bytes()) {
+            compiled.report(&errors, json);
+            return Err((
+                crate::diagnostics::status(errors[0].code),
+                "project check failed".into(),
+            ));
+        }
+        return Ok(None);
+    }
+    let program = match kakoi_core::check_all(compiled.source.as_bytes()) {
+        Ok(program) => program,
+        Err(errors) => {
+            compiled.report(&errors, json);
+            return Err((
+                crate::diagnostics::status(errors[0].code),
+                "project check failed".into(),
+            ));
+        }
+    };
+    if !emit {
+        return Ok(None);
+    }
+    let manifest = project.root_manifest();
+    let root = manifest.path.parent().expect("manifest parent");
+    let target_dir = root.join("target");
+    let internal = target_dir.join(".kakoi");
+    fs::create_dir_all(&internal)
+        .map_err(|error| project_error(ProjectError::io(&internal, error)))?;
+    let host = kakoi_llvm::Target::host().map_err(super::failed)?;
+    let name = match &target {
+        Target::Main => manifest.package.name.clone(),
+        Target::Bin(name) => name.clone(),
+        Target::Library => unreachable!(),
+    };
+    let artifact = target_dir.join(format!("{name}{}", host.executable_extension));
+    let fingerprint = format!(
+        "{}:{}:{}:{}:{}:{}:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        manifest.package.version,
+        manifest.package.edition,
+        host.triple,
+        optimization_name(options.optimization),
+        project.manifest_fingerprint().map_err(project_error)?,
+        compiled.units.len(),
+        kakoi_core::sampling::trace_fingerprint(compiled.source.as_bytes())
+    );
+    let fingerprint_path = internal.join(format!("{name}.fingerprint"));
+    if artifact.is_file()
+        && fs::read_to_string(&fingerprint_path).is_ok_and(|stored| stored == fingerprint)
+    {
+        return Ok(Some(artifact));
+    }
+    let temp = internal.join(format!("build-{name}-{}", std::process::id()));
+    if temp.exists() {
+        return Err((5, "project build directory already exists".into()));
+    }
+    fs::create_dir(&temp).map_err(super::failed)?;
+    let result = kakoi_llvm::emit_with_trace(
+        &program,
+        kakoi_llvm::Emit::Exe,
+        &temp,
+        options.optimization,
+        kakoi_core::sampling::trace_fingerprint(compiled.source.as_bytes()),
+    )
+    .map_err(super::failed);
+    let built = match result {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(error);
+        }
+    };
+    let backup = internal.join(format!("previous-{name}-{}", std::process::id()));
+    let had_previous = artifact.exists();
+    if had_previous {
+        fs::rename(&artifact, &backup).map_err(super::failed)?;
+    }
+    if let Err(error) = fs::rename(&built, &artifact) {
+        if had_previous {
+            let _ = fs::rename(&backup, &artifact);
+        }
+        let _ = fs::remove_dir_all(&temp);
+        return Err(super::failed(error));
+    }
+    if had_previous {
+        let _ = fs::remove_file(backup);
+    }
+    fs::write(&fingerprint_path, fingerprint).map_err(super::failed)?;
+    let _ = fs::remove_dir_all(temp);
+    Ok(Some(artifact))
+}
+
+pub(crate) fn execute_project(options: ProjectOptions, json: bool) -> Result<u8, super::Error> {
+    let cwd = std::env::current_dir().map_err(super::failed)?;
+    let manifest = discover_manifest(&cwd, options.manifest.clone()).map_err(project_error)?;
+    if options.command == ProjectCommand::Clean {
+        clean_project(&manifest).map_err(project_error)?;
+        return Ok(0);
+    }
+    let project = Project::load(&manifest).map_err(project_error)?;
+    if options.command == ProjectCommand::Run {
+        let target = options.bin.clone().map_or(Target::Main, Target::Bin);
+        let compiled = project.compose(target.clone()).map_err(project_error)?;
+        if options.interpret {
+            let program = kakoi_core::check_all(compiled.source.as_bytes()).map_err(|errors| {
+                compiled.report(&errors, json);
+                (
+                    crate::diagnostics::status(errors[0].code),
+                    "project check failed".into(),
+                )
+            })?;
+            let mut choices = options.seed.map_or_else(
+                kakoi_core::sampling::Choices::from_env,
+                kakoi_core::sampling::Choices::seeded_from_env,
+            );
+            program
+                .interpret_with(io::stdout().lock(), &mut choices)
+                .map_err(kakoi_core::output_failure)?;
+            return Ok(0);
+        }
+        let executable = compile_target(&project, target, &options, true, json)?
+            .ok_or_else(|| (5, "missing executable artifact".into()))?;
+        let status = Command::new(executable)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map_err(super::failed)?;
+        return Ok(status.code().unwrap_or(5) as u8);
+    }
+    let emit = options.command == ProjectCommand::Build;
+    for target in project.standard_targets().map_err(project_error)? {
+        compile_target(&project, target, &options, emit, json)?;
+    }
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1623,7 +2119,7 @@ booking = { path = "../booking" }
         let mut output = Vec::new();
         program.interpret(&mut output).unwrap();
         assert_eq!(output, b"hello\n");
-        assert_eq!(compiled.modules.len(), 2);
+        assert_eq!(compiled.units.len(), 2);
         assert!(compiled.source.contains("fn main"));
         assert!(!compiled.source.contains("use app"));
         assert!(!compiled.source.contains("pub fn"));
@@ -1825,6 +2321,77 @@ booking = { path = "../booking" }
         let project = Project::load(&app.join("Kakoi.toml")).unwrap();
         let compiled = project.compose(Target::Main).unwrap();
         assert!(kakoi_core::check_all(compiled.source.as_bytes()).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_command_options_select_manifest_targets_and_reject_single_file_output() {
+        let parsed = parse_project_command(&[
+            OsString::from("run"),
+            OsString::from("--manifest-path"),
+            OsString::from("demo/Kakoi.toml"),
+            OsString::from("--bin"),
+            OsString::from("worker"),
+            OsString::from("--interpret"),
+            OsString::from("--seed"),
+            OsString::from("7"),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.command, ProjectCommand::Run);
+        assert_eq!(parsed.manifest, Some(PathBuf::from("demo/Kakoi.toml")));
+        assert_eq!(parsed.bin.as_deref(), Some("worker"));
+        assert!(parsed.interpret);
+        assert_eq!(parsed.seed, Some(7));
+
+        assert!(
+            parse_project_command(&[OsString::from("check"), OsString::from("file.koi")]).is_none()
+        );
+        let error = parse_project_command(&[
+            OsString::from("build"),
+            OsString::from("--manifest-path"),
+            OsString::from("Kakoi.toml"),
+            OsString::from("-o"),
+            OsString::from("out"),
+        ])
+        .unwrap()
+        .unwrap_err();
+        assert!(error.message.contains("single-file"));
+    }
+
+    #[test]
+    fn project_check_discovers_all_standard_targets_and_clean_is_scoped() {
+        let root = temp_dir("commands");
+        write_project(&root, "app");
+        fs::create_dir_all(root.join("src/bin")).unwrap();
+        fs::write(root.join("src/lib.koi"), "pub type Id is int;\n").unwrap();
+        fs::write(root.join("src/main.koi"), "fn main() {}\n").unwrap();
+        fs::write(root.join("src/bin/worker.koi"), "fn main() {}\n").unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        assert_eq!(
+            project
+                .standard_targets()
+                .unwrap()
+                .iter()
+                .map(Target::name)
+                .collect::<Vec<_>>(),
+            ["library", "app", "worker"]
+        );
+        for target in project.standard_targets().unwrap() {
+            let compiled = project.compose(target.clone()).unwrap();
+            if matches!(target, Target::Library) {
+                kakoi_core::validate_declarations(compiled.source.as_bytes()).unwrap();
+            } else {
+                kakoi_core::check_all(compiled.source.as_bytes()).unwrap();
+            }
+        }
+
+        fs::create_dir_all(root.join("target/.kakoi")).unwrap();
+        fs::write(root.join("target/keep-no"), "artifact").unwrap();
+        fs::write(root.join("source.txt"), "keep").unwrap();
+        clean_project(&root.join("Kakoi.toml")).unwrap();
+        assert!(!root.join("target").exists());
+        assert_eq!(fs::read_to_string(root.join("source.txt")).unwrap(), "keep");
         fs::remove_dir_all(root).unwrap();
     }
 }

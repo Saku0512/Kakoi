@@ -23,7 +23,11 @@ fn span(Span(start, end): Span) -> Value {
 }
 
 fn json_record(file: &Path, d: &Diagnostic) -> Value {
-    json!({
+    json_record_with_context(file, d, None)
+}
+
+fn json_record_with_context(file: &Path, d: &Diagnostic, context: Option<(&str, &str)>) -> Value {
+    let mut record = json!({
         "version":1, "severity":"error", "code":d.code, "message":d.message,
         "file":file.to_string_lossy(), "span":span(d.span),
         "phase": (d.phase!=0).then_some(d.phase),
@@ -33,7 +37,39 @@ fn json_record(file: &Path, d: &Diagnostic) -> Value {
         "related":d.related.iter().map(|r|json!({
             "span":span(r.span),"message":r.message
         })).collect::<Vec<_>>()
-    })
+    });
+    if let Some((package, module)) = context {
+        record["package"] = json!(package);
+        record["module"] = if module.is_empty() {
+            Value::Null
+        } else {
+            json!(module)
+        };
+        record["cross_file_related"] = json!([]);
+    }
+    record
+}
+
+pub fn report_project(
+    file: &Path,
+    input: &[u8],
+    errors: &[Diagnostic],
+    json: bool,
+    package: &str,
+    module: &str,
+) -> io::Result<()> {
+    if !json {
+        return report(file, input, errors, false, Language::English);
+    }
+    let mut out = io::stderr().lock();
+    for diagnostic in errors {
+        writeln!(
+            out,
+            "{}",
+            json_record_with_context(file, diagnostic, Some((package, module)))
+        )?;
+    }
+    out.flush()
 }
 
 pub fn driver(json: bool, file: Option<&Path>, status: u8, message: &str) {

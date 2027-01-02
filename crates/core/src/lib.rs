@@ -22,27 +22,27 @@ pub fn output_failure(error: std::io::Error) -> (u8, String) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span(pub usize, pub usize);
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evidence {
     pub destination: String,
     pub expected: String,
     pub actual: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Related {
     pub span: Span,
     pub message: String,
 }
 
 // Preserve data behind the stable English related messages for other renderers.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct NoteDetail {
     ranks: Box<[u32]>,
     evidence: Option<Box<Evidence>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
     /// Specification phase (1–7), or zero for compiler limitations and failures.
