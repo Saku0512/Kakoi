@@ -186,14 +186,16 @@ fn write_cache(path: &Path, release: &StableRelease, now: u64) {
     let _ = fs::remove_file(temporary);
 }
 
-fn latest(current: (u64, u64, u64)) -> Result<Option<StableRelease>, String> {
+fn latest(current: (u64, u64, u64), use_cache: bool) -> Result<Option<StableRelease>, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_secs();
     let path = cache_path();
-    if let Some(cached) = path.as_deref().and_then(|p| read_cache(p, now)) {
-        return Ok((cached.version > current).then_some(cached));
+    if use_cache {
+        if let Some(cached) = path.as_deref().and_then(|p| read_cache(p, now)) {
+            return Ok((cached.version > current).then_some(cached));
+        }
     }
     if env::var_os("KAKOI_OFFLINE").is_some() {
         return Err("offline: no fresh stable release cache".into());
@@ -275,7 +277,7 @@ pub(crate) fn refresh_cache() {
         return;
     }
     if let Some(current) = version(&format!("v{}", env!("CARGO_PKG_VERSION"))) {
-        let _ = latest(current);
+        let _ = latest(current, true);
     }
 }
 
@@ -371,7 +373,7 @@ pub(crate) fn upgrade() -> Result<u8, String> {
     }
     let current =
         version(&format!("v{}", env!("CARGO_PKG_VERSION"))).ok_or("invalid compiler version")?;
-    let Some(release) = latest(current)? else {
+    let Some(release) = latest(current, false)? else {
         println!("Kakoi is already current.");
         return Ok(0);
     };

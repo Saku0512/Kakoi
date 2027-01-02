@@ -101,12 +101,12 @@ class UpgradeCLI(unittest.TestCase):
         self.assertEqual((self.prefix / "opt/kakoi/current").read_text().strip(), self.old)
         self.assertEqual([p.name for p in (self.prefix / "opt/kakoi/versions").iterdir()], [self.old])
 
-    def test_current_cache_offline_and_wrong_release_metadata(self):
+    def test_current_offline_and_wrong_release_metadata(self):
         self.assertIn("already current", self.run_command([str(self.binary), "upgrade"]).stdout)
         first = self.log.read_text().splitlines()
         self.assertEqual(len(first), 2)
-        self.run_command([str(self.binary), "upgrade"], MOCK_BAD_API="1")
-        self.assertEqual(self.log.read_text().splitlines(), first)
+        self.run_command([str(self.binary), "upgrade"], ok=False, MOCK_BAD_API="1")
+        self.assertEqual(len(self.log.read_text().splitlines()), len(first) + 1)
         self.clear_cache()
         self.assertIn("already current", self.run_command([str(self.binary), "upgrade"],
                        MOCK_TAG="v0.0.0", MOCK_REF_REV="0" * 40).stdout)
@@ -121,6 +121,14 @@ class UpgradeCLI(unittest.TestCase):
             self.run_command([str(self.binary), "upgrade"], ok=False,
                              MOCK_TAG=NEW, MOCK_REF_REV=REV_NEW, **bad)
             self.assert_old()
+
+    def test_explicit_upgrade_refreshes_a_current_version_cache(self):
+        self.assertIn("already current", self.run_command([str(self.binary), "upgrade"]).stdout)
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        self.run_command([str(self.binary), "upgrade"], MOCK_TAG=NEW, MOCK_REF_REV=REV_NEW)
+        self.assertEqual((self.prefix / "opt/kakoi/current").read_text().strip().split("+", 1)[0],
+                         f"kakoi-{NEW[1:]}")
+        self.assertGreater(len(self.log.read_text().splitlines()), 2)
 
     def test_failed_download_checksum_revision_and_doctor_keep_prior(self):
         newer = {"MOCK_TAG": NEW, "MOCK_REF_REV": REV_NEW}
