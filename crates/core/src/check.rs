@@ -2025,7 +2025,7 @@ impl<'a> Checker<'a> {
                     if self.locals.get(type_name.0).is_none() {
                         if let Some(Some(domain)) = self.types.get(type_name.0).cloned() {
                             if let Some(variants) = &domain.variants {
-                                if variants.iter().any(|variant| *variant == member.0) {
+                                if variants.contains(&member.0) {
                                     let owner = match domain.ty {
                                         Type::Enum(owner) => owner,
                                         _ => unreachable!(),

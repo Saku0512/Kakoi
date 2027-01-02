@@ -656,9 +656,11 @@ impl<'a> Returns<'a, '_> {
                         .as_ref()
                         .is_some_and(|members| members.iter().any(|(member, _)| member.0 == n))
             })
-            && (matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)))
-                .then(|| Self::same_record_components(expected, actual))
-                .unwrap_or(true)
+            && if matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)) {
+                Self::same_record_components(expected, actual)
+            } else {
+                true
+            }
     }
 
     fn same_record_components(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
@@ -1226,7 +1228,7 @@ impl<'a> Returns<'a, '_> {
                     if self.local(type_name.0).is_none() {
                         if let Some(Some(domain)) = self.types.get(type_name.0) {
                             if let Some(variants) = &domain.variants {
-                                if variants.iter().any(|variant| *variant == member.0) {
+                                if variants.contains(&member.0) {
                                     let Type::Enum(owner) = domain.ty else {
                                         unreachable!()
                                     };
