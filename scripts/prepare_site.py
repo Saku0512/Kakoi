@@ -17,32 +17,6 @@ PREVIEW_BANNERS = {
         'コンパイラ v0.6.0 は未リリースです</p>'
     ),
 }
-CURRENT_VERSION = "v0.6.0"
-PREVIOUS_VERSIONS = ("v0.3.0", "v0.4.0", "v0.5.0")
-VERSION_SWITCHERS = {
-    "en": (
-        '<nav class="version-switcher" aria-label="Documentation version">'
-        '<a href="/Kakoi/v0.3.0/">v0.3.0</a>'
-        '<a href="/Kakoi/v0.4.0/">v0.4.0</a>'
-        '<a href="/Kakoi/v0.5.0/">v0.5.0</a>'
-        '<span aria-current="page">v0.6.0</span></nav>'
-    ),
-    "ja": (
-        '<nav class="version-switcher" aria-label="ドキュメントのバージョン">'
-        '<a href="/Kakoi/v0.3.0/ja/">v0.3.0</a>'
-        '<a href="/Kakoi/v0.4.0/ja/">v0.4.0</a>'
-        '<a href="/Kakoi/v0.5.0/ja/">v0.5.0</a>'
-        '<span aria-current="page">v0.6.0</span></nav>'
-    ),
-}
-VERSIONED_FILES = (
-    "index.html",
-    "favicon.svg",
-    "install.sh",
-    "search-index.en.json",
-    "search-index.ja.json",
-    "style.css",
-)
 
 
 def current_pages(site: Path) -> tuple[Path, ...]:
@@ -51,36 +25,6 @@ def current_pages(site: Path) -> tuple[Path, ...]:
         *sorted((site / "en").rglob("index.html")),
         *sorted((site / "ja").rglob("index.html")),
     )
-
-
-def archive_current_release(site: Path) -> None:
-    archive = site / CURRENT_VERSION
-    if archive.exists():
-        raise FileExistsError(f"versioned documentation already exists: {archive}")
-    archive.mkdir()
-    for name in VERSIONED_FILES:
-        shutil.copy2(site / name, archive / name)
-    for name in ("en", "ja", "assets"):
-        shutil.copytree(site / name, archive / name)
-
-    old = "/Kakoi/"
-    new = f"/Kakoi/{CURRENT_VERSION}/"
-    for path in archive.rglob("*"):
-        if path.suffix not in {".html", ".js", ".json", ".css", ".sh"}:
-            continue
-        source = path.read_text(encoding="utf-8")
-        preserved = [(f"/Kakoi/{version}/", f"__KAKOI_PRIOR_{index}__/")
-                     for index, version in enumerate(PREVIOUS_VERSIONS)]
-        for previous, placeholder in preserved:
-            source = source.replace(previous, placeholder)
-        source = source.replace(
-            "https://saku0512.github.io/Kakoi/",
-            f"https://saku0512.github.io{new}",
-        )
-        source = source.replace(f'"{old}', f'"{new}')
-        for previous, placeholder in preserved:
-            source = source.replace(placeholder, previous)
-        path.write_text(source, encoding="utf-8")
 
 
 def stage(source: Path, output: Path, mode: str) -> None:
@@ -112,15 +56,7 @@ def stage(source: Path, output: Path, mode: str) -> None:
             source_text = source_text.replace(
                 'data-publication="preview"', 'data-publication="release"', 1,
             )
-            locale = '<nav class="locale"'
-            if source_text.count(locale) != 1:
-                raise ValueError(f"expected one language selector in {page}")
-            source_text = source_text.replace(
-                locale, VERSION_SWITCHERS[language] + locale, 1,
-            )
             page.write_text(source_text, encoding="utf-8")
-    if mode == "release":
-        archive_current_release(output)
 
 
 def main() -> None:

@@ -234,7 +234,6 @@ jobs:
         run: |
           python3 -B scripts/release_policy.py
           curl -fsSL --proto '=https' --tlsv1.2 --retry 3 https://saku0512.github.io/Kakoi/install.sh -o "$RUNNER_TEMP/public-install.sh"
-          sed '2s@/Kakoi/v0.4.0/install.sh@/Kakoi/install.sh@' site/v0.4.0/install.sh | cmp - "$RUNNER_TEMP/public-install.sh"
           printf '%s  %s\n' '35be2423c7714dd9bee4f4419e38c5409e2df921f0a7e2704185ed81ac108ff4' "$RUNNER_TEMP/public-install.sh" | sha256sum --check --status
           python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"
       - name: Attest the complete release inventory
