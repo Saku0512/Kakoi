@@ -554,6 +554,7 @@ struct UseDecl {
 struct Declaration {
     name: String,
     public: bool,
+    private_fields: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -680,7 +681,7 @@ impl Project {
         let mut modules = Vec::new();
         for (id, record) in &records {
             let keep_main = id == &root_id && !matches!(target, Target::Library);
-            source.push_str(&self.rewrite(record, &canonical, keep_main)?);
+            source.push_str(&self.rewrite(record, &records, &canonical, keep_main)?);
             source.push('\n');
             modules.push(record.surface.path.clone());
         }
@@ -729,7 +730,7 @@ impl Project {
         usage: &UseDecl,
         surfaces: &mut BTreeMap<ModuleId, Surface>,
     ) -> Result<ResolvedUse, ProjectError> {
-        let Some(package_name) = usage.path.first() else {
+        let Some(requested_package) = usage.path.first() else {
             return Err(ProjectError::new(
                 &from.path,
                 Some(usage.span.clone()),
@@ -737,17 +738,17 @@ impl Project {
             ));
         };
         let from_manifest = &self.graph.packages[&from.manifest];
-        let package_manifest = if package_name == &from_manifest.package.name {
+        let package_manifest = if requested_package == &from_manifest.package.name {
             from.manifest.clone()
         } else {
             let dependency = from_manifest
                 .dependencies
-                .get(package_name)
+                .get(requested_package)
                 .ok_or_else(|| {
                     ProjectError::new(
                         &from.path,
                         Some(usage.span.clone()),
-                        format!("package '{package_name}' is not a direct dependency"),
+                        format!("package '{requested_package}' is not a direct dependency"),
                     )
                 })?;
             from_manifest
@@ -770,12 +771,32 @@ impl Project {
         }
 
         let module_candidate = tail.join("::");
-        let module_path = self.module_path(manifest, tail)?;
-        let module_exists = self.source_exists(manifest, &module_path)?;
+        let module_path = if tail.iter().all(|component| package_name(component)) {
+            Some(self.module_path(manifest, tail)?)
+        } else {
+            None
+        };
+        let module_exists = match &module_path {
+            Some(path) => self.source_exists(manifest, path)?,
+            None => false,
+        };
         let (symbol_module, symbol_name) = tail.split_at(tail.len() - 1);
         let symbol_path = self.module_path(manifest, symbol_module)?;
         let symbol_module_exists = self.source_exists(manifest, &symbol_path)?;
-        if module_exists && symbol_module_exists {
+        let symbol_id = ModuleId {
+            package: manifest.package.name.clone(),
+            module: symbol_module.join("::"),
+        };
+        if symbol_module_exists && !surfaces.contains_key(&symbol_id) {
+            let loaded =
+                self.read_surface(manifest, symbol_id.module.clone(), symbol_path.clone())?;
+            surfaces.insert(symbol_id.clone(), loaded);
+        }
+        let symbol_exists = symbol_module_exists
+            && surfaces[&symbol_id]
+                .declarations
+                .contains_key(&symbol_name[0]);
+        if module_exists && symbol_exists {
             return Err(ProjectError::new(
                 &from.path,
                 Some(usage.span.clone()),
@@ -786,8 +807,12 @@ impl Project {
             ));
         }
         let (module, path, symbol) = if module_exists {
-            (module_candidate, module_path, None)
-        } else if symbol_module_exists {
+            (
+                module_candidate,
+                module_path.expect("existing module path"),
+                None,
+            )
+        } else if symbol_exists {
             (
                 symbol_module.join("::"),
                 symbol_path,
@@ -1021,6 +1046,7 @@ impl Project {
                             .or_insert(Declaration {
                                 name: name.raw.to_owned(),
                                 public,
+                                private_fields: None,
                             });
                     } else if public {
                         return Err(ProjectError::new(
@@ -1037,6 +1063,103 @@ impl Project {
                 _ => {}
             }
             index += 1;
+        }
+        for index in 0..tokens.len().saturating_sub(5) {
+            let keyword = if tokens[index].raw == "pub" {
+                index + 1
+            } else {
+                index
+            };
+            if tokens.get(keyword).is_none_or(|token| token.raw != "type")
+                || tokens
+                    .get(keyword + 2)
+                    .is_none_or(|token| token.raw != "is")
+                || tokens
+                    .get(keyword + 3)
+                    .is_none_or(|token| token.raw != "struct")
+                || tokens.get(keyword + 4).is_none_or(|token| token.raw != "{")
+            {
+                continue;
+            }
+            let name = tokens[keyword + 1].raw;
+            let mut private_fields = BTreeSet::new();
+            let mut cursor = keyword + 5;
+            let mut nesting = 1usize;
+            while cursor < tokens.len() && nesting > 0 {
+                if nesting == 1 && (cursor == keyword + 5 || tokens[cursor - 1].raw == ";") {
+                    let public = tokens[cursor].raw == "pub";
+                    let field_index = cursor + usize::from(public);
+                    if tokens
+                        .get(field_index)
+                        .is_some_and(|token| token.kind == kakoi_core::Kind::Word)
+                        && tokens
+                            .get(field_index + 1)
+                            .is_some_and(|token| token.raw == ":")
+                        && !public
+                    {
+                        private_fields.insert(tokens[field_index].raw.to_owned());
+                    }
+                }
+                match tokens[cursor].raw {
+                    "{" | "(" | "[" => nesting += 1,
+                    "}" | ")" | "]" => nesting = nesting.saturating_sub(1),
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            if let Some(declaration) = declarations.get_mut(name) {
+                declaration.private_fields = Some(private_fields);
+            }
+        }
+        let private_types = declarations
+            .values()
+            .filter(|declaration| !declaration.public)
+            .map(|declaration| declaration.name.as_str())
+            .collect::<BTreeSet<_>>();
+        for index in 0..tokens.len().saturating_sub(2) {
+            if tokens[index].raw != "pub" {
+                continue;
+            }
+            let kind = tokens[index + 1].raw;
+            if !matches!(kind, "fn" | "type" | "family") {
+                continue;
+            }
+            let mut cursor = index + 3;
+            let mut nesting = 0usize;
+            let mut public_field = false;
+            let mut struct_type = false;
+            while cursor < tokens.len() {
+                let token = tokens[cursor];
+                if kind == "fn" && nesting == 0 && token.raw == "{" {
+                    break;
+                }
+                if kind != "fn" && nesting == 0 && token.raw == ";" {
+                    break;
+                }
+                if kind == "type" && token.raw == "struct" {
+                    struct_type = true;
+                }
+                if struct_type && nesting == 1 && token.raw == "pub" {
+                    public_field = true;
+                    cursor += 1;
+                    continue;
+                }
+                let externally_visible = !struct_type || public_field || kind == "fn";
+                if externally_visible && private_types.contains(token.raw) {
+                    return Err(ProjectError::new(
+                        &path,
+                        Some(token.span.0..token.span.1),
+                        format!("public API exposes private type '{}'", token.raw),
+                    ));
+                }
+                match token.raw {
+                    "{" | "(" | "[" => nesting += 1,
+                    "}" | ")" | "]" => nesting = nesting.saturating_sub(1),
+                    ";" if struct_type && nesting == 1 => public_field = false,
+                    _ => {}
+                }
+                cursor += 1;
+            }
         }
         let id = ModuleId {
             package: manifest.package.name.clone(),
@@ -1056,6 +1179,7 @@ impl Project {
     fn rewrite(
         &self,
         record: &ModuleRecord,
+        records: &BTreeMap<ModuleId, ModuleRecord>,
         canonical: &BTreeMap<(ModuleId, String), String>,
         keep_main: bool,
     ) -> Result<String, ProjectError> {
@@ -1080,6 +1204,7 @@ impl Project {
             })
             .collect::<BTreeMap<_, _>>();
         let mut module_aliases = BTreeMap::new();
+        let mut external_structs = BTreeMap::<String, (&BTreeSet<String>, String)>::new();
         for import in &record.imports {
             if let Some(symbol) = &import.symbol {
                 if names.contains_key(&import.binding) {
@@ -1096,6 +1221,14 @@ impl Project {
                     import.binding.clone(),
                     canonical[&(import.target.clone(), symbol.clone())].clone(),
                 );
+                if let Some(fields) = records
+                    .get(&import.target)
+                    .and_then(|target| target.surface.declarations.get(symbol))
+                    .and_then(|declaration| declaration.private_fields.as_ref())
+                {
+                    external_structs
+                        .insert(import.binding.clone(), (fields, import.target.label()));
+                }
             } else {
                 module_aliases.insert(import.binding.clone(), import.target.clone());
             }
@@ -1116,6 +1249,48 @@ impl Project {
             .iter()
             .map(|usage| usage.span.clone())
             .collect::<Vec<_>>();
+        let mut typed_values = BTreeMap::<String, (&BTreeSet<String>, String)>::new();
+        for index in 1..tokens.len().saturating_sub(1) {
+            if tokens[index].raw != ":" {
+                continue;
+            }
+            let Some((fields, owner)) = external_structs.get(tokens[index + 1].raw) else {
+                continue;
+            };
+            if tokens[index - 1].kind == kakoi_core::Kind::Word {
+                typed_values.insert(tokens[index - 1].raw.to_owned(), (*fields, owner.clone()));
+            }
+            if !fields.is_empty()
+                && tokens.get(index + 2).is_some_and(|token| token.raw == "=")
+                && tokens.get(index + 3).is_some_and(|token| token.raw == "{")
+            {
+                return Err(ProjectError::new(
+                    &surface.path,
+                    Some(tokens[index + 1].span.0..tokens[index + 1].span.1),
+                    format!(
+                        "cannot construct an imported struct with private fields from '{owner}'"
+                    ),
+                ));
+            }
+        }
+        for window in tokens.windows(3) {
+            if window[1].raw != "." {
+                continue;
+            }
+            let Some((fields, owner)) = typed_values.get(window[0].raw) else {
+                continue;
+            };
+            if fields.contains(window[2].raw) {
+                return Err(ProjectError::new(
+                    &surface.path,
+                    Some(window[2].span.0..window[2].span.1),
+                    format!(
+                        "private field '{}' belongs to module '{owner}'",
+                        window[2].raw
+                    ),
+                ));
+            }
+        }
         let mut edits = removed
             .iter()
             .cloned()
@@ -1506,6 +1681,150 @@ booking = { path = "../booking" }
         let project = Project::load(&root.join("Kakoi.toml")).unwrap();
         let error = project.compose(Target::Main).unwrap_err();
         assert!(error.message.contains("symlink"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn path_dependency_imports_preserve_aliases_and_nominal_identity() {
+        let root = temp_dir("dependency-types");
+        let app = root.join("app");
+        let sdk = root.join("sdk");
+        write_project(&app, "app");
+        write_project(&sdk, "sdk");
+        fs::write(
+            app.join("Kakoi.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\nsdk={path='../sdk'}\n",
+        )
+        .unwrap();
+        fs::write(
+            sdk.join("src/lib.koi"),
+            "pub type Count is int;\npub fn increment(value: Count) -> Count { return value + 1; }\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.koi"),
+            "use sdk::Count;\nuse sdk::increment as next;\nfn main() { let value: Count = 4; print(next(value)); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        let program = kakoi_core::check_all(compiled.source.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        program.interpret(&mut output).unwrap();
+        assert_eq!(output, b"5\n");
+
+        fs::write(
+            sdk.join("src/lib.koi"),
+            "pub type Left is int;\npub type Right is int;\npub fn take(value: Left) {}\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.koi"),
+            "use sdk::Right;\nuse sdk::take;\nfn main() { let value: Right = 1; take(value); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        let errors = kakoi_core::check_all(compiled.source.as_bytes()).unwrap_err();
+        assert!(errors.iter().any(|error| error.code == "WrongType"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn public_api_cannot_expose_private_types() {
+        let root = temp_dir("private-leak");
+        let app = root.join("app");
+        let sdk = root.join("sdk");
+        write_project(&app, "app");
+        write_project(&sdk, "sdk");
+        fs::write(
+            app.join("Kakoi.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\nsdk={path='../sdk'}\n",
+        )
+        .unwrap();
+        fs::write(
+            sdk.join("src/lib.koi"),
+            "type Secret is int;\npub fn reveal() -> Secret { return 1; }\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.koi"),
+            "use sdk::reveal;\nfn main() { print(reveal()); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("public API"));
+        assert!(error.message.contains("private type 'Secret'"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imports_cannot_skip_a_direct_dependency() {
+        let root = temp_dir("transitive");
+        let app = root.join("app");
+        let facade = root.join("facade");
+        let shared = root.join("shared");
+        write_project(&app, "app");
+        write_project(&facade, "facade");
+        write_project(&shared, "shared");
+        fs::write(
+            app.join("Kakoi.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\nfacade={path='../facade'}\n",
+        )
+        .unwrap();
+        fs::write(
+            facade.join("Kakoi.toml"),
+            "[package]\nname='facade'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\nshared={path='../shared'}\n",
+        )
+        .unwrap();
+        fs::write(shared.join("src/lib.koi"), "pub type Id is int;\n").unwrap();
+        fs::write(facade.join("src/lib.koi"), "pub fn ready() {}\n").unwrap();
+        fs::write(
+            app.join("src/main.koi"),
+            "use shared::Id;\nfn main() { let id: Id = 1; print(id); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(error.message.contains("not a direct dependency"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn imported_structs_hide_private_fields_and_construction() {
+        let root = temp_dir("private-fields");
+        let app = root.join("app");
+        let sdk = root.join("sdk");
+        write_project(&app, "app");
+        write_project(&sdk, "sdk");
+        fs::write(
+            app.join("Kakoi.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\nedition='0.4.0'\n[dependencies]\nsdk={path='../sdk'}\n",
+        )
+        .unwrap();
+        fs::write(
+            sdk.join("src/lib.koi"),
+            "pub type Pair is struct { pub left: int; right: int; };\npub fn pair() -> Pair { return { left: 1, right: 2 }; }\n",
+        )
+        .unwrap();
+        for source in [
+            "use sdk::Pair;\nfn main() { let value: Pair = { left: 1, right: 2 }; }\n",
+            "use sdk::Pair;\nuse sdk::pair;\nfn main() { let value: Pair = pair(); print(value.right); }\n",
+        ] {
+            fs::write(app.join("src/main.koi"), source).unwrap();
+            let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+            let error = project.compose(Target::Main).unwrap_err();
+            assert!(error.message.contains("private field"), "{error:?}");
+        }
+        fs::write(
+            app.join("src/main.koi"),
+            "use sdk::Pair;\nuse sdk::pair;\nfn main() { let value: Pair = pair(); print(value.left); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&app.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        assert!(kakoi_core::check_all(compiled.source.as_bytes()).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
 }
