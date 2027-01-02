@@ -47,7 +47,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE [--declarations] [--lang en|ja] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | upgrade | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi new PATH [--lib] [--name NAME] | init [--lib] [--name NAME] | check FILE [--declarations] [--lang en|ja] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | upgrade | --version\nOptional for file commands: --diagnostic-format=json";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|lowered|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -321,6 +321,11 @@ fn doctor() -> Result<u8, Error> {
 fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u8, Error> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage = if tool == "kakoi" { DRIVER } else { COMPILER };
+    if tool == "kakoi" {
+        if let Some(result) = project::scaffold_command(&args) {
+            return result.map(|()| 0).map_err(failed);
+        }
+    }
     if tool == "kakoi" && args == ["doctor"] {
         return doctor();
     }

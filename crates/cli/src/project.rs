@@ -1,6 +1,7 @@
 use semver::Version;
 use std::{
     collections::{BTreeMap, HashMap},
+    ffi::OsString,
     fmt, fs, io,
     ops::Range,
     path::{Path, PathBuf},
@@ -329,6 +330,203 @@ impl PackageGraph {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Scaffold {
+    pub directory: PathBuf,
+    pub name: Option<String>,
+    pub library: bool,
+    pub initialize: bool,
+}
+
+const BINARY_SOURCE: &str = "fn main() {\n    print(\"Hello, world!\");\n}\n";
+const LIBRARY_SOURCE: &str = "pub fn add(left: int, right: int) -> int {\n    return left + right;\n}\n\ntest fn adds_two_numbers() {\n    assert_eq(add(2, 2), 4);\n}\n";
+
+fn scaffold_contents(name: &str, library: bool) -> [(PathBuf, String); 3] {
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"{EDITION}\"\n\n[dependencies]\n"
+    );
+    [
+        (PathBuf::from(MANIFEST), manifest),
+        (
+            PathBuf::from(if library {
+                "src/lib.koi"
+            } else {
+                "src/main.koi"
+            }),
+            if library {
+                LIBRARY_SOURCE
+            } else {
+                BINARY_SOURCE
+            }
+            .to_owned(),
+        ),
+        (PathBuf::from(".gitignore"), "/target/\n".to_owned()),
+    ]
+}
+
+fn write_scaffold(directory: &Path, contents: &[(PathBuf, String); 3]) -> io::Result<()> {
+    for (relative, body) in contents {
+        let path = directory.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, body)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn scaffold(request: Scaffold) -> Result<(), ProjectError> {
+    let inferred = request
+        .directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let name = request.name.as_deref().unwrap_or(inferred);
+    if !package_name(name) {
+        return Err(ProjectError::new(
+            &request.directory,
+            None,
+            "project directory is not a valid package name; pass --name with a lowercase package name",
+        ));
+    }
+    let contents = scaffold_contents(name, request.library);
+    if request.initialize {
+        if !request.directory.is_dir() {
+            return Err(ProjectError::new(
+                &request.directory,
+                None,
+                "kakoi init requires an existing directory",
+            ));
+        }
+        if let Some((relative, _)) = contents
+            .iter()
+            .find(|(relative, _)| request.directory.join(relative).exists())
+        {
+            return Err(ProjectError::new(
+                request.directory.join(relative),
+                None,
+                format!("refusing to overwrite '{}'", relative.display()),
+            ));
+        }
+        let stage = request
+            .directory
+            .join(format!(".kakoi-init-{}", std::process::id()));
+        if let Err(error) = fs::create_dir(&stage).and_then(|()| write_scaffold(&stage, &contents))
+        {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(ProjectError::io(&request.directory, error));
+        }
+        let mut created = Vec::new();
+        for (relative, _) in &contents {
+            let destination = request.directory.join(relative);
+            if let Some(parent) = destination.parent() {
+                if let Err(error) = fs::create_dir_all(parent) {
+                    for path in created.into_iter().rev() {
+                        let _ = fs::remove_file(path);
+                    }
+                    let _ = fs::remove_dir_all(&stage);
+                    return Err(ProjectError::io(destination, error));
+                }
+            }
+            if let Err(error) = fs::rename(stage.join(relative), &destination) {
+                for path in created.into_iter().rev() {
+                    let _ = fs::remove_file(path);
+                }
+                let _ = fs::remove_dir_all(&stage);
+                return Err(ProjectError::io(destination, error));
+            }
+            created.push(destination);
+        }
+        let _ = fs::remove_dir_all(stage);
+        return Ok(());
+    }
+
+    if request.directory.exists() {
+        return Err(ProjectError::new(
+            &request.directory,
+            None,
+            "kakoi new destination already exists",
+        ));
+    }
+    let parent = request.directory.parent().unwrap_or(Path::new("."));
+    let stage = parent.join(format!(".kakoi-new-{}", std::process::id()));
+    if stage.exists() {
+        return Err(ProjectError::new(
+            stage,
+            None,
+            "temporary scaffold path already exists",
+        ));
+    }
+    if let Err(error) = fs::create_dir(&stage).and_then(|()| write_scaffold(&stage, &contents)) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(ProjectError::io(&request.directory, error));
+    }
+    if let Err(error) = fs::rename(&stage, &request.directory) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(ProjectError::io(&request.directory, error));
+    }
+    Ok(())
+}
+
+pub(crate) fn scaffold_command(args: &[OsString]) -> Option<Result<(), ProjectError>> {
+    let command = args.first()?.to_str()?;
+    if !matches!(command, "new" | "init") {
+        return None;
+    }
+    let initialize = command == "init";
+    let mut directory = if initialize {
+        match std::env::current_dir() {
+            Ok(path) => Some(path),
+            Err(error) => return Some(Err(ProjectError::io(".", error))),
+        }
+    } else {
+        None
+    };
+    let mut name = None;
+    let mut library = false;
+    let mut position = 1;
+    while position < args.len() {
+        match args[position].to_str() {
+            Some("--lib") if !library => library = true,
+            Some("--name") if name.is_none() => {
+                position += 1;
+                let Some(value) = args.get(position).and_then(|value| value.to_str()) else {
+                    return Some(Err(ProjectError::new(
+                        ".",
+                        None,
+                        "expected a package name after --name",
+                    )));
+                };
+                name = Some(value.to_owned());
+            }
+            Some(value) if !initialize && directory.is_none() && !value.starts_with('-') => {
+                directory = Some(PathBuf::from(&args[position]));
+            }
+            _ => {
+                return Some(Err(ProjectError::new(
+                    ".",
+                    None,
+                    "usage: kakoi new PATH [--lib] [--name NAME] | kakoi init [--lib] [--name NAME]",
+                )));
+            }
+        }
+        position += 1;
+    }
+    let Some(directory) = directory else {
+        return Some(Err(ProjectError::new(
+            ".",
+            None,
+            "usage: kakoi new PATH [--lib] [--name NAME]",
+        )));
+    };
+    Some(scaffold(Scaffold {
+        directory,
+        name,
+        library,
+        initialize,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +676,82 @@ booking = { path = "../booking" }
         .unwrap();
         let cycle = PackageGraph::load(&app.join("Kakoi.toml")).unwrap_err();
         assert!(cycle.message.contains("dependency cycle"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scaffolding_creates_deterministic_binary_and_library_projects() {
+        let root = temp_dir("scaffold");
+        let binary = root.join("hello_world");
+        scaffold(Scaffold {
+            directory: binary.clone(),
+            name: None,
+            library: false,
+            initialize: false,
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(binary.join("Kakoi.toml")).unwrap(),
+            "[package]\nname = \"hello_world\"\nversion = \"0.1.0\"\nedition = \"0.4.0\"\n\n[dependencies]\n"
+        );
+        assert_eq!(
+            fs::read_to_string(binary.join("src/main.koi")).unwrap(),
+            "fn main() {\n    print(\"Hello, world!\");\n}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(binary.join(".gitignore")).unwrap(),
+            "/target/\n"
+        );
+        assert!(!binary.join(".git").exists());
+
+        let library = root.join("sdk-files");
+        fs::create_dir_all(&library).unwrap();
+        scaffold(Scaffold {
+            directory: library.clone(),
+            name: Some("sdk".into()),
+            library: true,
+            initialize: true,
+        })
+        .unwrap();
+        let source = fs::read_to_string(library.join("src/lib.koi")).unwrap();
+        assert!(source.contains("pub fn add"));
+        assert!(source.contains("test fn adds_two_numbers"));
+        assert!(source.contains("assert_eq"));
+        assert!(!library.join("src/main.koi").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scaffolding_rejects_invalid_names_and_never_overwrites_or_leaves_partial_files() {
+        let root = temp_dir("scaffold-errors");
+        let invalid = root.join("hello-world");
+        let error = scaffold(Scaffold {
+            directory: invalid.clone(),
+            name: None,
+            library: false,
+            initialize: false,
+        })
+        .unwrap_err();
+        assert!(error.message.contains("--name"));
+        assert!(!invalid.exists());
+
+        let occupied = root.join("occupied");
+        fs::create_dir_all(occupied.join("src")).unwrap();
+        fs::write(occupied.join("src/main.koi"), "keep me").unwrap();
+        let error = scaffold(Scaffold {
+            directory: occupied.clone(),
+            name: None,
+            library: false,
+            initialize: true,
+        })
+        .unwrap_err();
+        assert!(error.message.contains("refusing to overwrite"));
+        assert_eq!(
+            fs::read_to_string(occupied.join("src/main.koi")).unwrap(),
+            "keep me"
+        );
+        assert!(!occupied.join("Kakoi.toml").exists());
+        assert!(!occupied.join(".gitignore").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }
