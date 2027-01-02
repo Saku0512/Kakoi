@@ -151,7 +151,7 @@ class DocumentationSite(unittest.TestCase):
             source = page.read_text("utf-8")
             document = parse(page)
             self.assertEqual(document.body.get("data-compiler-version"), "v0.5.0", page)
-            self.assertEqual(document.body.get("data-language-edition"), "v0.3.0", page)
+            self.assertEqual(document.body.get("data-language-edition"), "v0.4.0", page)
             self.assertEqual(document.body.get("data-publication"), "preview", page)
             language = "ja" if "/ja/" in page.as_posix() else "en"
             self.assertEqual(source.count(prepare_site.PREVIEW_BANNERS[language]), 1, page)
@@ -379,7 +379,7 @@ class DocumentationSite(unittest.TestCase):
             article_versions = re.findall(r"\bv\d+\.\d+\.\d+\b", article)
             self.assertEqual(article_versions, source_versions, route)
         self.assertIn(
-            "This edition fixes the language rules for v0.3.0.",
+            "This edition fixes the language rules for v0.4.0.",
             articles["language"],
         )
         compiler = articles["compiler"]

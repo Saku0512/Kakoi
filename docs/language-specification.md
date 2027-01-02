@@ -1,4 +1,4 @@
-# Kakoi language specification v0.3.0
+# Kakoi language specification v0.4.0
 
 **Official specification** · 2026-12-21 · [Project README](../README.md) · [Japanese README](../README.ja.md)
 
@@ -14,7 +14,7 @@ let count: int = Hour::size;    // 24
 
 Construction applies the type's boundary policy. Membership examines the original value. Counting considers each valid value once.
 
-This edition fixes the language rules for v0.3.0. A conforming implementation supports the **core**. Each [extension](#extensions) is optional. Its rules apply whenever it is enabled. The [compiler roadmap](../ROADMAP.md) tracks implementation milestones separately. The [Coq verification record](type-safety.md) states which properties have been proved.
+This edition fixes the language rules for v0.4.0. It adds pinned project manifests, path-derived modules, explicit imports and default-private declarations while retaining v0.3.0 source as a compatible subset. A conforming implementation supports the **core**. Each [extension](#extensions) is optional. Its rules apply whenever it is enabled. The [compiler roadmap](../ROADMAP.md) tracks implementation milestones separately. The [Coq verification record](type-safety.md) states which properties have been proved.
 
 The rules in this edition govern conformance. A change to the grammar, required verdicts or observable behavior requires a new specification version. In this document, *must* marks a requirement and *may* permits a choice. Examples are independent unless the text says otherwise.
 
@@ -25,6 +25,7 @@ The [conformance rules](#conformance-and-limits) distinguish required diagnostic
 ## Contents
 
 - [Source and execution](#source-and-execution)
+- [Projects and modules](#projects-and-modules)
 - [Syntax and keywords](#syntax-and-keywords)
   - [Terminators and blocks](#terminators-and-blocks)
   - [Programs and expressions](#programs-and-expressions)
@@ -78,7 +79,73 @@ Integer literals use decimal digits. A decimal point between digits forms a floa
 
 Use ASCII digits for numbers. Outside literals and comments accept space and tab as horizontal whitespace. Reject invalid UTF-8, unescaped delimiters inside a literal, unknown escapes and a decoded character literal of any length other than one scalar. The only escapes in quoted literals are the two escaped quotes, the escaped backslash and the four forms listed above.
 
-The [compiler roadmap](../ROADMAP.md) describes the planned `kakoi` driver, its `run`, `build`, `check`, `fmt` and `test` commands, and the `kakoic` compiler. Command-line behavior is outside the scope of this specification.
+The [compiler reference](compiler.md) defines the `kakoi` project and single-file command-line behavior. Command-line behavior is outside the normative language core.
+
+## Projects and modules
+
+A project is rooted by `Kakoi.toml`. Its `[package]` table contains a strict
+lowercase package `name`, a complete SemVer `version`, and
+`edition = "0.4.0"`. The compiler never selects a newer language edition
+implicitly. Local dependencies have the form `name = { path = "../name" }`;
+the key must equal the dependent package name.
+
+Each UTF-8 `.koi` file is one module. `src/lib.koi` is the package root,
+`src/reservation.koi` is `package::reservation`, and nested directories add
+path components. Executable roots are `src/main.koi` and
+`src/bin/name.koi`; they are not importable library modules. Only modules
+reachable through explicit imports from a selected root participate in a
+compilation.
+
+Top-level declarations and struct fields are private to their defining module
+unless marked `pub`. A public enum type exports all of its variants. A public
+function signature or public field must not expose a private named type. A
+record with any private field cannot be constructed outside its defining
+module; public fields remain subject to the complete record invariant on every
+write.
+
+Imports precede all ordinary declarations and name one declaration or module:
+
+```text
+use booking::reservation::Reservation;
+use booking::reservation as reservation;
+```
+
+`as` introduces a local alias. Edition 0.4.0 has no wildcard import, grouped
+import, re-export, or implicit transitive dependency access. Cross-file access
+always requires `use`, including within one package. The words `pub`, `use`,
+`as`, and `test` are contextual, so they remain valid identifiers outside
+their special positions.
+
+Every executable root contains exactly one private, parameterless, void
+`fn main()`. A library or ordinary module must not declare an entry point, and
+loading a module performs no executable initialization. Nominal type identity
+comes from the canonical package, module, and declaration—not an import alias.
+
+A test declaration has the form `test fn name() { ... }`. It is private,
+parameterless, returns `void`, cannot be called directly, and is excluded from
+production binaries. Inside a test declaration only, `assert(condition)` and
+`assert_eq(actual, expected)` are built-in actions; each also accepts a final
+string-literal message. A failed assertion stops that test without stopping
+the remaining suite. The project test workflow defines discovery and execution
+order separately.
+
+Project command and manifest errors precede dependency-manifest and package
+cycle errors. After those prerequisites succeed, apply the existing seven
+source-diagnostic phases across all reachable modules. Compare phase first,
+then root package before dependencies, dependency package name, module path,
+source span, and the existing code order. Missing, private, ambiguous, and
+duplicate imports identify the import span; a cycle identifies its import or
+manifest edge. JSON diagnostics add `package`, `module`, and
+`cross_file_related` without changing schema version 1.
+
+### Migration from edition 0.3.0
+
+Single-file commands interpret existing source as edition 0.4.0 and preserve
+the v0.3.0 behavior. To move that source into a project, add `Kakoi.toml`, put
+the executable in `src/main.koi`, add `pub` only to declarations forming the
+external API, and add explicit `use` declarations for every cross-file name.
+Manifests that omit `edition` or select `"0.3.0"` are rejected rather than
+silently upgraded.
 
 ## Syntax and keywords
 
@@ -106,7 +173,7 @@ The EBNF uses quoted tokens, grouping `( )`, optional parts `[ ]`, repetition `{
 
 Treat spaces, tabs, LF, CRLF and comments as separators between tokens. Separators cannot split a token. A draw count must immediately precede `?`, as in `3?Dice`. A duration count must immediately precede its unit, as in `30s`. In a pattern position, the first slash after optional whitespace starts the pattern, even if followed by `/` or `*`. A comment may precede the `pattern` key but cannot intervene between its colon and the opening slash.
 
-Scan `=>` as one token for a boundary action and `->` as one token for a function result. Neither is an expression operator. Kakoi v0.3.0 has no lambda syntax. When a complete array element type is awaiting its closing delimiter, consume exactly one `>` and resume longest-match scanning at the next character. Thus `array<int>=[1]` contains a closer followed by assignment, and `array<int>=> strict` contains a closer followed by a policy arrow. Elsewhere `>=` remains a comparison.
+Scan `=>` as one token for a boundary action and `->` as one token for a function result. Neither is an expression operator. Kakoi v0.4.0 has no lambda syntax. When a complete array element type is awaiting its closing delimiter, consume exactly one `>` and resume longest-match scanning at the next character. Thus `array<int>=[1]` contains a closer followed by assignment, and `array<int>=> strict` contains a closer followed by a policy arrow. Elsewhere `>=` remains a comparison.
 
 ### Terminators and blocks
 
@@ -130,13 +197,18 @@ let ok: bool = grid[0][0]>=1;   // true
 ### Programs and expressions
 
 ```ebnf
-program     = { declaration }
-declaration = "type" ID "is" typeSpec ";" | familyDecl | function
+program     = { useDecl } { declaration }
+useDecl     = "use" path [ "as" ID ] ";"
+path        = ID { "::" ID }
+declaration = [ "pub" ] ( "type" ID "is" typeSpec ";" | familyDecl | function )
+            | testFunction
 familyDecl  = "family" ID "is" ID "|" ID { "|" ID }
               [ "where" predicate ] { attribute } ";"
 function    = "fn" ID "(" [ parameters ] ")" [ "->" typeExpr ] block
+testFunction = "test" "fn" ID "(" ")" block
 parameters  = field { "," field }
 field       = ID ":" typeExpr
+structField = [ "pub" ] field
 block       = "{" { statement } "}"
 statement   = ( binding | assignment | call | "return" [ expr ] ) ";"
             | conditional | "for" "(" ID "in" typeExpr ")" block
@@ -178,7 +250,7 @@ typeExpr    = setTerm { "|" setTerm }
 setTerm     = typeAtom { ( "&" | DIFF ) typeAtom }
 typeAtom    = ( ID | primitive ) [ constraint ] | "(" typeExpr ")"
             | "array" "<" typeExpr ">" [ constraint ]
-            | "struct" "{" { field ";" } "}"
+            | "struct" "{" { structField ";" } "}"
             | "enum" "{" variant { "," variant } [ "," ] "}"
 primitive   = "int" | "i8" | "i16" | "i32" | "i64"
             | "u8" | "u16" | "u32" | "u64" | "float" | "rational"
@@ -227,7 +299,7 @@ The module registers type, family and function names before checking bodies. The
 
 Function parameters, loop variables and local bindings occupy the value namespace. Parameters share the scope of the function body and a loop variable shares the scope of its body. A binding becomes visible after its initializer. Reject a second binding of the same name in one scope. A nested scope may shadow an outer name.
 
-Parameters and loop variables are immutable. An `odds` block introduces a fresh local scope. A `return` statement exits its enclosing function, including from inside a loop. In a `void` function only a bare `return` or falling off the end is valid. A non-`void` function requires a value at every return and cannot fall through. A return in a loop suffices only if every reachable path exits the function before the end of its body. A bare type or function name cannot supply a value. Kakoi v0.3.0 has no first-class functions.
+Parameters and loop variables are immutable. An `odds` block introduces a fresh local scope. A `return` statement exits its enclosing function, including from inside a loop. In a `void` function only a bare `return` or falling off the end is valid. A non-`void` function requires a value at every return and cannot fall through. A return in a loop suffices only if every reachable path exits the function before the end of its body. A bare type or function name cannot supply a value. Kakoi v0.4.0 has no first-class functions.
 
 In expressions, the nearest value binding wins, followed by a module name. With `X.y`, a value binding selects a record field. In its absence an enum name selects a variant. An unresolved name, a missing field or a call to a non-callable value is an error. Lookup never retries a different namespace after finding a binding. Each record and enum requires distinct field or variant names within its own declaration.
 
@@ -246,7 +318,7 @@ fn main() {
 
 Resolve all module names first. Before computing any value set, layout or comparison capability, construct a graph with one vertex per declared type, including each family. A family depends on every name in its member list. Add an edge from each declaration to every type it uses to define its values. Follow aliases, all operands of set expressions, field and element types, and named constraints such as `chars`, even under parentheses. A forward reference is valid.
 
-Reject a self-edge or any longer cycle at compile time and identify the participating declarations. Kakoi v0.3.0 gives no fixed-point or recursive-layout interpretation to a cycle. For example, membership of 0 in `X` below would have to equal its own negation.
+Reject a self-edge or any longer cycle at compile time and identify the participating declarations. Kakoi v0.4.0 gives no fixed-point or recursive-layout interpretation to a cycle. For example, membership of 0 in `X` below would have to equal its own negation.
 
 ```text
 type X is int[0..1] \ X;      // error, direct cycle
@@ -523,7 +595,7 @@ A condition, another logical operator or a direct observation such as `print` us
 
 ### Equality and ordering
 
-`Eq` means equality is an equivalence relation. `Ord` means a total order consistent with equality and implies `Eq`. These are compiler-checked capabilities. Kakoi v0.3.0 has no user-defined comparison implementations. Named refinements inherit their base capabilities, subject to the float rule below. Nominal compatibility is a separate check.
+`Eq` means equality is an equivalence relation. `Ord` means a total order consistent with equality and implies `Eq`. These are compiler-checked capabilities. Kakoi v0.4.0 has no user-defined comparison implementations. Named refinements inherit their base capabilities, subject to the float rule below. Nominal compatibility is a separate check.
 
 | Domain | `Eq` | `Ord` and comparison rule |
 | --- | --- | --- |
@@ -784,7 +856,7 @@ Character ranges follow Unicode scalar order and skip surrogate code points. Str
 
 #### Pattern syntax
 
-Kakoi v0.3.0 supports a regular subset over Unicode scalars. Parse alternatives separated by `|`, each a nonempty concatenation of atoms. An atom is a literal scalar, `.`, a character class or a parenthesized group of alternatives. A dot matches one scalar, including a newline. Permit one optional `^` at the beginning and one optional `$` at the end of the complete pattern. Matching always covers the whole string, even without anchors. No flags, captures, backreferences or lookaround are available.
+Kakoi v0.4.0 supports a regular subset over Unicode scalars. Parse alternatives separated by `|`, each a nonempty concatenation of atoms. An atom is a literal scalar, `.`, a character class or a parenthesized group of alternatives. A dot matches one scalar, including a newline. Permit one optional `^` at the beginning and one optional `$` at the end of the complete pattern. Matching always covers the whole string, even without anchors. No flags, captures, backreferences or lookaround are available.
 
 An atom can have one postfix quantifier. `?`, `*` and `+` mean zero or one, zero or more and one or more repetitions. `{n}`, `{n,}` and `{n,m}` specify exact, lower-bounded and inclusive bounded counts in ASCII decimal, with `0 <= n <= m` when both are present. No whitespace is implicit. Reject empty alternatives, empty groups, an empty pattern and malformed quantifiers.
 
@@ -829,7 +901,7 @@ Here `Alphabet` and `AlphaNumeric` come from [Characters and strings](#character
 
 ## Static checking
 
-**Core.** Kakoi v0.3.0 defines one reference analysis for each enabled set of extensions. The inputs are the source bytes, the checking mode (executable or declaration fragment) and the enabled extensions. Given those inputs, every completed check must produce the same acceptance decision and, on rejection, the same [primary diagnostic](#primary-diagnostic). An [incomplete check](#conformance-and-limits) supplies neither decision. A different solver, build mode, target, locale or optimization level cannot change these rules.
+**Core.** Kakoi v0.4.0 defines one reference analysis for each enabled set of extensions. The inputs are the source bytes, the checking mode (executable or declaration fragment) and the enabled extensions. Given those inputs, every completed check must produce the same acceptance decision and, on rejection, the same [primary diagnostic](#primary-diagnostic). An [incomplete check](#conformance-and-limits) supplies neither decision. A different solver, build mode, target, locale or optimization level cannot change these rules.
 
 Throughout the specification, *known*, *possible*, *reachable*, *proven* and *cannot establish* in a static requirement refer to the rules below and the explicit rules for the construct. A fact is available only through these rules. Implementations need not store the reference representation or perform the steps literally. The reference analysis defines the observable answer.
 
@@ -1675,7 +1747,7 @@ let mut other: Fuse = 0;
 other = Fuse(-1);          // error, the constructor has no target to invalidate
 ```
 
-Kakoi v0.3.0 permits only implicit borrows during evaluation and validation. Shared inspection is permitted while the owner remains live. No syntax creates a stored reference or a mutable borrow. Reject any attempt to let an implicit borrow escape its operation.
+Kakoi v0.4.0 permits only implicit borrows during evaluation and validation. Shared inspection is permitted while the owner remains live. No syntax creates a stored reference or a mutable borrow. Reject any attempt to let an implicit borrow escape its operation.
 
 ### Type transitions
 
@@ -2286,4 +2358,4 @@ Implementations may use stronger analyses for optimization and optional notes. T
 
 For the same inputs and the same abstract choices and time observations, preserve the result, termination or failure, output bytes, evaluation order of observable effects, ownership transfers, pending charges, shared balances, deadlines and commit behavior. Do not evaluate a skipped operand, combine independent draws, resample a reused binding, remove an effectful membership test or introduce extra rounding. The random generator may vary if the specified joint distribution and independence are preserved. Localization cannot change the program, verdict or diagnostic code.
 
-An unhandled runtime failure stops the entire program at the first failing operation, emits a diagnostic separately from normal output and terminates unsuccessfully. Retain completed effects and apply the specified no-commit rules. Do not retry, resume, substitute a default value or execute later statements. A successful `die` is a state transition and execution continues. Kakoi v0.3.0 has no catch construct or user-defined recovery handler.
+An unhandled runtime failure stops the entire program at the first failing operation, emits a diagnostic separately from normal output and terminates unsuccessfully. Retain completed effects and apply the specified no-commit rules. Do not retry, resume, substitute a default value or execute later statements. A successful `die` is a state transition and execution continues. Kakoi v0.4.0 has no catch construct or user-defined recovery handler.

@@ -567,6 +567,7 @@ struct Surface {
     uses: Vec<UseDecl>,
     declarations: BTreeMap<String, Declaration>,
     public_spans: Vec<Range<usize>>,
+    test_spans: Vec<Range<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -698,6 +699,18 @@ impl Project {
     }
 
     pub(crate) fn compose(&self, target: Target) -> Result<CompiledProject, ProjectError> {
+        self.compose_mode(target, false)
+    }
+
+    fn compose_for_check(&self, target: Target) -> Result<CompiledProject, ProjectError> {
+        self.compose_mode(target, true)
+    }
+
+    fn compose_mode(
+        &self,
+        target: Target,
+        include_tests: bool,
+    ) -> Result<CompiledProject, ProjectError> {
         let root = self.target_surface(&target)?;
         if !matches!(target, Target::Library)
             && root
@@ -767,7 +780,7 @@ impl Project {
         for id in ordered {
             let record = &records[&id];
             let keep_main = id == root_id && !matches!(target, Target::Library);
-            let rewritten = self.rewrite(record, &records, &canonical, keep_main)?;
+            let rewritten = self.rewrite(record, &records, &canonical, keep_main, include_tests)?;
             let start = source.len();
             source.push_str(&rewritten);
             let end = source.len();
@@ -1099,11 +1112,47 @@ impl Project {
         let mut uses = Vec::new();
         let mut declarations = BTreeMap::new();
         let mut public_spans = Vec::new();
+        let mut test_spans = Vec::new();
         let mut depth = 0usize;
         let mut seen_declaration = false;
         let mut index = 0usize;
         while index < tokens.len() {
             let token = tokens[index];
+            if depth == 0
+                && token.raw == "test"
+                && tokens.get(index + 1).is_some_and(|next| next.raw == "fn")
+            {
+                seen_declaration = true;
+                let Some(open) =
+                    (index + 2..tokens.len()).find(|&cursor| tokens[cursor].raw == "{")
+                else {
+                    return Err(ProjectError::new(
+                        &path,
+                        Some(token.span.0..token.span.1),
+                        "expected a body after test fn",
+                    ));
+                };
+                let mut nesting = 1usize;
+                let mut cursor = open + 1;
+                while cursor < tokens.len() && nesting > 0 {
+                    match tokens[cursor].raw {
+                        "{" => nesting += 1,
+                        "}" => nesting -= 1,
+                        _ => {}
+                    }
+                    cursor += 1;
+                }
+                if nesting != 0 {
+                    return Err(ProjectError::new(
+                        &path,
+                        Some(token.span.0..source.len()),
+                        "unterminated test fn body",
+                    ));
+                }
+                test_spans.push(token.span.0..tokens[cursor - 1].span.1);
+                index = cursor;
+                continue;
+            }
             if depth == 0 && token.raw == "use" {
                 if seen_declaration {
                     return Err(ProjectError::new(
@@ -1322,6 +1371,7 @@ impl Project {
             uses,
             declarations,
             public_spans,
+            test_spans,
         })
     }
 
@@ -1331,6 +1381,7 @@ impl Project {
         records: &BTreeMap<ModuleId, ModuleRecord>,
         canonical: &BTreeMap<(ModuleId, String), String>,
         keep_main: bool,
+        include_tests: bool,
     ) -> Result<String, ProjectError> {
         let surface = &record.surface;
         if !keep_main && surface.declarations.contains_key("main") {
@@ -1393,11 +1444,14 @@ impl Project {
             .iter()
             .filter(|token| !matches!(token.kind, kakoi_core::Kind::Trivia | kakoi_core::Kind::End))
             .collect::<Vec<_>>();
-        let removed = surface
+        let mut removed = surface
             .uses
             .iter()
             .map(|usage| usage.span.clone())
             .collect::<Vec<_>>();
+        if !include_tests {
+            removed.extend(surface.test_spans.iter().cloned());
+        }
         let mut typed_values = BTreeMap::<String, (&BTreeSet<String>, String)>::new();
         for index in 1..tokens.len().saturating_sub(1) {
             if tokens[index].raw != ":" {
@@ -1491,7 +1545,21 @@ impl Project {
                 continue;
             }
             if token.kind == kakoi_core::Kind::Word {
-                if let Some(replacement) = names.get(token.raw) {
+                let in_test = include_tests
+                    && surface
+                        .test_spans
+                        .iter()
+                        .any(|span| span.contains(&token.span.0));
+                let contextual_test = in_test
+                    && token.raw == "test"
+                    && tokens.get(index + 1).is_some_and(|next| next.raw == "fn");
+                let test_builtin = in_test
+                    && matches!(token.raw, "assert" | "assert_eq")
+                    && tokens.get(index + 1).is_some_and(|next| next.raw == "(");
+                if !contextual_test
+                    && !test_builtin
+                    && let Some(replacement) = names.get(token.raw)
+                {
                     edits.push((token.span.0..token.span.1, replacement.clone()));
                 }
             }
@@ -1557,6 +1625,25 @@ pub(crate) fn parse_project_command(
         _ => return None,
     };
     position += 1;
+
+    // A positional source path selects the established single-file command,
+    // even when single-file-only options follow it or precede it. Detect that
+    // mode before validating project options so the single-file parser remains
+    // responsible for its complete command line.
+    let mut probe = position;
+    while probe < args.len() {
+        match args[probe].to_str() {
+            Some("--manifest-path" | "--bin" | "--seed" | "--lang" | "-o") => {
+                probe = probe.saturating_add(2);
+            }
+            Some("--diagnostic-format=json" | "--interpret" | "--declarations") => {
+                probe += 1;
+            }
+            Some(flag) if flag.starts_with('-') => probe += 1,
+            _ => return None,
+        }
+    }
+
     let mut manifest = None;
     let mut bin = None;
     let mut interpret = false;
@@ -1721,7 +1808,12 @@ fn compile_target(
     emit: bool,
     json: bool,
 ) -> Result<Option<PathBuf>, super::Error> {
-    let compiled = project.compose(target.clone()).map_err(project_error)?;
+    let compiled = if options.command == ProjectCommand::Check {
+        project.compose_for_check(target.clone())
+    } else {
+        project.compose(target.clone())
+    }
+    .map_err(project_error)?;
     if matches!(target, Target::Library) {
         if let Err(errors) = kakoi_core::validate_declarations(compiled.source.as_bytes()) {
             compiled.report(&errors, json);
@@ -2051,6 +2143,9 @@ booking = { path = "../booking" }
         assert!(source.contains("test fn adds_two_numbers"));
         assert!(source.contains("assert_eq"));
         assert!(!library.join("src/main.koi").exists());
+        let project = Project::load(&library.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose_for_check(Target::Library).unwrap();
+        kakoi_core::validate_declarations(compiled.source.as_bytes()).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2347,6 +2442,24 @@ booking = { path = "../booking" }
         assert!(
             parse_project_command(&[OsString::from("check"), OsString::from("file.koi")]).is_none()
         );
+        assert!(
+            parse_project_command(&[
+                OsString::from("check"),
+                OsString::from("file.koi"),
+                OsString::from("--lang"),
+                OsString::from("ja"),
+            ])
+            .is_none()
+        );
+        assert!(
+            parse_project_command(&[
+                OsString::from("build"),
+                OsString::from("-o"),
+                OsString::from("out"),
+                OsString::from("file.koi"),
+            ])
+            .is_none()
+        );
         let error = parse_project_command(&[
             OsString::from("build"),
             OsString::from("--manifest-path"),
@@ -2393,5 +2506,16 @@ booking = { path = "../booking" }
         assert!(!root.join("target").exists());
         assert_eq!(fs::read_to_string(root.join("source.txt")).unwrap(), "keep");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn documented_hello_world_project_is_runnable() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello_world");
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        let program = kakoi_core::check_all(compiled.source.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        program.interpret(&mut output).unwrap();
+        assert_eq!(output, b"Hello, world!\n");
     }
 }

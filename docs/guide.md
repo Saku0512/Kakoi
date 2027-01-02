@@ -1,5 +1,18 @@
 # From midnight to a guarded bonus
 
+For new multi-file work, start with a project:
+
+```sh
+kakoi new hello_world
+cd hello_world
+kakoi run
+```
+
+The generated `Kakoi.toml` pins language edition 0.4.0 and `src/main.koi`
+prints `Hello, world!`. Declarations are private unless marked `pub`, and every
+cross-file name requires an explicit `use`. The examples below remain valid as
+single-file edition-0.4.0 programs.
+
 [日本語](guide.ja.md) · [Compiler v0.5.0 candidate compatibility](compatibility.md)
 
 Use the installed `kakoi` from this build. Start in the repository root or the directory you extracted from the Linux archive. In a POSIX shell, enter each command without the leading `$` prompt. For each session, paste the whole input through the closing `KOI`. Run the two failing checks separately if your shell stops on errors.

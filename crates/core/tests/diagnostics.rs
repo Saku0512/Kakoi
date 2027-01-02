@@ -159,9 +159,11 @@ fn syntax_depends_on_position() {
         check(src.as_bytes()).unwrap();
     }
     reject("fn main(){let x:bool=2 in T;}", "UnknownType", "T");
-    for (src, at) in [("type T is string[lex:\"abc\"..];fn main(){}", "lex")] {
-        reject(src, "UnsupportedCore", at)
-    }
+    reject(
+        "type T is string[lex:\"abc\"..];fn main(){}",
+        "UnsupportedCore",
+        "lex",
+    );
 }
 
 #[test]
@@ -321,13 +323,12 @@ fn validate_disabled_syntax_and_contextual_policies() {
 
 #[test]
 fn well_formed_features_still_stop_before_lowering() {
-    for src in ["type T is int[1..3] {overflow=>random;};"] {
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
-            "{src}"
-        )
-    }
+    let random_policy = "type T is int[1..3] {overflow=>random;};";
+    assert_eq!(
+        check(random_policy.as_bytes()).unwrap_err().code,
+        "UnsupportedCore",
+        "{random_policy}"
+    );
     assert!(check(b"type T is int[1];fn main(){print(?T,2?int[1..3]);}").is_ok());
     assert!(check(b"type T is int[1..3] => random;fn main(){}").is_ok());
     assert!(check(b"type T is int=>respawn(1);fn main(){print(T(2));}").is_ok());
@@ -339,13 +340,12 @@ fn well_formed_features_still_stop_before_lowering() {
     );
     assert!(check(b"fn main(){let p:struct{left:int;right:int;}={left:1,right:2};}").is_ok());
     assert!(check(b"fn helper(x:int)->int{return x;}fn main(){}").is_ok());
-    for src in ["type T is int @expires(10s) @writes(2);"] {
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedExtension",
-            "{src}"
-        )
-    }
+    let lifetime = "type T is int @expires(10s) @writes(2);";
+    assert_eq!(
+        check(lifetime.as_bytes()).unwrap_err().code,
+        "UnsupportedExtension",
+        "{lifetime}"
+    );
     assert_eq!(
         check(b"family Living is A | B | C;").unwrap_err().code,
         "UnknownType"

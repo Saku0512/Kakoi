@@ -31,6 +31,37 @@ kakoi build examples/clock.koi -o clock
 kakoi run examples/clock.koi
 ```
 
+## Project workflow (language edition 0.4.0)
+
+Create a binary project and run it from the project directory:
+
+```sh
+kakoi new hello_world
+cd hello_world
+kakoi check
+kakoi run
+```
+
+`kakoi init` initializes the current directory. Add `--lib` for a library-only
+layout and `--name NAME` when the directory name is not already a valid
+lowercase Kakoi package name. Neither command creates a Git repository or
+overwrites an existing manifest, source file, or `.gitignore`.
+
+Without a source argument, `check`, `build`, `run`, and `clean` search the
+current directory and its parents for the nearest `Kakoi.toml`.
+`--manifest-path PATH` selects one explicitly. `check` and `build` process the
+library, `src/main.koi`, and every `src/bin/NAME.koi`; `run` selects
+`src/main.koi`, or an additional executable with `--bin NAME`.
+
+Project executables are written atomically to `target/<target-name>` and
+internal fingerprints live under `target/.kakoi/`. `-o` remains a single-file
+option. `kakoi clean` removes only the selected project's `target/` directory.
+Local libraries are compiled from source and do not produce a stable public
+archive or ABI in v0.6.0.
+
+See the runnable [hello_world project](../examples/hello_world/) and the
+[v0.4.0 module rules](language-specification.md#projects-and-modules).
+
 The last two commands each print `Saku 0` followed by LF. The linked executable runs without LLVM, Cargo or Coq. It still uses the target's system libraries.
 
 | Setting | Default | Purpose |
