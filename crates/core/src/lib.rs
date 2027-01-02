@@ -255,6 +255,17 @@ pub fn validate(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
     check_all(bytes).map(drop)
 }
 
+/// Validate one source file through decoding, scanning, and parsing only.
+///
+/// Project compilation uses this before composing independently parsed
+/// modules so punctuation in one file can never complete a declaration in
+/// another file.
+pub fn validate_syntax(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
+    let source = lex::decode(bytes).map_err(|error| vec![error])?;
+    let tokens = lex::scan_text(source).map_err(|error| vec![error])?;
+    parse::file(&tokens).map(drop).map_err(|error| vec![error])
+}
+
 /// Check declarations and every function body without requiring an executable
 /// entry point or generating KIR.
 pub fn validate_declarations(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {

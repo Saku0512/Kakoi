@@ -30,10 +30,10 @@ Example diag_nested : why
   "type D is int[0..9];fn main(){if(true){let d:D=10;}}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_argument : why
-  "type D is int[0..9];fn accept(d:D){}fn main(){accept(?int[1..10]);}" = Some MissingEvidence.
+  "type D is int[0..9];fn use(d:D){}fn main(){use(?int[1..10]);}" = Some MissingEvidence.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_inner_call : why
-  "type D is int[0..9];fn accept(d:D)->int{return 1;}fn main(){print(1+accept(10));}" = Some ConstraintViolation.
+  "type D is int[0..9];fn use(d:D)->int{return 1;}fn main(){print(1+use(10));}" = Some ConstraintViolation.
 Proof. vm_compute. reflexivity. Qed.
 Example diag_returns : why
   "type D is int[0..9];fn f(x:int)->D{return x;}fn main(){}" = Some MissingEvidence.

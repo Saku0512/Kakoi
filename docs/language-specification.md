@@ -1,6 +1,6 @@
 # Kakoi language specification v0.4.0
 
-**Official specification** · 2026-12-21 · [Project README](../README.md) · [Japanese README](../README.ja.md)
+**Official specification** · 2027-01-02 · [Project README](../README.md) · [Japanese README](../README.ja.md)
 
 A Kakoi type describes a set of admissible values. It can also specify how to handle a result that falls outside that set. The distinction matters even for a clock.
 

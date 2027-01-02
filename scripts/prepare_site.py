@@ -10,27 +10,29 @@ import shutil
 PREVIEW_BANNERS = {
     "en": (
         '<p class="preview" role="status">Development preview · '
-        'compiler v0.5.0 is not released</p>'
+        'compiler v0.6.0 is not released</p>'
     ),
     "ja": (
         '<p class="preview" role="status">開発プレビュー · '
-        'コンパイラ v0.5.0 は未リリースです</p>'
+        'コンパイラ v0.6.0 は未リリースです</p>'
     ),
 }
-CURRENT_VERSION = "v0.5.0"
-PREVIOUS_VERSIONS = ("v0.3.0", "v0.4.0")
+CURRENT_VERSION = "v0.6.0"
+PREVIOUS_VERSIONS = ("v0.3.0", "v0.4.0", "v0.5.0")
 VERSION_SWITCHERS = {
     "en": (
         '<nav class="version-switcher" aria-label="Documentation version">'
         '<a href="/Kakoi/v0.3.0/">v0.3.0</a>'
         '<a href="/Kakoi/v0.4.0/">v0.4.0</a>'
-        '<span aria-current="page">v0.5.0</span></nav>'
+        '<a href="/Kakoi/v0.5.0/">v0.5.0</a>'
+        '<span aria-current="page">v0.6.0</span></nav>'
     ),
     "ja": (
         '<nav class="version-switcher" aria-label="ドキュメントのバージョン">'
         '<a href="/Kakoi/v0.3.0/ja/">v0.3.0</a>'
         '<a href="/Kakoi/v0.4.0/ja/">v0.4.0</a>'
-        '<span aria-current="page">v0.5.0</span></nav>'
+        '<a href="/Kakoi/v0.5.0/ja/">v0.5.0</a>'
+        '<span aria-current="page">v0.6.0</span></nav>'
     ),
 }
 VERSIONED_FILES = (

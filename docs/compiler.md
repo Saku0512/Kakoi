@@ -1,16 +1,16 @@
 # Kakoi native compiler
 
-The published **0.4.0** compiler supports checked numbers, arrays and atomic updates on seven native targets. The **compiler v0.5.0 candidate** adds finite sets, richer sampling, exact odds, choice traces, type transitions and verified native optimizations while continuing to target [Kakoi language edition v0.3.0](language-specification.md). The [roadmap](../ROADMAP.md#v050) tracks its release checks.
+The published **0.5.0** compiler supports checked numbers, arrays, finite sets, richer sampling, exact odds, choice traces, type transitions and verified native optimizations on seven native targets. The **compiler v0.6.0 development branch** adds manifest projects, modules and default-private visibility targeting [Kakoi language edition v0.4.0](language-specification.md). The [roadmap](../ROADMAP.md#v060) tracks the remaining release work.
 
 Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
 
-See the [tutorial](tutorial.md), [published v0.4.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md), [v0.5.0 candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
+See the [tutorial](tutorial.md), [published v0.5.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.5.0/docs/native_distribution.md), [development installation](native_distribution.md), [release verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 
 The installer below builds the compiler version in the current checkout. On
-the release branch, that is the v0.5.0 candidate for GNU/Linux x86-64 with glibc. To build
-v0.4.0 from source, check out the `v0.4.0` tag first. Start at the repository
+this branch, that is the v0.6.0 development compiler for GNU/Linux x86-64 with glibc. To build
+the published v0.5.0 source, check out the `v0.5.0` tag first. Start at the repository
 root. On Debian 13, install the following packages as an administrator.
 
 ```sh

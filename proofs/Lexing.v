@@ -106,10 +106,11 @@ Proof.
 Qed.
 
 Definition reserved : list string :=
-  ["type";"family";"is";"fn";"test";"pub";"use";"as";"let";"mut";"var";"if";"else";"for";"in";"return";"where";
+  ["type";"family";"is";"fn";"let";"mut";"var";"if";"else";"for";"in";"return";"where";
    "struct";"enum";"array";"true";"false";"odds";"base";"typeof";"int";"i8";
    "i16";"i32";"i64";"u8";"u16";"u32";"u64";"float";"rational";"bool";"char";
    "string";"void"].
+Definition contextual := ["test";"pub";"use";"as"].
 Definition keywords :=
   [("type",Ty);("family",FamilyKw);("is",IsKw);("fn",FnKw);("let",LetKw);("mut",MutKw);("var",VarKw);
    ("if",IfKw);("else",ElseKw);("for",ForKw);("in",InKw);("return",ReturnKw);
@@ -158,7 +159,8 @@ Definition tokenize s := match lex s with
 Definition labels p :=
   match p with
   | Word n => if existsb (String.eqb n) reserved then [[n]] else
-    if existsb (fun e => String.eqb n (fst e)) (actions ++ directions ++ [("writes",WritesKw)])%list
+    if existsb (String.eqb n) contextual ||
+       existsb (fun e => String.eqb n (fst e)) (actions ++ directions ++ [("writes",WritesKw)])%list
     then [[n;"ID"]] else [["ID"]]
   | Numeric _ => [["INT"]]
   | Joined _ => [["INT"];["?"]]

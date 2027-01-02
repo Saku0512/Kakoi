@@ -49,6 +49,49 @@ impl ProjectError {
         }
     }
 
+    fn syntax(
+        file: impl Into<PathBuf>,
+        span: Option<Range<usize>>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            file: file.into(),
+            span,
+            message: message.into(),
+            code: Some("SyntaxError"),
+            phase: Some(2),
+        }
+    }
+
+    fn declaration(
+        file: impl Into<PathBuf>,
+        span: Option<Range<usize>>,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            file: file.into(),
+            span,
+            message: message.into(),
+            code: Some(code),
+            phase: Some(4),
+        }
+    }
+
+    fn operation(
+        file: impl Into<PathBuf>,
+        span: Option<Range<usize>>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            file: file.into(),
+            span,
+            message: message.into(),
+            code: Some("InvalidOperation"),
+            phase: Some(5),
+        }
+    }
+
     fn io(file: impl Into<PathBuf>, error: io::Error) -> Self {
         let file = file.into();
         Self::new(file.clone(), None, format!("{}: {error}", file.display()))
@@ -280,11 +323,16 @@ impl PackageGraph {
             names: HashMap::new(),
         };
         let mut active = Vec::new();
-        graph.load_one(root, &mut active)?;
+        graph.load_one(root, &mut active, None)?;
         Ok(graph)
     }
 
-    fn load_one(&mut self, path: PathBuf, active: &mut Vec<PathBuf>) -> Result<(), ProjectError> {
+    fn load_one(
+        &mut self,
+        path: PathBuf,
+        active: &mut Vec<PathBuf>,
+        edge: Option<(PathBuf, Option<Range<usize>>)>,
+    ) -> Result<(), ProjectError> {
         if let Some(start) = active.iter().position(|entry| entry == &path) {
             let mut names = active[start..]
                 .iter()
@@ -296,9 +344,11 @@ impl PackageGraph {
                     .get(&path)
                     .map_or("<unknown>", |manifest| manifest.package.name.as_str()),
             );
-            return Err(ProjectError::new(
-                &path,
-                None,
+            let (file, span) = edge.unwrap_or_else(|| (path.clone(), None));
+            return Err(ProjectError::declaration(
+                file,
+                span,
+                "DependencyCycle",
                 format!("package dependency cycle: {}", names.join(" -> ")),
             ));
         }
@@ -346,7 +396,11 @@ impl PackageGraph {
             let canonical = manifest_path
                 .canonicalize()
                 .map_err(|error| ProjectError::io(&manifest_path, error))?;
-            self.load_one(canonical.clone(), active)?;
+            self.load_one(
+                canonical.clone(),
+                active,
+                Some((path.clone(), dependency.span.clone())),
+            )?;
             let actual = &self.packages[&canonical].package.name;
             if &expected != actual {
                 return Err(ProjectError::new(
@@ -422,22 +476,45 @@ pub(crate) fn scaffold(request: Scaffold) -> Result<(), ProjectError> {
     }
     let contents = scaffold_contents(name, request.library);
     if request.initialize {
-        if !request.directory.is_dir() {
+        let root_metadata = fs::symlink_metadata(&request.directory)
+            .map_err(|error| ProjectError::io(&request.directory, error))?;
+        if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
             return Err(ProjectError::new(
                 &request.directory,
                 None,
-                "kakoi init requires an existing directory",
+                "kakoi init requires an existing non-symlink directory",
             ));
         }
-        if let Some((relative, _)) = contents
-            .iter()
-            .find(|(relative, _)| request.directory.join(relative).exists())
-        {
-            return Err(ProjectError::new(
-                request.directory.join(relative),
-                None,
-                format!("refusing to overwrite '{}'", relative.display()),
-            ));
+        for (relative, _) in &contents {
+            let destination = request.directory.join(relative);
+            match fs::symlink_metadata(&destination) {
+                Ok(_) => {
+                    return Err(ProjectError::new(
+                        destination,
+                        None,
+                        format!("refusing to overwrite '{}'", relative.display()),
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ProjectError::io(destination, error)),
+            }
+            if let Some(parent) = destination
+                .parent()
+                .filter(|parent| *parent != request.directory)
+            {
+                match fs::symlink_metadata(parent) {
+                    Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                        return Err(ProjectError::new(
+                            parent,
+                            None,
+                            "refusing to initialize through a non-directory or symlink parent",
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(ProjectError::io(parent, error)),
+                }
+            }
         }
         let stage = request
             .directory
@@ -448,20 +525,48 @@ pub(crate) fn scaffold(request: Scaffold) -> Result<(), ProjectError> {
             return Err(ProjectError::io(&request.directory, error));
         }
         let mut created = Vec::new();
+        let mut created_directories = Vec::new();
         for (relative, _) in &contents {
             let destination = request.directory.join(relative);
-            if let Some(parent) = destination.parent() {
-                if let Err(error) = fs::create_dir_all(parent) {
+            if let Some(parent) = destination
+                .parent()
+                .filter(|parent| *parent != request.directory)
+            {
+                if !parent.exists() {
+                    if let Err(error) = fs::create_dir(parent) {
+                        for path in created.into_iter().rev() {
+                            let _ = fs::remove_file(path);
+                        }
+                        for path in created_directories.into_iter().rev() {
+                            let _ = fs::remove_dir(path);
+                        }
+                        let _ = fs::remove_dir_all(&stage);
+                        return Err(ProjectError::io(destination, error));
+                    }
+                    created_directories.push(parent.to_path_buf());
+                } else if fs::symlink_metadata(parent)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink() || !metadata.is_dir())
+                {
                     for path in created.into_iter().rev() {
                         let _ = fs::remove_file(path);
                     }
+                    for path in created_directories.into_iter().rev() {
+                        let _ = fs::remove_dir(path);
+                    }
                     let _ = fs::remove_dir_all(&stage);
-                    return Err(ProjectError::io(destination, error));
+                    return Err(ProjectError::new(
+                        parent,
+                        None,
+                        "refusing to initialize through a non-directory or symlink parent",
+                    ));
                 }
             }
             if let Err(error) = fs::rename(stage.join(relative), &destination) {
                 for path in created.into_iter().rev() {
                     let _ = fs::remove_file(path);
+                }
+                for path in created_directories.into_iter().rev() {
+                    let _ = fs::remove_dir(path);
                 }
                 let _ = fs::remove_dir_all(&stage);
                 return Err(ProjectError::io(destination, error));
@@ -472,21 +577,29 @@ pub(crate) fn scaffold(request: Scaffold) -> Result<(), ProjectError> {
         return Ok(());
     }
 
-    if request.directory.exists() {
-        return Err(ProjectError::new(
-            &request.directory,
-            None,
-            "kakoi new destination already exists",
-        ));
+    match fs::symlink_metadata(&request.directory) {
+        Ok(_) => {
+            return Err(ProjectError::new(
+                &request.directory,
+                None,
+                "kakoi new destination already exists",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ProjectError::io(&request.directory, error)),
     }
     let parent = request.directory.parent().unwrap_or(Path::new("."));
     let stage = parent.join(format!(".kakoi-new-{}", std::process::id()));
-    if stage.exists() {
-        return Err(ProjectError::new(
-            stage,
-            None,
-            "temporary scaffold path already exists",
-        ));
+    match fs::symlink_metadata(&stage) {
+        Ok(_) => {
+            return Err(ProjectError::new(
+                stage,
+                None,
+                "temporary scaffold path already exists",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ProjectError::io(stage, error)),
     }
     if let Err(error) = fs::create_dir(&stage).and_then(|()| write_scaffold(&stage, &contents)) {
         let _ = fs::remove_dir_all(&stage);
@@ -586,9 +699,9 @@ struct Declaration {
     name: String,
     public: bool,
     private_fields: Option<BTreeSet<String>>,
-    parameter_types: Vec<String>,
-    result_type: Option<String>,
-    alias_type: Option<String>,
+    parameter_types: Vec<Vec<String>>,
+    result_type: Option<Vec<String>>,
+    alias_type: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -641,7 +754,7 @@ fn private_struct_identity(
                 return Some((fields.clone(), record.surface.id.label()));
             }
             if let Some(base) = &declaration.alias_type {
-                if let Some(identity) = resolve(record, records, base, active) {
+                if let Some(identity) = resolve_reference(record, records, base, active) {
                     return Some(identity);
                 }
             }
@@ -654,7 +767,44 @@ fn private_struct_identity(
         resolve(records.get(&import.target)?, records, symbol, active)
     }
 
+    fn resolve_reference(
+        record: &ModuleRecord,
+        records: &BTreeMap<ModuleId, ModuleRecord>,
+        path: &[String],
+        active: &mut BTreeSet<(ModuleId, String)>,
+    ) -> Option<(BTreeSet<String>, String)> {
+        match path {
+            [name] => resolve(record, records, name, active),
+            [module, name] => {
+                let import = record
+                    .imports
+                    .iter()
+                    .find(|import| import.binding == *module && import.symbol.is_none())?;
+                resolve(records.get(&import.target)?, records, name, active)
+            }
+            _ => None,
+        }
+    }
+
     resolve(record, records, name, &mut BTreeSet::new())
+}
+
+fn private_struct_reference(
+    record: &ModuleRecord,
+    records: &BTreeMap<ModuleId, ModuleRecord>,
+    path: &[String],
+) -> Option<(BTreeSet<String>, String)> {
+    match path {
+        [name] => private_struct_identity(record, records, name),
+        [module, name] => {
+            let import = record
+                .imports
+                .iter()
+                .find(|import| import.binding == *module && import.symbol.is_none())?;
+            private_struct_identity(records.get(&import.target)?, records, name)
+        }
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -681,7 +831,7 @@ pub(crate) struct ProjectUnit {
     map: Vec<SourceMapSegment>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct SourceMapSegment {
     generated: Range<usize>,
     original: Range<usize>,
@@ -693,7 +843,13 @@ struct RewrittenSource {
     map: Vec<SourceMapSegment>,
 }
 
-fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec<Range<usize>>> {
+#[derive(Clone, Debug)]
+struct LocalValueRange {
+    declaration: Range<usize>,
+    scope: Range<usize>,
+}
+
+fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec<LocalValueRange>> {
     let mut braces = BTreeMap::new();
     let mut stack = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -715,7 +871,7 @@ fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec
             .map(|(_, close)| tokens[*close].span.0)
             .unwrap_or_else(|| tokens.last().map_or(0, |token| token.span.1))
     };
-    let mut ranges = BTreeMap::<String, Vec<Range<usize>>>::new();
+    let mut ranges = BTreeMap::<String, Vec<LocalValueRange>>::new();
     for (index, token) in tokens.iter().enumerate() {
         if token.raw == "fn" {
             let Some(open_paren) = (index + 2..tokens.len()).find(|&i| tokens[i].raw == "(") else {
@@ -746,7 +902,10 @@ fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec
                     ranges
                         .entry(tokens[cursor].raw.to_owned())
                         .or_default()
-                        .push(tokens[body].span.1..tokens[close].span.0);
+                        .push(LocalValueRange {
+                            declaration: tokens[cursor].span.0..tokens[cursor].span.1,
+                            scope: tokens[body].span.1..tokens[close].span.0,
+                        });
                 }
             }
         } else if token.raw == "let" {
@@ -766,7 +925,10 @@ fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec
             ranges
                 .entry(binding.raw.to_owned())
                 .or_default()
-                .push(start..enclosing_end(index));
+                .push(LocalValueRange {
+                    declaration: binding.span.0..binding.span.1,
+                    scope: start..enclosing_end(index),
+                });
         } else if token.raw == "for" && tokens.get(index + 1).is_some_and(|next| next.raw == "(") {
             let Some(binding) = tokens
                 .get(index + 2)
@@ -783,7 +945,10 @@ fn local_value_ranges(tokens: &[&kakoi_core::Token<'_>]) -> BTreeMap<String, Vec
             ranges
                 .entry(binding.raw.to_owned())
                 .or_default()
-                .push(tokens[body].span.1..tokens[close].span.0);
+                .push(LocalValueRange {
+                    declaration: binding.span.0..binding.span.1,
+                    scope: tokens[body].span.1..tokens[close].span.0,
+                });
         }
     }
     ranges
@@ -858,6 +1023,43 @@ fn grouping_parenthesis(tokens: &[&kakoi_core::Token<'_>], open: usize) -> bool 
     }
     let previous = tokens[open - 1];
     previous.kind != kakoi_core::Kind::Word && !matches!(previous.raw, ")" | "]" | "}")
+}
+
+fn type_reference(tokens: &[&kakoi_core::Token<'_>], start: usize) -> Option<Vec<String>> {
+    let first = tokens
+        .get(start)
+        .filter(|token| token.kind == kakoi_core::Kind::Word)?;
+    let mut path = vec![first.raw.to_owned()];
+    let mut cursor = start + 1;
+    while tokens.get(cursor).is_some_and(|token| token.raw == "::") {
+        let component = tokens
+            .get(cursor + 1)
+            .filter(|token| token.kind == kakoi_core::Kind::Word)?;
+        path.push(component.raw.to_owned());
+        cursor += 2;
+    }
+    Some(path)
+}
+
+fn primitive_type(name: &str) -> bool {
+    matches!(
+        name,
+        "int"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "float"
+            | "rational"
+            | "bool"
+            | "char"
+            | "string"
+            | "void"
+    )
 }
 
 impl ProjectUnit {
@@ -1191,9 +1393,10 @@ impl Project {
                 .map(ModuleId::label)
                 .collect::<Vec<_>>();
             cycle.push(id.label());
-            findings.push(ProjectError::new(
+            findings.push(ProjectError::declaration(
                 &surfaces[id].path,
                 None,
+                "DependencyCycle",
                 format!("module import cycle: {}", cycle.join(" -> ")),
             ));
             return;
@@ -1205,13 +1408,32 @@ impl Project {
         let surface = surfaces[id].clone();
         for usage in &surface.uses {
             match self.resolve_use(&surface, usage, surfaces) {
-                Ok(resolved) => self.collect_import_findings(
-                    &resolved.target,
-                    surfaces,
-                    completed,
-                    active,
-                    findings,
-                ),
+                Ok(resolved) => {
+                    if let Some(start) = active
+                        .iter()
+                        .position(|candidate| candidate == &resolved.target)
+                    {
+                        let mut cycle = active[start..]
+                            .iter()
+                            .map(ModuleId::label)
+                            .collect::<Vec<_>>();
+                        cycle.push(resolved.target.label());
+                        findings.push(ProjectError::declaration(
+                            &surface.path,
+                            Some(resolved.span.clone()),
+                            "DependencyCycle",
+                            format!("module import cycle: {}", cycle.join(" -> ")),
+                        ));
+                    } else {
+                        self.collect_import_findings(
+                            &resolved.target,
+                            surfaces,
+                            completed,
+                            active,
+                            findings,
+                        );
+                    }
+                }
                 Err(error) => findings.push(error),
             }
         }
@@ -1231,9 +1453,10 @@ impl Project {
                 .get("main")
                 .is_some_and(|declaration| declaration.public)
         {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &root.path,
                 None,
+                "InvalidEntry",
                 "the executable entry must be private 'fn main()'",
             ));
         }
@@ -1330,6 +1553,19 @@ impl Project {
                 keep_main,
                 include_tests && id.package == root_id.package,
             )?;
+            if let Err(mut errors) = kakoi_core::validate_syntax(rewritten.source.as_bytes()) {
+                let mut error = errors.remove(0);
+                let local = ProjectUnit {
+                    generated: 0..rewritten.source.len(),
+                    file: record.surface.path.clone(),
+                    package: id.package.clone(),
+                    module: id.module.clone(),
+                    source: record.surface.source.clone(),
+                    map: rewritten.map.clone(),
+                };
+                error.span = local.localize(error.span);
+                return Err(ProjectError::source(&record.surface.path, error));
+            }
             let start = source.len();
             source.push_str(&rewritten.source);
             let end = source.len();
@@ -1585,9 +1821,10 @@ impl Project {
                 .collect::<Vec<_>>();
             cycle.push(id.label());
             let surface = &surfaces[id];
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &surface.path,
                 None,
+                "DependencyCycle",
                 format!("module import cycle: {}", cycle.join(" -> ")),
             ));
         }
@@ -1599,6 +1836,22 @@ impl Project {
         let mut imports = Vec::new();
         for usage in &surface.uses {
             let resolved = self.resolve_use(&surface, usage, surfaces)?;
+            if let Some(start) = active
+                .iter()
+                .position(|candidate| candidate == &resolved.target)
+            {
+                let mut cycle = active[start..]
+                    .iter()
+                    .map(ModuleId::label)
+                    .collect::<Vec<_>>();
+                cycle.push(resolved.target.label());
+                return Err(ProjectError::declaration(
+                    &surface.path,
+                    Some(resolved.span.clone()),
+                    "DependencyCycle",
+                    format!("module import cycle: {}", cycle.join(" -> ")),
+                ));
+            }
             self.visit(&resolved.target, surfaces, records, active)?;
             imports.push(resolved);
         }
@@ -1614,9 +1867,10 @@ impl Project {
         surfaces: &mut BTreeMap<ModuleId, Surface>,
     ) -> Result<ResolvedUse, ProjectError> {
         let Some(requested_package) = usage.path.first() else {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &from.path,
                 Some(usage.span.clone()),
+                "UnknownName",
                 "empty import path",
             ));
         };
@@ -1628,9 +1882,10 @@ impl Project {
                 .dependencies
                 .get(requested_package)
                 .ok_or_else(|| {
-                    ProjectError::new(
+                    ProjectError::declaration(
                         &from.path,
                         Some(usage.span.clone()),
+                        "UnknownName",
                         format!("package '{requested_package}' is not a direct dependency"),
                     )
                 })?;
@@ -1651,9 +1906,10 @@ impl Project {
                 .expect("manifest parent")
                 .join("src/lib.koi");
             if !self.source_exists(manifest, &library)? {
-                return Err(ProjectError::new(
+                return Err(ProjectError::declaration(
                     &from.path,
                     Some(usage.span.clone()),
+                    "UnknownName",
                     format!(
                         "dependency package '{}' has no src/lib.koi library root",
                         manifest.package.name
@@ -1663,16 +1919,18 @@ impl Project {
         }
         let tail = &usage.path[1..];
         if tail.is_empty() {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &from.path,
                 Some(usage.span.clone()),
+                "UnknownName",
                 "an import must name a module or declaration",
             ));
         }
         if matches!(tail.first().map(String::as_str), Some("main" | "bin")) {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &from.path,
                 Some(usage.span.clone()),
+                "UnknownName",
                 "executable roots under src/main.koi and src/bin/ are not importable modules",
             ));
         }
@@ -1680,9 +1938,10 @@ impl Project {
             && (manifest.package.name != from_manifest.package.name
                 || !from.id.module.starts_with("tests::"))
         {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &from.path,
                 Some(usage.span.clone()),
+                "UnknownName",
                 "the test namespace is available only to tests in the same root package",
             ));
         }
@@ -1714,9 +1973,10 @@ impl Project {
                 .declarations
                 .contains_key(&symbol_name[0]);
         if module_exists && symbol_exists {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &from.path,
                 Some(usage.span.clone()),
+                "DuplicateBinding",
                 format!(
                     "ambiguous import '{}': both a module and declaration path exist",
                     usage.path.join("::")
@@ -1736,9 +1996,10 @@ impl Project {
                 Some(symbol_name[0].clone()),
             )
         } else {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &from.path,
                 Some(usage.span.clone()),
+                "UnknownName",
                 format!("unresolved import '{}'", usage.path.join("::")),
             ));
         };
@@ -1752,16 +2013,18 @@ impl Project {
         }
         if let Some(name) = &symbol {
             let declaration = surfaces[&id].declarations.get(name).ok_or_else(|| {
-                ProjectError::new(
+                ProjectError::declaration(
                     &from.path,
                     Some(usage.span.clone()),
+                    "UnknownName",
                     format!("module '{}' does not export '{name}'", id.label()),
                 )
             })?;
             if !declaration.public {
-                return Err(ProjectError::new(
+                return Err(ProjectError::declaration(
                     &from.path,
                     Some(usage.span.clone()),
+                    "UnknownName",
                     format!("cannot import private declaration '{}::{name}'", id.label()),
                 ));
             }
@@ -1916,10 +2179,13 @@ impl Project {
         let mut member_spans = Vec::new();
         let mut depth = 0usize;
         let mut seen_declaration = false;
+        let mut declaration_start = true;
+        let mut braced_declaration = false;
         let mut index = 0usize;
         while index < tokens.len() {
             let token = tokens[index];
             if depth == 0
+                && declaration_start
                 && token.raw == "test"
                 && tokens.get(index + 1).is_some_and(|next| next.raw == "fn")
             {
@@ -1928,7 +2194,7 @@ impl Project {
                     .get(index + 2)
                     .filter(|token| token.kind == kakoi_core::Kind::Word)
                 else {
-                    return Err(ProjectError::new(
+                    return Err(ProjectError::syntax(
                         &path,
                         Some(token.span.0..token.span.1),
                         "expected a test function name",
@@ -1947,7 +2213,7 @@ impl Project {
                 let Some(open) =
                     (index + 2..tokens.len()).find(|&cursor| tokens[cursor].raw == "{")
                 else {
-                    return Err(ProjectError::new(
+                    return Err(ProjectError::syntax(
                         &path,
                         Some(token.span.0..token.span.1),
                         "expected a body after test fn",
@@ -1964,7 +2230,7 @@ impl Project {
                     cursor += 1;
                 }
                 if nesting != 0 {
-                    return Err(ProjectError::new(
+                    return Err(ProjectError::syntax(
                         &path,
                         Some(token.span.0..source.len()),
                         "unterminated test fn body",
@@ -1972,11 +2238,12 @@ impl Project {
                 }
                 test_spans.push(token.span.0..tokens[cursor - 1].span.1);
                 index = cursor;
+                declaration_start = true;
                 continue;
             }
-            if depth == 0 && token.raw == "use" {
+            if depth == 0 && declaration_start && token.raw == "use" {
                 if seen_declaration {
-                    return Err(ProjectError::new(
+                    return Err(ProjectError::syntax(
                         &path,
                         Some(token.span.0..token.span.1),
                         "use declarations must precede ordinary declarations",
@@ -1987,14 +2254,14 @@ impl Project {
                 let mut import_path = Vec::new();
                 loop {
                     let Some(part) = tokens.get(index) else {
-                        return Err(ProjectError::new(
+                        return Err(ProjectError::syntax(
                             &path,
                             Some(start..source.len()),
                             "unterminated use declaration",
                         ));
                     };
                     if part.kind != kakoi_core::Kind::Word {
-                        return Err(ProjectError::new(
+                        return Err(ProjectError::syntax(
                             &path,
                             Some(part.span.0..part.span.1),
                             "expected an import path component",
@@ -2014,7 +2281,7 @@ impl Project {
                         .get(index)
                         .filter(|token| token.kind == kakoi_core::Kind::Word)
                     else {
-                        return Err(ProjectError::new(
+                        return Err(ProjectError::syntax(
                             &path,
                             Some(start..source.len()),
                             "expected an alias after 'as'",
@@ -2026,7 +2293,7 @@ impl Project {
                     None
                 };
                 let Some(end) = tokens.get(index).filter(|token| token.raw == ";") else {
-                    return Err(ProjectError::new(
+                    return Err(ProjectError::syntax(
                         &path,
                         Some(start..source.len()),
                         "expected ';' after use declaration",
@@ -2038,9 +2305,10 @@ impl Project {
                     span: start..end.span.1,
                 });
                 index += 1;
+                declaration_start = true;
                 continue;
             }
-            if depth == 0 {
+            if depth == 0 && declaration_start {
                 let (public, keyword_index) = if token.raw == "pub" {
                     public_spans.push(token.span.0..token.span.1);
                     (true, index + 1)
@@ -2050,11 +2318,13 @@ impl Project {
                 if let Some(keyword) = tokens.get(keyword_index) {
                     if matches!(keyword.raw, "type" | "family" | "fn") {
                         seen_declaration = true;
+                        declaration_start = false;
+                        braced_declaration = keyword.raw == "fn";
                         let Some(name) = tokens
                             .get(keyword_index + 1)
                             .filter(|name| name.kind == kakoi_core::Kind::Word)
                         else {
-                            return Err(ProjectError::new(
+                            return Err(ProjectError::syntax(
                                 &path,
                                 Some(keyword.span.0..keyword.span.1),
                                 "expected declaration name",
@@ -2071,7 +2341,7 @@ impl Project {
                                 alias_type: None,
                             });
                     } else if public {
-                        return Err(ProjectError::new(
+                        return Err(ProjectError::syntax(
                             &path,
                             Some(token.span.0..token.span.1),
                             "expected a declaration after 'pub'",
@@ -2081,7 +2351,14 @@ impl Project {
             }
             match token.raw {
                 "{" | "(" | "[" => depth += 1,
-                "}" | ")" | "]" => depth = depth.saturating_sub(1),
+                "}" | ")" | "]" => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && token.raw == "}" && braced_declaration {
+                        declaration_start = true;
+                        braced_declaration = false;
+                    }
+                }
+                ";" if depth == 0 && !braced_declaration => declaration_start = true,
                 _ => {}
             }
             index += 1;
@@ -2109,7 +2386,10 @@ impl Project {
                             .get(cursor + 1)
                             .filter(|token| token.kind == kakoi_core::Kind::Word)
                         {
-                            parameter_types.push(parameter_type.raw.to_owned());
+                            parameter_types.push(
+                                type_reference(&tokens, cursor + 1)
+                                    .unwrap_or_else(|| vec![parameter_type.raw.to_owned()]),
+                            );
                         }
                     }
                     _ => {}
@@ -2117,10 +2397,7 @@ impl Project {
                 cursor += 1;
             }
             let result_type = if tokens.get(cursor).is_some_and(|token| token.raw == "->") {
-                tokens
-                    .get(cursor + 1)
-                    .filter(|token| token.kind == kakoi_core::Kind::Word)
-                    .map(|token| token.raw.to_owned())
+                type_reference(&tokens, cursor + 1)
             } else {
                 None
             };
@@ -2191,7 +2468,7 @@ impl Project {
             let base = tokens[keyword + 3];
             if base.kind == kakoi_core::Kind::Word && !matches!(base.raw, "struct" | "enum") {
                 if let Some(declaration) = declarations.get_mut(alias) {
-                    declaration.alias_type = Some(base.raw.to_owned());
+                    declaration.alias_type = type_reference(&tokens, keyword + 3);
                 }
             }
         }
@@ -2284,9 +2561,10 @@ impl Project {
                 }
                 let externally_visible = !struct_type || public_field || kind == "fn";
                 if externally_visible && private_types.contains(token.raw) {
-                    return Err(ProjectError::new(
+                    return Err(ProjectError::declaration(
                         &path,
                         Some(token.span.0..token.span.1),
+                        "InvalidDeclaration",
                         format!("public API exposes private type '{}'", token.raw),
                     ));
                 }
@@ -2330,9 +2608,10 @@ impl Project {
     ) -> Result<RewrittenSource, ProjectError> {
         let surface = &record.surface;
         if !keep_main && surface.declarations.contains_key("main") {
-            return Err(ProjectError::new(
+            return Err(ProjectError::declaration(
                 &surface.path,
                 None,
+                "InvalidEntry",
                 "fn main() is allowed only in an executable root",
             ));
         }
@@ -2364,9 +2643,10 @@ impl Project {
         >::new();
         for import in &record.imports {
             if !bindings.insert(import.binding.clone()) {
-                return Err(ProjectError::new(
+                return Err(ProjectError::declaration(
                     &surface.path,
                     Some(import.span.clone()),
+                    "DuplicateBinding",
                     format!("import '{}' conflicts with another binding", import.binding),
                 ));
             }
@@ -2388,14 +2668,15 @@ impl Project {
                     })
                 {
                     let target = &records[&import.target];
-                    let private_type = |name: &str| private_struct_identity(target, records, name);
+                    let private_type =
+                        |path: &[String]| private_struct_reference(target, records, path);
                     external_functions.insert(
                         import.binding.clone(),
                         (
                             declaration
                                 .parameter_types
                                 .iter()
-                                .map(|name| private_type(name))
+                                .map(|path| private_type(path))
                                 .collect(),
                             declaration.result_type.as_deref().and_then(private_type),
                         ),
@@ -2455,14 +2736,21 @@ impl Project {
         for declaration in surface.declarations.values().filter(|declaration| {
             !declaration.parameter_types.is_empty() || declaration.result_type.is_some()
         }) {
-            let private_type = |name: &str| visible_private_structs.get(name).cloned();
+            let private_type = |path: &[String]| match path {
+                [name] => visible_private_structs.get(name).cloned(),
+                [module, name] => module_aliases
+                    .get(module)
+                    .and_then(|target| records.get(target))
+                    .and_then(|target| private_struct_identity(target, records, name)),
+                _ => None,
+            };
             external_functions.insert(
                 declaration.name.clone(),
                 (
                     declaration
                         .parameter_types
                         .iter()
-                        .map(|name| private_type(name))
+                        .map(|path| private_type(path))
                         .collect(),
                     declaration.result_type.as_deref().and_then(private_type),
                 ),
@@ -2477,7 +2765,8 @@ impl Project {
         if !include_tests {
             removed.extend(surface.test_spans.iter().cloned());
         }
-        let mut typed_values = BTreeMap::<String, (BTreeSet<String>, String)>::new();
+        let mut typed_values =
+            Vec::<(String, Range<usize>, Range<usize>, BTreeSet<String>, String)>::new();
         for index in 1..tokens.len().saturating_sub(1) {
             if tokens[index].raw != ":" {
                 continue;
@@ -2497,10 +2786,20 @@ impl Project {
                 continue;
             };
             if tokens[index - 1].kind == kakoi_core::Kind::Word {
-                typed_values.insert(
-                    tokens[index - 1].raw.to_owned(),
-                    (fields.clone(), owner.clone()),
-                );
+                let binding = tokens[index - 1];
+                if let Some(scope) = local_ranges.get(binding.raw).and_then(|ranges| {
+                    ranges
+                        .iter()
+                        .find(|range| range.declaration.start == binding.span.0)
+                }) {
+                    typed_values.push((
+                        binding.raw.to_owned(),
+                        scope.declaration.clone(),
+                        scope.scope.clone(),
+                        fields.clone(),
+                        owner.clone(),
+                    ));
+                }
             }
             if !fields.is_empty()
                 && tokens.get(after_type).is_some_and(|token| token.raw == "=")
@@ -2508,7 +2807,7 @@ impl Project {
                     .get(after_type + 1)
                     .is_some_and(|token| token.raw == "{")
             {
-                return Err(ProjectError::new(
+                return Err(ProjectError::operation(
                     &surface.path,
                     Some(tokens[index + 1].span.0..tokens[after_type - 1].span.1),
                     format!(
@@ -2537,12 +2836,12 @@ impl Project {
                         .get(name)
                         .filter(|declaration| declaration.public)?;
                     let private_type =
-                        |name: &str| private_struct_identity(target_record, records, name);
+                        |path: &[String]| private_struct_reference(target_record, records, path);
                     Some((
                         declaration
                             .parameter_types
                             .iter()
-                            .map(|name| private_type(name))
+                            .map(|path| private_type(path))
                             .collect::<Vec<_>>(),
                         declaration.result_type.as_deref().and_then(private_type),
                         index + 3,
@@ -2562,7 +2861,7 @@ impl Project {
                 if argument_start && token.raw == "{" {
                     if let Some(Some((fields, owner))) = parameters.get(parameter) {
                         let field = fields.iter().next().expect("private field set is nonempty");
-                        return Err(ProjectError::new(
+                        return Err(ProjectError::operation(
                             &surface.path,
                             Some(token.span.0..token.span.1),
                             format!(
@@ -2602,7 +2901,7 @@ impl Project {
                 if tokens.get(cursor).is_some_and(|token| token.raw == ".") {
                     if let Some(field) = tokens.get(cursor + 1) {
                         if fields.contains(field.raw) {
-                            return Err(ProjectError::new(
+                            return Err(ProjectError::operation(
                                 &surface.path,
                                 Some(field.span.0..field.span.1),
                                 format!(
@@ -2625,11 +2924,23 @@ impl Project {
             let Some(field) = tokens.get(dot + 1) else {
                 continue;
             };
-            let Some((fields, owner)) = typed_values.get(tokens[base].raw) else {
+            let Some(binding) = local_ranges.get(tokens[base].raw).and_then(|ranges| {
+                ranges
+                    .iter()
+                    .filter(|range| range.scope.contains(&tokens[base].span.0))
+                    .max_by_key(|range| range.scope.start)
+            }) else {
+                continue;
+            };
+            let Some((_, _, _, fields, owner)) =
+                typed_values.iter().find(|(name, declaration, _, _, _)| {
+                    name == tokens[base].raw && declaration == &binding.declaration
+                })
+            else {
                 continue;
             };
             if fields.contains(field.raw) {
-                return Err(ProjectError::new(
+                return Err(ProjectError::operation(
                     &surface.path,
                     Some(field.span.0..field.span.1),
                     format!("private field '{}' belongs to module '{owner}'", field.raw),
@@ -2657,20 +2968,25 @@ impl Project {
                     index += 1;
                     continue;
                 }
+                if primitive_type(token.raw) {
+                    index += 1;
+                    continue;
+                }
                 let Some(member) = tokens
                     .get(index + 2)
                     .filter(|next| next.kind == kakoi_core::Kind::Word)
                 else {
-                    return Err(ProjectError::new(
+                    return Err(ProjectError::syntax(
                         &surface.path,
                         Some(token.span.0..token.span.1),
                         "expected a declaration after '::'",
                     ));
                 };
                 let target = module_aliases.get(token.raw).ok_or_else(|| {
-                    ProjectError::new(
+                    ProjectError::declaration(
                         &surface.path,
                         Some(token.span.0..member.span.1),
+                        "UnknownName",
                         "cross-file qualified access requires an explicit module use",
                     )
                 })?;
@@ -2679,9 +2995,10 @@ impl Project {
                     .and_then(|record| record.surface.declarations.get(member.raw))
                     .filter(|declaration| declaration.public)
                     .ok_or_else(|| {
-                        ProjectError::new(
+                        ProjectError::declaration(
                             &surface.path,
                             Some(member.span.0..member.span.1),
+                            "UnknownName",
                             format!(
                                 "module '{}' does not export '{}'",
                                 target.label(),
@@ -2714,9 +3031,11 @@ impl Project {
                         .get(index.wrapping_sub(1))
                         .is_some_and(|prior| matches!(prior.raw, "." | "::"))
                     || tokens.get(index + 1).is_some_and(|next| next.raw == ":");
-                let local = local_ranges
-                    .get(token.raw)
-                    .is_some_and(|ranges| ranges.iter().any(|range| range.contains(&token.span.0)));
+                let local = local_ranges.get(token.raw).is_some_and(|ranges| {
+                    ranges
+                        .iter()
+                        .any(|range| range.scope.contains(&token.span.0))
+                });
                 let local_declaration = tokens
                     .get(index.wrapping_sub(1))
                     .is_some_and(|prior| prior.raw == "let")
@@ -2952,6 +3271,20 @@ pub(crate) fn parse_project_command(
             "--interpret and --seed are supported only by kakoi run",
         )));
     }
+    if optimization.is_some() && !matches!(command, ProjectCommand::Build | ProjectCommand::Run) {
+        return Some(Err(ProjectError::new(
+            ".",
+            None,
+            "optimization levels are supported only by kakoi build and native kakoi run",
+        )));
+    }
+    if interpret && optimization.is_some() {
+        return Some(Err(ProjectError::new(
+            ".",
+            None,
+            "--interpret cannot be combined with an optimization level",
+        )));
+    }
     Some(Ok(ProjectOptions {
         command,
         manifest,
@@ -3172,7 +3505,7 @@ fn check_finding_key(
                 .as_ref()
                 .map_or(String::new(), |(_, _, module)| module.clone());
             (
-                error.phase.unwrap_or(3),
+                error.phase.unwrap_or(4),
                 usize::from(!package.is_empty() && package != project.root_manifest().package.name),
                 package,
                 module,
@@ -3665,6 +3998,10 @@ booking = { path = "../booking" }
         .unwrap();
         let cycle = PackageGraph::load(&app.join("Kakoi.toml")).unwrap_err();
         assert!(cycle.message.contains("dependency cycle"));
+        assert_eq!(cycle.code, Some("DependencyCycle"));
+        assert_eq!(cycle.phase, Some(4));
+        assert!(cycle.span.is_some());
+        assert_eq!(cycle.file, lib.join("Kakoi.toml"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -3817,6 +4154,56 @@ booking = { path = "../booking" }
         let project = Project::load(&root.join("Kakoi.toml")).unwrap();
         let cycle = project.compose(Target::Main).unwrap_err();
         assert!(cycle.message.contains("module import cycle"));
+        assert_eq!(cycle.code, Some("DependencyCycle"));
+        assert_eq!(cycle.phase, Some(4));
+        assert!(cycle.span.is_some());
+        assert_eq!(cycle.file, root.join("src/b.koi"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn contextual_words_and_primitive_metadata_remain_compatible_in_projects() {
+        let root = temp_dir("contextual-project-words");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/main.koi"),
+            "type use is int;\nfn pub() -> use { return 1; }\nfn as() -> int { return 2; }\nfn test() -> int { return 3; }\nfn main() { print(pub(), as(), test()); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        let program = kakoi_core::check_all(compiled.source.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        program.interpret(&mut output).unwrap();
+        assert_eq!(output, b"1 2 3\n");
+
+        fs::write(
+            root.join("src/main.koi"),
+            "fn main() { print(bool::size); }\n",
+        )
+        .unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        let program = kakoi_core::check_all(compiled.source.as_bytes()).unwrap();
+        let mut output = Vec::new();
+        program.interpret(&mut output).unwrap();
+        assert_eq!(output, b"2\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn each_module_is_parsed_as_an_independent_source_file() {
+        let root = temp_dir("module-syntax-boundary");
+        write_project(&root, "app");
+        fs::write(root.join("src/a.koi"), "pub fn value() { print(1);\n").unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "}\nuse app::a::value;\nfn main() { value(); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert_eq!(error.code, Some("SyntaxError"));
+        assert_eq!(error.file, root.join("src/a.koi"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -4346,6 +4733,66 @@ booking = { path = "../booking" }
     }
 
     #[test]
+    fn qualified_signature_types_retain_private_field_identity() {
+        let root = temp_dir("qualified-private-signatures");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/model.koi"),
+            "pub type Secret is struct { hidden: int; };\npub fn make() -> Secret { return { hidden: 1 }; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/api.koi"),
+            "use app::model as model;\npub fn consume(value: model::Secret) {}\npub fn produce() -> model::Secret { return model::make(); }\n",
+        )
+        .unwrap();
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::api::consume;\nfn main() { consume({ hidden: 1 }); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("private field 'hidden'"),
+            "{error:?}"
+        );
+
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::api::produce;\nfn main() { print(produce().hidden); }\n",
+        )
+        .unwrap();
+        let error = project.compose(Target::Main).unwrap_err();
+        assert!(
+            error.message.contains("private field 'hidden'"),
+            "{error:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn private_field_tracking_respects_function_and_nested_scopes() {
+        let root = temp_dir("private-field-scopes");
+        write_project(&root, "app");
+        fs::write(
+            root.join("src/model.koi"),
+            "pub type Secret is struct { hidden: int; };\npub fn make() -> Secret { return { hidden: 1 }; }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/main.koi"),
+            "use app::model::Secret;\nuse app::model::make;\nfn first() { let value: Secret = make(); }\nfn second() { let value: struct { hidden: int; } = { hidden: 2 }; print(value.hidden); }\nfn nested() { let value: Secret = make(); if (true) { let value: struct { hidden: int; } = { hidden: 3 }; print(value.hidden); } }\nfn main() { first(); second(); nested(); }\n",
+        )
+        .unwrap();
+        let project = Project::load(&root.join("Kakoi.toml")).unwrap();
+        let compiled = project.compose(Target::Main).unwrap();
+        assert!(kakoi_core::check_all(compiled.source.as_bytes()).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn canonical_module_names_are_injective_and_diagnostics_map_to_original_source() {
         let root = temp_dir("canonical-modules");
         write_project(&root, "app");
@@ -4643,5 +5090,64 @@ booking = { path = "../booking" }
                 .is_none()
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scaffolding_preserves_dangling_symlinks_and_rejects_symlinked_parents() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("scaffold-dangling-symlink");
+        let dangling = root.join("missing-manifest");
+        symlink(&dangling, root.join("Kakoi.toml")).unwrap();
+        let error = scaffold(Scaffold {
+            directory: root.clone(),
+            name: Some("app".to_owned()),
+            library: false,
+            initialize: true,
+        })
+        .unwrap_err();
+        assert!(error.message.contains("refusing to overwrite"));
+        assert!(
+            fs::symlink_metadata(root.join("Kakoi.toml"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        fs::remove_file(root.join("Kakoi.toml")).unwrap();
+        let outside = temp_dir("scaffold-symlink-parent-outside");
+        symlink(&outside, root.join("src")).unwrap();
+        let error = scaffold(Scaffold {
+            directory: root.clone(),
+            name: Some("app".to_owned()),
+            library: false,
+            initialize: true,
+        })
+        .unwrap_err();
+        assert!(error.message.contains("symlink parent"));
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn project_optimization_options_are_rejected_when_they_would_be_ignored() {
+        for args in [
+            vec![OsString::from("check"), OsString::from("-O3")],
+            vec![OsString::from("clean"), OsString::from("-O1")],
+            vec![
+                OsString::from("run"),
+                OsString::from("--interpret"),
+                OsString::from("-O2"),
+            ],
+        ] {
+            assert!(parse_project_command(&args).unwrap().is_err(), "{args:?}");
+        }
+        assert!(
+            parse_project_command(&[OsString::from("build"), OsString::from("-O3")])
+                .unwrap()
+                .is_ok()
+        );
     }
 }

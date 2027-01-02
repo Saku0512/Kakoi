@@ -31,10 +31,10 @@ The TypeScript compiler writes browser modules under `site/assets/`, and
 `wasm-bindgen` writes the playground module under `site/assets/wasm/`. GitHub
 Pages builds these assets and stages `site/` through `scripts/prepare_site.py`.
 Release-branch checks retain the development-preview banner. Merging into `main`
-leaves the existing stable site live until the `v0.5.0` release is published.
+leaves the existing stable site live until the `v0.6.0` release is published.
 Dispatch **Pages documentation** on `main` after publication; the gate checks
 the published stable release and matching tag. Publication removes the banner, adds a static version selector to the
-current pages, and snapshots all current routes and assets under `site/v0.5.0/`
+current pages, and snapshots all current routes and assets under `site/v0.6.0/`
 in the staged artifact. The checked source is never rewritten by publication
 staging, and the published `site/v0.3.0/` and `site/v0.4.0/` archives remain byte-for-byte intact.
 

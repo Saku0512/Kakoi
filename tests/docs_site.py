@@ -150,11 +150,18 @@ class DocumentationSite(unittest.TestCase):
         for page in html_pages():
             source = page.read_text("utf-8")
             document = parse(page)
-            self.assertEqual(document.body.get("data-compiler-version"), "v0.5.0", page)
+            self.assertEqual(document.body.get("data-compiler-version"), "v0.6.0", page)
             self.assertEqual(document.body.get("data-language-edition"), "v0.4.0", page)
             self.assertEqual(document.body.get("data-publication"), "preview", page)
             language = "ja" if "/ja/" in page.as_posix() else "en"
             self.assertEqual(source.count(prepare_site.PREVIEW_BANNERS[language]), 1, page)
+
+        for language, heading in (("en", "Kakoi language specification v0.4.0"),
+                                  ("ja", "Kakoi 言語仕様 v0.4.0")):
+            page = SITE / language / "reference/language/index.html"
+            document = parse(page)
+            self.assertEqual(document.body.get("data-language-edition"), "v0.4.0")
+            self.assertIn(heading, " ".join(document.text))
 
     def test_release_staging_removes_only_the_current_preview_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -166,6 +173,8 @@ class DocumentationSite(unittest.TestCase):
                              (SITE / "v0.3.0/install.sh").read_bytes())
             self.assertEqual((output / "v0.4.0/install.sh").read_bytes(),
                              (SITE / "v0.4.0/install.sh").read_bytes())
+            self.assertEqual((output / "v0.5.0/install.sh").read_bytes(),
+                             (SITE / "v0.5.0/install.sh").read_bytes())
             for original in html_pages():
                 page = output / original.relative_to(SITE)
                 source = page.read_text("utf-8")
@@ -179,12 +188,15 @@ class DocumentationSite(unittest.TestCase):
                 prior_v040 = "/Kakoi/v0.4.0/ja/" if "/ja/" in page.as_posix() \
                     else "/Kakoi/v0.4.0/"
                 self.assertIn(f'href="{prior_v040}"', source, page)
-                self.assertIn('aria-current="page">v0.5.0</span>', source, page)
-            for version in ("v0.3.0", "v0.4.0"):
+                prior_v050 = "/Kakoi/v0.5.0/ja/" if "/ja/" in page.as_posix() \
+                    else "/Kakoi/v0.5.0/"
+                self.assertIn(f'href="{prior_v050}"', source, page)
+                self.assertIn('aria-current="page">v0.6.0</span>', source, page)
+            for version in ("v0.3.0", "v0.4.0", "v0.5.0"):
                 archive = output / version / "en/index.html"
                 self.assertEqual(archive.read_bytes(), (SITE / version / "en/index.html").read_bytes())
 
-            current_archive = output / "v0.5.0"
+            current_archive = output / "v0.6.0"
             pages = sorted(current_archive.rglob("*.html"))
             self.assertEqual(len(pages), len(html_pages()))
             for asset in ("style.css", "install.sh", "favicon.svg",
@@ -197,24 +209,25 @@ class DocumentationSite(unittest.TestCase):
             for page in pages:
                 document = parse(page)
                 self.assertEqual(document.body.get("data-publication"), "release", page)
-                self.assertEqual(document.body.get("data-compiler-version"), "v0.5.0", page)
-                self.assertEqual(document.icons, ["/Kakoi/v0.5.0/favicon.svg"], page)
+                self.assertEqual(document.body.get("data-compiler-version"), "v0.6.0", page)
+                self.assertEqual(document.icons, ["/Kakoi/v0.6.0/favicon.svg"], page)
                 original = SITE / page.relative_to(current_archive)
                 for href in parse(original).hrefs:
                     if href.startswith("https://github.com/Saku0512/Kakoi/"):
                         self.assertIn(href, document.hrefs, (page, href))
-                self.assertNotIn("https://github.com/Saku0512/Kakoi/v0.5.0/",
+                self.assertNotIn("https://github.com/Saku0512/Kakoi/v0.6.0/",
                                  page.read_text("utf-8"), page)
                 for href in document.hrefs:
                     split = urlsplit(href)
                     if split.scheme or split.netloc or href.startswith(("mailto:", "tel:", "#")):
                         continue
                     if split.path in {"/Kakoi/v0.3.0/", "/Kakoi/v0.3.0/ja/",
-                                      "/Kakoi/v0.4.0/", "/Kakoi/v0.4.0/ja/"}:
+                                      "/Kakoi/v0.4.0/", "/Kakoi/v0.4.0/ja/",
+                                      "/Kakoi/v0.5.0/", "/Kakoi/v0.5.0/ja/"}:
                         continue
-                    self.assertTrue(split.path.startswith("/Kakoi/v0.5.0/"), (page, href))
+                    self.assertTrue(split.path.startswith("/Kakoi/v0.6.0/"), (page, href))
             setup = (current_archive / "en/setup/index.html").read_text("utf-8")
-            self.assertIn("https://saku0512.github.io/Kakoi/v0.5.0/install.sh", setup)
+            self.assertIn("https://saku0512.github.io/Kakoi/v0.6.0/install.sh", setup)
             self.assertNotIn("https://saku0512.github.io/Kakoi/install.sh", setup)
 
     def test_published_v030_routes_remain_self_contained(self):
@@ -272,6 +285,40 @@ class DocumentationSite(unittest.TestCase):
                     continue
                 self.assertTrue(split.path.startswith("/Kakoi/v0.4.0/"), (page, href))
                 target = archive / unquote(split.path.removeprefix("/Kakoi/v0.4.0/"))
+                if not target.suffix:
+                    target /= "index.html"
+                self.assertTrue(target.is_file(), (page, href, target))
+                if split.fragment and target.suffix == ".html":
+                    self.assertIn(unquote(split.fragment), parsed[target].ids,
+                                  (page, href, target))
+
+    def test_published_v050_routes_remain_self_contained(self):
+        archive = SITE / "v0.5.0"
+        pages = sorted(archive.rglob("*.html"))
+        self.assertEqual(len(pages), 55)
+        for asset in ("style.css", "install.sh", "favicon.svg",
+                      "search-index.en.json", "search-index.ja.json",
+                      "assets/site.js", "assets/playground.js",
+                      "assets/playground-worker.js", "assets/wasm/kakoi_playground.js",
+                      "assets/wasm/kakoi_playground_bg.wasm"):
+            self.assertTrue((archive / asset).is_file(), asset)
+        parsed = {page: parse(page) for page in pages}
+        for page, document in parsed.items():
+            self.assertEqual(document.body.get("data-compiler-version"), "v0.5.0", page)
+            self.assertEqual(document.icons, ["/Kakoi/v0.5.0/favicon.svg"], page)
+            for href in document.hrefs:
+                split = urlsplit(href)
+                if split.scheme or split.netloc or href.startswith(("mailto:", "tel:")):
+                    continue
+                if href.startswith("#"):
+                    self.assertIn(unquote(href[1:]), document.ids, (page, href))
+                    continue
+                if split.path.startswith(("/Kakoi/v0.3.0/", "/Kakoi/v0.4.0/")):
+                    self.assertTrue((SITE / unquote(split.path.removeprefix("/Kakoi/"))).exists(),
+                                    (page, href))
+                    continue
+                self.assertTrue(split.path.startswith("/Kakoi/v0.5.0/"), (page, href))
+                target = archive / unquote(split.path.removeprefix("/Kakoi/v0.5.0/"))
                 if not target.suffix:
                     target /= "index.html"
                 self.assertTrue(target.is_file(), (page, href, target))
@@ -348,10 +395,11 @@ class DocumentationSite(unittest.TestCase):
     def test_repository_source_links_use_the_release_branch(self):
         prefixes = (
             "https://github.com/Saku0512/Kakoi/blob/v0.4.0/",
-            "https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/",
+            "https://github.com/Saku0512/Kakoi/blob/v0.5.0/",
+            "https://github.com/Saku0512/Kakoi/blob/release/v0.6.0/",
             "https://github.com/Saku0512/Kakoi/blob/v0.2.0/",
             "https://github.com/Saku0512/Kakoi/blob/v0.3.0/",
-            "https://github.com/Saku0512/Kakoi/edit/release/v0.5.0/",
+            "https://github.com/Saku0512/Kakoi/edit/release/v0.6.0/",
         )
         for page in html_pages():
             for href in parse(page).hrefs:
@@ -398,7 +446,7 @@ class DocumentationSite(unittest.TestCase):
         links = parse(SITE / "en/reference/compiler/index.html").hrefs
         self.assertIn("/Kakoi/ja/learn/", links)
         self.assertIn(
-            "https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/docs/compatibility.md",
+            "https://github.com/Saku0512/Kakoi/blob/release/v0.6.0/docs/compatibility.md",
             links,
         )
 

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Learn · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.5.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.5.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.5.0/ja/learn/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.5.0/en/learn/">
+<script src="/Kakoi/v0.5.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.5.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.5.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.5.0/en/"><img src="/Kakoi/v0.5.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.5.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.5.0/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/v0.5.0/en/playground/">Playground</a></li><li><a href="/Kakoi/v0.5.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.5.0/en/tools/">Tools</a></li><li><a href="/Kakoi/v0.5.0/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="version-switcher" aria-label="Documentation version"><a href="/Kakoi/v0.3.0/">v0.3.0</a><a href="/Kakoi/v0.4.0/">v0.4.0</a><span aria-current="page">v0.5.0</span></nav><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.5.0/ja/learn/">日本語</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/v0.5.0/en/learn/" aria-current="page">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/v0.5.0/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/v0.5.0/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/types/">Type map</a></li><li><a href="/Kakoi/v0.5.0/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/v0.5.0/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/v0.5.0/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/v0.5.0/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/v0.5.0/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/v0.5.0/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/v0.5.0/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/v0.5.0/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="the-kakoi-book">The Kakoi Book</h1>
+<p>This book is the complete learning path for Kakoi language edition v0.3.0. It is written for programmers who are new to Kakoi as well as readers evaluating its type-driven approach to reliable data.</p>
+<blockquote>
+<p>Examples in this book are checked against the compiler in this repository, and documented limits are called out where they matter.</p>
+</blockquote>
+<h2 id="reading-modes">Choose how to read</h2>
+<h3 id="mode-sequential">Start from the beginning</h3>
+<p>Install the compiler, run the clock program, and continue chapter by chapter. This route introduces syntax only when the model behind it is ready to use.</p>
+<h3 id="mode-types">Tour the type system</h3>
+<p>If you already program in another language, begin with the fundamental types and constraints, then return to the worked programs to see boundary behavior in context.</p>
+<h3 id="mode-handbook">Use it as a handbook</h3>
+<p>Use the chapter navigation and page outlines to jump to a specific concept. Exact grammar, diagnostics, CLI behavior, and compiler limits live in the <a href="/Kakoi/v0.5.0/en/reference/">Reference</a>.</p>
+<h2 id="getting-started">Part I: Foundations</h2>
+<ul>
+<li><a href="/Kakoi/v0.5.0/en/learn/philosophy/">Design philosophy</a> explains valid-value sets, constraints, boundary policies, and conservative proof boundaries.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/getting-started/">Getting started</a> takes you from installation to a complete <code>.koi</code> clock and compares checking, interpreted execution, and native execution.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/bindings-and-values/">Bindings and values</a> covers typed <code>let</code>, <code>let mut</code>, declared and flow types, nominal identity, constructors, and <code>base</code>.</li>
+</ul>
+<h2 id="fundamental-types">Part II: Fundamental types</h2>
+<ul>
+<li><a href="/Kakoi/v0.5.0/en/learn/types/">Type map</a> lists every primitive, aggregate category, and the result-only role of <code>void</code>.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/numbers/">Numbers</a> covers arbitrary and fixed-width integers, binary64 <code>float</code>, and exact <code>rational</code> values.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/bool-char-string/">Bool, char, and string</a> covers logic, Unicode scalars, UTF-8 byte counts, and text constraints.</li>
+</ul>
+<h2 id="domain-modeling">Part III: Domain modeling</h2>
+<ul>
+<li><a href="/Kakoi/v0.5.0/en/learn/arrays-records-enums/">Arrays, records, and enums</a> introduces aggregate shapes, literal inference, component invariance, variants, and weights.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/named-types/">Named types</a> explains nominal identity, direct refinements, constructors, and deliberate conversion with <code>base</code>.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/constraints/">Constraints</a> covers intervals, alternatives, structural conditions, predicates, membership, and narrowing.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/boundary-behavior/">Boundary behavior</a> compares strict rejection, directional correction, replacement, custom branches, and extension actions.</li>
+</ul>
+<h2 id="programs-and-evidence">Part IV: Programs and evidence</h2>
+<ul>
+<li><a href="/Kakoi/v0.5.0/en/learn/control-flow/">Control flow and functions</a> covers scoped conditions, short-circuit logic, finite loops, calls, returns, and recursion limits.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/sets-and-sampling/">Sets and sampling</a> covers set algebra, metadata, deterministic enumeration, direct and counted draws, seeds, and weights.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/diagnostics/">Reading diagnostics</a> distinguishes invalid values, missing proof, incompatible types, unsupported features, and incomplete checks.</li>
+</ul>
+<h2 id="going-further">Part V: Apply and continue</h2>
+<ul>
+<li><a href="/Kakoi/v0.5.0/en/learn/reservation/">Reservation tutorial</a> combines nominal fields, text and interval constraints, a record predicate, input membership, and stable diagnostics.</li>
+<li><a href="/Kakoi/v0.5.0/en/learn/next-steps/">Next steps</a> maps the Book to the exact language, compiler, CLI, tools, conformance, and roadmap boundaries.</li>
+</ul>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/v0.5.0/en/learn/philosophy/">Next: Design philosophy</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#reading-modes">Choose how to read</a></li><li><a href="#mode-sequential">Start from the beginning</a></li><li><a href="#mode-types">Tour the type system</a></li><li><a href="#mode-handbook">Use it as a handbook</a></li><li><a href="#getting-started">Part I: Foundations</a></li><li><a href="#fundamental-types">Part II: Fundamental types</a></li><li><a href="#domain-modeling">Part III: Domain modeling</a></li><li><a href="#programs-and-evidence">Part IV: Programs and evidence</a></li><li><a href="#going-further">Part V: Apply and continue</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/v0.5.0/en/learn/">Documentation</a>
+<a href="/Kakoi/v0.5.0/en/tools/">Tools</a>
+<a href="/Kakoi/v0.5.0/en/reference/">Reference</a>
+<a href="/Kakoi/v0.5.0/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.5.0/ja/learn/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.5.0/site/en/learn/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

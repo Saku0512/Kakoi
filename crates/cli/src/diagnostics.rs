@@ -166,11 +166,11 @@ pub(crate) fn project_driver(
         let record = json!({
             "version": 1,
             "severity": "error",
-            "code": source_code.unwrap_or(if source_error { "ModuleError" } else { "DriverError" }),
+            "code": source_code.unwrap_or(if source_error { "InvalidDeclaration" } else { "DriverError" }),
             "message": message,
             "file": project_json_path(file),
             "span": source_span.map(|span| json!({"start":span.start,"end":span.end})),
-            "phase": source_phase.or_else(|| source_error.then_some(3)),
+            "phase": source_phase.or_else(|| source_error.then_some(4)),
             "related": [],
             "cross_file_related": [],
             "evidence": null,
@@ -182,9 +182,14 @@ pub(crate) fn project_driver(
         let location = source_span.map_or(String::new(), |span| {
             format!("[bytes {}..{}]: ", span.start, span.end)
         });
+        let code = source_code.unwrap_or(if context.is_some() {
+            "InvalidDeclaration"
+        } else {
+            "DriverError"
+        });
         let _ = writeln!(
             io::stderr().lock(),
-            "{}: {location}{}",
+            "{}: {code} {location}{}",
             clean(&file.to_string_lossy()),
             clean(message)
         );

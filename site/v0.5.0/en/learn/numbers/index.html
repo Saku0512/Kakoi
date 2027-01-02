@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Numbers · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.5.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.5.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.5.0/ja/learn/numbers/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.5.0/en/learn/numbers/">
+<script src="/Kakoi/v0.5.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.5.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.5.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.5.0/en/"><img src="/Kakoi/v0.5.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.5.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.5.0/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/v0.5.0/en/playground/">Playground</a></li><li><a href="/Kakoi/v0.5.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.5.0/en/tools/">Tools</a></li><li><a href="/Kakoi/v0.5.0/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="version-switcher" aria-label="Documentation version"><a href="/Kakoi/v0.3.0/">v0.3.0</a><a href="/Kakoi/v0.4.0/">v0.4.0</a><span aria-current="page">v0.5.0</span></nav><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.5.0/ja/learn/numbers/">日本語</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/v0.5.0/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/v0.5.0/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/v0.5.0/en/learn/bindings-and-values/">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/types/">Type map</a></li><li><a href="/Kakoi/v0.5.0/en/learn/numbers/" aria-current="page">Numbers</a></li><li><a href="/Kakoi/v0.5.0/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/v0.5.0/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/v0.5.0/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/v0.5.0/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/v0.5.0/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/v0.5.0/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/v0.5.0/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/v0.5.0/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="numbers">Numbers</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Distinguish Kakoi's three numeric categories and predict when a destination—not an intermediate expression—checks width or range.</p>
+<h2 id="integers">Arbitrary and fixed-width integers</h2>
+<p><code>int</code> is arbitrary precision. <code>i8</code>, <code>i16</code>, <code>i32</code>, and <code>i64</code> are signed fixed-width integers; <code>u8</code>, <code>u16</code>, <code>u32</code>, and <code>u64</code> are unsigned. For width N, unsigned values run from 0 through 2^N−1 and signed values from −2^(N−1) through 2^(N−1)−1.</p>
+<p>Integer arithmetic first computes the mathematical result. The next fixed-width or constrained destination checks it. Division truncates toward zero; remainder satisfies <code>a % b == a - (a / b) * b</code>. Division or remainder by zero is an error before a write can occur.</p>
+<pre class="kakoi"><code>fn main() {
+    let byte: u8 = 255;
+    let mathematical: int = byte + 1;
+    print(mathematical);
+}</code></pre>
+<p>The program prints 256. Writing <code>mathematical</code> back to a strict <code>u8</code> would fail rather than truncate high bits.</p>
+<h2 id="float">Binary64 <code>float</code></h2>
+<p><code>float</code> uses IEEE 754 binary64. Decimal literals round once to nearest, ties to even. Operations round separately and may produce infinities, signed zeros, or Kakoi's single observable NaN. A bounded interval excludes NaN; the unconstrained type accepts it. Compiler v0.5.0 executes this v0.3.0 language category in the interpreter and native backend.</p>
+<h2 id="rational">Exact <code>rational</code></h2>
+<p><code>rational</code> stores exact integer ratios with a nonzero denominator. Values normalize by greatest common divisor and keep a positive denominator. Construct integer ratios explicitly; there is no implicit promotion from <code>int</code>.</p>
+<pre class="text"><code>let half: rational = rational(1) / rational(2);  // exact 1/2
+type Chance is rational[0..1];</code></pre>
+<p>Fraction syntax such as <code>1/2</code> is available for rational constraint constants. In an expression, <code>/</code> remains division, so use rational operands for an exact fraction. Compiler v0.5.0 executes exact rational values and checked conversions.</p>
+<h2 id="numeric-categories">No implicit numeric promotion</h2>
+<p>Arithmetic requires one numeric category on both sides. Integer widths may mix because integer operators compute in <code>int</code>; <code>float</code> and <code>rational</code> never join an integer expression implicitly. Constructors make a supported conversion explicit.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not expect a fixed-width operation to wrap like machine arithmetic. The mathematical result survives until a destination checks it, and no integer conversion silently discards high bits.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Compute the ranges of <code>i8</code> and <code>u8</code>. Then predict which of <code>u8(255)</code>, <code>u8(256)</code>, and storing <code>u8(255) + 1</code> in <code>int</code> will pass.</p>
+<h2 id="reference">Reference</h2>
+<p>See the normative <a href="/Kakoi/v0.5.0/en/reference/language/#types-and-constraints">Types and constraints</a> summary and grammar.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to <a href="/Kakoi/v0.5.0/en/learn/bool-char-string/">Bool, char, and string</a> for logic and Unicode text.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/v0.5.0/en/learn/types/">Previous: Type map</a><a href="/Kakoi/v0.5.0/en/learn/bool-char-string/">Next: Bool, char, and string</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#integers">Arbitrary and fixed-width integers</a></li><li><a href="#float">Binary64 float</a></li><li><a href="#rational">Exact rational</a></li><li><a href="#numeric-categories">No implicit numeric promotion</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/v0.5.0/en/learn/">Documentation</a>
+<a href="/Kakoi/v0.5.0/en/tools/">Tools</a>
+<a href="/Kakoi/v0.5.0/en/reference/">Reference</a>
+<a href="/Kakoi/v0.5.0/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.5.0/ja/learn/numbers/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.5.0/site/en/learn/numbers/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>
