@@ -5,12 +5,16 @@ Open Scope string_scope.
 
 Definition draft : grammar := fun name =>
   match name with
-  | "program" => (Many (Link "declaration"))
-  | "declaration" => (Either (Then (Terminal "type") (Then (Terminal "ID") (Then (Terminal "is") (Then (Link "typeSpec") (Terminal ";"))))) (Either (Link "familyDecl") (Link "function")))
+  | "program" => (Then (Many (Link "useDecl")) (Many (Link "declaration")))
+  | "useDecl" => (Then (Terminal "use") (Then (Link "path") (Then (Either Empty (Then (Terminal "as") (Terminal "ID"))) (Terminal ";"))))
+  | "path" => (Then (Terminal "ID") (Many (Then (Terminal "::") (Terminal "ID"))))
+  | "declaration" => (Either (Then (Either Empty (Terminal "pub")) (Either (Then (Terminal "type") (Then (Terminal "ID") (Then (Terminal "is") (Then (Link "typeSpec") (Terminal ";"))))) (Either (Link "familyDecl") (Link "function")))) (Link "testFunction"))
   | "familyDecl" => (Then (Terminal "family") (Then (Terminal "ID") (Then (Terminal "is") (Then (Terminal "ID") (Then (Terminal "|") (Then (Terminal "ID") (Then (Many (Then (Terminal "|") (Terminal "ID"))) (Then (Either Empty (Then (Terminal "where") (Link "predicate"))) (Then (Many (Link "attribute")) (Terminal ";"))))))))))
   | "function" => (Then (Terminal "fn") (Then (Terminal "ID") (Then (Terminal "(") (Then (Either Empty (Link "parameters")) (Then (Terminal ")") (Then (Either Empty (Then (Terminal "->") (Link "typeExpr"))) (Link "block")))))))
+  | "testFunction" => (Then (Terminal "test") (Then (Terminal "fn") (Then (Terminal "ID") (Then (Terminal "(") (Then (Terminal ")") (Link "block"))))))
   | "parameters" => (Then (Link "field") (Many (Then (Terminal ",") (Link "field"))))
   | "field" => (Then (Terminal "ID") (Then (Terminal ":") (Link "typeExpr")))
+  | "structField" => (Then (Either Empty (Terminal "pub")) (Link "field"))
   | "block" => (Then (Terminal "{") (Then (Many (Link "statement")) (Terminal "}")))
   | "statement" => (Either (Then (Either (Link "binding") (Either (Link "assignment") (Either (Link "call") (Then (Terminal "return") (Either Empty (Link "expr")))))) (Terminal ";")) (Either (Link "conditional") (Then (Terminal "for") (Then (Terminal "(") (Then (Terminal "ID") (Then (Terminal "in") (Then (Link "typeExpr") (Then (Terminal ")") (Link "block")))))))))
   | "conditional" => (Then (Terminal "if") (Then (Terminal "(") (Then (Link "expr") (Then (Terminal ")") (Then (Link "block") (Either Empty (Then (Terminal "else") (Either (Link "block") (Link "conditional")))))))))
@@ -39,7 +43,7 @@ Definition draft : grammar := fun name =>
   | "typeSpec" => (Then (Link "typeExpr") (Then (Either Empty (Then (Terminal "where") (Link "predicate"))) (Then (Either Empty (Link "policy")) (Many (Link "attribute")))))
   | "typeExpr" => (Then (Link "setTerm") (Many (Then (Terminal "|") (Link "setTerm"))))
   | "setTerm" => (Then (Link "typeAtom") (Many (Then (Either (Terminal "&") (Terminal "DIFF")) (Link "typeAtom"))))
-  | "typeAtom" => (Either (Then (Either (Terminal "ID") (Link "primitive")) (Either Empty (Link "constraint"))) (Either (Then (Terminal "(") (Then (Link "typeExpr") (Terminal ")"))) (Either (Then (Terminal "array") (Then (Terminal "<") (Then (Link "typeExpr") (Then (Terminal ">") (Either Empty (Link "constraint")))))) (Either (Then (Terminal "struct") (Then (Terminal "{") (Then (Many (Then (Link "field") (Terminal ";"))) (Terminal "}")))) (Then (Terminal "enum") (Then (Terminal "{") (Then (Link "variant") (Then (Many (Then (Terminal ",") (Link "variant"))) (Then (Either Empty (Terminal ",")) (Terminal "}"))))))))))
+  | "typeAtom" => (Either (Then (Either (Terminal "ID") (Link "primitive")) (Either Empty (Link "constraint"))) (Either (Then (Terminal "(") (Then (Link "typeExpr") (Terminal ")"))) (Either (Then (Terminal "array") (Then (Terminal "<") (Then (Link "typeExpr") (Then (Terminal ">") (Either Empty (Link "constraint")))))) (Either (Then (Terminal "struct") (Then (Terminal "{") (Then (Many (Then (Link "structField") (Terminal ";"))) (Terminal "}")))) (Then (Terminal "enum") (Then (Terminal "{") (Then (Link "variant") (Then (Many (Then (Terminal ",") (Link "variant"))) (Then (Either Empty (Terminal ",")) (Terminal "}"))))))))))
   | "primitive" => (Either (Terminal "int") (Either (Terminal "i8") (Either (Terminal "i16") (Either (Terminal "i32") (Either (Terminal "i64") (Either (Terminal "u8") (Either (Terminal "u16") (Either (Terminal "u32") (Either (Terminal "u64") (Either (Terminal "float") (Either (Terminal "rational") (Either (Terminal "bool") (Either (Terminal "char") (Either (Terminal "string") (Terminal "void")))))))))))))))
   | "variant" => (Then (Terminal "ID") (Either Empty (Then (Terminal "@") (Then (Terminal "weight") (Then (Terminal "(") (Then (Terminal "INT") (Terminal ")")))))))
   | "constraint" => (Either (Then (Terminal "[") (Then (Link "condition") (Then (Many (Then (Terminal ",") (Link "condition"))) (Terminal "]")))) (Either (Then (Terminal "(") (Then (Link "span") (Either (Terminal "]") (Terminal ")")))) (Either (Then (Terminal "[") (Then (Link "span") (Terminal ")"))) (Then (Terminal "[") (Then (Link "alternative") (Then (Many (Then (Terminal "|") (Link "alternative"))) (Terminal "]")))))))

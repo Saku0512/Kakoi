@@ -1060,11 +1060,14 @@ impl Project {
     }
 
     fn diagnostic_context(&self, path: &Path) -> Option<(PathBuf, String, String)> {
+        let normalized = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let manifest = self
             .graph
             .packages
             .values()
-            .filter(|manifest| path.starts_with(manifest.path.parent().expect("manifest parent")))
+            .filter(|manifest| {
+                normalized.starts_with(manifest.path.parent().expect("manifest parent"))
+            })
             .max_by_key(|manifest| {
                 manifest
                     .path
@@ -1074,7 +1077,7 @@ impl Project {
                     .count()
             })?;
         let root = manifest.path.parent().expect("manifest parent");
-        let relative = path.strip_prefix(root).ok()?.to_path_buf();
+        let relative = normalized.strip_prefix(root).ok()?.to_path_buf();
         let components = relative
             .iter()
             .map(|component| component.to_str())
@@ -3620,11 +3623,11 @@ booking = { path = "../booking" }
 
         assert_eq!(
             discover_manifest(&nested, None).unwrap(),
-            root.join("outer/inner/Kakoi.toml")
+            root.join("outer/inner/Kakoi.toml").canonicalize().unwrap()
         );
         assert_eq!(
             discover_manifest(&nested, Some(root.join("outer/Kakoi.toml"))).unwrap(),
-            root.join("outer/Kakoi.toml")
+            root.join("outer/Kakoi.toml").canonicalize().unwrap()
         );
         fs::remove_dir_all(root).unwrap();
     }
