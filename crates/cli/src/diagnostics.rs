@@ -9,6 +9,8 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
+pub(crate) const REPORTED_ERROR: &str = "\0kakoi diagnostic already reported";
+
 pub fn status(code: &str) -> u8 {
     match code {
         "UnsupportedCore" | "UnsupportedExtension" => 3,
@@ -22,10 +24,40 @@ fn span(Span(start, end): Span) -> Value {
     json!({"start":start,"end":end})
 }
 
+fn project_json_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 fn json_record(file: &Path, d: &Diagnostic) -> Value {
-    json!({
+    json_record_with_context(file, d, None)
+}
+
+fn json_record_with_context(file: &Path, d: &Diagnostic, context: Option<(&str, &str)>) -> Value {
+    json_record_with_project_context(file, d, context, &[])
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectRelated {
+    pub file: std::path::PathBuf,
+    pub package: String,
+    pub module: String,
+    pub span: Span,
+    pub message: String,
+}
+
+fn json_record_with_project_context(
+    file: &Path,
+    d: &Diagnostic,
+    context: Option<(&str, &str)>,
+    cross_file: &[ProjectRelated],
+) -> Value {
+    let file = context.map_or_else(
+        || file.to_string_lossy().into_owned(),
+        |_| project_json_path(file),
+    );
+    let mut record = json!({
         "version":1, "severity":"error", "code":d.code, "message":d.message,
-        "file":file.to_string_lossy(), "span":span(d.span),
+        "file":file, "span":span(d.span),
         "phase": (d.phase!=0).then_some(d.phase),
         "evidence":d.evidence.as_ref().map(|e|json!({
             "destination":e.destination,"expected":e.expected,"actual":e.actual
@@ -33,24 +65,134 @@ fn json_record(file: &Path, d: &Diagnostic) -> Value {
         "related":d.related.iter().map(|r|json!({
             "span":span(r.span),"message":r.message
         })).collect::<Vec<_>>()
-    })
+    });
+    if let Some((package, module)) = context {
+        record["package"] = json!(package);
+        record["module"] = if module.is_empty() {
+            Value::Null
+        } else {
+            json!(module)
+        };
+        record["cross_file_related"] = json!(cross_file.iter().map(|related| json!({
+            "file": project_json_path(&related.file),
+            "package": related.package,
+            "module": if related.module.is_empty() { Value::Null } else { json!(related.module) },
+            "span": span(related.span),
+            "message": related.message,
+        })).collect::<Vec<_>>());
+    }
+    record
+}
+
+pub fn report_project(
+    file: &Path,
+    input: &[u8],
+    errors: &[Diagnostic],
+    json: bool,
+    package: &str,
+    module: &str,
+    cross_file: &[ProjectRelated],
+) -> io::Result<()> {
+    if !json {
+        report(file, input, errors, false, Language::English)?;
+        if !cross_file.is_empty() {
+            let mut out = io::stderr().lock();
+            for related in cross_file {
+                writeln!(
+                    out,
+                    "  = {}:{}..{}: {}",
+                    clean(&related.file.to_string_lossy()),
+                    related.span.0,
+                    related.span.1,
+                    related.message
+                )?;
+            }
+            out.flush()?;
+        }
+        return Ok(());
+    }
+    let mut out = io::stderr().lock();
+    for diagnostic in errors {
+        writeln!(
+            out,
+            "{}",
+            json_record_with_project_context(file, diagnostic, Some((package, module)), cross_file,)
+        )?;
+    }
+    out.flush()
 }
 
 pub fn driver(json: bool, file: Option<&Path>, status: u8, message: &str) {
     let mut err = io::stderr().lock();
     if json {
-        let record = json!({
+        let project_manifest = file.is_some_and(|path| {
+            path.file_name()
+                .is_some_and(|name| name == std::ffi::OsStr::new("Kakoi.toml"))
+        });
+        let mut record = json!({
             "version":1, "severity":"error",
             "code": if status==2 {"UsageError"} else {"DriverError"},
-            "message":message, "file":file.map(Path::to_string_lossy),
+            "message":message,
+            "file": if project_manifest { Some(std::borrow::Cow::Borrowed("Kakoi.toml")) } else { file.map(Path::to_string_lossy) },
             "span":null, "phase":null, "related":[], "evidence":null
         });
+        if project_manifest {
+            record["package"] = Value::Null;
+            record["module"] = Value::Null;
+            record["cross_file_related"] = json!([]);
+        }
         let _ = writeln!(err, "{record}");
     } else if status == 2 {
         // Only the static usage text contains intentional line breaks.
         let _ = writeln!(err, "{message}");
     } else {
         let _ = writeln!(err, "{}", clean(message));
+    }
+}
+
+pub(crate) fn project_driver(
+    json: bool,
+    file: &Path,
+    source_span: Option<std::ops::Range<usize>>,
+    message: &str,
+    context: Option<(&str, &str)>,
+    source_code: Option<&str>,
+    source_phase: Option<u8>,
+) {
+    if json {
+        let source_error = context.is_some();
+        let (package, module) = context.unzip();
+        let module = module.filter(|module| !module.is_empty());
+        let record = json!({
+            "version": 1,
+            "severity": "error",
+            "code": source_code.unwrap_or(if source_error { "InvalidDeclaration" } else { "DriverError" }),
+            "message": message,
+            "file": project_json_path(file),
+            "span": source_span.map(|span| json!({"start":span.start,"end":span.end})),
+            "phase": source_phase.or_else(|| source_error.then_some(4)),
+            "related": [],
+            "cross_file_related": [],
+            "evidence": null,
+            "package": package,
+            "module": module,
+        });
+        let _ = writeln!(io::stderr().lock(), "{record}");
+    } else {
+        let location = source_span.map_or(String::new(), |span| {
+            format!("[bytes {}..{}]: ", span.start, span.end)
+        });
+        let code = source_code.unwrap_or(if context.is_some() {
+            "InvalidDeclaration"
+        } else {
+            "DriverError"
+        });
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{}: {code} {location}{}",
+            clean(&file.to_string_lossy()),
+            clean(message)
+        );
     }
 }
 

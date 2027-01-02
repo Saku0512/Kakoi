@@ -11,7 +11,10 @@ The following inventory covers the active normal and build dependencies of the l
 | `autocfg` | `1.5.2` | `Apache-2.0 OR MIT` | Copyright (c) 2018 Josh Stone |
 | `bumpalo` | `3.20.4` | `MIT OR Apache-2.0` | Copyright (c) 2019 Nick Fitzgerald |
 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
+| `equivalent` | `1.0.3` | `Apache-2.0 OR MIT` | Copyright (c) 2016--2023 |
 | `fs2` | `0.4.3` | `MIT/Apache-2.0` | Copyright (c) 2015 The Rust Project Developers |
+| `hashbrown` | `0.17.2` | `MIT OR Apache-2.0` | Copyright (c) 2016 Amanieu d'Antras |
+| `indexmap` | `2.15.0` | `Apache-2.0 OR MIT` | Copyright (c) 2016--2017 |
 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
 | `libc` | `0.2.192` | `MIT OR Apache-2.0` | Copyright (c) The Rust Project Developers |
 | `memchr` | `2.8.4` | `Unlicense OR MIT` | Copyright (c) 2015 Andrew Gallant |
@@ -22,15 +25,20 @@ The following inventory covers the active normal and build dependencies of the l
 | `proc-macro2` | `1.0.107` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
 | `quote` | `1.0.47` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
 | `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
+| `semver` | `1.0.28` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
 | `serde_core` | `1.0.230` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
 | `serde_json` | `1.0.157` | `MIT OR Apache-2.0` | Lexical module copyright Alexander Huszagh. |
 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
+| `toml_datetime` | `0.6.11` | `MIT OR Apache-2.0` | Copyright (c) Individual contributors |
+| `toml_edit` | `0.22.27` | `MIT OR Apache-2.0` | Copyright (c) Individual contributors |
+| `toml_write` | `0.1.2` | `MIT OR Apache-2.0` | Copyright (c) Individual contributors |
 | `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | No copyright line in the MIT file. |
 | `unicode-width` | `0.2.3` | `MIT OR Apache-2.0` | Copyright (c) 2015 The Rust Project Developers<br>Copyright 2012-2025 The Rust Project Developers<br>Copyright 2012-2026 The Rust Project Developers |
 | `wasm-bindgen` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
 | `wasm-bindgen-macro` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
 | `wasm-bindgen-macro-support` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
 | `wasm-bindgen-shared` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
+| `winnow` | `0.7.15` | `MIT` | No copyright line in the MIT file. |
 | `zmij` | `1.0.23` | `MIT` | No copyright line in the MIT file. |
 
 ## Windows Cargo dependencies

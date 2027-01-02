@@ -96,8 +96,8 @@ class UpdateNotice(unittest.TestCase):
                                  "--diagnostic-format=json"], env=self.env,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-        self.assertIn("Kakoi 0.3.0", subprocess.check_output([self.binary, "--version"],
-                                                              text=True))
+        self.assertIn("Kakoi language 0.4.0",
+                      subprocess.check_output([self.binary, "--version"], text=True))
 
     def test_stale_cache_and_invalid_releases_are_silent(self):
         self.cache.mkdir(parents=True)

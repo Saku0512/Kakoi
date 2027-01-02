@@ -35,13 +35,15 @@ class ReleaseIdentity(unittest.TestCase):
         guide = (package.ROOT / "docs/release.md").read_text("utf-8")
         self.assertIn(f"compiles {len(compare.EXPANDED_NAMES)} Coq examples", guide)
 
-    def test_readmes_link_published_and_candidate_distribution_guides(self):
-        for name, candidate in (("README.md", "v0.5.0 candidate installation guide"),
-                                ("README.ja.md", "v0.5.0 候補版の導入手順（英語）")):
+    def test_readmes_link_published_and_development_distribution_guides(self):
+        for name, development in (
+            ("README.md", "current development installation guide"),
+            ("README.ja.md", "現在の開発版の導入手順（英語）"),
+        ):
             page = (package.ROOT / name).read_text("utf-8")
-            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md",
+            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.5.0/docs/native_distribution.md",
                           page)
-            self.assertIn(f"[{candidate}](docs/native_distribution.md)", page)
+            self.assertIn(f"[{development}](docs/native_distribution.md)", page)
 
 
 class WindowsInstallerAuthoring(unittest.TestCase):

@@ -1788,6 +1788,16 @@ impl<'a> Checker<'a> {
                 value
             })
             .collect::<Vec<_>>();
+        // Test bodies are checked by the function pass and are never lowered
+        // here. Reaching either contextual action in executable code therefore
+        // means it was used outside `test fn`.
+        if matches!(name, "assert" | "assert_eq") {
+            self.errors.push(span.error(
+                DiagnosticCode::InvalidOperation,
+                format!("'{name}' is available only inside test fn"),
+            ));
+            return None;
+        }
         if let Some(local) = self.locals.get(name) {
             if local.mutable.is_some() {
                 self.errors.push(span.error(
@@ -2025,7 +2035,7 @@ impl<'a> Checker<'a> {
                     if self.locals.get(type_name.0).is_none() {
                         if let Some(Some(domain)) = self.types.get(type_name.0).cloned() {
                             if let Some(variants) = &domain.variants {
-                                if variants.iter().any(|variant| *variant == member.0) {
+                                if variants.contains(&member.0) {
                                     let owner = match domain.ty {
                                         Type::Enum(owner) => owner,
                                         _ => unreachable!(),
@@ -3011,6 +3021,7 @@ fn lower_module<'a>(
     let signatures = file
         .functions
         .iter()
+        .filter(|fun| !fun.test)
         .enumerate()
         .map(|(index, fun)| {
             let parameters = fun
@@ -3056,7 +3067,7 @@ fn lower_module<'a>(
         return Err(ordered_diagnostics(errors));
     }
     let mut program = Program::default();
-    for fun in &file.functions {
+    for fun in file.functions.iter().filter(|fun| !fun.test) {
         let signature = &signatures[fun.name.0];
         let mut c = Checker::new(
             types.clone(),
@@ -3243,6 +3254,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
                     name: Name("main", marker),
                     parameters: vec![],
                     result: ReturnType::Void,
+                    test: false,
                     body: Some(Entry {
                         end: marker,
                         draw: None,
@@ -3347,6 +3359,7 @@ pub(crate) fn lower_with_exports(
             name: Name("main", crate::repl::EXPORT),
             parameters: vec![],
             result: ReturnType::Void,
+            test: false,
             body: None,
         });
     }

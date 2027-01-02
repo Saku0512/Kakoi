@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>言語 · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.5.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.5.0/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.5.0/en/language/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.5.0/ja/language/">
+<script src="/Kakoi/v0.5.0/assets/site.js" defer></script></head>
+<body class="page-docs" data-publication="release" data-compiler-version="v0.5.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.5.0/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.5.0/ja/"><img src="/Kakoi/v0.5.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.5.0/ja/setup/">インストール</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/v0.5.0/ja/playground/">Playground</a></li><li><a href="/Kakoi/v0.5.0/ja/language/" aria-current="page">言語</a></li><li><a href="/Kakoi/v0.5.0/ja/tools/">ツール</a></li><li><a href="/Kakoi/v0.5.0/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="version-switcher" aria-label="ドキュメントのバージョン"><a href="/Kakoi/v0.3.0/ja/">v0.3.0</a><a href="/Kakoi/v0.4.0/ja/">v0.4.0</a><span aria-current="page">v0.5.0</span></nav><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/v0.5.0/en/language/">English</a></nav></header>
+<div class="layout"><nav class="chapters" aria-label="章一覧">
+<details open><summary>章一覧</summary><ul><li><a href="/Kakoi/v0.5.0/ja/">概要</a></li><li><a href="/Kakoi/v0.5.0/ja/setup/">インストール</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/bindings-and-values/">束縛と値</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/bool-char-string/">bool・char・string</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/boundary-behavior/">境界動作</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/diagnostics/">診断を読む</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/clock/">最初のプログラム</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/next-steps/">次のステップ</a></li><li><a href="/Kakoi/v0.5.0/ja/language/" aria-current="page">言語</a></li><li><a href="/Kakoi/v0.5.0/ja/tools/">ツール</a></li><li><a href="/Kakoi/v0.5.0/ja/diagnostics/">診断</a></li><li><a href="/Kakoi/v0.5.0/ja/reference/">リファレンス</a></li><li><a href="/Kakoi/v0.5.0/ja/reference/language/">言語仕様</a></li><li><a href="/Kakoi/v0.5.0/ja/reference/compiler/">コンパイラリファレンス</a></li><li><a href="/Kakoi/v0.5.0/ja/reference/cli/">CLI コマンド</a></li></ul></details></nav>
+<aside class="outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#values-first">値から始める</a></li><li><a href="#constraints-and-evidence">制約と根拠</a></li><li><a href="#boundaries">境界を明示する</a></li><li><a href="#programs">プログラムでもモデルを保つ</a></li><li><a href="#records">レコード</a></li><li><a href="#enums">列挙型</a></li><li><a href="#character-sets">文字集合</a></li><li><a href="#patterns">パターン</a></li><li><a href="#where-predicates">where 述語</a></li><li><a href="#supported-example">対応する例</a></li><li><a href="#compiler-limits">仕様・実装・上限</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article class="documentation"><h1 id="kakoi-言語">Kakoi 言語</h1>
+<p>Kakoi は、許される値と境界動作を型に記述します。この概要は、考え方を解説する Book と規範的な仕様節を対応付けます。言語エディション v0.3.0 とコンパイラ版 v0.5.0 は別の版で、対応上限はコンパイラリファレンスに属します。</p>
+<h2 id="values-first">値から始める</h2>
+<p>型は保存可能な正しい値の集合です。制約が集合を狭め、名前が同一性を与え、ポリシーが領域外候補を受け取った代入先の適格な応答を選びます。<a href="/Kakoi/v0.5.0/ja/learn/philosophy/">設計思想</a>と<a href="/Kakoi/v0.5.0/ja/learn/types/">型の全体像</a>から始め、規範的な<a href="/Kakoi/v0.5.0/ja/reference/language/#types-and-constraints">型と制約</a>を使ってください。</p>
+<h2 id="constraints-and-evidence">制約と根拠</h2>
+<p>区間、選択肢、文字列・配列条件、純粋な <code>where</code> 述語が領域を記述します。所属判定は元の値を観測し、変更していない候補を絞り込めますが、修正ポリシーを実行しません。<a href="/Kakoi/v0.5.0/ja/learn/constraints/">制約</a>で学び、<a href="/Kakoi/v0.5.0/ja/reference/language/#static-checking">静的検査</a>で判定を確認します。</p>
+<h2 id="boundaries">境界を明示する</h2>
+<p>strict な拒否が既定です。適格な領域は方向付き修正や領域全体からの置換を使えますが、ポリシーが保存領域を広げたり互換性のない同一性を修復したりはしません。<a href="/Kakoi/v0.5.0/ja/learn/boundary-behavior/">境界動作</a>でモデルを学び、<a href="/Kakoi/v0.5.0/ja/reference/language/#boundary-behavior">仕様の境界動作</a>で正確な適用条件を確認します。</p>
+<h2 id="programs">プログラムでもモデルを保つ</h2>
+<p>束縛、フィールド、要素、引数、戻り値は型付きの代入先です。条件と所属判定はフロー上の根拠を与え、有限ループは証明済み領域を列挙し、関数呼び出しは引数と結果の両方を検査します。<a href="/Kakoi/v0.5.0/ja/learn/control-flow/">制御フローと関数</a>へ進んでください。</p>
+<h2 id="records">レコード</h2>
+<p><code>struct</code> は固定された名前付きフィールドを定義します。レコードリテラルは各フィールドを代入先に合わせて構築し、純粋な述語で完成後のフィールド間を関係付けられます。構築後の部品型は不変です。<a href="/Kakoi/v0.5.0/ja/learn/arrays-records-enums/">集約の章</a>でモデルを解説します。</p>
+<h2 id="enums">列挙型</h2>
+<p><code>enum</code> は異なるバリアントの閉じた集合を定義し、型名を通して選択します。単純なバリアントと文書化された重み付き抽選は v0.5.0 コンパイラの範囲です。ペイロード付きバリアントは未対応です。</p>
+<h2 id="character-sets">文字集合</h2>
+<p><code>char</code> は Unicode スカラ値1個を含みます。名前付き文字領域は、スカラ数の <code>len</code>、UTF-8 の <code>bytes</code> と独立して、<code>chars</code> で文字列の全スカラを制約できます。</p>
+<h2 id="patterns">パターン</h2>
+<p><code>string[pattern: /.../]</code> は Kakoi の有界な文字列全体パターン言語を適用します。現行コンパイラは、キャプチャ、後方参照、先読み・後読み、フラグを含まない文書化された正規部分集合に対応します。</p>
+<h2 id="where-predicates">where 述語</h2>
+<p>純粋で停止可能な <code>where</code> 述語は、通常の部品検査後にスカラまたは完成レコードを絞り込みます。暗黙の <code>value</code> は候補です。検証で I/O、抽選、書き込みは実行できません。</p>
+<h2 id="supported-example">対応する例</h2>
+<p>次の完全なプログラムは、文書化されたコンパイラ v0.5.0 ブランチの範囲だけを使います。ドキュメント検証器は正確なバイト列を検査・解釈実行し、<code>confirmed ABC 540 600</code> を期待します。</p>
+<pre class="kakoi"><code>type Status is enum { pending, confirmed };
+type Upper is char[&#39;A&#39;..&#39;Z&#39;];
+type Code is string[len: 3, chars: Upper, pattern: /[A-Z]{3}/];
+type Window is struct { start: int[0..1440]; end: int[0..1440]; } where { value.start &lt; value.end };
+
+fn main() {
+    let status: Status = Status.confirmed;
+    let code: Code = &quot;ABC&quot;;
+    let window: Window = { start: 540, end: 600 };
+    print(status, code, window.start, window.end);
+}</code></pre>
+<h2 id="compiler-limits">仕様・実装・上限</h2>
+<p>言語エディションには、配列、正確な rational、float、個数指定・重み付き抽選、別に有効化する拡張が含まれます。v0.5.0 コンパイラが実装するのは文書化された部分集合で、正しい未対応 core 構文は <code>UnsupportedCore</code> を報告します。リソース枯渇は受理・拒否ではなく未完了の検査です。</p>
+<p><a href="/Kakoi/v0.5.0/ja/learn/next-steps/">次のステップ</a>で文書を使い分け、規範的な境界は<a href="/Kakoi/v0.5.0/ja/reference/language/#conformance-and-limits">適合性と上限</a>で確認します。実装済みソースと正確なリソース上限には<a href="/Kakoi/v0.5.0/ja/reference/compiler/">コンパイラリファレンス</a>を使ってください。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/v0.5.0/ja/learn/next-steps/">前へ: 次のステップ</a><a href="/Kakoi/v0.5.0/ja/tools/">次へ: ツール</a></nav>
+</main>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/v0.5.0/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/v0.5.0/ja/tools/">ツール</a>
+<a href="/Kakoi/v0.5.0/ja/reference/">リファレンス</a>
+<a href="/Kakoi/v0.5.0/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/v0.5.0/en/language/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.5.0/site/ja/language/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

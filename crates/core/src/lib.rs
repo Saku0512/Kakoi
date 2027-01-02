@@ -22,27 +22,27 @@ pub fn output_failure(error: std::io::Error) -> (u8, String) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span(pub usize, pub usize);
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evidence {
     pub destination: String,
     pub expected: String,
     pub actual: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Related {
     pub span: Span,
     pub message: String,
 }
 
 // Preserve data behind the stable English related messages for other renderers.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct NoteDetail {
     ranks: Box<[u32]>,
     evidence: Option<Box<Evidence>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
     /// Specification phase (1–7), or zero for compiler limitations and failures.
@@ -253,6 +253,17 @@ fn check_plain(source: &str) -> std::result::Result<ir::Program, Vec<Diagnostic>
 /// Neither path executes the program or consumes choices.
 pub fn validate(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
     check_all(bytes).map(drop)
+}
+
+/// Validate one source file through decoding, scanning, and parsing only.
+///
+/// Project compilation uses this before composing independently parsed
+/// modules so punctuation in one file can never complete a declaration in
+/// another file.
+pub fn validate_syntax(bytes: &[u8]) -> std::result::Result<(), Vec<Diagnostic>> {
+    let source = lex::decode(bytes).map_err(|error| vec![error])?;
+    let tokens = lex::scan_text(source).map_err(|error| vec![error])?;
+    parse::file(&tokens).map(drop).map_err(|error| vec![error])
 }
 
 /// Check declarations and every function body without requiring an executable

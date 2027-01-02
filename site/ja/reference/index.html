@@ -9,20 +9,20 @@
 <link rel="alternate" hreflang="en" href="/Kakoi/en/reference/">
 <link rel="alternate" hreflang="ja" href="/Kakoi/ja/reference/">
 <script src="/Kakoi/assets/site.js" defer></script></head>
-<body class="page-docs" data-publication="preview" data-compiler-version="v0.5.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<body class="page-docs" data-publication="preview" data-compiler-version="v0.6.0" data-language-edition="v0.4.0" data-search-index="/Kakoi/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
 <header class="site-header"><a class="brand" href="/Kakoi/ja/"><img src="/Kakoi/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
 <nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/ja/setup/">インストール</a></li><li><a href="/Kakoi/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/ja/playground/">Playground</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/reference/" aria-current="page">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
-<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/reference/">English</a></nav></header><p class="preview" role="status">開発プレビュー · コンパイラ v0.5.0 は未リリースです</p>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/en/reference/">English</a></nav></header><p class="preview" role="status">開発プレビュー · コンパイラ v0.6.0 は未リリースです</p>
 <div class="layout"><nav class="chapters" aria-label="章一覧">
 <details open><summary>章一覧</summary><ul><li><a href="/Kakoi/ja/">概要</a></li><li><a href="/Kakoi/ja/setup/">インストール</a></li><li><a href="/Kakoi/ja/learn/">学ぶ</a></li><li><a href="/Kakoi/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/ja/learn/getting-started/">はじめに</a></li><li><a href="/Kakoi/ja/learn/bindings-and-values/">束縛と値</a></li><li><a href="/Kakoi/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/ja/learn/bool-char-string/">bool・char・string</a></li><li><a href="/Kakoi/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/ja/learn/boundary-behavior/">境界動作</a></li><li><a href="/Kakoi/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/ja/learn/diagnostics/">診断を読む</a></li><li><a href="/Kakoi/ja/learn/clock/">最初のプログラム</a></li><li><a href="/Kakoi/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/ja/learn/next-steps/">次のステップ</a></li><li><a href="/Kakoi/ja/language/">言語</a></li><li><a href="/Kakoi/ja/tools/">ツール</a></li><li><a href="/Kakoi/ja/diagnostics/">診断</a></li><li><a href="/Kakoi/ja/reference/" aria-current="page">リファレンス</a></li><li><a href="/Kakoi/ja/reference/language/">言語仕様</a></li><li><a href="/Kakoi/ja/reference/compiler/">コンパイラリファレンス</a></li><li><a href="/Kakoi/ja/reference/cli/">CLI コマンド</a></li></ul></details></nav>
 <aside class="outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#language">言語仕様</a></li><li><a href="#compiler">コンパイラ実装</a></li><li><a href="#cli">コマンドライン</a></li><li><a href="#diagnostics">診断</a></li><li><a href="#authority">どの文書を根拠にするか</a></li></ul></details></aside>
 <main id="content" tabindex="-1"><article class="documentation"><h1 id="リファレンス">リファレンス</h1>
 <p>正確な規則、対応するコンパイラ動作、コマンド構文、安定診断が必要なときのディレクトリです。解説と練習から始める場合は <a href="/Kakoi/ja/learn/">Kakoi Book</a>を使ってください。</p>
 <h2 id="language">言語仕様</h2>
-<p><a href="/Kakoi/ja/reference/language/">完全な言語仕様</a>は言語エディション v0.3.0 の規範文書です。字句規則、文法、型と式の規則、制約、静的判断、境界動作、集合、抽選、拡張、診断、適合上限を含みます。</p>
+<p><a href="/Kakoi/ja/reference/language/">完全な言語仕様</a>は言語エディション v0.4.0 の規範文書です。プロジェクトとモジュール、字句規則、文法、型と式の規則、制約、静的判断、境界動作、集合、抽選、拡張、診断、適合上限を含みます。</p>
 <p>短い<a href="/Kakoi/ja/language/">言語概要</a>は主要な考え方を Book の章と正確な仕様アンカーへ対応付けますが、仕様の代わりにはなりません。</p>
 <h2 id="compiler">コンパイラ実装</h2>
-<p><a href="/Kakoi/ja/reference/compiler/">コンパイラリファレンス</a>は、v0.5.0 コンパイラブランチが実際に受理・実行する範囲を定義します。導入、対応ソース、インタープリタとネイティブ変換、整形、REPL、診断、作業量上限、検証境界を扱います。</p>
+<p><a href="/Kakoi/ja/reference/compiler/">コンパイラリファレンス</a>は、v0.6.0 開発ブランチが実際に受理・実行する範囲を定義します。導入、プロジェクト、対応ソース、インタープリタとネイティブ変換、整形、REPL、診断、作業量上限、検証境界を扱います。</p>
 <p>正しいエディション機能が選択したバイナリに実装済みか判断するときは、言語文法ではなくこの文書を使います。</p>
 <h2 id="cli">コマンドライン</h2>
 <p><a href="/Kakoi/ja/reference/cli/">CLI コマンドリファレンス</a>は、環境検査、検査、インタープリタ・ネイティブ実行、実行ファイル作成のコピー可能な形式を示します。<a href="/Kakoi/ja/tools/">ツール概要</a>で作業手順を選び、正確なコマンド契約へ戻れます。</p>
@@ -47,12 +47,12 @@
 <nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
 <a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
 <a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
-<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.6.0/CONTRIBUTING.md">コントリビュート</a></nav>
 <nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
-<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/SECURITY.md">セキュリティ</a>
-<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/LICENSE">ライセンス</a></nav>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.6.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.6.0/LICENSE">ライセンス</a></nav>
 <div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/en/reference/">English</a>
-<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.5.0/site/ja/reference/index.html">このページを編集</a></div>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.6.0/site/ja/reference/index.html">このページを編集</a></div>
 </div></footer>
 <script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
 </body></html>

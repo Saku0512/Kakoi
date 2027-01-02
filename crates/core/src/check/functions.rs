@@ -13,6 +13,7 @@ enum Kind {
 pub(super) struct Modules<'a> {
     pub functions: HashMap<&'a str, Option<Span>>,
     pub invalid_types: HashSet<&'a str>,
+    tests: HashSet<&'a str>,
 }
 
 struct Signature<'a> {
@@ -94,6 +95,12 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
     Modules {
         functions,
         invalid_types,
+        tests: file
+            .functions
+            .iter()
+            .filter(|function| function.test)
+            .map(|function| function.name.0)
+            .collect(),
     }
 }
 
@@ -125,10 +132,11 @@ pub(super) fn validate<'a>(
             }
             ReturnType::Void | ReturnType::Unsupported => None,
         };
-        if modules
-            .functions
-            .get(fun.name.0)
-            .is_some_and(Option::is_some)
+        if !fun.test
+            && modules
+                .functions
+                .get(fun.name.0)
+                .is_some_and(Option::is_some)
         {
             names.insert(fun.name.0, signatures.len());
         }
@@ -187,6 +195,8 @@ pub(super) fn validate<'a>(
         let mut scope = Resolver {
             types,
             functions: &modules.functions,
+            tests: &modules.tests,
+            test_context: false,
             errors,
             frames: vec![HashMap::new()],
         };
@@ -202,6 +212,7 @@ pub(super) fn validate<'a>(
             frames: vec![HashMap::new()],
             result: None,
             nonvoid: false,
+            test_context: false,
         };
         returns.bind(value, Some(base), None);
         if let Some(result) = returns.expr(predicate) {
@@ -222,6 +233,8 @@ pub(super) fn validate<'a>(
         let mut scope = Resolver {
             types,
             functions: &modules.functions,
+            tests: &modules.tests,
+            test_context: fun.test,
             errors,
             frames: vec![HashMap::new()],
         };
@@ -239,6 +252,7 @@ pub(super) fn validate<'a>(
             frames: vec![HashMap::new()],
             result: signature.result.clone(),
             nonvoid: signature.nonvoid,
+            test_context: fun.test,
         };
         for (param, ty) in fun.parameters.iter().zip(&signature.parameters) {
             returns.bind(param.name, ty.clone(), None);
@@ -278,6 +292,8 @@ pub(super) fn validate<'a>(
             let mut scope = Resolver {
                 types,
                 functions: &modules.functions,
+                tests: &modules.tests,
+                test_context: false,
                 errors,
                 frames: vec![HashMap::new()],
             };
@@ -295,6 +311,7 @@ pub(super) fn validate<'a>(
                 frames: vec![HashMap::new()],
                 result: None,
                 nonvoid: false,
+                test_context: false,
             };
             for param in &entry.parameters {
                 returns.bind(*param, None, None);
@@ -316,6 +333,8 @@ pub(super) fn validate<'a>(
 struct Resolver<'a, 'b> {
     types: &'b Types<'a>,
     functions: &'b HashMap<&'a str, Option<Span>>,
+    tests: &'b HashSet<&'a str>,
+    test_context: bool,
     errors: &'b mut Vec<Diagnostic>,
     frames: Vec<HashMap<&'a str, (Span, bool)>>,
 }
@@ -375,6 +394,22 @@ impl<'a> Resolver<'a, '_> {
     fn call(&mut self, name: Name<'a>, args: &[Expr<'a>]) {
         for arg in args {
             self.expr(arg);
+        }
+        if matches!(name.0, "assert" | "assert_eq") {
+            if !self.test_context {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("'{}' is available only inside test fn", name.0),
+                ));
+            }
+            return;
+        }
+        if self.tests.contains(name.0) {
+            self.errors.push(name.1.error(
+                DiagnosticCode::InvalidOperation,
+                "test functions cannot be called directly",
+            ));
+            return;
         }
         if self.local(name.0).is_some() {
             self.errors.push(name.1.error(
@@ -521,6 +556,7 @@ struct Returns<'a, 'b> {
     frames: Vec<HashMap<&'a str, Option<Binding<'a>>>>,
     result: Option<Domain<'a>>,
     nonvoid: bool,
+    test_context: bool,
 }
 
 impl<'a> Returns<'a, '_> {
@@ -656,9 +692,11 @@ impl<'a> Returns<'a, '_> {
                         .as_ref()
                         .is_some_and(|members| members.iter().any(|(member, _)| member.0 == n))
             })
-            && (matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)))
-                .then(|| Self::same_record_components(expected, actual))
-                .unwrap_or(true)
+            && if matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)) {
+                Self::same_record_components(expected, actual)
+            } else {
+                true
+            }
     }
 
     fn same_record_components(expected: &Domain<'a>, actual: &Domain<'a>) -> bool {
@@ -710,6 +748,58 @@ impl<'a> Returns<'a, '_> {
         args: &[Expr<'a>],
         site: Option<Span>,
     ) -> Option<Domain<'a>> {
+        if matches!(name.0, "assert" | "assert_eq") {
+            let values = args.iter().map(|arg| self.expr(arg)).collect::<Vec<_>>();
+            if !self.test_context {
+                return None;
+            }
+            let expected = if name.0 == "assert" { 1 } else { 2 };
+            if !matches!(args.len(), length if length == expected || length == expected + 1) {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::WrongArity,
+                    format!(
+                        "{} expects {} arguments plus an optional message, got {}",
+                        name.0,
+                        expected,
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            if args.len() == expected + 1
+                && !matches!(args[expected].node, Node::Lit(Value::String(_)))
+            {
+                self.errors.push(args[expected].span.error(
+                    DiagnosticCode::WrongType,
+                    "assertion message must be a string literal",
+                ));
+            }
+            if name.0 == "assert" {
+                if values[0]
+                    .as_ref()
+                    .is_some_and(|value| value.ty != Type::Bool)
+                {
+                    self.errors.push(args[0].span.error(
+                        DiagnosticCode::WrongType,
+                        "assert condition must be Boolean",
+                    ));
+                }
+            } else if let (Some(left), Some(right)) = (&values[0], &values[1]) {
+                if !Self::compatible(left, right) || !Self::compatible(right, left) {
+                    self.errors.push(args[1].span.error(
+                        DiagnosticCode::WrongType,
+                        "assert_eq operands must have the same type",
+                    ));
+                }
+            }
+            if site.is_some() {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::InvalidOperation,
+                    format!("{} cannot supply a call result", name.0),
+                ));
+            }
+            return None;
+        }
         let parameters = self
             .names
             .get(name.0)
@@ -1226,7 +1316,7 @@ impl<'a> Returns<'a, '_> {
                     if self.local(type_name.0).is_none() {
                         if let Some(Some(domain)) = self.types.get(type_name.0) {
                             if let Some(variants) = &domain.variants {
-                                if variants.iter().any(|variant| *variant == member.0) {
+                                if variants.contains(&member.0) {
                                     let Type::Enum(owner) = domain.ty else {
                                         unreachable!()
                                     };

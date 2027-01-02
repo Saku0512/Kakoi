@@ -1,16 +1,16 @@
 # Kakoi native compiler
 
-The published **0.4.0** compiler supports checked numbers, arrays and atomic updates on seven native targets. The **compiler v0.5.0 candidate** adds finite sets, richer sampling, exact odds, choice traces, type transitions and verified native optimizations while continuing to target [Kakoi language edition v0.3.0](language-specification.md). The [roadmap](../ROADMAP.md#v050) tracks its release checks.
+The published **0.5.0** compiler supports checked numbers, arrays, finite sets, richer sampling, exact odds, choice traces, type transitions and verified native optimizations on seven native targets. The **compiler v0.6.0 development branch** adds manifest projects, modules and default-private visibility targeting [Kakoi language edition v0.4.0](language-specification.md). The [roadmap](../ROADMAP.md#v060) tracks the remaining release work.
 
 Start with the [English walkthrough](guide.md) or [日本語版](guide.ja.md). The [compatibility matrix](compatibility.md) lists the supported features, platform and CLI contract.
 
-See the [tutorial](tutorial.md), [published v0.4.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md), [v0.5.0 candidate installation](native_distribution.md), [candidate verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
+See the [tutorial](tutorial.md), [published v0.5.0 distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.5.0/docs/native_distribution.md), [development installation](native_distribution.md), [release verification and publication](release.md) and the [Linux benchmark baseline](benchmarks.md).
 
 ## Install from source
 
 The installer below builds the compiler version in the current checkout. On
-the release branch, that is the v0.5.0 candidate for GNU/Linux x86-64 with glibc. To build
-v0.4.0 from source, check out the `v0.4.0` tag first. Start at the repository
+this branch, that is the v0.6.0 development compiler for GNU/Linux x86-64 with glibc. To build
+the published v0.5.0 source, check out the `v0.5.0` tag first. Start at the repository
 root. On Debian 13, install the following packages as an administrator.
 
 ```sh
@@ -30,6 +30,42 @@ kakoi build examples/clock.koi -o clock
 ./clock
 kakoi run examples/clock.koi
 ```
+
+## Project workflow (language edition 0.4.0)
+
+Create a binary project and run it from the project directory:
+
+```sh
+kakoi new hello_world
+cd hello_world
+kakoi check
+kakoi run
+```
+
+`kakoi init` initializes the current directory. Add `--lib` for a library-only
+layout and `--name NAME` when the directory name is not already a valid
+lowercase Kakoi package name. Neither command creates a Git repository or
+overwrites an existing manifest, source file, or `.gitignore`.
+
+Without a source argument, `check`, `build`, `run`, and `clean` search the
+current directory and its parents for the nearest `Kakoi.toml`.
+`--manifest-path PATH` selects one explicitly. `check` processes the library,
+`src/main.koi`, every `src/bin/NAME.koi`, and every `tests/**/*.koi` integration
+test. It also validates inline `test fn` declarations. Tests can import public
+production declarations, and integration tests can additionally import public
+helpers below the package's explicit `tests` namespace. `build` excludes all
+test declarations and processes only production targets; `run` selects
+`src/main.koi`, or an additional executable with `--bin NAME`. v0.6.0 checks
+tests statically but does not execute them; the test runner is tracked by #295.
+
+Project executables are written atomically to `target/<target-name>` and
+internal fingerprints live under `target/.kakoi/`. `-o` remains a single-file
+option. `kakoi clean` removes only the selected project's `target/` directory.
+Local libraries are compiled from source and do not produce a stable public
+archive or ABI in v0.6.0.
+
+See the runnable [hello_world project](../examples/hello_world/) and the
+[v0.4.0 module rules](language-specification.md#projects-and-modules).
 
 The last two commands each print `Saku 0` followed by LF. The linked executable runs without LLVM, Cargo or Coq. It still uses the target's system libraries.
 

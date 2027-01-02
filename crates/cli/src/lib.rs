@@ -3,6 +3,7 @@ mod diagnostics;
 mod explain;
 mod format;
 mod ja;
+mod project;
 mod release_update;
 mod repl;
 use diagnostics::Language;
@@ -46,7 +47,7 @@ impl Drop for Temp {
     }
 }
 
-const DRIVER: &str = "Usage: kakoi check FILE [--declarations] [--lang en|ja] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build FILE [-O0..-O3] [-o PATH] | run FILE [--seed N] [--interpret | -O0..-O3] | doctor | upgrade | --version\nOptional for file commands: --diagnostic-format=json";
+const DRIVER: &str = "Usage: kakoi new PATH [--lib] [--name NAME] | init [--lib] [--name NAME] | check [FILE] [--manifest-path PATH] | explain CODE | fmt [--check] [--declarations] [FILE|-] | repl | build [FILE] [--manifest-path PATH] [-O0..-O3] [-o PATH] | run [FILE] [--manifest-path PATH] [--bin NAME] [--seed N] [--interpret | -O0..-O3] | clean [--manifest-path PATH] | doctor | upgrade | --version\nOptional for compilation commands: --diagnostic-format=json, --lang en|ja";
 const COMPILER: &str = "Usage: kakoic FILE [-O0..-O3] [--emit kir|lowered|llvm-ir|asm|obj|exe] [-o PATH] | --version\nOptional for file commands: --diagnostic-format=json";
 struct Options {
     file: PathBuf,
@@ -289,7 +290,7 @@ fn execute(opts: Options, json: bool) -> Result<u8, Error> {
 fn version(tool: &str) -> String {
     let target = Target::host().map_or("unsupported", |target| target.triple);
     format!(
-        "{tool} {} | Kakoi 0.3.0 (partial core) | extensions: odds | {target} | LLVM {LLVM} (required)",
+        "{tool} {} | Kakoi language 0.4.0 (partial core) | extensions: odds | {target} | LLVM {LLVM} (required)",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -320,6 +321,11 @@ fn doctor() -> Result<u8, Error> {
 fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u8, Error> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let usage = if tool == "kakoi" { DRIVER } else { COMPILER };
+    if tool == "kakoi" {
+        if let Some(result) = project::scaffold_command(&args) {
+            return result.map(|()| 0).map_err(failed);
+        }
+    }
     if tool == "kakoi" && args == ["doctor"] {
         return doctor();
     }
@@ -355,6 +361,17 @@ fn dispatch(tool: &str, json: &mut bool, file: &mut Option<PathBuf>) -> Result<u
         };
         return explain::run(code.to_str().unwrap_or_default());
     }
+    if tool == "kakoi" {
+        *json = requests_json(tool, &args);
+        if let Some(options) = project::parse_project_command(&args) {
+            let options = options.map_err(|error| (2, error.to_string()))?;
+            *file = options
+                .manifest
+                .clone()
+                .or_else(|| Some(PathBuf::from("Kakoi.toml")));
+            return project::execute_project(options, *json);
+        }
+    }
     let opts = parse(tool, args).ok_or_else(|| (2, usage.to_owned()))?;
     *file = Some(opts.file.clone());
     execute(opts, *json)
@@ -374,7 +391,9 @@ pub fn main_run(tool: &str) -> ExitCode {
     let result = match dispatch(tool, &mut json, &mut file) {
         Ok(code) => ExitCode::from(code),
         Err((code, msg)) => {
-            diagnostics::driver(json, file.as_deref(), code, &msg);
+            if msg != diagnostics::REPORTED_ERROR {
+                diagnostics::driver(json, file.as_deref(), code, &msg);
+            }
             ExitCode::from(code)
         }
     };

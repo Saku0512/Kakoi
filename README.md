@@ -4,7 +4,7 @@
 
 # Kakoi
 
-English · [日本語](README.ja.md) · [Documentation](https://saku0512.github.io/Kakoi/) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
+English · [日本語](README.ja.md) · [Documentation](https://saku0512.github.io/Kakoi/) · [Language specification v0.4.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
 
 Kakoi is a statically typed programming language. A type defines which values it accepts and what happens when a result falls outside its bounds.
 
@@ -28,7 +28,7 @@ fn main() {
 
 ## Run the clock on Linux
 
-To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.5.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
+To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The published v0.5.0 compiler has [native distributions for seven targets](docs/native_distribution.md). This v0.6.0 development branch adds the v0.4.0 project and module workflow. For a source build, run the following commands from the repository root.
 
 ```sh
 sh scripts/install.sh
@@ -46,7 +46,7 @@ Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi
 
 ## From a die to a guarded bonus
 
-Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit, calculate an exact charge and validate a batch of reservations. The [compatibility matrix](docs/compatibility.md) covers the compiler v0.5.0 candidate targeting language v0.3.0 and its documented probability and transition extensions. The [native targets](docs/native-platforms.md) list seven builds; compiler v0.4.0 remains the latest published release until this candidate is approved.
+Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit, calculate an exact charge and validate a batch of reservations. The [compatibility matrix](docs/compatibility.md) records the published compiler v0.5.0 feature set. The [native targets](docs/native-platforms.md) list its seven builds. Compiler v0.6.0 is under development and targets language edition v0.4.0 while preserving legacy single-file source compatibility.
 
 ## Try the constraints
 
@@ -97,9 +97,9 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 ## Project status
 
-[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published v0.4.0 native distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md), and the [v0.5.0 candidate installation guide](docs/native_distribution.md).
+[Kakoi language specification v0.4.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published v0.5.0 native distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.5.0/docs/native_distribution.md), and the [current development installation guide](docs/native_distribution.md).
 
-The [0.1.0 compiler](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. The compiler v0.5.0 candidate runs the specification's five-turn `attack` example; v1.0.0 remains the stable-toolchain goal.
+The [0.1.0 compiler](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. The published compiler v0.5.0 runs the specification's five-turn `attack` example; v0.6.0 adds manifest projects and modules, and v1.0.0 remains the stable-toolchain goal.
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 

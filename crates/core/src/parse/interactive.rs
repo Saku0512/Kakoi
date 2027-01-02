@@ -35,6 +35,7 @@ impl<'a> Parser<'a> {
                     name,
                     parameters,
                     result,
+                    test: false,
                     body: Some(body),
                 });
             } else {

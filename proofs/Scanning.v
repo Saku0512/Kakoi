@@ -9,7 +9,7 @@ Inductive lexeme :=
 | Name (s : string) | Mark (s : string)
 | Constant (v : datum) | Reg (r : Pattern.regex).
 Definition contextual :=
-  ["min";"max";"size";"weight";"step";"len";"bytes";"chars";"pattern";"prefix";
+  ["test";"pub";"use";"as";"min";"max";"size";"weight";"step";"len";"bytes";"chars";"pattern";"prefix";
    "suffix";"contains";"lex";"unique";"sorted";"asc";"desc";"underflow";"overflow";
    "evolve";"strict";"clamp";"wrap";"bounce";"random";"respawn";"die";"immortal";
    "expires";"uses";"writes";"s"].

@@ -180,6 +180,7 @@ pub struct Function<'a> {
     pub name: Name<'a>,
     pub parameters: Vec<Parameter<'a>>,
     pub result: ReturnType<'a>,
+    pub test: bool,
     // The main entry is retained in File::entries for the existing backend.
     pub body: Option<Entry<'a>>,
 }
@@ -348,6 +349,17 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
         end: tokens.last().unwrap().span,
     };
     while p.peek().kind != Kind::End {
+        // `pub` is contextual: it modifies only a following top-level
+        // declaration and remains an ordinary identifier everywhere else.
+        let public = p.take("pub");
+        let test = !public
+            && p.peek().raw == "test"
+            && p.tokens
+                .get(p.pos + 1)
+                .is_some_and(|token| token.raw == "fn");
+        if test {
+            p.pos += 1;
+        }
         if p.take("type") {
             if let Some(decl) = p.type_decl()? {
                 f.decls.push(decl);
@@ -361,13 +373,19 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
             let before_signature = p.deferred.is_some();
             let (parameters, result) = p.signature()?;
             let valid_entry = parameters.is_empty() && matches!(&result, ReturnType::Void);
-            if name == "main" && !valid_entry && !before_signature {
+            if test && (!valid_entry || name == "main") {
+                f.errors.push(span.error(
+                    DiagnosticCode::InvalidEntry,
+                    "expected test fn NAME() with a void result and a non-main name",
+                ));
+            }
+            if name == "main" && !test && !valid_entry && !before_signature {
                 // An unsupported result or parameter does not make an
                 // invalid entry executable or outrank its entry error.
                 p.deferred = None;
             }
-            let primary = name == "main" && f.main.is_none() && valid_entry;
-            if name == "main" {
+            let primary = name == "main" && !test && f.main.is_none() && valid_entry;
+            if name == "main" && !test {
                 if let Some(first) = f.main {
                     f.errors.push(
                         span.error(DiagnosticCode::DuplicateBinding, "duplicate main")
@@ -389,11 +407,12 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 !primary,
                 false,
             )?;
-            if name != "main" {
+            if name != "main" || test {
                 f.functions.push(Function {
                     name: Name(name, span),
                     parameters,
                     result,
+                    test,
                     body: Some(entry),
                 });
             } else {
@@ -401,6 +420,7 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                     name: Name(name, span),
                     parameters,
                     result,
+                    test,
                     body: None,
                 });
                 if p.deferred.is_none() {
@@ -412,7 +432,11 @@ pub fn file<'a>(tokens: &'a [Token<'a>]) -> Result<File<'a>> {
                 }
             }
         } else {
-            return Err(p.syntax("expected type or fn"));
+            return Err(p.syntax(if public {
+                "expected type, family, or fn after 'pub'"
+            } else {
+                "expected type or fn"
+            }));
         }
     }
     // A disabled family still reaches module registration. Earlier disabled

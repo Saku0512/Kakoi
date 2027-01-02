@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>はじめに · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.5.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.5.0/style.css">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.5.0/en/learn/getting-started/">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.5.0/ja/learn/getting-started/">
+<script src="/Kakoi/v0.5.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.5.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.5.0/search-index.ja.json"><a class="skip" href="#content">本文へ</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.5.0/ja/"><img src="/Kakoi/v0.5.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="主要ナビゲーション"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">メニュー</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.5.0/ja/setup/">インストール</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/" aria-current="page">学ぶ</a></li><li><a href="/Kakoi/v0.5.0/ja/playground/">Playground</a></li><li><a href="/Kakoi/v0.5.0/ja/language/">言語</a></li><li><a href="/Kakoi/v0.5.0/ja/tools/">ツール</a></li><li><a href="/Kakoi/v0.5.0/ja/reference/">リファレンス</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-ja">ドキュメントを検索</label>
+<input id="search-ja" type="search" autocomplete="off" placeholder="ドキュメントを検索"><div class="search-results" aria-label="検索結果" hidden></div></form><nav class="version-switcher" aria-label="ドキュメントのバージョン"><a href="/Kakoi/v0.3.0/ja/">v0.3.0</a><a href="/Kakoi/v0.4.0/ja/">v0.4.0</a><span aria-current="page">v0.5.0</span></nav><nav class="locale" aria-label="Language"><a lang="en" hreflang="en" href="/Kakoi/v0.5.0/en/learn/getting-started/">English</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book の章"><a class="book-cover-link" href="/Kakoi/v0.5.0/ja/learn/">Kakoi Book</a><section class="book-part"><p class="book-part-title">はじめに</p><ol><li><a href="/Kakoi/v0.5.0/ja/learn/philosophy/">設計思想</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/getting-started/" aria-current="page">はじめに</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/bindings-and-values/">束縛と値</a></li></ol></section><section class="book-part"><p class="book-part-title">基本の型</p><ol><li><a href="/Kakoi/v0.5.0/ja/learn/types/">型の全体像</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/numbers/">数値</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/bool-char-string/">bool・char・string</a></li></ol></section><section class="book-part"><p class="book-part-title">Kakoi のモデル</p><ol><li><a href="/Kakoi/v0.5.0/ja/learn/arrays-records-enums/">配列・レコード・列挙</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/named-types/">名前付き型</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/constraints/">制約</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/boundary-behavior/">境界動作</a></li></ol></section><section class="book-part"><p class="book-part-title">プログラムを組み立てる</p><ol><li><a href="/Kakoi/v0.5.0/ja/learn/control-flow/">制御フローと関数</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/sets-and-sampling/">集合とサンプリング</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/diagnostics/">診断を読む</a></li></ol></section><section class="book-part"><p class="book-part-title">さらに学ぶ</p><ol><li><a href="/Kakoi/v0.5.0/ja/learn/reservation/">予約チュートリアル</a></li><li><a href="/Kakoi/v0.5.0/ja/learn/next-steps/">次のステップ</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="first-program">はじめに</h1>
+<h2 id="learning-objective">学習目標</h2>
+<p>完全な Kakoi ソースファイルの形を確認し、実行せずに検査し、インタープリタ実行とネイティブ実行を比較できるようにします。</p>
+<h2 id="prepare-compiler">コンパイラを準備する</h2>
+<p><a href="/Kakoi/v0.5.0/ja/setup/">インストールガイド</a>に従ってください。<code>examples/clock.koi</code> を使えるようにリポジトリのルートで作業し、<code>kakoi --version</code> で選択中のビルドを確認します。</p>
+<p>Kakoi ソースは UTF-8 で、拡張子は <code>.koi</code> です。1ファイルが1モジュールになります。実行可能なモジュールには、引数がなく結果が <code>void</code> の <code>fn main()</code> が正確に1つ必要です。<code>-&gt;</code> を省略すると結果は自動的に <code>void</code> になります。</p>
+<h2 id="source">ソース</h2>
+<pre class="kakoi"><code>type Hour is int[0..23] =&gt; wrap;
+type Name is string[len: 1..16];
+
+fn main() {
+    let name: Name = &quot;Saku&quot;;
+    let mut hour: Hour = 23;
+    hour += 1;
+    print(name, hour);
+}</code></pre>
+<p><code>type</code> 宣言には <code>is</code> を使います。文の末尾にはセミコロンが必要です。関数本体は波括弧で囲み、後ろにセミコロンを付けません。<code>print</code> は引数を空白で区切って書き出し、最後に改行します。</p>
+<h2 id="check-and-run">検査と実行</h2>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> check examples/clock.koi</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> run examples/clock.koi <span class="at">--interpret</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="ex">kakoi</span> run examples/clock.koi <span class="at">-O0</span></span></code></pre></div>
+<p><code>check</code> はモジュール全体を構文解析・名前解決・検証し、実行はしません。<code>--interpret</code> は検査済みプログラムをインタープリタで実行します。<code>-O0</code> はネイティブ実行ファイルをビルドして実行し、<code>-O1</code> から <code>-O3</code> はより高いネイティブ最適化レベルです。どちらの実行経路も同じ観測可能な動作を保つ必要があります。</p>
+<h2 id="expected-result">実行結果</h2>
+<p>検査に成功すると何も表示しません。どちらの実行でも <code>Saku 0</code> が表示されます。加算結果は 24 で、<code>hour</code> への書き込み時に <code>Hour</code> のポリシーが適用され、0 に折り返します。</p>
+<h2 id="common-mistake">よくある間違い</h2>
+<p>改行が終端に見えてもセミコロンを省略しないでください。Kakoi にセミコロンの自動挿入はなく、直後が <code>}</code> でも必要です。</p>
+<h2 id="exercise">練習</h2>
+<p>最初の時刻を 22 に変え、両方の実行結果を予想します。続いて <code>kakoi fmt --check examples/clock.koi</code> を実行してください。整形済みなら終了コード0で何も表示しません。</p>
+<h2 id="reference">リファレンス</h2>
+<p>規範的な<a href="/Kakoi/v0.5.0/ja/reference/language/#programs-and-expressions">プログラムと式</a>の要約と文法を参照してください。</p>
+<h2 id="next">次の章</h2>
+<p><a href="/Kakoi/v0.5.0/ja/learn/bindings-and-values/">束縛と値</a>へ進み、型付き <code>let</code>、<code>let mut</code>、宣言型、名前上の同一性を理解します。</p>
+</article>
+<nav class="neighbors" aria-label="ページの前後"><a href="/Kakoi/v0.5.0/ja/learn/philosophy/">前へ: 設計思想</a><a href="/Kakoi/v0.5.0/ja/learn/bindings-and-values/">次へ: 束縛と値</a></nav>
+</main>
+<aside class="book-outline" aria-label="このページの目次"><details open><summary>このページの目次</summary><ul><li><a href="#learning-objective">学習目標</a></li><li><a href="#prepare-compiler">コンパイラを準備する</a></li><li><a href="#source">ソース</a></li><li><a href="#check-and-run">検査と実行</a></li><li><a href="#expected-result">実行結果</a></li><li><a href="#common-mistake">よくある間違い</a></li><li><a href="#exercise">練習</a></li><li><a href="#reference">リファレンス</a></li><li><a href="#next">次の章</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="ドキュメント"><h2>ドキュメント</h2>
+<a href="/Kakoi/v0.5.0/ja/learn/">ドキュメント</a>
+<a href="/Kakoi/v0.5.0/ja/tools/">ツール</a>
+<a href="/Kakoi/v0.5.0/ja/reference/">リファレンス</a>
+<a href="/Kakoi/v0.5.0/ja/reference/language/">言語仕様</a></nav>
+<nav class="footer-group" aria-label="プロジェクト"><h2>プロジェクト</h2>
+<a href="https://github.com/Saku0512/Kakoi">リポジトリ</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">リリース</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/CONTRIBUTING.md">コントリビュート</a></nav>
+<nav class="footer-group" aria-label="ポリシー"><h2>ポリシー</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/SECURITY.md">セキュリティ</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.5.0/LICENSE">ライセンス</a></nav>
+<div class="footer-utility"><a lang="en" hreflang="en" href="/Kakoi/v0.5.0/en/learn/getting-started/">English</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.5.0/site/ja/learn/getting-started/index.html">このページを編集</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"コピー","copied":"コピーしました"}</script>
+</body></html>

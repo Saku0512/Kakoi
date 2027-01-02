@@ -639,7 +639,7 @@ fn propagate(
     source: usize,
     mut values: Vec<Fact>,
 ) {
-    if values.iter().any(|fact| *fact == Fact::Unreachable) {
+    if values.contains(&Fact::Unreachable) {
         return;
     }
     if target <= source {

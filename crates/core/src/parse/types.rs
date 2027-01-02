@@ -163,6 +163,9 @@ impl<'a> Parser<'a> {
     }
 
     fn field(&mut self, depth: usize) -> Result<Parameter<'a>> {
+        // Visibility is enforced by the project resolver. The single-file
+        // semantic backend accepts and otherwise ignores this contextual word.
+        self.take("pub");
         let name = self.name()?;
         self.expect(":")?;
         let ty = match self.type_expr(depth)? {
