@@ -163,168 +163,31 @@ class DocumentationSite(unittest.TestCase):
             self.assertEqual(document.body.get("data-language-edition"), "v0.4.0")
             self.assertIn(heading, " ".join(document.text))
 
-    def test_release_staging_removes_only_the_current_preview_status(self):
+    def test_release_staging_publishes_only_the_current_documentation(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "site"
             prepare_site.stage(SITE, output, "release")
             self.assertEqual((output / "install.sh").read_bytes(),
                              (SITE / "install.sh").read_bytes())
-            self.assertEqual((output / "v0.3.0/install.sh").read_bytes(),
-                             (SITE / "v0.3.0/install.sh").read_bytes())
-            self.assertEqual((output / "v0.4.0/install.sh").read_bytes(),
-                             (SITE / "v0.4.0/install.sh").read_bytes())
-            self.assertEqual((output / "v0.5.0/install.sh").read_bytes(),
-                             (SITE / "v0.5.0/install.sh").read_bytes())
+            self.assertFalse(any(
+                path.is_dir() and re.fullmatch(r"v\d+\.\d+\.\d+", path.name)
+                for path in output.iterdir()
+            ))
             for original in html_pages():
                 page = output / original.relative_to(SITE)
                 source = page.read_text("utf-8")
                 document = parse(page)
                 self.assertEqual(document.body.get("data-publication"), "release", page)
                 self.assertNotIn('class="preview"', source, page)
-                self.assertIn('class="version-switcher"', source, page)
-                previous = "/Kakoi/v0.3.0/ja/" if "/ja/" in page.as_posix() \
-                    else "/Kakoi/v0.3.0/"
-                self.assertIn(f'href="{previous}"', source, page)
-                prior_v040 = "/Kakoi/v0.4.0/ja/" if "/ja/" in page.as_posix() \
-                    else "/Kakoi/v0.4.0/"
-                self.assertIn(f'href="{prior_v040}"', source, page)
-                prior_v050 = "/Kakoi/v0.5.0/ja/" if "/ja/" in page.as_posix() \
-                    else "/Kakoi/v0.5.0/"
-                self.assertIn(f'href="{prior_v050}"', source, page)
-                self.assertIn('aria-current="page">v0.6.0</span>', source, page)
-            for version in ("v0.3.0", "v0.4.0", "v0.5.0"):
-                archive = output / version / "en/index.html"
-                self.assertEqual(archive.read_bytes(), (SITE / version / "en/index.html").read_bytes())
-
-            current_archive = output / "v0.6.0"
-            pages = sorted(current_archive.rglob("*.html"))
-            self.assertEqual(len(pages), len(html_pages()))
-            for asset in ("style.css", "install.sh", "favicon.svg",
-                          "search-index.en.json", "search-index.ja.json",
-                          "assets/site.js", "assets/playground.js",
-                          "assets/playground-worker.js",
-                          "assets/wasm/kakoi_playground.js",
-                          "assets/wasm/kakoi_playground_bg.wasm"):
-                self.assertTrue((current_archive / asset).is_file(), asset)
-            for page in pages:
-                document = parse(page)
-                self.assertEqual(document.body.get("data-publication"), "release", page)
-                self.assertEqual(document.body.get("data-compiler-version"), "v0.6.0", page)
-                self.assertEqual(document.icons, ["/Kakoi/v0.6.0/favicon.svg"], page)
-                original = SITE / page.relative_to(current_archive)
-                for href in parse(original).hrefs:
-                    if href.startswith("https://github.com/Saku0512/Kakoi/"):
-                        self.assertIn(href, document.hrefs, (page, href))
-                self.assertNotIn("https://github.com/Saku0512/Kakoi/v0.6.0/",
-                                 page.read_text("utf-8"), page)
                 for href in document.hrefs:
                     split = urlsplit(href)
-                    if split.scheme or split.netloc or href.startswith(("mailto:", "tel:", "#")):
+                    if split.scheme or split.netloc or href.startswith(
+                            ("mailto:", "tel:", "#")):
                         continue
-                    if split.path in {"/Kakoi/v0.3.0/", "/Kakoi/v0.3.0/ja/",
-                                      "/Kakoi/v0.4.0/", "/Kakoi/v0.4.0/ja/",
-                                      "/Kakoi/v0.5.0/", "/Kakoi/v0.5.0/ja/"}:
-                        continue
-                    self.assertTrue(split.path.startswith("/Kakoi/v0.6.0/"), (page, href))
-            setup = (current_archive / "en/setup/index.html").read_text("utf-8")
-            self.assertIn("https://saku0512.github.io/Kakoi/v0.6.0/install.sh", setup)
-            self.assertNotIn("https://saku0512.github.io/Kakoi/install.sh", setup)
-
-    def test_published_v030_routes_remain_self_contained(self):
-        archive = SITE / "v0.3.0"
-        pages = sorted(archive.rglob("*.html"))
-        self.assertEqual(len(pages), 19)
-        for asset in ("style.css", "site.js", "install.sh",
-                      "favicon.svg", "search-index.en.json", "search-index.ja.json"):
-            self.assertTrue((archive / asset).is_file(), asset)
-        parsed = {page: parse(page) for page in pages}
-        for page, document in parsed.items():
-            self.assertEqual(document.icons, ["/Kakoi/v0.3.0/favicon.svg"], page)
-            for href in document.hrefs:
-                split = urlsplit(href)
-                if split.scheme or split.netloc or href.startswith(("mailto:", "tel:")):
-                    continue
-                if href.startswith("#"):
-                    self.assertIn(unquote(href[1:]), document.ids, (page, href))
-                    continue
-                self.assertTrue(split.path.startswith("/Kakoi/v0.3.0/"), (page, href))
-                relative = unquote(split.path.removeprefix("/Kakoi/v0.3.0/"))
-                target = archive / relative
-                if not target.suffix:
-                    target /= "index.html"
-                self.assertTrue(target.is_file(), (page, href, target))
-                if split.fragment and target.suffix == ".html":
-                    self.assertIn(unquote(split.fragment), parsed[target].ids, (page, href))
-
-    def test_published_v040_routes_remain_self_contained(self):
-        archive = SITE / "v0.4.0"
-        pages = sorted(archive.rglob("*.html"))
-        self.assertEqual(len(pages), 55)
-        for asset in ("style.css", "install.sh", "favicon.svg",
-                      "search-index.en.json", "search-index.ja.json",
-                      "assets/site.js", "assets/playground.js",
-                      "assets/playground-worker.js", "assets/wasm/kakoi_playground.js",
-                      "assets/wasm/kakoi_playground_bg.wasm"):
-            self.assertTrue((archive / asset).is_file(), asset)
-        parsed = {page: parse(page) for page in pages}
-        for page, document in parsed.items():
-            self.assertEqual(document.body.get("data-compiler-version"), "v0.4.0", page)
-            self.assertEqual(document.icons, ["/Kakoi/v0.4.0/favicon.svg"], page)
-            self.assertNotIn("https://github.com/Saku0512/Kakoi/v0.4.0/",
-                             page.read_text("utf-8"), page)
-            for href in document.hrefs:
-                split = urlsplit(href)
-                if split.scheme or split.netloc or href.startswith(("mailto:", "tel:")):
-                    continue
-                if href.startswith("#"):
-                    self.assertIn(unquote(href[1:]), document.ids, (page, href))
-                    continue
-                if split.path.startswith("/Kakoi/v0.3.0/"):
-                    self.assertTrue((SITE / unquote(split.path.removeprefix("/Kakoi/"))).exists(),
-                                    (page, href))
-                    continue
-                self.assertTrue(split.path.startswith("/Kakoi/v0.4.0/"), (page, href))
-                target = archive / unquote(split.path.removeprefix("/Kakoi/v0.4.0/"))
-                if not target.suffix:
-                    target /= "index.html"
-                self.assertTrue(target.is_file(), (page, href, target))
-                if split.fragment and target.suffix == ".html":
-                    self.assertIn(unquote(split.fragment), parsed[target].ids,
-                                  (page, href, target))
-
-    def test_published_v050_routes_remain_self_contained(self):
-        archive = SITE / "v0.5.0"
-        pages = sorted(archive.rglob("*.html"))
-        self.assertEqual(len(pages), 55)
-        for asset in ("style.css", "install.sh", "favicon.svg",
-                      "search-index.en.json", "search-index.ja.json",
-                      "assets/site.js", "assets/playground.js",
-                      "assets/playground-worker.js", "assets/wasm/kakoi_playground.js",
-                      "assets/wasm/kakoi_playground_bg.wasm"):
-            self.assertTrue((archive / asset).is_file(), asset)
-        parsed = {page: parse(page) for page in pages}
-        for page, document in parsed.items():
-            self.assertEqual(document.body.get("data-compiler-version"), "v0.5.0", page)
-            self.assertEqual(document.icons, ["/Kakoi/v0.5.0/favicon.svg"], page)
-            for href in document.hrefs:
-                split = urlsplit(href)
-                if split.scheme or split.netloc or href.startswith(("mailto:", "tel:")):
-                    continue
-                if href.startswith("#"):
-                    self.assertIn(unquote(href[1:]), document.ids, (page, href))
-                    continue
-                if split.path.startswith(("/Kakoi/v0.3.0/", "/Kakoi/v0.4.0/")):
-                    self.assertTrue((SITE / unquote(split.path.removeprefix("/Kakoi/"))).exists(),
-                                    (page, href))
-                    continue
-                self.assertTrue(split.path.startswith("/Kakoi/v0.5.0/"), (page, href))
-                target = archive / unquote(split.path.removeprefix("/Kakoi/v0.5.0/"))
-                if not target.suffix:
-                    target /= "index.html"
-                self.assertTrue(target.is_file(), (page, href, target))
-                if split.fragment and target.suffix == ".html":
-                    self.assertIn(unquote(split.fragment), parsed[target].ids,
-                                  (page, href, target))
+                    self.assertFalse(
+                        re.match(r"/Kakoi/v\d+\.\d+\.\d+(?:/|$)", split.path),
+                        (page, href),
+                    )
 
     def test_every_page_has_a_valid_accessible_outline(self):
         for page in html_pages():

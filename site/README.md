@@ -33,16 +33,13 @@ Pages builds these assets and stages `site/` through `scripts/prepare_site.py`.
 Release-branch checks retain the development-preview banner. Merging into `main`
 leaves the existing stable site live until the `v0.6.0` release is published.
 Dispatch **Pages documentation** on `main` after publication; the gate checks
-the published stable release and matching tag. Publication removes the banner, adds a static version selector to the
-current pages, and snapshots all current routes and assets under `site/v0.6.0/`
-in the staged artifact. The checked source is never rewritten by publication
-staging, and the published `site/v0.3.0/` and `site/v0.4.0/` archives remain byte-for-byte intact.
+the published stable release and matching tag. Publication removes the banner
+from the current pages. The checked source is never rewritten by publication
+staging. Pages publishes only the current documentation at `/Kakoi/`; versioned
+snapshots of past releases are intentionally not included.
 
 `scripts/build_search_index.py` rebuilds the English and Japanese search data
-from the checked HTML as part of `npm run build:site`. The `site/v0.3.0/` and
-`site/v0.4.0/` directories are self-contained archives of published documentation;
-do not regenerate them from the current pages or change their version-qualified
-links and assets.
+from the checked HTML as part of `npm run build:site`.
 Links use the `/Kakoi/` project prefix. For an exact local preview, expose the
 site through a temporary `/Kakoi/` mount:
 
@@ -56,4 +53,4 @@ Open `http://localhost:8000/Kakoi/`. Run `npm run check:site` to type-check
 without writing output. Build `kakoi-cli` before running `tests/docs_site.py`;
 the documentation test executes the bilingual examples against the local
 compiler and validates the checked-in HTML links, structure, independent
-compiler/language versions, preview/release staging, and both versioned archives.
+compiler/language versions, and preview/release staging.
