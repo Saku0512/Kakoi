@@ -4,7 +4,7 @@
 
 # Kakoi
 
-English · [日本語](README.ja.md) · [Documentation preview](https://saku0512.github.io/Kakoi/) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
+English · [日本語](README.ja.md) · [Documentation](https://saku0512.github.io/Kakoi/) · [Language specification v0.3.0](docs/language-specification.md) · [Compiler roadmap](ROADMAP.md) · [Report a vulnerability privately](SECURITY.md)
 
 Kakoi is a statically typed programming language. A type defines which values it accepts and what happens when a result falls outside its bounds.
 
@@ -28,7 +28,7 @@ fn main() {
 
 ## Run the clock on Linux
 
-To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.4.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
+To build from source on x86-64 Linux with glibc, install Rust 1.85 or later, LLVM 19.1.7 and a C linker driver as described in the [compiler guide](docs/compiler.md#install-from-source). The v0.5.0 candidate also has [native distributions for seven targets](docs/native_distribution.md). For this source build, run the following commands from the repository root.
 
 ```sh
 sh scripts/install.sh
@@ -46,7 +46,7 @@ Both `./clock` and `kakoi run` print `Saku 0`. Use `kakoi run examples/clock.koi
 
 ## From a die to a guarded bonus
 
-Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit, calculate an exact charge and validate a batch of reservations. The [compatibility matrix](docs/compatibility.md) covers the compiler v0.4.0 candidate targeting language v0.3.0 with extensions disabled. The [native targets](docs/native-platforms.md) list seven builds; compiler v0.3.0 remains the latest published release until this candidate is approved.
+Try the [English walkthrough](docs/guide.md) or [日本語版](docs/guide.ja.md). Replay the same die roll, diagnose an identifier that exceeds its UTF-8 byte limit, calculate an exact charge and validate a batch of reservations. The [compatibility matrix](docs/compatibility.md) covers the compiler v0.5.0 candidate targeting language v0.3.0 and its documented probability and transition extensions. The [native targets](docs/native-platforms.md) list seven builds; compiler v0.4.0 remains the latest published release until this candidate is approved.
 
 ## Try the constraints
 
@@ -66,9 +66,9 @@ kakoi run examples/scalars/wrap.koi -O3
 kakoi check examples/scalars/rejected/strict.koi
 ```
 
-Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including character domains, UTF-8 byte limits and bounded patterns. [Finite integer loops](docs/compiler.md#finite-integer-loops) visit each distinct value in ascending order. Run `kakoi run examples/sum.koi` to print `8385`, try [recursion and nested returns](examples/functions.koi) with `kakoi run examples/functions.koi -O3`, run `kakoi run examples/reservation.koi` for the v0.3.0 record and predicate example, and compare the v0.4.0 [exact charge](examples/prorated-charge.koi) and [booking batch](examples/booking-batch.koi) scenarios. Counted draws remain unsupported.
+Both runs print `0` and `23` on separate lines. The last check fails because 99 plus 2 exceeds 100. Programs can use nested `if` chains and short-circuit `&&` and `||`. The compiler also supports [integer sets, metadata and membership](docs/compiler.md#integer-sets-and-membership). On a closed integer interval, [`clamp` and `bounce`](docs/compiler.md#integer-boundary-policies) can limit a write to the nearest endpoint or reflect the excess back into range. The compiler supports [Unicode characters and string constraints](docs/compiler.md#characters-and-strings), including character domains, UTF-8 byte limits and bounded patterns. [Finite integer loops](docs/compiler.md#finite-integer-loops) visit each distinct value in ascending order. Run `kakoi run examples/sum.koi` to print `8385`, try [recursion and nested returns](examples/functions.koi) with `kakoi run examples/functions.koi -O3`, run `kakoi run examples/reservation.koi` for the v0.3.0 record and predicate example, and compare the v0.4.0 [exact charge](examples/prorated-charge.koi) and [booking batch](examples/booking-batch.koi) scenarios.
 
-`kakoi check` can [check guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) for single integer and Boolean draws. It considers all possible values. Both engines support [single draws](docs/compiler.md#single-draws). Run `kakoi run examples/die.koi` to roll a six-sided die. To select the fourth distinct value from a set with a gap, run `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret`. It prints `2`.
+`kakoi check` can [check guarded writes and correlated branches](docs/compiler.md#guarded-writes-and-correlated-branches) for single integer and Boolean draws. It considers all possible values. Both engines support [single and counted draws](docs/draws-v050.md), finite aggregate populations, weighted enum draws and whole-type random corrections. `odds { ... }` calculates exact rational probabilities, and [versioned choice traces](docs/compiler.md#choice-traces) replay runs across engines. Run `kakoi run examples/die.koi` to roll a six-sided die. To select the fourth distinct value from a set with a gap, run `KAKOI_TEST_RANKS=3 kakoi run examples/gapped.koi --interpret`. It prints `2`.
 
 Use [`kakoi fmt --check examples/clock.koi`](docs/compiler.md#format-a-program) to check formatting without editing the file. Omit `--check` to format in place. In [`kakoi repl`](docs/compiler.md#interactive-sessions), enter `let mut h: int = 23;`, `h += 1;` and `h` on separate lines to print `24`. Use `:reset` to start over or `:quit` to leave.
 
@@ -97,9 +97,9 @@ The [independent Coq rules](docs/type-safety.md#independent-rules-and-their-corr
 
 ## Project status
 
-[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published v0.3.0 native distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md), and the [v0.4.0 candidate installation guide](docs/native_distribution.md).
+[Kakoi language specification v0.3.0](docs/language-specification.md) is the official edition. Compiler versions follow a separate release cycle. See [compiler releases](https://github.com/Saku0512/Kakoi/releases), the [published v0.4.0 native distribution guide](https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md), and the [v0.5.0 candidate installation guide](docs/native_distribution.md).
 
-The [0.1.0 compiler](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. It targets the specification's five-turn example with a separate `attack` function in v0.5.0 and a stable toolchain in v1.0.0.
+The [0.1.0 compiler](https://github.com/Saku0512/Kakoi/blob/v0.1.0/docs/compiler.md#supported-source) runs the clock and the single-function battle above. The [Rust + LLVM roadmap](ROADMAP.md) tracks each milestone. The compiler v0.5.0 candidate runs the specification's five-turn `attack` example; v1.0.0 remains the stable-toolchain goal.
 
 The [Coq checker](proofs/Modules.v) covers scalar and aggregate expressions, functions, lexical scopes, constraints, sets, finite loops, sampling, exact probability, lifetime attributes and type transitions. Integer intervals and loops have no fixed size cutoff. The [soundness theorem](docs/type-safety.md#checking-function-modules) covers accepted programs. Tests exercise every named grammar production.
 

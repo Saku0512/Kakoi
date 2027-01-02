@@ -219,14 +219,14 @@ fn inherited_predicates_and_later_refinements_are_checked_in_order() {
 }
 
 #[test]
-fn predicate_membership_remains_deferred() {
+fn integer_predicate_membership_is_closed_and_other_forms_remain_deferred() {
     assert_eq!(
         codes("type Digit is int where value in int[0..9];fn main(){let n:Digit=11;}"),
-        ["UnsupportedCore"]
+        ["ConstraintViolation"]
     );
     assert_eq!(
-        codes("type Digit is int where value in int[0..9];fn main(){let n:Digit=5;}"),
-        ["UnsupportedCore"]
+        run("type Digit is int where value in int[0..9];fn main(){let n:Digit=5;print(n);}"),
+        b"5\n"
     );
     assert_eq!(
         codes("type S is string where value in string[pattern:/a+/];fn main(){let s:S=\"b\";}"),

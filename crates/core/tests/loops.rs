@@ -124,7 +124,7 @@ fn a_gap_cannot_turn_a_partial_trace_into_a_fact() {
     let src = b"fn main(){print(?bool);let mut x:int=0;for(i in int[1..3]){x+=i;}let y:int[6]=x;}";
     check(src).unwrap().verify().unwrap();
     let src = b"fn main(){let mut x:int=0;for(i in bool){x=1;}print(1/x);}";
-    assert_eq!(check(src).unwrap_err().code, "UnsupportedCore");
+    run(std::str::from_utf8(src).unwrap(), "1\n");
 }
 
 #[test]
@@ -236,17 +236,23 @@ fn eligibility_follows_named_bases_and_keeps_feature_gaps_separate() {
     for (ty, code) in [
         ("All[1..]", "InvalidDomain"),
         ("Sparse[..5]", "InvalidDomain"),
-        ("Bounded[1..]", "UnsupportedCore"),
-        ("Bounded[1..3 step 2]", "UnsupportedCore"),
         ("All['a'..]", "InvalidDeclaration"),
         ("string", "InvalidDomain"),
-        ("string[len:2]", "UnsupportedCore"),
+        ("string[len:2]", "ResourceLimit"),
     ] {
         let src = format!(
             r"type All is int;type Sparse is int \ int[3];type Bounded is int[1..3];fn main(){{for(i in {ty}){{print(i);}}}}"
         );
         assert_eq!(check(src.as_bytes()).unwrap_err().code, code, "{src}");
     }
+    run(
+        "type Bounded is int[1..3];fn main(){for(i in Bounded[1..]){print(i);}}",
+        "1\n2\n3\n",
+    );
+    run(
+        "type Bounded is int[1..3];fn main(){for(i in Bounded[1..3 step 2]){print(i);}}",
+        "1\n3\n",
+    );
 }
 
 #[test]
@@ -281,7 +287,7 @@ fn unavailable_enumeration_distinguishes_self_writes_from_aliases() {
         let alias = format!(
             "fn main(){{let mut z:int=0;let mut x:int=z;let mut y:int=x;for(i in {ty}){{x=y;y=1;}}print(1/x);}}"
         );
-        assert_eq!(check(alias.as_bytes()).unwrap_err().code, "UnsupportedCore");
+        run(&alias, "1\n");
     }
 }
 

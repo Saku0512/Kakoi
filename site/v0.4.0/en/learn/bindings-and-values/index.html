@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Bindings and values · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.4.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.4.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/bindings-and-values/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.4.0/en/learn/bindings-and-values/">
+<script src="/Kakoi/v0.4.0/assets/site.js" defer></script></head>
+<body class="page-book" data-publication="release" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.4.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.4.0/en/"><img src="/Kakoi/v0.4.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.4.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.4.0/en/learn/" aria-current="page">Learn</a></li><li><a href="/Kakoi/v0.4.0/en/playground/">Playground</a></li><li><a href="/Kakoi/v0.4.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.4.0/en/tools/">Tools</a></li><li><a href="/Kakoi/v0.4.0/en/reference/">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="version-switcher" aria-label="Documentation version"><a href="/Kakoi/v0.3.0/">v0.3.0</a><span aria-current="page">v0.4.0</span></nav><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/bindings-and-values/">日本語</a></nav></header>
+<div class="book-layout">
+<nav class="book-nav" aria-label="Kakoi Book chapters"><a class="book-cover-link" href="/Kakoi/v0.4.0/en/learn/">The Kakoi Book</a><section class="book-part"><p class="book-part-title">Getting started</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/v0.4.0/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bindings-and-values/" aria-current="page">Bindings and values</a></li></ol></section><section class="book-part"><p class="book-part-title">Fundamental types</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/types/">Type map</a></li><li><a href="/Kakoi/v0.4.0/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bool-char-string/">Bool, char, and string</a></li></ol></section><section class="book-part"><p class="book-part-title">The Kakoi model</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/v0.4.0/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/v0.4.0/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/v0.4.0/en/learn/boundary-behavior/">Boundary behavior</a></li></ol></section><section class="book-part"><p class="book-part-title">Building programs</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/v0.4.0/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/v0.4.0/en/learn/diagnostics/">Reading diagnostics</a></li></ol></section><section class="book-part"><p class="book-part-title">Going further</p><ol><li><a href="/Kakoi/v0.4.0/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/v0.4.0/en/learn/next-steps/">Next steps</a></li></ol></section></nav>
+<main id="content" class="book-content" tabindex="-1"><article class="documentation"><h1 id="bindings-and-values">Bindings and values</h1>
+<h2 id="learning-objective">Learning objective</h2>
+<p>Use typed <code>let</code> and <code>let mut</code> bindings, understand declared and flow types, and keep a value's nominal identity separate from its underlying representation.</p>
+<h2 id="let-and-let-mut">Immutable and mutable bindings</h2>
+<p><code>let name: Type = expression;</code> creates an immutable binding and <code>let mut name: Type = expression;</code> permits reassignment. The declared type and initializer are both mandatory. Parameters and loop variables are immutable. A block creates a lexical scope, and a binding becomes visible only after its initializer. The removed <code>var</code> spelling receives a migration diagnostic.</p>
+<pre class="kakoi"><code>type UserId is int[1..9999];
+
+fn main() {
+    let id: UserId = 7;
+    let mut attempts: int[0..3] = 0;
+    attempts += 1;
+    print(base(id), attempts);
+}</code></pre>
+<h2 id="declared-and-flow-types">Declared and flow types</h2>
+<p>The mandatory annotation fixes the declared destination: <code>let mut attempts: int[0..3] = 0;</code>. The initializer is checked as a write to that destination, including its nominal identity and boundary policy. Kakoi does not infer local binding declarations.</p>
+<p>The declared type controls permitted future writes. The flow type records the values currently possible at one program point. A guard may narrow flow facts, and a successful assignment replaces them, but neither operation silently changes the declared type.</p>
+<h2 id="nominal-identity">Nominal identity and <code>base</code></h2>
+<p>Every <code>type</code> declaration creates a distinct nominal type. Two declarations based on <code>int[0..100]</code> are still different concepts. Convert deliberately with <code>Destination(base(source))</code>. <code>base</code> removes only the outer name; it does not erase nested identities or lifetime limits.</p>
+<h2 id="common-mistake">Common mistake</h2>
+<p>Do not assume equal ranges make named values interchangeable. A <code>Battery</code> cannot enter an <code>HP</code> destination without an explicit change of identity, even when both admit 0 through 100.</p>
+<h2 id="exercise">Exercise</h2>
+<p>Declare <code>type AccountId is int[1..9999];</code> beside <code>UserId</code>. Try assigning a <code>UserId</code> directly to it, then repair the program with <code>AccountId(base(id))</code>.</p>
+<h2 id="reference">Reference</h2>
+<p>See <a href="/Kakoi/v0.4.0/en/reference/language/#programs-and-expressions">Programs and expressions</a> and <a href="/Kakoi/v0.4.0/en/reference/language/#types-and-constraints">Types and constraints</a>.</p>
+<h2 id="next">Next chapter</h2>
+<p>Continue to the <a href="/Kakoi/v0.4.0/en/learn/types/">Type map</a> for every primitive and aggregate category in language edition v0.3.0.</p>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/v0.4.0/en/learn/getting-started/">Previous: Getting started</a><a href="/Kakoi/v0.4.0/en/learn/types/">Next: Type map</a></nav>
+</main>
+<aside class="book-outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#learning-objective">Learning objective</a></li><li><a href="#let-and-let-mut">Immutable and mutable bindings</a></li><li><a href="#declared-and-flow-types">Declared and flow types</a></li><li><a href="#nominal-identity">Nominal identity and base</a></li><li><a href="#common-mistake">Common mistake</a></li><li><a href="#exercise">Exercise</a></li><li><a href="#reference">Reference</a></li><li><a href="#next">Next chapter</a></li></ul></details></aside>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/v0.4.0/en/learn/">Documentation</a>
+<a href="/Kakoi/v0.4.0/en/tools/">Tools</a>
+<a href="/Kakoi/v0.4.0/en/reference/">Reference</a>
+<a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/learn/bindings-and-values/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/learn/bindings-and-values/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

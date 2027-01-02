@@ -18,7 +18,8 @@ SOURCES = {
     "InvalidEncoding": b"fn main(){\xff}",
     "InvalidToken": b"fn main(){\x1b}",
     "SyntaxError": b"fn main(){\r\n",
-    "UnsupportedExtension": b"fn main(){print(odds{true});}",
+    "UnsupportedExtension": b"type T is int @expires(10s) @writes(2);fn main(){}",
+    "InvalidOdds": b"fn main(){print(odds{1/?int[0..1]==1});}",
     "DuplicateBinding": b"fn main(){let x:int=1;let x:int=2;}",
     "InvalidEntry": b"fn main(x:int){}",
     "UnknownType": b"type T is Absent;fn main(){}",
@@ -37,7 +38,7 @@ SOURCES = {
     "ConstraintViolation": b"fn main(){let mut hour:int[0..23]=24;}",
     "InvalidDomain": b"fn main(){print(?int);}",
     "MissingEvidence": b"fn main(){for(i in int[0..2]){let z:int[2]=?int[0..2]+i;}}",
-    "UnsupportedCore": b"fn main(){for(i in bool){print(i);}}",
+    "UnsupportedCore": b"type T is int[1..3]{overflow=>random;};fn main(){}",
     "ResourceLimit": b"fn main(){print(" + b"!" * 100 + b"true);}",
 }
 OTHER_CODES = ("InternalError", "UsageError", "DriverError",
@@ -170,11 +171,17 @@ class Guidance(unittest.TestCase):
     def test_unsupported_core_does_not_report_an_old_compiler_version(self):
         self.src.write_bytes(SOURCES["UnsupportedCore"])
         translated = self.cli("check", self.src, "--lang", "ja", status=3)
-        self.assertIn("「整数以外の集合の反復」はこのコンパイラでは未対応です。", translated)
+        self.assertIn("「この補正規則」はこのコンパイラでは未対応です。", translated)
         self.assertNotIn("v0.1", translated)
         record = json.loads(self.cli("check", self.src, JSON, status=3))
         self.assertEqual(record["message"],
-                         "non-integer iteration is outside the supported compiler subset")
+                         "boundary policy is outside the supported compiler subset")
+
+    def test_version_and_extension_help_describe_supported_odds(self):
+        self.assertIn("extensions: odds", self.cli("--version"))
+        description = self.cli("explain", "UnsupportedExtension")
+        self.assertIn("Exact odds is supported", description)
+        self.assertNotIn("enables none", description)
 
     def test_help_io_and_json_precedence(self):
         help_text = self.cli("--help")

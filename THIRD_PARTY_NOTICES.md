@@ -11,6 +11,7 @@ The following inventory covers the active normal and build dependencies of the l
 | `autocfg` | `1.5.2` | `Apache-2.0 OR MIT` | Copyright (c) 2018 Josh Stone |
 | `bumpalo` | `3.20.4` | `MIT OR Apache-2.0` | Copyright (c) 2019 Nick Fitzgerald |
 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
+| `fs2` | `0.4.3` | `MIT/Apache-2.0` | Copyright (c) 2015 The Rust Project Developers |
 | `itoa` | `1.0.19` | `MIT OR Apache-2.0` | No copyright line in the MIT file. |
 | `libc` | `0.2.192` | `MIT OR Apache-2.0` | Copyright (c) The Rust Project Developers |
 | `memchr` | `2.8.4` | `Unlicense OR MIT` | Copyright (c) 2015 Andrew Gallant |
@@ -31,6 +32,14 @@ The following inventory covers the active normal and build dependencies of the l
 | `wasm-bindgen-macro-support` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
 | `wasm-bindgen-shared` | `0.2.131` | `MIT OR Apache-2.0` | Copyright (c) 2014 Alex Crichton |
 | `zmij` | `1.0.23` | `MIT` | No copyright line in the MIT file. |
+
+## Windows Cargo dependencies
+
+These additional packages are selected for `x86_64-pc-windows-msvc`. The generated notice for each target contains only its selected dependencies.
+
+| Package | Version | Declared license | Copyright notices |
+| --- | --- | --- | --- |
+| `winapi` | `0.3.9` | `MIT/Apache-2.0` | Copyright (c) 2015-2018 The winapi-rs Developers |
 
 ## Rust runtime components
 

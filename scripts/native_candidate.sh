@@ -10,3 +10,6 @@ export PATH="$work/install/bin:$PATH"
 kakoi doctor
 python3 -B tests/native_contract.py
 python3 -B scripts/package.py "$work/package" --installed "$work/install"
+if [ -n "${KAKOI_SPDX_PYTHON:-}" ]; then
+    "$KAKOI_SPDX_PYTHON" -B scripts/spdx_upstream.py "$work/package" 1
+fi

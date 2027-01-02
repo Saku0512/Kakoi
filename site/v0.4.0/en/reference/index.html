@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<title>Reference · Kakoi</title>
+<meta name="theme-color" content="#181a1b">
+<link rel="icon" href="/Kakoi/v0.4.0/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Kakoi/v0.4.0/style.css">
+<link rel="alternate" hreflang="ja" href="/Kakoi/v0.4.0/ja/reference/">
+<link rel="alternate" hreflang="en" href="/Kakoi/v0.4.0/en/reference/">
+<script src="/Kakoi/v0.4.0/assets/site.js" defer></script></head>
+<body class="page-docs" data-publication="release" data-compiler-version="v0.4.0" data-language-edition="v0.3.0" data-search-index="/Kakoi/v0.4.0/search-index.en.json"><a class="skip" href="#content">Skip to content</a>
+<header class="site-header"><a class="brand" href="/Kakoi/v0.4.0/en/"><img src="/Kakoi/v0.4.0/favicon.svg" alt="" width="32" height="32"><span>Kakoi</span></a>
+<nav class="global-nav" aria-label="Primary"><button class="menu-button" type="button" aria-controls="global-links" aria-expanded="false">Menu</button><ul id="global-links" class="global-links"><li><a href="/Kakoi/v0.4.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.4.0/en/learn/">Learn</a></li><li><a href="/Kakoi/v0.4.0/en/playground/">Playground</a></li><li><a href="/Kakoi/v0.4.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.4.0/en/tools/">Tools</a></li><li><a href="/Kakoi/v0.4.0/en/reference/" aria-current="page">Reference</a></li><li><a href="https://github.com/Saku0512/Kakoi">GitHub</a></li></ul></nav><form class="search" role="search"><label class="search-label" for="search-en">Search documentation</label>
+<input id="search-en" type="search" autocomplete="off" placeholder="Search documentation"><div class="search-results" aria-label="Search results" hidden></div></form><nav class="version-switcher" aria-label="Documentation version"><a href="/Kakoi/v0.3.0/">v0.3.0</a><span aria-current="page">v0.4.0</span></nav><nav class="locale" aria-label="Language"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/reference/">日本語</a></nav></header>
+<div class="layout"><nav class="chapters" aria-label="Chapters">
+<details open><summary>Chapters</summary><ul><li><a href="/Kakoi/v0.4.0/en/">Overview</a></li><li><a href="/Kakoi/v0.4.0/en/setup/">Install</a></li><li><a href="/Kakoi/v0.4.0/en/learn/">Learn</a></li><li><a href="/Kakoi/v0.4.0/en/learn/philosophy/">Design philosophy</a></li><li><a href="/Kakoi/v0.4.0/en/learn/getting-started/">Getting started</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bindings-and-values/">Bindings and values</a></li><li><a href="/Kakoi/v0.4.0/en/learn/types/">Type map</a></li><li><a href="/Kakoi/v0.4.0/en/learn/numbers/">Numbers</a></li><li><a href="/Kakoi/v0.4.0/en/learn/bool-char-string/">Bool, char, and string</a></li><li><a href="/Kakoi/v0.4.0/en/learn/arrays-records-enums/">Arrays, records, and enums</a></li><li><a href="/Kakoi/v0.4.0/en/learn/named-types/">Named types</a></li><li><a href="/Kakoi/v0.4.0/en/learn/constraints/">Constraints</a></li><li><a href="/Kakoi/v0.4.0/en/learn/boundary-behavior/">Boundary behavior</a></li><li><a href="/Kakoi/v0.4.0/en/learn/control-flow/">Control flow and functions</a></li><li><a href="/Kakoi/v0.4.0/en/learn/sets-and-sampling/">Sets and sampling</a></li><li><a href="/Kakoi/v0.4.0/en/learn/diagnostics/">Reading diagnostics</a></li><li><a href="/Kakoi/v0.4.0/en/learn/clock/">First program</a></li><li><a href="/Kakoi/v0.4.0/en/learn/reservation/">Reservation tutorial</a></li><li><a href="/Kakoi/v0.4.0/en/learn/next-steps/">Next steps</a></li><li><a href="/Kakoi/v0.4.0/en/language/">Language</a></li><li><a href="/Kakoi/v0.4.0/en/tools/">Tools</a></li><li><a href="/Kakoi/v0.4.0/en/diagnostics/">Diagnostics</a></li><li><a href="/Kakoi/v0.4.0/en/reference/" aria-current="page">Reference</a></li><li><a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a></li><li><a href="/Kakoi/v0.4.0/en/reference/compiler/">Compiler reference</a></li><li><a href="/Kakoi/v0.4.0/en/reference/cli/">CLI commands</a></li></ul></details></nav>
+<aside class="outline" aria-label="On this page"><details open><summary>On this page</summary><ul><li><a href="#language">Language specification</a></li><li><a href="#compiler">Compiler implementation</a></li><li><a href="#cli">Command line</a></li><li><a href="#diagnostics">Diagnostics</a></li><li><a href="#authority">Which source wins?</a></li></ul></details></aside>
+<main id="content" tabindex="-1"><article class="documentation"><h1 id="reference">Reference</h1>
+<p>Use this directory when you need an exact rule, supported compiler behavior, command syntax, or stable diagnostic. For explanation and exercises, start with <a href="/Kakoi/v0.4.0/en/learn/">The Kakoi Book</a>.</p>
+<h2 id="language">Language specification</h2>
+<p>The <a href="/Kakoi/v0.4.0/en/reference/language/">complete language specification</a> is normative for language edition v0.3.0. It contains lexical rules, grammar, type and expression rules, constraints, static decisions, boundary behavior, sets, sampling, extensions, diagnostics, and conformance limits.</p>
+<p>The shorter <a href="/Kakoi/v0.4.0/en/language/">Language overview</a> maps major ideas to Book chapters and exact specification anchors; it does not replace the specification.</p>
+<h2 id="compiler">Compiler implementation</h2>
+<p>The <a href="/Kakoi/v0.4.0/en/reference/compiler/">compiler reference</a> defines what the v0.4.0 compiler branch actually accepts and executes: installation, supported source, interpretation and native lowering, formatting, REPL behavior, diagnostics, work limits, and verification boundaries.</p>
+<p>Use this document—not the language grammar—to decide whether a valid edition feature is implemented in the selected binary.</p>
+<h2 id="cli">Command line</h2>
+<p>The <a href="/Kakoi/v0.4.0/en/reference/cli/">CLI command reference</a> gives copyable forms for setup checks, checking, interpreted and native runs, and executable builds. The <a href="/Kakoi/v0.4.0/en/tools/">Tools overview</a> selects a workflow and points back to exact command contracts.</p>
+<h2 id="diagnostics">Diagnostics</h2>
+<p>The <a href="/Kakoi/v0.4.0/en/diagnostics/">Diagnostics directory</a> maps stable codes such as <code>ConstraintViolation</code>, <code>MissingEvidence</code>, <code>WrongType</code>, and <code>ResourceLimit</code> to their meaning and repair direction. Use JSON diagnostics for automation and <code>kakoi explain CODE</code> for offline help.</p>
+<h2 id="authority">Which source wins?</h2>
+<ul>
+<li>Syntax and observable language behavior: language specification.</li>
+<li>Supported source, resource limits, backend, and tool behavior: compiler reference.</li>
+<li>Command spelling and flags: CLI reference.</li>
+<li>Learning path and examples: Book, checked against the sources above.</li>
+</ul>
+</article>
+<nav class="neighbors" aria-label="Page sequence"><a href="/Kakoi/v0.4.0/en/diagnostics/">Previous: Diagnostics</a><a href="/Kakoi/v0.4.0/en/reference/language/">Next: Language specification</a></nav>
+</main>
+</div><footer class="portal-footer"><div class="footer-inner">
+<nav class="footer-group" aria-label="Documentation"><h2>Documentation</h2>
+<a href="/Kakoi/v0.4.0/en/learn/">Documentation</a>
+<a href="/Kakoi/v0.4.0/en/tools/">Tools</a>
+<a href="/Kakoi/v0.4.0/en/reference/">Reference</a>
+<a href="/Kakoi/v0.4.0/en/reference/language/">Language specification</a></nav>
+<nav class="footer-group" aria-label="Project"><h2>Project</h2>
+<a href="https://github.com/Saku0512/Kakoi">Repository</a>
+<a href="https://github.com/Saku0512/Kakoi/releases">Releases</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/CONTRIBUTING.md">Contribute</a></nav>
+<nav class="footer-group" aria-label="Policies"><h2>Policies</h2>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/SECURITY.md">Security</a>
+<a href="https://github.com/Saku0512/Kakoi/blob/release/v0.4.0/LICENSE">License</a></nav>
+<div class="footer-utility"><a lang="ja" hreflang="ja" href="/Kakoi/v0.4.0/ja/reference/">日本語</a>
+<a href="https://github.com/Saku0512/Kakoi/edit/release/v0.4.0/site/en/reference/index.html">Edit this page</a></div>
+</div></footer>
+<script type="application/json" id="copy-labels">{"copy":"Copy","copied":"Copied"}</script>
+</body></html>

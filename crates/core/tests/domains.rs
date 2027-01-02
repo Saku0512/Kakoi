@@ -315,16 +315,10 @@ fn domain_gaps_do_not_hide_independent_failures() {
             "{s}"
         );
     }
-    for src in [
-        "fn main(){print(true in bool|bool);}",
-        "fn main(){print(bool::size);}",
-    ] {
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
-            "{src}"
-        );
-    }
+    run(
+        "fn main(){print(true in bool|bool,bool::size);}",
+        "true 2\n",
+    );
 }
 
 #[test]

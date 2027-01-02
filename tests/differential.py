@@ -1,6 +1,8 @@
 """Replay the same effect traces through the installed interpreter and LLVM."""
+from fractions import Fraction
 from itertools import product
 import json
+from math import factorial
 import os
 from pathlib import Path
 import re
@@ -303,6 +305,53 @@ class Differential(unittest.TestCase):
         self.exercise(EFFECTS, effect_cases, count=5, seeded=True,
                       kir_draws=(None, b"bool", b"bool", b"int[0..255]", b"int[0..1]",
                                  b"bool", b"int[0..255]", b"int[0..255]"))
+
+    def test_optimized_exact_aggregate_float_and_replay(self):
+        source = """fn factorial(n:int)->int{
+            if(n<=1){return 1;}return n*factorial(n-1);
+        }
+        fn main(){
+            let x:int=?int[9223372036854775807..9223372036854775808];
+            let original:array<int>=[x,2];
+            let mut updated:array<int>=original;
+            for(i in int[1..3]){updated[0]+=1;}
+            print(original[0],updated[0],factorial(5),
+                  rational(1)/rational(2)+rational(1)/rational(3),
+                  -0.0,1.0/0.0,0.0/0.0);
+            print(1/?int[0..1]);
+        }"""
+        def first_line(rank):
+            x = 2**63 - 1 + rank
+            return (f"{x} {x+3} {factorial(5)} {Fraction(1, 2)+Fraction(1, 3)} "
+                    "-0.0 Infinity NaN\n").encode()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "qualification.koi"
+            path.write_text(source, encoding="utf-8")
+            reference = None
+            reference_path = path.parent / "reference.trace"
+            for level in LEVELS:
+                with self.subTest(level=level):
+                    command = ["kakoi", "run", path.name, level]
+                    if level != "--interpret":
+                        executable = path.parent / ("output" + level)
+                        checked(path, level, ["kakoi", "build", path.name, level, "-o", str(executable)])
+                        command = [str(executable)]
+                    trace = path.parent / ("choices" + level + ".trace")
+                    with patch.dict(os.environ, {"KAKOI_TRACE_OUT": str(trace)}):
+                        checked(path, level, command, (0, first_line(0) + b"1\n", b""),
+                                ranks="0,1")
+                    recorded = trace.read_bytes()
+                    self.assertEqual(len(recorded.splitlines()), 4)
+                    if reference is None:
+                        reference = recorded
+                        reference_path.write_bytes(recorded)
+                    else:
+                        self.assertEqual(recorded, reference)
+                    with patch.dict(os.environ, {"KAKOI_TRACE_IN": str(reference_path)}):
+                        checked(path, level, command, (0, first_line(0) + b"1\n", b""))
+                    checked(path, level, command,
+                            failure(first_line(1), "ZeroDivisor"), ranks="1,0")
 
 
 class FailureReporting(unittest.TestCase):

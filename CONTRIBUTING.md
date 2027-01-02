@@ -6,10 +6,10 @@ For a suspected security issue, follow the [private reporting instructions](SECU
 
 ## Start a change
 
-The active compiler line is `release/v0.1.0`. Create a work branch from its current tip. For example, from a clean checkout with the project as `origin`, run the following commands.
+The active compiler line is `release/v0.5.0`. Create a work branch from its current tip. For example, from a clean checkout with the project as `origin`, run the following commands.
 
 ```sh
-git fetch origin release/v0.1.0
+git fetch origin release/v0.5.0
 git switch -c fix/strict-write-span FETCH_HEAD
 ```
 
@@ -39,14 +39,14 @@ The package checks the complete bytes of both notice files. When a notice needs 
 
 Update both policies together. Run `python3 -B tests/security.py SecurityDocs -v` with the [security check prerequisites](docs/ci-security.md#checks). CI checks the reporting destination, local links and heading anchors, version and target, and both copies of the checksum command. It runs the reviewed command against valid, missing and mismatched files. A bilingual reviewer should compare the support window, requested information, triage and disclosure duties, all six assurance boundaries, limitations and the status of planned controls. Check each link and run the verification instructions against the matching test archive and a mismatched checksum.
 
-For changes to the reporting route, confirm that private reporting is enabled in the repository settings. With an account without admin or security permissions, open **Security and quality → Advisories → Report a vulnerability** and follow the private link in each policy. Confirm the same repository and report form on all three paths. Stop before submitting. An administrator sees the draft advisory editor instead. Record only the date and outcome in [the release tracker](https://github.com/Saku0512/Kakoi/issues/19). Omit report contents and private screenshots.
+For changes to the reporting route, confirm that private reporting is enabled in the repository settings. With an account without admin or security permissions, open **Security and quality → Advisories → Report a vulnerability** and follow the private link in each policy. Confirm the same repository and report form on all three paths. Stop before submitting. An administrator sees the draft advisory editor instead. Record only the date and outcome in the related PR or the [active release tracker](https://github.com/Saku0512/Kakoi/issues/254). Omit report contents and private screenshots.
 
 ## Open a pull request
 
-Push your work branch and select **release/v0.1.0** as the base. Link the issue, describe the behavior before and after the change, identify affected commands and list the checks you ran. Include any remaining limits and relevant proof boundaries. Review the complete diff for unintended changes, error handling and stale examples. Address findings with regression tests and repeat the affected checks.
+Push your work branch and select **release/v0.5.0** as the base. Link the issue, describe the behavior before and after the change, identify affected commands and list the checks you ran. Include any remaining limits and relevant proof boundaries. Review the complete diff for unintended changes, error handling and stale examples. Address findings with regression tests and repeat the affected checks.
 
-Update [Unreleased](CHANGELOG.md#unreleased) for user-visible changes. Set the target version during release preparation. Keep the entry under Unreleased until publication and use the actual publication date. Follow the [compiler roadmap](ROADMAP.md#versioning-and-compatibility) for compatibility and versioning.
+Update the active candidate entry in the [compiler changelog](CHANGELOG.md) for user-visible changes. Keep it marked as a candidate until publication and use the actual publication date when finalizing the release notes. Follow the [compiler roadmap](ROADMAP.md#versioning-and-compatibility) for compatibility and versioning.
 
 ## Release handoff
 
-Once the candidate satisfies the release checklist, a maintainer opens the release PR from `release/v0.1.0` to `main`. The [release guide](docs/release.md) covers candidate verification, the approval process and the separate publication workflow. Ordinary contributions do not publish releases.
+Once the candidate satisfies the release checklist, a maintainer opens the release PR from `release/v0.5.0` to `main`. The [release guide](docs/release.md) covers candidate verification, the approval process and the separate publication workflow. Ordinary contributions do not publish releases.

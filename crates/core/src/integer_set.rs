@@ -2,14 +2,37 @@
 //! Sorted cuts toggle membership at each boundary. [a..b] contributes a
 //! and b + 1. The initial state also represents int and cofinite sets.
 use crate::BigInt;
+use std::{cmp::Ordering, sync::OnceLock};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default)]
 pub struct IntegerSet {
     outside: bool,
     cuts: Vec<BigInt>,
     // Cache the cost of traversing all boundary words. Repeated references
     // to the same large type should not need a scan just to check the limit.
     words: usize,
+    // A draw checks the population size before selecting a rank. Cache the
+    // total independently so a size-only query need not allocate a prefix.
+    total: OnceLock<BigInt>,
+    // Populated only when ranks in a multi-interval set are selected.
+    prefix: OnceLock<Vec<BigInt>>,
+}
+
+impl PartialEq for IntegerSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.outside == other.outside && self.cuts == other.cuts
+    }
+}
+impl Eq for IntegerSet {}
+impl PartialOrd for IntegerSet {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for IntegerSet {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (&self.outside, &self.cuts).cmp(&(&other.outside, &other.cuts))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +76,8 @@ impl IntegerSet {
             outside,
             cuts,
             words,
+            total: OnceLock::new(),
+            prefix: OnceLock::new(),
         }
     }
 
@@ -61,7 +86,14 @@ impl IntegerSet {
     }
 
     pub fn cardinality(&self) -> Option<BigInt> {
-        (!self.outside).then(|| self.pairs().map(|(a, b)| b - a).sum())
+        if self.outside {
+            return None;
+        }
+        Some(
+            self.total
+                .get_or_init(|| self.pairs().map(|(a, b)| b - a).sum())
+                .clone(),
+        )
     }
 
     pub fn minimum(&self) -> Option<&BigInt> {
@@ -87,6 +119,27 @@ impl IntegerSet {
         }
         if rank < &BigInt::ZERO {
             return Err(RankError::OutOfRange);
+        }
+        if self.cuts.len() > 2 {
+            let prefix = self.prefix.get_or_init(|| {
+                let mut sum = BigInt::ZERO;
+                self.pairs()
+                    .map(|(lo, end)| {
+                        sum += end - lo;
+                        sum.clone()
+                    })
+                    .collect()
+            });
+            let index = prefix.partition_point(|total| total <= rank);
+            if index == prefix.len() {
+                return Err(RankError::OutOfRange);
+            }
+            let offset = if index == 0 {
+                rank.clone()
+            } else {
+                rank - &prefix[index - 1]
+            };
+            return Ok(&self.cuts[index * 2] + offset);
         }
         let mut offset = rank.clone();
         for (lo, end) in self.pairs() {
@@ -145,6 +198,9 @@ impl IntegerSet {
     }
     pub(crate) fn inverted(&self) -> bool {
         self.outside
+    }
+    pub(crate) fn structural_key(&self) -> (bool, &[BigInt]) {
+        (self.outside, &self.cuts)
     }
     pub(crate) fn contiguous(&self) -> bool {
         !self.outside && self.cuts.len() == 2

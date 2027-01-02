@@ -163,10 +163,10 @@ fn selected_arms_use_real_scope_lowering_and_unsupported_bodies_stay_gated() {
     assert_eq!(errors[0].span.0, source.rfind("inner").unwrap());
     assert_eq!(errors[1].code, "NotMutable");
     assert_eq!(errors[1].related[0].span.0, source.find("x:int=x").unwrap());
-    for body in ["for(i in bool){print(i);}"] {
-        let src = format!("fn main(){{if(true){{if(false){{print(1);}}else{{print(2);}}{body}}}}}");
-        assert_eq!(check(src.as_bytes()).unwrap_err().code, "UnsupportedCore");
-    }
+    run(
+        "fn main(){if(true){if(false){print(1);}else{print(2);}for(i in bool){print(i);}}}",
+        "2\nfalse\ntrue\n",
+    );
     run(
         "fn main(){if(true){if(false){print(1);}else{print(2);}return;}}",
         "2\n",
@@ -261,17 +261,11 @@ fn independent_errors_survive_unsupported_control_flow_features() {
             "{source}: {errors:?}"
         );
     }
-    for body in [
-        "if(false){print(2?bool);}else{print(3);}",
-        "print(true||2?bool);",
-    ] {
-        let src = format!("fn main(){{{body}}}");
-        assert_eq!(
-            check(src.as_bytes()).unwrap_err().code,
-            "UnsupportedCore",
-            "{src}"
-        );
-    }
+    assert!(check(b"fn main(){if(false){print(2?bool);}else{print(3);}}").is_ok());
+    assert_eq!(
+        check(b"fn main(){print(true||2?bool);}").unwrap_err().code,
+        "InvalidOperation"
+    );
     assert!(check(b"fn main(){if(true){return;}else{print(1);}}").is_ok());
 }
 

@@ -2,6 +2,15 @@
 
 Compiler versions follow [Semantic Versioning](https://semver.org/). The [language specification](docs/language-specification.md) has its own version and release history.
 
+## Compiler v0.5.0 (candidate)
+
+- Add finite set enumeration and algebra, counted and composite draws, weighted choices, sampling without replacement, random replacement, exact `odds` and integer family transitions within documented limits.
+- Record and replay choices and run the specification's five-turn attack in the interpreter and native backends.
+- Qualify scalar and aggregate native optimizations against the v0.4.0 baseline. Document the current LTO boundary and proof limits.
+- Add managed `kakoi upgrade` and stable-version notifications. Select the Windows MSI user PATH feature by default.
+- Extend the seven native SBOMs with file SHA-1 and SHA-256, Cargo PURLs, resolved dependency paths, external system requirements and release provenance; scan each SBOM for known vulnerabilities.
+- Continue targeting language edition v0.3.0. The `odds` extension requires explicit activation.
+
 ## Compiler v0.4.0
 
 - Add checked signed and unsigned fixed-width integers, exact rationals and IEEE 754 binary64 values with explicit cross-category conversions and stable output.

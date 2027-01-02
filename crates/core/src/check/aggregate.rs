@@ -128,7 +128,7 @@ impl<'a> Surface<'a, '_> {
                             .collect(),
                     );
                 }
-                TypePart::Enum(variants, _) => {
+                TypePart::Enum(variants, _, _) => {
                     break Shape::Enum(owner, variants.iter().map(|name| name.0).collect());
                 }
                 TypePart::Array(element, _, _) => {

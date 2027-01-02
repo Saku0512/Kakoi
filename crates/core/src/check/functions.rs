@@ -25,6 +25,7 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
     let mut heads = file
         .decls
         .iter()
+        .filter(|decl| decl.family_members.is_none())
         .map(|decl| (decl.name, Kind::Type))
         .chain(file.functions.iter().map(|fun| (fun.name, Kind::Function)))
         .chain(
@@ -88,9 +89,6 @@ pub(super) fn register<'a>(file: &File<'a>, errors: &mut Vec<Diagnostic>) -> Mod
         }
         if kind == Kind::Function {
             functions.insert(name, Some(span));
-        } else if kind == Kind::Family {
-            // The feature is disabled, but its type-position name is reserved.
-            invalid_types.insert(name);
         }
     }
     Modules {
@@ -107,6 +105,7 @@ pub(super) fn validate<'a>(
     budget: &mut Budget,
     declaration_only: bool,
 ) -> Option<Diagnostic> {
+    let closed_functions = Rc::new(predicates::closed_functions(file));
     let mut gap = None;
     let mut names = HashMap::new();
     let mut signatures = Vec::new();
@@ -115,14 +114,15 @@ pub(super) fn validate<'a>(
             .parameters
             .iter()
             .map(|param| {
-                param
-                    .ty
-                    .as_ref()
-                    .and_then(|ty| domain(types, ty, errors, budget))
+                param.ty.as_ref().and_then(|ty| {
+                    domains::domain_with_functions(types, ty, errors, budget, &closed_functions)
+                })
             })
             .collect();
         let result = match &fun.result {
-            ReturnType::Scalar(ty) => domain(types, ty, errors, budget),
+            ReturnType::Scalar(ty) => {
+                domains::domain_with_functions(types, ty, errors, budget, &closed_functions)
+            }
             ReturnType::Void | ReturnType::Unsupported => None,
         };
         if modules
@@ -143,7 +143,7 @@ pub(super) fn validate<'a>(
     let mut scalar = Checker::new(
         types.clone(),
         HashMap::new(),
-        Arc::new(predicates::closed_functions(file)),
+        closed_functions,
         Vec::new(),
         std::mem::take(budget),
     );
@@ -174,7 +174,13 @@ pub(super) fn validate<'a>(
         let Some((span, predicate)) = &decl.predicate else {
             continue;
         };
-        let Some(base) = domain(types, &decl.ty, errors, &mut scalar.budget) else {
+        let Some(base) = domains::domain_with_functions(
+            types,
+            &decl.ty,
+            errors,
+            &mut scalar.budget,
+            &scalar.predicate_functions,
+        ) else {
             continue;
         };
         let value = Name("value", *span);
@@ -377,7 +383,15 @@ impl<'a> Resolver<'a, '_> {
             ));
         } else if !matches!(
             name.0,
-            "" | "print" | "base" | "int" | "rational" | "float" | "bool" | "char" | "string"
+            "" | "print"
+                | "base"
+                | "typeof"
+                | "int"
+                | "rational"
+                | "float"
+                | "bool"
+                | "char"
+                | "string"
         ) && !self.functions.contains_key(name.0)
             && !self.types.contains_key(name.0)
             && FixedInt::parse(name.0).is_none()
@@ -547,7 +561,13 @@ impl<'a> Returns<'a, '_> {
     }
 
     fn ty(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
-        domain(self.types, ty, self.errors, &mut self.scalar.budget)
+        domains::domain_with_functions(
+            self.types,
+            ty,
+            self.errors,
+            &mut self.scalar.budget,
+            &self.scalar.predicate_functions,
+        )
     }
 
     fn local(&self, name: &str) -> Option<Option<Binding<'a>>> {
@@ -607,7 +627,7 @@ impl<'a> Returns<'a, '_> {
                         ));
                         return None;
                     };
-                    self.scalar.index_elements.insert(*at, Arc::clone(element));
+                    self.scalar.index_elements.insert(*at, Rc::clone(element));
                     element.as_ref().clone()
                 }
             };
@@ -629,7 +649,13 @@ impl<'a> Returns<'a, '_> {
                 (None, None) => true,
                 _ => false,
             }
-            && actual.name.is_none_or(|n| expected.name == Some(n))
+            && actual.name.is_none_or(|n| {
+                expected.name == Some(n)
+                    || expected
+                        .family_members
+                        .as_ref()
+                        .is_some_and(|members| members.iter().any(|(member, _)| member.0 == n))
+            })
             && (matches!(expected.ty, Type::Record(_)) && matches!(actual.ty, Type::Record(_)))
                 .then(|| Self::same_record_components(expected, actual))
                 .unwrap_or(true)
@@ -784,6 +810,25 @@ impl<'a> Returns<'a, '_> {
                 value
             });
         }
+        if name.0 == "typeof" {
+            if args.len() != 1 {
+                self.errors.push(name.1.error(
+                    DiagnosticCode::WrongArity,
+                    format!("typeof expects one argument, got {}", args.len()),
+                ));
+                return None;
+            }
+            let actual = values.into_iter().next().flatten()?;
+            if actual.family_members.is_none() {
+                self.errors.push(
+                    args[0]
+                        .span
+                        .error(DiagnosticCode::WrongType, "typeof requires a family value"),
+                );
+                return None;
+            }
+            return Some(Domain::plain(Type::String, None));
+        }
         let target = resolve(self.types, name).ok().flatten();
         if target.is_some() && args.len() != 1 {
             self.errors.push(name.1.error(
@@ -830,10 +875,68 @@ impl<'a> Returns<'a, '_> {
         span: Span,
         actual: Option<&Domain<'a>>,
     ) -> Option<Option<Reg>> {
-        self.scalar
-            .destinations
-            .insert(name.1, (name, domain.clone()));
+        // A named member or family value can cross this boundary through the
+        // transition router. An unnamed value has no starting member, so its
+        // full domain still needs a flow proof before entering the family.
+        let unnamed_family_input =
+            domain.family_members.is_some() && actual.is_some_and(|actual| actual.name.is_none());
+        // A finite untagged domain may already be contained in the exact
+        // admitted family values, even when predicates prevent the ordinary
+        // interval proof from seeing that containment.
+        let finite_family_input = unnamed_family_input
+            && (domain.stages.has_predicates()
+                || domain.stages.has_sets()
+                || domain.integer.is_some())
+            && actual.is_some_and(|actual| {
+                let mut budget = self.scalar.budget.clone();
+                let admitted = domains::finite::values(
+                    domain,
+                    &self.scalar.predicate_functions,
+                    name.1,
+                    &mut budget,
+                    true,
+                );
+                let candidates = domains::finite::values(
+                    actual,
+                    &self.scalar.predicate_functions,
+                    name.1,
+                    &mut budget,
+                    true,
+                );
+                let (Ok(Some(admitted)), Ok(Some(candidates))) = (admitted, candidates) else {
+                    return false;
+                };
+                let admitted = admitted
+                    .into_iter()
+                    .filter_map(|value| match value {
+                        Value::Int(value) => Some(value),
+                        _ => None,
+                    })
+                    .collect::<HashSet<_>>();
+                let proven = candidates.into_iter().all(|value| match value {
+                    Value::Int(value) => admitted.contains(&value),
+                    _ => false,
+                });
+                if proven {
+                    self.scalar.budget = budget;
+                }
+                proven
+            });
+        if finite_family_input {
+            return Some(None);
+        }
+        if domain.family_members.is_none() || unnamed_family_input {
+            self.scalar
+                .destinations
+                .insert(name.1, (name, domain.clone()));
+        }
         let Some(&id) = self.closed.get(&span) else {
+            // A family completion is checked by the transition router when
+            // the function body is lowered. Its candidate need not lie in
+            // the union before the boundary action is applied.
+            if domain.family_members.is_some() && !unnamed_family_input {
+                return Some(None);
+            }
             if let Some(actual) = actual {
                 let guaranteed = record(
                     self.errors,
@@ -853,7 +956,7 @@ impl<'a> Returns<'a, '_> {
             knowledge: Knowledge::Constant,
         };
         let result = self.scalar.write(name, domain, value);
-        record(self.errors, result).map(|v| Some(v.id))
+        record(self.errors, result).map(|v| (v.knowledge == Knowledge::Constant).then_some(v.id))
     }
 
     fn expr(&mut self, expr: &Expr<'a>) -> Option<Domain<'a>> {
@@ -888,46 +991,34 @@ impl<'a> Returns<'a, '_> {
                 }
                 Some(local.domain)
             }
-            Node::Draw(at, ty) => {
-                let d = self.population(ty)?;
-                if d.integer.is_some()
-                    && d.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
-                {
-                    self.errors.push(at.gap("open or strided integer draw"));
+            Node::Draw(at, ty, count) => {
+                let domain = self.population(ty)?;
+                let eligible = self.scalar.draw_plan(*at, &domain).is_some();
+                self.errors.append(&mut self.scalar.errors);
+                if !eligible {
                     return None;
                 }
-                match d.ty {
-                    Type::Bool => Some(d),
-                    Type::Int => {
-                        if d.bounds.as_deref().and_then(IntegerSet::minimum).is_some() {
-                            Some(d)
-                        } else {
-                            self.errors.push(at.error(
-                                DiagnosticCode::InvalidDomain,
-                                "a draw requires a finite nonempty integer domain",
-                            ));
-                            None
+                if let Some(count) = count {
+                    let count = match usize::try_from(count) {
+                        Ok(count) => count,
+                        Err(_) => {
+                            self.errors.push(at.limit());
+                            return None;
                         }
-                    }
-                    _ => {
-                        self.errors.push(at.gap("non-integer or non-Boolean draw"));
-                        None
-                    }
+                    };
+                    let charged = self.scalar.budget.charge_domain(count, *at);
+                    record(self.errors, charged)?;
+                    Some(Domain::array(domain))
+                } else {
+                    Some(domain)
                 }
             }
             Node::Metadata(name, member) => {
                 let d = record(self.errors, resolve(self.types, *name))??;
-                if let Type::Enum(_) = d.ty {
-                    if member.0 == "size" {
-                        return Some(Self::plain(Type::Int));
-                    }
-                    self.errors.push(member.1.error(
-                        DiagnosticCode::InvalidDomain,
-                        format!("enum '{}' has no {} metadata", name.0, member.0),
-                    ));
-                    return None;
-                }
-                if d.ty == Type::Rational {
+                if matches!(d.ty, Type::Enum(_) | Type::Rational)
+                    || d.stages.has_predicates()
+                    || d.stages.has_sets()
+                {
                     let value = self.scalar.metadata(*name, *member, expr.span);
                     self.errors.append(&mut self.scalar.errors);
                     let value = value?;
@@ -957,7 +1048,9 @@ impl<'a> Returns<'a, '_> {
                     ));
                     return None;
                 }
-                let constant = self.scalar.constant(expr.span, Value::Int(value?));
+                let value = Value::Int(value?);
+                self.scalar.metadata_values.insert(expr.span, value.clone());
+                let constant = self.scalar.constant(expr.span, value);
                 let id = record(self.errors, constant)?;
                 self.remember(expr.span, id);
                 if member.0 == "size" {
@@ -1099,7 +1192,7 @@ impl<'a> Returns<'a, '_> {
                     .collect::<Option<Vec<_>>>()?;
                 let mut result =
                     Self::plain(self.scalar.budget.record_layout(expr.span, &mut fields));
-                result.fields = Some(Arc::new(fields));
+                result.fields = Some(Rc::new(fields));
                 if let Some(expected) = context.filter(|d| matches!(d.ty, Type::Record(_))) {
                     result.ty = expected.ty;
                     result.name = expected.name;
@@ -1134,6 +1227,28 @@ impl<'a> Returns<'a, '_> {
                         if let Some(Some(domain)) = self.types.get(type_name.0) {
                             if let Some(variants) = &domain.variants {
                                 if variants.iter().any(|variant| *variant == member.0) {
+                                    let Type::Enum(owner) = domain.ty else {
+                                        unreachable!()
+                                    };
+                                    let value = Value::Enum(owner, member.0.into());
+                                    let id = self.scalar.constant(expr.span, value);
+                                    let id = record(self.errors, id)?;
+                                    let candidate = Candidate {
+                                        id,
+                                        width: None,
+                                        name: domain.name,
+                                        pending: false,
+                                        knowledge: Knowledge::Constant,
+                                    };
+                                    let checked = self.scalar.write(
+                                        Name(type_name.0, expr.span),
+                                        domain,
+                                        candidate,
+                                    );
+                                    let checked = record(self.errors, checked)?;
+                                    if checked.knowledge == Knowledge::Constant {
+                                        self.remember(expr.span, checked.id);
+                                    }
                                     return Some(domain.clone());
                                 }
                                 self.errors.push(member.1.error(
@@ -1432,24 +1547,28 @@ impl<'a> Returns<'a, '_> {
                                 let mut result = Self::plain(expected.ty);
                                 result.name = expected.name.or(actual.name);
                                 self.require(name.1, &expected, &result);
-                                if matches!(
-                                    record(
-                                        self.errors,
-                                        expected.guaranteed_by(
-                                            &result,
-                                            name.1,
-                                            &mut self.scalar.budget,
+                                if expected.family_members.is_none() {
+                                    if matches!(
+                                        record(
+                                            self.errors,
+                                            expected.guaranteed_by(
+                                                &result,
+                                                name.1,
+                                                &mut self.scalar.budget,
+                                            ),
                                         ),
-                                    ),
-                                    Some(false)
-                                ) {
-                                    self.scalar.proof_sites.insert(name.1);
+                                        Some(false)
+                                    ) {
+                                        self.scalar.proof_sites.insert(name.1);
+                                    }
+                                    self.scalar.destinations.insert(name.1, (*name, expected));
                                 }
-                                self.scalar.destinations.insert(name.1, (*name, expected));
                             }
                         } else {
                             self.require(name.1, &expected, &actual);
-                            if Self::compatible(&expected, &actual) {
+                            if Self::compatible(&expected, &actual)
+                                && expected.family_members.is_none()
+                            {
                                 self.write(*name, &expected, value.span, Some(&actual));
                             }
                         }
@@ -1477,12 +1596,14 @@ impl<'a> Returns<'a, '_> {
                         if let Some(candidate) = candidate {
                             self.require(value.span, &expected, &candidate);
                             if Self::compatible(&expected, &candidate) {
-                                self.write(
-                                    Name(name.0, value.span),
-                                    &expected,
-                                    value.span,
-                                    Some(&candidate),
-                                );
+                                if expected.family_members.is_none() {
+                                    self.write(
+                                        Name(name.0, value.span),
+                                        &expected,
+                                        value.span,
+                                        Some(&candidate),
+                                    );
+                                }
                                 for (at, parent) in parents.into_iter().rev() {
                                     self.scalar
                                         .destinations
@@ -1530,38 +1651,61 @@ impl<'a> Returns<'a, '_> {
                 }
                 Stmt::For(at, name, ty, body) => {
                     let d = ty.as_ref().and_then(|ty| self.population(ty));
-                    if let Some(d) = &d {
-                        if d.ty == Type::Int {
-                            if d.integer.is_some()
-                                && d.bounds
-                                    .as_deref()
-                                    .is_some_and(|set| !set.inverted() && set.minimum().is_some())
-                            {
-                                self.errors
-                                    .push(at.gap("open or strided integer iteration"));
-                            } else if d.bounds.as_deref().is_none_or(IntegerSet::inverted) {
-                                self.errors.push(at.error(
-                                    DiagnosticCode::InvalidDomain,
-                                    "iteration requires a finite integer domain",
-                                ));
-                            }
-                        } else if d.ty == Type::String && d.text.unrestricted() {
-                            self.errors.push(at.error(
-                                DiagnosticCode::InvalidDomain,
-                                "the unrestricted string domain is infinite",
-                            ));
-                        } else {
-                            self.errors.push(at.gap("non-integer iteration"));
-                        }
-                    }
-                    let definitely_nonempty = d.as_ref().is_some_and(|d| {
+                    let before = self.errors.len();
+                    let mut eligibility_limit = None;
+                    let plain_nonempty = d.as_ref().is_some_and(|d| {
                         d.ty == Type::Int
                             && d.integer.is_none()
+                            && !d.stages.has_predicates()
                             && d.bounds
                                 .as_deref()
                                 .is_some_and(|set| !set.inverted() && set.minimum().is_some())
                     });
+                    let definitely_nonempty = if plain_nonempty {
+                        true
+                    } else if let Some(domain) = &d {
+                        let mut trial_budget = self.scalar.budget.clone();
+                        match domains::finite::values(
+                            domain,
+                            &self.scalar.predicate_functions,
+                            *at,
+                            &mut trial_budget,
+                            true,
+                        ) {
+                            Ok(Some(values)) => {
+                                self.scalar.budget = trial_budget;
+                                !values.is_empty()
+                            }
+                            Ok(None) => {
+                                self.errors.push(at.error(
+                                    if domains::finite::missing_finite_evidence(domain) {
+                                        DiagnosticCode::MissingEvidence
+                                    } else {
+                                        DiagnosticCode::InvalidDomain
+                                    },
+                                    "iteration requires a proven finite domain",
+                                ));
+                                false
+                            }
+                            Err(error) if error.code == "ResourceLimit" => {
+                                eligibility_limit = Some(error);
+                                false
+                            }
+                            Err(error) => {
+                                self.errors.push(error);
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
                     let body_returns = self.block(body, Some((*name, d)));
+                    if let Some(limit) = eligibility_limit {
+                        if self.errors.len() == before {
+                            self.scalar.budget.exhausted.get_or_insert(*at);
+                            self.errors.push(limit);
+                        }
+                    }
                     returned |= definitely_nonempty && body_returns;
                 }
             }

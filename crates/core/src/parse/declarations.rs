@@ -36,6 +36,7 @@ impl<'a> Parser<'a> {
         Ok(ty.map(|ty| Decl {
             name,
             ty,
+            family_members: None,
             dependencies,
             predicate,
             correction,
@@ -43,20 +44,33 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    pub(super) fn family_decl(&mut self) -> Result<super::Name<'a>> {
+    pub(super) fn family_decl(&mut self) -> Result<Decl<'a>> {
         self.expect("family")?;
         let name = self.name()?;
         self.expect("is")?;
-        self.name()?;
+        let mut members = vec![self.name()?];
         self.expect("|")?;
-        self.name()?;
+        members.push(self.name()?);
         while self.take("|") {
-            self.name()?;
+            members.push(self.name()?);
         }
-        self.predicate()?;
+        let predicate = self.predicate()?;
         self.attributes()?;
         self.expect(";")?;
-        Ok(name)
+        let mut ty = super::TypeExpr::atom(members[0]);
+        for member in members.iter().skip(1) {
+            ty.0.extend(super::TypeExpr::atom(*member).0);
+            ty.0.push(super::TypePart::Combine(super::SetOp::Union, member.1));
+        }
+        Ok(Decl {
+            name,
+            ty,
+            dependencies: members.clone(),
+            family_members: Some(members),
+            predicate,
+            correction: None,
+            policy: None,
+        })
     }
 
     fn predicate(&mut self) -> Result<Option<(Span, Rc<Expr<'a>>)>> {
@@ -84,8 +98,14 @@ impl<'a> Parser<'a> {
                 None
             }
             "random" => {
-                self.defer(action.span.gap("boundary policy"));
-                None
+                self.pos += 1;
+                return Ok((
+                    None,
+                    Some(BoundaryPolicy {
+                        fallback: Some((BoundaryAction::Random, action.span)),
+                        ..BoundaryPolicy::default()
+                    }),
+                ));
             }
             "respawn" => {
                 self.pos += 1;
@@ -135,7 +155,7 @@ impl<'a> Parser<'a> {
                     _ => Correction::Bounce,
                 })
             }
-            "respawn" if self.standalone_respawn() => {
+            "respawn" if self.standalone_action_call() => {
                 self.pos += 2;
                 let replacement = self.reset_constant()?;
                 self.expect(")")?;
@@ -150,9 +170,12 @@ impl<'a> Parser<'a> {
                     span: action.span,
                 }))
             }
-            "evolve" if self.tokens[self.pos + 1].raw == "(" => {
-                self.disable_at(action.span);
-                BoundaryAction::Custom(Rc::new(self.expr(0, 0)?))
+            "evolve" if self.standalone_action_call() => {
+                self.pos += 1;
+                self.expect("(")?;
+                let target = self.name()?;
+                self.expect(")")?;
+                BoundaryAction::Evolve(target)
             }
             _ => BoundaryAction::Custom(Rc::new(self.expr(0, 0)?)),
         };
@@ -173,7 +196,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn standalone_respawn(&self) -> bool {
+    fn standalone_action_call(&self) -> bool {
         if self
             .tokens
             .get(self.pos + 1)

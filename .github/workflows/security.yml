@@ -31,7 +31,11 @@ jobs:
           fi
           /usr/bin/python3 -B scripts/check_workflows.py
           /usr/bin/python3 -B tests/security.py -v
+          /usr/bin/python3 -B tests/sbom_sca.py -v
           /usr/bin/python3 -B tests/close_release_issues.py -v
+          python3 -m venv "$RUNNER_TEMP/spdx-venv"
+          "$RUNNER_TEMP/spdx-venv/bin/python" -m pip install 'spdx-tools==0.8.5' 'jsonschema==4.25.1' 'packageurl-python==0.17.6'
+          "$RUNNER_TEMP/spdx-venv/bin/python" -B tests/spdx_compatibility.py -v
       - name: Check the locked workspace and license controls
         id: dependencies
         run: sh scripts/check_dependencies.sh

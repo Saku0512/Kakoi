@@ -1,5 +1,6 @@
 //! Resolve scalar annotations and named set declarations before lowering.
 use super::*;
+pub(super) mod finite;
 
 #[derive(Clone)]
 pub(super) enum ValidationStage<'a> {
@@ -9,6 +10,7 @@ pub(super) enum ValidationStage<'a> {
     Rational(Arc<RationalSet>),
     Text(text::TextRules),
     Array(Arc<ArrayRules>),
+    Set(SetOp, Rc<Domain<'a>>, Rc<Domain<'a>>),
     Predicate(Span, Rc<Expr<'a>>),
 }
 
@@ -197,6 +199,37 @@ impl<'a> ValidationStages<'a> {
         self.predicate_count != 0
     }
 
+    pub(super) fn has_sets(&self) -> bool {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .any(|node| matches!(node.stage, ValidationStage::Set(..)))
+    }
+
+    fn set_nodes(&self) -> Vec<(SetOp, &Rc<Domain<'a>>, &Rc<Domain<'a>>)> {
+        std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
+            .filter_map(|node| match &node.stage {
+                ValidationStage::Set(op, left, right) => Some((*op, left, right)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn same_sets(&self, other: &Self) -> bool {
+        if self.shares_chain(other) {
+            return true;
+        }
+        let left = self.set_nodes();
+        let right = other.set_nodes();
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right.iter())
+                .all(|((op_a, a1, a2), (op_b, b1, b2))| {
+                    std::mem::discriminant(op_a) == std::mem::discriminant(op_b)
+                        && a1.same_component(b1)
+                        && a2.same_component(b2)
+                })
+    }
+
     pub(super) fn has_array_rules(&self) -> bool {
         std::iter::successors(self.tail.as_deref(), |node| node.previous.as_deref())
             .any(|node| matches!(node.stage, ValidationStage::Array(_)))
@@ -271,10 +304,14 @@ pub(super) struct Domain<'a> {
     pub(super) name: Option<&'a str>,
     // Original aggregate annotation for persisting an inferred REPL binding.
     pub(super) annotation: Option<Span>,
-    pub(super) element: Option<Arc<Domain<'a>>>,
-    pub(super) fields: Option<Arc<Vec<(&'a str, Domain<'a>)>>>,
+    pub(super) element: Option<Rc<Domain<'a>>>,
+    pub(super) fields: Option<Rc<Vec<(&'a str, Domain<'a>)>>>,
     pub(super) variants: Option<Arc<Vec<&'a str>>>,
+    pub(super) enum_weights: Option<Arc<Vec<BigInt>>>,
+    pub(super) enum_names: Arc<Vec<&'a str>>,
     pub(super) enum_origin: Option<usize>,
+    pub(super) family_members: Option<Rc<Vec<(Name<'a>, Domain<'a>)>>>,
+    pub(super) family_root: Option<&'a str>,
     pub(super) structure: Option<Arc<str>>,
     pub(super) stages: ValidationStages<'a>,
     pub(super) post_predicate_constraints: bool,
@@ -285,6 +322,29 @@ pub(super) struct Domain<'a> {
     pub(super) rational: Option<Arc<RationalSet>>,
     pub(super) correction: Option<Correction>,
     pub(super) policy: Option<BoundaryPolicy<'a>>,
+}
+pub(super) fn add_enum_aliases<'a>(domain: &mut Domain<'a>, types: &Types<'a>) {
+    if let Some(origin) = domain.enum_origin {
+        for alias in types
+            .values()
+            .flatten()
+            .filter(|alias| alias.enum_origin == Some(origin))
+        {
+            if let Some(name) = alias.name {
+                if !domain.enum_names.contains(&name) {
+                    Arc::make_mut(&mut domain.enum_names).push(name);
+                }
+            }
+        }
+    }
+    if let Some(element) = &mut domain.element {
+        add_enum_aliases(Rc::make_mut(element), types);
+    }
+    if let Some(fields) = &mut domain.fields {
+        for (_, field) in Rc::make_mut(fields) {
+            add_enum_aliases(field, types);
+        }
+    }
 }
 pub(super) fn integer_metadata(set: &IntegerSet, member: &str) -> Option<BigInt> {
     match member {
@@ -308,29 +368,41 @@ impl FixedInt {
     }
 }
 
-impl<'a> Domain<'a> {
+impl Domain<'_> {
     pub(super) fn policy_guarantees_all(&self) -> bool {
         self.policy.as_ref().is_some_and(|policy| {
-            matches!(policy.fallback, Some((BoundaryAction::Respawn(_), _)))
-                || !self.stages.has_predicates()
-                    && self.bounds.as_deref().is_some_and(IntegerSet::contiguous)
-                    && policy.underflow.as_ref().is_some_and(|(action, _)| {
-                        matches!(
-                            action,
-                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
-                        )
-                    })
-                    && policy.overflow.as_ref().is_some_and(|(action, _)| {
-                        matches!(
-                            action,
-                            BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
-                        )
-                    })
+            matches!(
+                policy.fallback,
+                Some((BoundaryAction::Respawn(_) | BoundaryAction::Random, _))
+            ) || !self.stages.has_predicates()
+                && self.bounds.as_deref().is_some_and(IntegerSet::contiguous)
+                && policy.underflow.as_ref().is_some_and(|(action, _)| {
+                    matches!(
+                        action,
+                        BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                    )
+                })
+                && policy.overflow.as_ref().is_some_and(|(action, _)| {
+                    matches!(
+                        action,
+                        BoundaryAction::Builtin(_) | BoundaryAction::Respawn(_)
+                    )
+                })
         })
     }
 
     pub(super) fn flow_constraints(&self) -> Vec<String> {
         let mut keys = self.stages.array_rule_keys();
+        // A refinement retains its inherited set stage. Identify that stage,
+        // rather than the end of the chain, so the evidence survives adding
+        // a separate constraint while never proving an unrelated set.
+        for node in
+            std::iter::successors(self.stages.tail.as_deref(), |node| node.previous.as_deref())
+        {
+            if matches!(node.stage, ValidationStage::Set(..)) {
+                keys.push(format!("set:{node:p}"));
+            }
+        }
         if self.integer.is_some() || self.float.is_some() {
             if let Some(structure) = &self.structure {
                 keys.push(format!("scalar:{structure}"));
@@ -344,7 +416,7 @@ impl<'a> Domain<'a> {
     pub(super) fn array(element: Self) -> Self {
         let ty = Type::Array(ArrayType::of(element.ty));
         Self {
-            element: Some(Arc::new(element)),
+            element: Some(Rc::new(element)),
             ..Self::plain(ty, None)
         }
     }
@@ -376,7 +448,11 @@ impl<'a> Domain<'a> {
             name: None,
             fields: None,
             variants: None,
+            enum_weights: None,
+            enum_names: Arc::new(vec![]),
             enum_origin: None,
+            family_members: None,
+            family_root: None,
             structure: None,
             stages,
             post_predicate_constraints: false,
@@ -408,13 +484,16 @@ impl<'a> Domain<'a> {
             || self.name != other.name
             || self.structure != other.structure
             || self.variants != other.variants
+            || self.enum_weights != other.enum_weights
             || self.enum_origin != other.enum_origin
+            || self.family_root != other.family_root
             || self.bounds != other.bounds
             || self.rational != other.rational
             || self.integer.is_some() != other.integer.is_some()
             || self.float.is_some() != other.float.is_some()
             || self.post_predicate_constraints != other.post_predicate_constraints
             || !self.stages.same_predicates(&other.stages)
+            || !self.stages.same_sets(&other.stages)
             || !self.text.same_structure(&other.text)
         {
             return false;
@@ -457,6 +536,9 @@ impl<'a> Domain<'a> {
             if self.stages.predicate_ids().any(|at| !known.contains(&at)) {
                 return Ok(false);
             }
+        }
+        if self.stages.has_sets() && !self.stages.shares_chain(&actual.stages) {
+            return Ok(false);
         }
         if self.correction.is_some() || self.policy_guarantees_all() {
             return Ok(true);
@@ -555,6 +637,7 @@ pub(super) fn resolve<'a>(
 
 // Account for work over interval boundaries, never over individual values.
 // Aliases share immutable sets, including when scopes fork.
+#[derive(Clone)]
 pub(super) struct Budget {
     remaining: usize,
     record_layouts: HashMap<Vec<(String, Type)>, usize>,
@@ -940,12 +1023,53 @@ fn combine<'a>(
     op: SetOp,
     at: Span,
     budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
 ) -> Result<Domain<'a>> {
-    if a.stages.has_predicates() || b.stages.has_predicates() {
-        return Err(at.gap("set expressions with predicates"));
-    }
-    if a.ty != b.ty {
+    let compatible = match (a.ty, b.ty) {
+        (Type::Array(_), Type::Array(_)) => a
+            .element
+            .as_ref()
+            .zip(b.element.as_ref())
+            .is_some_and(|(left, right)| left.same_component(right)),
+        (Type::Record(_), Type::Record(_)) => {
+            a.fields
+                .as_ref()
+                .zip(b.fields.as_ref())
+                .is_some_and(|(left, right)| {
+                    left.len() == right.len()
+                        && left.iter().zip(right.iter()).all(
+                            |((left_name, left), (right_name, right))| {
+                                left_name == right_name && left.same_component(right)
+                            },
+                        )
+                })
+        }
+        (Type::Enum(_), Type::Enum(_)) => a.enum_origin == b.enum_origin,
+        _ => a.ty == b.ty,
+    };
+    if !compatible {
         return Err(at.error(DiagnosticCode::WrongType, "incompatible set operands"));
+    }
+    finite::zero_invariant(&a, functions, at, budget)?;
+    finite::zero_invariant(&b, functions, at, budget)?;
+    if a.stages.has_predicates()
+        || b.stages.has_predicates()
+        || !matches!(a.ty, Type::Int | Type::Char | Type::Rational)
+    {
+        budget.charge_domain(a.stages.len + b.stages.len + 1, at)?;
+        let mut result = Domain::plain(a.ty, a.width.filter(|_| a.width == b.width));
+        result.element = a.element.clone();
+        result.fields = a.fields.clone();
+        result.variants = a.variants.clone();
+        result.enum_weights = a.enum_weights.clone();
+        result.enum_names = a.enum_names.clone();
+        result.enum_origin = a.enum_origin;
+        result.annotation = a.annotation;
+        result.stages = ValidationStages::default();
+        result
+            .stages
+            .push(ValidationStage::Set(op, Rc::new(a), Rc::new(b)));
+        return Ok(result);
     }
     if a.ty == Type::Rational {
         let all = RationalSet::all();
@@ -1002,7 +1126,11 @@ fn combine<'a>(
         element: None,
         fields: None,
         variants: None,
+        enum_weights: None,
+        enum_names: Arc::new(vec![]),
         enum_origin: None,
+        family_members: None,
+        family_root: None,
         structure: Some(
             format!(
                 "combine:{}:{}:{}",
@@ -1027,6 +1155,9 @@ fn combine<'a>(
 fn excludes_nan(domain: &Domain<'_>, at: Span, budget: &mut Budget) -> Result<bool> {
     let nan = Value::Float(crate::Binary64::new(f64::NAN));
     let functions = predicates::ClosedFunctions::default();
+    if domain.stages.has_sets() {
+        return Ok(finite::admits(&nan, domain, &functions, at, budget)? == Some(false));
+    }
     let stages = domain.stages.ordered(at, budget)?;
     // Every explicit float range excludes NaN, regardless of predicate order.
     if stages
@@ -1188,6 +1319,22 @@ pub(super) fn domain<'a>(
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
 ) -> Option<Domain<'a>> {
+    domain_with_functions(
+        types,
+        expr,
+        errors,
+        budget,
+        &predicates::ClosedFunctions::default(),
+    )
+}
+
+pub(super) fn domain_with_functions<'a>(
+    types: &Types<'a>,
+    expr: &TypeExpr<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
+) -> Option<Domain<'a>> {
     let mut stack = Vec::new();
     for part in &expr.0 {
         if budget.exhausted.is_some() {
@@ -1204,7 +1351,9 @@ pub(super) fn domain<'a>(
                         field
                             .ty
                             .as_ref()
-                            .and_then(|ty| domain(types, ty, errors, budget))
+                            .and_then(|ty| {
+                                domain_with_functions(types, ty, errors, budget, functions)
+                            })
                             .map(|d| (field.name.0, d))
                     })
                     .collect::<Option<Vec<_>>>();
@@ -1214,9 +1363,13 @@ pub(super) fn domain<'a>(
                     name: None,
                     annotation: Some(*at),
                     element: None,
-                    fields: Some(Arc::new(fields)),
+                    fields: Some(Rc::new(fields)),
                     variants: None,
+                    enum_weights: None,
+                    enum_names: Arc::new(vec![]),
                     enum_origin: None,
+                    family_members: None,
+                    family_root: None,
                     structure: None,
                     stages: Default::default(),
                     post_predicate_constraints: false,
@@ -1229,7 +1382,7 @@ pub(super) fn domain<'a>(
                     text: Default::default(),
                 })
             }
-            TypePart::Enum(variants, at) => {
+            TypePart::Enum(variants, weights, at) => {
                 let mut seen = HashMap::new();
                 for variant in variants {
                     if let Some(first) = seen.insert(variant.0, variant.1) {
@@ -1252,7 +1405,11 @@ pub(super) fn domain<'a>(
                     element: None,
                     fields: None,
                     variants: Some(Arc::new(variants.iter().map(|variant| variant.0).collect())),
+                    enum_weights: Some(Arc::new(weights.clone())),
+                    enum_names: Arc::new(vec![]),
                     enum_origin: Some(at.0),
+                    family_members: None,
+                    family_root: None,
                     structure: None,
                     stages: Default::default(),
                     post_predicate_constraints: false,
@@ -1265,25 +1422,27 @@ pub(super) fn domain<'a>(
                     policy: None,
                 })
             }
-            TypePart::Array(element, at, constraint) => domain(types, element, errors, budget)
-                .and_then(|element| {
-                    let mut array = Domain::array(element);
-                    array.annotation = Some(*at);
-                    if let Some(constraint) = constraint {
-                        record(
-                            errors,
-                            array_domain(array, constraint.as_ref(), *at, budget),
-                        )
-                        .flatten()
-                    } else {
-                        Some(array)
-                    }
-                }),
+            TypePart::Array(element, at, constraint) => domain_with_functions(
+                types, element, errors, budget, functions,
+            )
+            .and_then(|element| {
+                let mut array = Domain::array(element);
+                array.annotation = Some(*at);
+                if let Some(constraint) = constraint {
+                    record(
+                        errors,
+                        array_domain(array, constraint.as_ref(), *at, budget),
+                    )
+                    .flatten()
+                } else {
+                    Some(array)
+                }
+            }),
             TypePart::Combine(op, at) => {
                 let b = stack.pop().unwrap();
                 let a: Option<Domain> = stack.pop().unwrap();
                 a.zip(b)
-                    .and_then(|(a, b)| record(errors, combine(a, b, *op, *at, budget)))
+                    .and_then(|(a, b)| record(errors, combine(a, b, *op, *at, budget, functions)))
             }
         };
         stack.push(value);
@@ -1296,14 +1455,30 @@ fn declared<'a>(
     d: &Decl<'a>,
     errors: &mut Vec<Diagnostic>,
     budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
 ) -> Option<Domain<'a>> {
-    let mut ty = domain(types, &d.ty, errors, budget)?;
+    let mut ty = domain_with_functions(types, &d.ty, errors, budget, functions)?;
+    if let Some(names) = &d.family_members {
+        ty.family_members = validate_family(types, names, d.name, errors, budget, functions);
+        ty.family_members.as_ref()?;
+        ty.family_root = Some(d.name.0);
+    }
+    if ty.family_members.is_some()
+        && d.family_members.is_none()
+        && (d.policy.is_some() || d.correction.is_some())
+    {
+        errors.push(d.name.1.error(
+            DiagnosticCode::InvalidPolicy,
+            "a family refinement cannot declare a boundary policy",
+        ));
+        return None;
+    }
     ty.name = Some(d.name.0);
     if matches!(ty.ty, Type::Record(_)) {
         ty.ty = Type::Record(d.name.1.0);
     }
     if matches!(ty.ty, Type::Enum(_)) {
-        ty.ty = Type::Enum(d.name.1.0);
+        Arc::make_mut(&mut ty.enum_names).push(d.name.0);
     }
     if let Some(predicate) = &d.predicate {
         ty.stages
@@ -1351,6 +1526,192 @@ fn declared<'a>(
     Some(ty)
 }
 
+fn validate_family<'a>(
+    types: &Types<'a>,
+    names: &[Name<'a>],
+    family: Name<'a>,
+    errors: &mut Vec<Diagnostic>,
+    budget: &mut Budget,
+    functions: &predicates::ClosedFunctions<'a>,
+) -> Option<Rc<Vec<(Name<'a>, Domain<'a>)>>> {
+    let mut members: Vec<(Name<'a>, Domain<'a>)> = Vec::with_capacity(names.len());
+    let mut indices = HashMap::new();
+    let mut first = HashMap::new();
+    for &name in names {
+        if let Some(&prior) = first.get(name.0) {
+            errors.push(
+                name.1
+                    .error(DiagnosticCode::DuplicateBinding, "duplicate family member")
+                    .related(prior, "first member"),
+            );
+            return None;
+        }
+        first.insert(name.0, name.1);
+        let mut member = types.get(name.0).and_then(Option::as_ref)?.clone();
+        if member.ty != Type::Int || member.family_members.is_some() {
+            errors.push(name.1.error(
+                DiagnosticCode::InvalidDeclaration,
+                "family members require nonempty integer domains",
+            ));
+            return None;
+        }
+        // A set involving a predicate has no interval envelope. Its finite
+        // admitted values still provide an exact routing boundary.
+        if member.bounds.is_none()
+            || member.stages.has_predicates()
+            || member.integer.is_some()
+            || member.stages.has_sets()
+        {
+            match record(
+                errors,
+                finite::values(&member, functions, name.1, budget, true),
+            )? {
+                Some(values) if !values.is_empty() => {
+                    if member.bounds.is_none() {
+                        let points = values
+                            .into_iter()
+                            .map(|value| match value {
+                                Value::Int(value) => Some((value.clone(), value)),
+                                _ => None,
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        member.bounds = Some(Arc::new(IntegerSet::from_intervals(points)));
+                    }
+                }
+                Some(_) => {
+                    errors.push(name.1.error(
+                        DiagnosticCode::InvalidDeclaration,
+                        "family members must admit at least one value",
+                    ));
+                    return None;
+                }
+                None => {
+                    errors.push(name.1.error(
+                        DiagnosticCode::MissingEvidence,
+                        "cannot establish a nonempty family member",
+                    ));
+                    return None;
+                }
+            }
+        }
+        if member
+            .bounds
+            .as_ref()
+            .is_none_or(|bounds| bounds.cardinality() == Some(BigInt::ZERO))
+        {
+            errors.push(name.1.error(
+                DiagnosticCode::InvalidDeclaration,
+                "family members require nonempty integer domains",
+            ));
+            return None;
+        }
+        if let Some((_, prior)) = members.first() {
+            if member.width != prior.width {
+                errors.push(name.1.error(
+                    DiagnosticCode::InvalidDeclaration,
+                    "family members require the same integer primitive",
+                ));
+                return None;
+            }
+        }
+        for (earlier, previous) in &members {
+            let overlap = member
+                .bounds
+                .as_ref()
+                .unwrap()
+                .intersection(previous.bounds.as_ref().unwrap());
+            budget
+                .charge_domain(overlap.cost(), name.1)
+                .map_err(|error| errors.push(error))
+                .ok()?;
+            let intersects = if overlap.cardinality() == Some(BigInt::ZERO) {
+                false
+            } else if member.stages.has_predicates()
+                || previous.stages.has_predicates()
+                || member.stages.has_sets()
+                || previous.stages.has_sets()
+                || member.integer.is_some()
+                || previous.integer.is_some()
+            {
+                let actual = record(
+                    errors,
+                    finite::values(&member, functions, name.1, budget, true),
+                )?;
+                let earlier_values = record(
+                    errors,
+                    finite::values(previous, functions, earlier.1, budget, true),
+                )?;
+                let (Some(actual), Some(earlier_values)) = (actual, earlier_values) else {
+                    errors.push(name.1.error(
+                        DiagnosticCode::MissingEvidence,
+                        "cannot establish disjoint family member domains",
+                    ));
+                    return None;
+                };
+                actual.iter().any(|value| earlier_values.contains(value))
+            } else {
+                true
+            };
+            if intersects {
+                errors.push(name.1.error(
+                    DiagnosticCode::InvalidDeclaration,
+                    format!("family members '{}' and '{}' overlap", earlier.0, name.0),
+                ));
+                return None;
+            }
+        }
+        indices.insert(name.0, members.len());
+        members.push((name, member));
+    }
+    let mut edges = vec![Vec::new(); members.len()];
+    for (index, (_, member)) in members.iter().enumerate() {
+        let Some(policy) = &member.policy else {
+            continue;
+        };
+        for (action, span) in policy.underflow.iter().chain(policy.overflow.iter()) {
+            let BoundaryAction::Evolve(target) = action else {
+                continue;
+            };
+            let Some(&to) = indices.get(target.0) else {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    format!(
+                        "transition target '{}' is not in family '{}'",
+                        target.0, family.0
+                    ),
+                ));
+                return None;
+            };
+            if to == index {
+                errors.push(span.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "a transition must change family member",
+                ));
+                return None;
+            }
+            edges[index].push(to);
+            edges[to].push(index);
+        }
+    }
+    let mut seen = vec![false; members.len()];
+    let mut stack = vec![0];
+    while let Some(index) = stack.pop() {
+        if seen[index] {
+            continue;
+        }
+        seen[index] = true;
+        stack.extend(edges[index].iter().copied());
+    }
+    if seen.contains(&false) {
+        errors.push(family.1.error(
+            DiagnosticCode::InvalidDeclaration,
+            "family transition graph must be connected",
+        ));
+        return None;
+    }
+    Some(Rc::new(members))
+}
+
 pub(super) fn declarations<'a>(
     file: &File<'a>,
     errors: &mut Vec<Diagnostic>,
@@ -1358,6 +1719,7 @@ pub(super) fn declarations<'a>(
     invalid_types: &HashSet<&'a str>,
     require_entry: bool,
 ) -> Types<'a> {
+    let closed_functions = predicates::closed_functions(file);
     let mut index: HashMap<&str, &Decl> = HashMap::new();
     let mut types: Types<'a> = invalid_types.iter().map(|&name| (name, None)).collect();
     for decl in &file.decls {
@@ -1473,7 +1835,7 @@ pub(super) fn declarations<'a>(
     order.sort_by_key(|&i| types.contains_key(file.decls[i].name.0));
     for (position, &i) in order.iter().enumerate() {
         let d = &file.decls[i];
-        let ty = declared(&types, d, errors, budget);
+        let ty = declared(&types, d, errors, budget, &closed_functions);
         if let Some(span) = budget.exhausted {
             // Forward references change traversal order. Pending declarations
             // and the entry body may still have earlier phase-four failures.
@@ -1487,6 +1849,89 @@ pub(super) fn declarations<'a>(
             break;
         }
         types.entry(d.name.0).or_insert(ty);
+    }
+    // Validate whole-type random policies after every declaration has been
+    // resolved, so predicate references to forward enum aliases work too.
+    let mut invalid_random = Vec::new();
+    for decl in &file.decls {
+        let Some((BoundaryAction::Random, at)) = decl
+            .policy
+            .as_ref()
+            .and_then(|policy| policy.fallback.as_ref())
+        else {
+            continue;
+        };
+        let Some(domain) = types.get(decl.name.0).and_then(Option::as_ref) else {
+            continue;
+        };
+        let plain_int = domain.ty == Type::Int
+            && domain.integer.is_none()
+            && !domain.stages.has_predicates()
+            && !domain.stages.has_sets();
+        let plain_bool =
+            domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets();
+        let eligible = if plain_int {
+            domain
+                .bounds
+                .as_deref()
+                .and_then(IntegerSet::minimum)
+                .is_some()
+        } else if plain_bool {
+            true
+        } else {
+            let mut domain = domain.clone();
+            add_enum_aliases(&mut domain, &types);
+            match finite::values(&domain, &closed_functions, *at, budget, true) {
+                Ok(Some(values)) => !values.is_empty() && !values.iter().any(finite::contains_nan),
+                Ok(None) => {
+                    errors.push(at.error(
+                        if finite::missing_finite_evidence(&domain) {
+                            DiagnosticCode::MissingEvidence
+                        } else {
+                            DiagnosticCode::InvalidDomain
+                        },
+                        "random correction requires a proven nonempty finite domain",
+                    ));
+                    invalid_random.push(decl.name.0);
+                    continue;
+                }
+                Err(error) => {
+                    errors.push(error);
+                    invalid_random.push(decl.name.0);
+                    continue;
+                }
+            }
+        };
+        if !eligible {
+            errors.push(at.error(
+                DiagnosticCode::InvalidDomain,
+                "random correction requires a proven nonempty finite domain",
+            ));
+            invalid_random.push(decl.name.0);
+        }
+    }
+    for name in invalid_random {
+        types.insert(name, None);
+    }
+    for decl in &file.decls {
+        let Some(policy) = &decl.policy else { continue };
+        for (action, at) in policy.underflow.iter().chain(policy.overflow.iter()) {
+            let BoundaryAction::Evolve(target) = action else {
+                continue;
+            };
+            let belongs_to_family = file.decls.iter().any(|family| {
+                family.family_members.as_ref().is_some_and(|members| {
+                    members.iter().any(|name| name.0 == decl.name.0)
+                        && members.iter().any(|name| name.0 == target.0)
+                })
+            });
+            if !belongs_to_family {
+                errors.push(at.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "evolve requires a valid family containing source and target",
+                ));
+            }
+        }
     }
     if require_entry
         && file.main.is_none()
@@ -1794,6 +2239,72 @@ impl<'a> Checker<'a> {
                 }
                 combined.map_or_else(|| self.constant(at, Value::Bool(true)), Ok)
             }
+            ValidationStage::Set(op, left, right) => {
+                let lhs = self.membership(at, value, left.as_ref().clone())?.id;
+                let needed = match op {
+                    SetOp::Union => matches!(self.fact(lhs), Value::Bool(false)),
+                    SetOp::Intersection | SetOp::Difference => {
+                        matches!(self.fact(lhs), Value::Bool(true))
+                    }
+                };
+                let branch = self.mark(
+                    at,
+                    Inst::Branch(
+                        lhs,
+                        Edge {
+                            target: 0,
+                            args: vec![],
+                        },
+                        Edge {
+                            target: 0,
+                            args: vec![],
+                        },
+                    ),
+                );
+                let rhs_block = self.mark(at, Inst::Block);
+                let was_skipped = self.skipped;
+                let was_speculative = self.speculative_set_rhs;
+                self.skipped |= !needed && value.knowledge != Knowledge::TypeOnly;
+                self.speculative_set_rhs |= !needed;
+                let rhs_result = self.membership(at, value, right.as_ref().clone());
+                self.speculative_set_rhs = was_speculative;
+                self.skipped = was_skipped;
+                let rhs = rhs_result?.id;
+                let rhs = if matches!(op, SetOp::Difference) {
+                    self.apply(at, Op::Not, vec![rhs])?
+                } else {
+                    rhs
+                };
+                let fact = if needed {
+                    self.fact(rhs).clone()
+                } else {
+                    self.fact(lhs).clone()
+                };
+                let join = self.program.0.len() + 1;
+                self.mark(
+                    at,
+                    Inst::Jump(Edge {
+                        target: join,
+                        args: vec![rhs],
+                    }),
+                );
+                self.mark(at, Inst::Block);
+                let take_rhs = Edge {
+                    target: rhs_block,
+                    args: vec![],
+                };
+                let skip_rhs = Edge {
+                    target: join,
+                    args: vec![lhs],
+                };
+                self.program.0[branch].inst = match op {
+                    SetOp::Union => Inst::Branch(lhs, skip_rhs, take_rhs),
+                    SetOp::Intersection | SetOp::Difference => {
+                        Inst::Branch(lhs, take_rhs, skip_rhs)
+                    }
+                };
+                self.push(at, Inst::Param, Some(fact))
+            }
             ValidationStage::Predicate(predicate_at, predicate) => {
                 self.predicate_test(*predicate_at, value, domain, predicate)
             }
@@ -1877,71 +2388,116 @@ impl<'a> Checker<'a> {
         member: Name<'a>,
         span: Span,
     ) -> Option<Candidate<'a>> {
-        let d = record(&mut self.errors, resolve(&self.types, name))??;
-        if let Type::Enum(_) = d.ty {
-            if member.0 == "size" {
-                let Some(size) = d.variants.as_ref().map(|variants| variants.len()) else {
-                    return self.unsupported(member.1, "enum metadata");
-                };
-                let result = self.constant(span, Value::Int(size.into()));
-                return Some(Candidate {
-                    id: record(&mut self.errors, result)?,
-                    width: None,
-                    name: None,
-                    knowledge: Knowledge::Constant,
-                    pending: false,
-                });
-            }
+        let mut d = record(&mut self.errors, resolve(&self.types, name))??;
+        add_enum_aliases(&mut d, &self.types);
+        if matches!(d.ty, Type::Enum(_)) && member.0 != "size" {
             self.errors.push(member.1.error(
                 DiagnosticCode::InvalidDomain,
                 format!("enum '{}' has no {} metadata", name.0, member.0),
             ));
             return None;
         }
-        if d.ty == Type::Rational {
-            if d.stages.has_predicates() {
-                return self.unsupported(member.1, "metadata with predicates");
+        let has_set = d.stages.has_sets();
+        let shortcut = if !d.stages.has_predicates() && !has_set {
+            match d.ty {
+                Type::Int if d.integer.is_none() => {
+                    let set = d.bounds.as_deref();
+                    if member.0 == "size" {
+                        if let Some(set) = set {
+                            record(
+                                &mut self.errors,
+                                self.budget.charge_domain(set.cost(), member.1),
+                            )?;
+                        }
+                    }
+                    set.and_then(|set| integer_metadata(set, member.0))
+                        .map(Value::Int)
+                }
+                Type::Rational => d.rational.as_ref().and_then(|set| set.metadata(member.0)),
+                Type::Char => {
+                    let all = IntegerSet::from_intervals(vec![(0.into(), 0x10f7ffu32.into())]);
+                    let set = d.bounds.as_deref().unwrap_or(&all);
+                    integer_metadata(set, member.0).map(|n| {
+                        if member.0 == "size" {
+                            Value::Int(n)
+                        } else {
+                            Value::Char(crate::ir::rank_char(&n))
+                        }
+                    })
+                }
+                Type::Enum(_) if member.0 == "size" => {
+                    d.variants.as_ref().map(|v| Value::Int(v.len().into()))
+                }
+                _ => None,
             }
-            let result = d.rational.as_ref().and_then(|set| set.metadata(member.0));
-            let Some(value) = result else {
+        } else {
+            None
+        };
+        let value = if let Some(value) = shortcut {
+            value
+        } else {
+            let functions = self.predicate_functions.clone();
+            let values = record(
+                &mut self.errors,
+                finite::values(
+                    &d,
+                    &functions,
+                    member.1,
+                    &mut self.budget,
+                    member.0 != "size",
+                ),
+            )?;
+            let Some(values) = values else {
+                let code = if finite::missing_finite_evidence(&d) {
+                    DiagnosticCode::MissingEvidence
+                } else {
+                    DiagnosticCode::InvalidDomain
+                };
                 self.errors.push(member.1.error(
-                    DiagnosticCode::InvalidDomain,
-                    format!("{} has no {} for this domain", name.0, member.0),
+                    code,
+                    format!("{} has no proven {} for this domain", name.0, member.0),
                 ));
                 return None;
             };
-            let reg = self.constant(span, value);
-            return Some(Candidate {
-                id: record(&mut self.errors, reg)?,
-                width: None,
-                name: if member.0 == "size" { None } else { d.name },
-                knowledge: Knowledge::Constant,
-                pending: false,
-            });
-        }
-        if d.ty != Type::Int {
-            return self.unsupported(member.1, "non-integer metadata");
-        }
-        let set = d.integer.is_none().then_some(d.bounds.as_deref()).flatten();
-        if member.0 == "size" {
-            if let Some(set) = set {
-                record(
-                    &mut self.errors,
-                    self.budget.charge_domain(set.cost(), member.1),
-                )?;
+            match member.0 {
+                "size" => {
+                    if values.iter().any(finite::contains_nan) {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidDomain,
+                            "size requires equality on admitted values",
+                        ));
+                        return None;
+                    }
+                    Value::Int(values.len().into())
+                }
+                "min" | "max" => {
+                    if !finite::orderable(&d) || values.iter().any(finite::contains_nan) {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidDomain,
+                            "extremum requires an ordered domain",
+                        ));
+                        return None;
+                    }
+                    let Some(value) = finite::extremum(&values, &d, member.0 == "min") else {
+                        self.errors.push(member.1.error(
+                            DiagnosticCode::InvalidDomain,
+                            "empty domain has no extremum",
+                        ));
+                        return None;
+                    };
+                    value
+                }
+                _ => unreachable!("metadata name validated by parser"),
             }
-        }
-        let value = set.and_then(|set| integer_metadata(set, member.0));
-        let Some(n) = value else {
-            self.errors.push(member.1.error(
-                DiagnosticCode::InvalidDomain,
-                format!("{} has no {} for this domain", name.0, member.0),
-            ));
-            return None;
         };
-        let result = self.constant(span, Value::Int(n));
+        let result = self.emit_value(span, &value);
+        let id = record(&mut self.errors, result)?;
+        self.metadata_values.insert(span, value);
+        if matches!(d.ty, Type::Array(_) | Type::Record(_)) {
+            self.aggregate_domains.insert(id, d.clone());
+        }
         Some(Candidate {
-            id: record(&mut self.errors, result)?,
+            id,
             width: d.width.filter(|_| member.0 != "size"),
             name: if member.0 == "size" { None } else { d.name },
             knowledge: Knowledge::Constant,
@@ -2045,6 +2601,29 @@ impl<'a> Checker<'a> {
         v: Candidate<'a>,
         d: Domain<'a>,
     ) -> Result<Candidate<'a>> {
+        if d.stages.has_sets() {
+            let source = self.aggregate_domains.get(&v.id).cloned().or_else(|| {
+                v.name
+                    .and_then(|name| self.types.get(name).cloned().flatten())
+            });
+            let compatible = source
+                .as_ref()
+                .is_some_and(|source| membership_compatible(&d, source));
+            if self.fact(v.id).ty() != d.ty && !compatible {
+                return Err(at.error(
+                    DiagnosticCode::WrongType,
+                    "membership requires compatible base types",
+                ));
+            }
+            let id = self.validation_stages(at, v, &d, None)?;
+            return Ok(Candidate {
+                id,
+                width: None,
+                name: None,
+                knowledge: v.knowledge,
+                pending: false,
+            });
+        }
         if let Type::Array(expected) = d.ty {
             let target = d.element.as_ref().ok_or_else(|| {
                 at.error(

@@ -6,7 +6,7 @@
 
 ## Supported Versions
 
-Compiler v0.3.0 is published for seven Linux, macOS and Windows targets. Compiler v0.4.0 is a release candidate until its tag and complete package set are published. We welcome reports against `main`, `release/v0.4.0` and candidate artifacts. Include the commit to identify a development build precisely.
+Compiler v0.4.0 is published for seven Linux, macOS and Windows targets. Compiler v0.5.0 is a release candidate until its tag and complete package set are published. We welcome reports against `main`, `release/v0.5.0` and candidate artifacts. Include the commit to identify a development build precisely.
 
 The security fix target is the latest published compiler patch, excluding prereleases. We make no backport commitment for older patches. The [language edition v0.3.0](docs/language-specification.md) has separate versioning. A specification tag or CI artifact does not qualify as a compiler release.
 
@@ -48,6 +48,8 @@ Treat source files, build scripts and executables as separate inputs. Check the 
 The [CI policy](docs/ci-security.md) covers locked dependencies, `cargo-deny`, pinned Action commits and job permissions. [Release controls](docs/release.md#github-release-controls) require checks and manual publication approval. Dependabot version updates and scheduled advisory checks start only after their respective configurations reach `main`. A passing PR check does not establish that either schedule has run. The [release guide](docs/release.md#sbom-coverage) describes the SBOM's coverage and object attribution limits.
 
 ## Release Verification
+
+For v0.4.0 and later seven-target releases, follow [native release verification](docs/release.md#verify-a-native-release). The commands below apply to the earlier single-archive v0.1.0 release.
 
 Use the [GitHub release](https://github.com/Saku0512/Kakoi/releases) for the intended compiler tag in **Saku0512/Kakoi**. Compare the tag’s commit with `revision` in the attached `candidate.json`. For `v0.1.0`, check that `compiler` is `0.1.0` and `target` is `x86_64-unknown-linux-gnu`. Stop if anything differs or is missing.
 

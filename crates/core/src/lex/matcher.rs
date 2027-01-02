@@ -115,6 +115,12 @@ enum State {
     Split(usize, usize),
 }
 
+pub(crate) struct CompiledPattern {
+    states: Vec<State>,
+    start: usize,
+    cost: usize,
+}
+
 enum Task {
     Eval(usize),
     AlternativeRight(usize, usize),
@@ -252,6 +258,15 @@ fn accepts(atom: &PatternAtom, ch: char) -> bool {
 }
 
 impl Pattern {
+    pub(crate) fn compile_for_runtime(&self) -> Result<CompiledPattern, PatternLimit> {
+        let mut work = MAX_WORK;
+        let (states, start) = compile(self, &mut work)?;
+        Ok(CompiledPattern {
+            states,
+            start,
+            cost: MAX_WORK - work,
+        })
+    }
     /// Match the complete Unicode scalar sequence. Exhausting the work or
     /// state limit returns an incomplete result rather than a mismatch.
     pub fn is_match(&self, text: &str) -> Result<bool, PatternLimit> {
@@ -265,32 +280,48 @@ impl Pattern {
         work: &mut usize,
     ) -> Result<bool, PatternLimit> {
         let (states, start) = compile(self, work)?;
-        let mut active = Vec::new();
-        let mut seen = vec![0; states.len()];
-        let mut generation = 1;
-        closure(&states, start, &mut seen, generation, &mut active, work)?;
-        for ch in text.chars() {
-            let mut next = Vec::new();
-            generation += 1;
-            for id in active {
-                if let State::Consume(atom, target) = &states[id] {
-                    let cost = match atom.as_ref() {
-                        PatternAtom::Class { ranges, .. } => 1 + ranges.len(),
-                        _ => 1,
-                    };
-                    *work = work.checked_sub(cost).ok_or(PatternLimit)?;
-                    if accepts(atom, ch) {
-                        closure(&states, *target, &mut seen, generation, &mut next, work)?;
-                    }
+        match_states(&states, start, text, work)
+    }
+}
+
+impl CompiledPattern {
+    pub(crate) fn is_match(&self, text: &str) -> Result<bool, PatternLimit> {
+        let mut work = MAX_WORK.checked_sub(self.cost).ok_or(PatternLimit)?;
+        match_states(&self.states, self.start, text, &mut work)
+    }
+}
+
+fn match_states(
+    states: &[State],
+    start: usize,
+    text: &str,
+    work: &mut usize,
+) -> Result<bool, PatternLimit> {
+    let mut active = Vec::new();
+    let mut seen = vec![0; states.len()];
+    let mut generation = 1;
+    closure(states, start, &mut seen, generation, &mut active, work)?;
+    for ch in text.chars() {
+        let mut next = Vec::new();
+        generation += 1;
+        for id in active {
+            if let State::Consume(atom, target) = &states[id] {
+                let cost = match atom.as_ref() {
+                    PatternAtom::Class { ranges, .. } => 1 + ranges.len(),
+                    _ => 1,
+                };
+                *work = work.checked_sub(cost).ok_or(PatternLimit)?;
+                if accepts(atom, ch) {
+                    closure(states, *target, &mut seen, generation, &mut next, work)?;
                 }
             }
-            if next.is_empty() {
-                return Ok(false);
-            }
-            active = next;
         }
-        Ok(active.iter().any(|&id| matches!(states[id], State::Accept)))
+        if next.is_empty() {
+            return Ok(false);
+        }
+        active = next;
     }
+    Ok(active.iter().any(|&id| matches!(states[id], State::Accept)))
 }
 
 #[cfg(test)]
@@ -347,6 +378,26 @@ mod tests {
             Err(PatternLimit)
         );
         assert_eq!(pattern("(a|aa)*b").is_match(&"a".repeat(2_000)), Ok(false));
+    }
+
+    #[test]
+    fn compiled_pattern_preserves_match_and_work_limits() {
+        for expression in ["a*", "(ab|c){1,3}", "[^a-z]+"] {
+            let pattern = pattern(expression);
+            let compiled = pattern.compile_for_runtime().unwrap();
+            for text in ["", "abc", "猫🌙", &"a".repeat(1_500_000)] {
+                assert_eq!(
+                    compiled.is_match(text),
+                    pattern.is_match(text),
+                    "{expression}"
+                );
+            }
+        }
+        assert!(
+            pattern("a{999999999999999999999}")
+                .compile_for_runtime()
+                .is_err()
+        );
     }
 
     #[test]

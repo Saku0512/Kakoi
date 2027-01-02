@@ -3,6 +3,7 @@ mod arrays;
 mod blocks;
 mod control;
 mod domains;
+mod families;
 mod flow;
 mod functions;
 mod loops;
@@ -89,6 +90,11 @@ impl<'a> Scopes<'a> {
         self.current().insert(name, local);
     }
 }
+enum DrawPlan {
+    Scalar(Population, Value),
+    Catalog(Vec<Value>, Option<Vec<BigInt>>),
+}
+
 struct Checker<'a> {
     module: bool,
     terminated: bool,
@@ -102,6 +108,7 @@ struct Checker<'a> {
     recover_gaps: bool,
     gap: Option<Diagnostic>,
     skipped: bool,
+    speculative_set_rhs: bool,
     scope_budget: usize,
     ranks: usize,
     // Remaining rank budget at the last visit to each assignment.
@@ -112,6 +119,7 @@ struct Checker<'a> {
     // diagnostic. An incomplete rank may revisit any of these sites.
     flow_sites: HashSet<usize>,
     constants: HashSet<Span>,
+    metadata_values: HashMap<Span, Value>,
     known_guards: HashMap<Span, bool>,
     empty_loops: HashSet<Span>,
     invalid_exprs: HashSet<Span>,
@@ -127,15 +135,17 @@ struct Checker<'a> {
     errors: Vec<Diagnostic>,
     types: Types<'a>,
     functions: HashMap<&'a str, Option<Span>>,
-    predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
+    predicate_functions: Rc<predicates::ClosedFunctions<'a>>,
     locals: Scopes<'a>,
     program: Program,
     // A draw has a type placeholder here. The flow pass owns its payload
     // evidence. KIR always contains the operation, never the placeholder.
     facts: Vec<Option<Value>>,
+    family_origins: HashMap<Reg, Reg>,
     aggregate_domains: HashMap<Reg, Domain<'a>>,
-    index_elements: HashMap<Span, Arc<Domain<'a>>>,
+    index_elements: HashMap<Span, Rc<Domain<'a>>>,
     selections: HashMap<Span, usize>,
+    enum_selections: HashMap<Span, Value>,
     record_orders: HashMap<Span, Vec<usize>>,
     record_membership_sources: HashMap<Span, Domain<'a>>,
     bits: u64,
@@ -176,6 +186,9 @@ impl<'a> Checker<'a> {
         let Node::Record(entries) = &e.node else {
             return self.expr(e);
         };
+        // A field is a destination: finish its write before evaluating the
+        // next entry, so corrections and failures occur in source order.
+        let mut checked_entries = Vec::with_capacity(entries.len());
         let values = entries
             .iter()
             .map(|(name, value)| {
@@ -183,7 +196,21 @@ impl<'a> Checker<'a> {
                     .and_then(|d| d.fields.as_ref())
                     .and_then(|fields| fields.iter().find(|(key, _)| *key == name.0))
                     .map(|(_, field)| field);
-                self.contextual(value, field)
+                let candidate = self.contextual(value, field);
+                let inferred = if expected.is_none() {
+                    candidate.and_then(|candidate| self.infer(candidate))
+                } else {
+                    None
+                };
+                let checked = match (field.or(inferred.as_ref()), candidate) {
+                    (Some(field), Some(candidate)) => {
+                        let result = self.write(Name(name.0, value.span), field, candidate);
+                        record(&mut self.errors, result)
+                    }
+                    _ => None,
+                };
+                checked_entries.push(checked);
+                candidate
             })
             .collect::<Vec<_>>();
         let domain = if let Some(expected) = expected {
@@ -203,9 +230,13 @@ impl<'a> Checker<'a> {
                 name: None,
                 annotation: None,
                 element: None,
-                fields: Some(Arc::new(fields)),
+                fields: Some(Rc::new(fields)),
                 variants: None,
+                enum_weights: None,
+                enum_names: Arc::new(vec![]),
                 enum_origin: None,
+                family_members: None,
+                family_root: None,
                 structure: None,
                 stages: Default::default(),
                 post_predicate_constraints: false,
@@ -242,17 +273,12 @@ impl<'a> Checker<'a> {
             let slot = write_order
                 .as_ref()
                 .map_or(position, |order| order[position]);
-            let (name, field) = &fields[slot];
-            let Some((index, (_, value))) = entries
+            let (name, _) = &fields[slot];
+            let (index, _) = entries
                 .iter()
                 .enumerate()
-                .find(|(_, (entry, _))| entry.0 == *name)
-            else {
-                return None;
-            };
-            let candidate = values[index]?;
-            let result = self.write(Name(*name, value.span), field, candidate);
-            let checked = record(&mut self.errors, result)?;
+                .find(|(_, (entry, _))| entry.0 == *name)?;
+            let checked = checked_entries[index]?;
             knowledge = knowledge.max(checked.knowledge);
             regs[slot] = checked.id;
         }
@@ -371,7 +397,7 @@ impl<'a> Checker<'a> {
     fn new(
         types: Types<'a>,
         functions: HashMap<&'a str, Option<Span>>,
-        predicate_functions: Arc<predicates::ClosedFunctions<'a>>,
+        predicate_functions: Rc<predicates::ClosedFunctions<'a>>,
         errors: Vec<Diagnostic>,
         budget: Budget,
     ) -> Self {
@@ -384,6 +410,7 @@ impl<'a> Checker<'a> {
             recover_gaps: false,
             gap: None,
             skipped: false,
+            speculative_set_rhs: false,
             scope_budget: 1_048_576,
             ranks: 65536,
             reached_writes: HashMap::new(),
@@ -391,6 +418,7 @@ impl<'a> Checker<'a> {
             symbolic: false,
             flow_sites: HashSet::new(),
             constants: HashSet::new(),
+            metadata_values: HashMap::new(),
             known_guards: HashMap::new(),
             empty_loops: HashSet::new(),
             invalid_exprs: HashSet::new(),
@@ -408,9 +436,11 @@ impl<'a> Checker<'a> {
             locals: Scopes::default(),
             program: Program::default(),
             facts: vec![],
+            family_origins: HashMap::new(),
             aggregate_domains: HashMap::new(),
             index_elements: HashMap::new(),
             selections: HashMap::new(),
+            enum_selections: HashMap::new(),
             record_orders: HashMap::new(),
             record_membership_sources: HashMap::new(),
             bits: 0,
@@ -461,26 +491,32 @@ impl<'a> Checker<'a> {
     fn apply(&mut self, span: Span, op: Op, args: Vec<Reg>) -> Result<Reg> {
         let values = args.iter().map(|&id| self.fact(id)).collect::<Vec<_>>();
         let types = values.iter().map(|v| v.ty()).collect::<Vec<_>>();
-        if op.result(&types).is_none() {
+        let Some(result_type) = op.result(&types) else {
             return Err(span.error(
                 DiagnosticCode::InvalidOperation,
                 format!("cannot apply {op:?} to {types:?}"),
             ));
-        }
-        let value = op.eval(&values).map_err(|code| {
-            span.error(
-                DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
-                if code == "ResourceLimit" {
-                    "compiler work budget exceeded"
-                } else {
-                    "division or remainder by zero"
-                },
-            )
-        })?;
+        };
+        let value = match op.eval(&values) {
+            Ok(value) => value,
+            Err("ZeroDivisor") if self.speculative_set_rhs => {
+                Self::placeholder(&Domain::plain(result_type, None))
+            }
+            Err(code) => {
+                return Err(span.error(
+                    DiagnosticCode::from_name(code).unwrap_or(DiagnosticCode::InternalError),
+                    if code == "ResourceLimit" {
+                        "compiler work budget exceeded"
+                    } else {
+                        "division or remainder by zero"
+                    },
+                ));
+            }
+        };
         self.push(span, Inst::Apply(op, args), Some(value))
     }
     fn check_comparison_components(&mut self, span: Span, domain: &Domain<'a>) -> Result<()> {
-        let components = domain.element.iter().map(Arc::as_ref).chain(
+        let components = domain.element.iter().map(Rc::as_ref).chain(
             domain
                 .fields
                 .iter()
@@ -538,14 +574,51 @@ impl<'a> Checker<'a> {
                 name = Some(n)
             }
         }
+        if matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem) {
+            if let Some(family) = name.and_then(|name| {
+                self.types
+                    .get(name)
+                    .and_then(Option::as_ref)
+                    .filter(|domain| domain.family_members.is_some())
+            }) {
+                let tagged = args
+                    .iter()
+                    .filter(|arg| arg.name == family.name)
+                    .collect::<Vec<_>>();
+                if tagged.len() > 1 {
+                    let first = tagged[0];
+                    let first_origin = self
+                        .family_origins
+                        .get(&first.id)
+                        .copied()
+                        .unwrap_or(first.id);
+                    let first_tag = self.family_tag(family, first_origin);
+                    if tagged[1..].iter().any(|arg| {
+                        let other = self.family_origins.get(&arg.id).copied().unwrap_or(arg.id);
+                        other != first_origin
+                            && (first_tag.is_none() || self.family_tag(family, other) != first_tag)
+                    }) {
+                        return Err(span.error(
+                            DiagnosticCode::InvalidOrigin,
+                            "family operands need provably equal origin tags",
+                        ));
+                    }
+                }
+            }
+        }
         let knowledge = args.iter().map(|a| a.knowledge).max().unwrap();
+        let origin = name.and_then(|family| {
+            args.iter()
+                .find(|arg| arg.name == Some(family))
+                .map(|arg| self.family_origins.get(&arg.id).copied().unwrap_or(arg.id))
+        });
         // A variable dividend cannot make a closed nonzero divisor fail
         // on a later rank. A closed zero can still be a flow error.
         if self.symbolic
             && knowledge != Knowledge::Constant
             && matches!(op, Op::Div | Op::Rem)
             && matches!(self.fact(args[1].id).ty(), Type::Int | Type::Rational)
-            && !(args[1].knowledge == Knowledge::Constant && !self.fact(args[1].id).is_zero())
+            && (args[1].knowledge != Knowledge::Constant || self.fact(args[1].id).is_zero())
         {
             self.flow_sites.insert(span.0);
         }
@@ -574,6 +647,9 @@ impl<'a> Checker<'a> {
         if matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge) {
             name = None
         }
+        if let Some(origin) = origin.filter(|_| name.is_some()) {
+            self.family_origins.insert(id, origin);
+        }
         Ok(Candidate {
             id,
             name,
@@ -582,12 +658,272 @@ impl<'a> Checker<'a> {
             knowledge,
         })
     }
+    fn family_route(
+        &mut self,
+        dest: Name<'a>,
+        family: &Domain<'a>,
+        candidate: Candidate<'a>,
+        previous: Option<Reg>,
+    ) -> Result<Candidate<'a>> {
+        let members = family.family_members.as_ref().unwrap();
+        let origin = self
+            .family_origins
+            .get(&candidate.id)
+            .copied()
+            .or(previous)
+            .unwrap_or(candidate.id);
+        let exact_candidate = self.closed_value(candidate.id);
+        let exact_origin = self.closed_value(origin);
+        if exact_candidate.is_none() || exact_origin.is_none() {
+            return self.family_route_dynamic(dest, family, candidate, origin);
+        }
+        let Some(Value::Int(value)) = exact_candidate else {
+            return Err(dest.1.error(
+                DiagnosticCode::WrongType,
+                "family routing requires an integer",
+            ));
+        };
+        self.facts[candidate.id] = Some(Value::Int(value.clone()));
+        let candidate = Candidate {
+            knowledge: Knowledge::Constant,
+            ..candidate
+        };
+        let start = candidate
+            .name
+            .and_then(|name| members.iter().position(|(member, _)| member.0 == name))
+            .or_else(|| self.family_tag(family, origin))
+            .ok_or_else(|| {
+                dest.1.error(
+                    DiagnosticCode::InvalidOperation,
+                    "family update has no starting member",
+                )
+            })?;
+        let mut current = start;
+        let mut visited = vec![false; members.len()];
+        if family.family_root != family.name {
+            let (member_name, member) = &members[current];
+            let mut strict = member.clone();
+            strict.policy = None;
+            strict.correction = None;
+            let checked = self.write(
+                Name(member_name.0, dest.1),
+                &strict,
+                Candidate {
+                    name: None,
+                    pending: false,
+                    ..candidate
+                },
+            )?;
+            return self.write(
+                dest,
+                family,
+                Candidate {
+                    name: family.name,
+                    pending: false,
+                    ..checked
+                },
+            );
+        }
+        loop {
+            if visited[current] {
+                return Err(dest.1.error(
+                    DiagnosticCode::InvalidCorrection,
+                    "family transition revisits a member",
+                ));
+            }
+            visited[current] = true;
+            let (member_name, member) = &members[current];
+            let mut strict = member.clone();
+            strict.policy = None;
+            strict.correction = None;
+            if member
+                .bounds
+                .as_ref()
+                .is_some_and(|bounds| bounds.contains(&value))
+            {
+                let checked = self.write(
+                    Name(member_name.0, dest.1),
+                    &strict,
+                    Candidate {
+                        name: None,
+                        pending: false,
+                        ..candidate
+                    },
+                )?;
+                return self.write(
+                    dest,
+                    family,
+                    Candidate {
+                        name: family.name,
+                        pending: false,
+                        ..checked
+                    },
+                );
+            }
+            let bounds = member.bounds.as_ref().unwrap();
+            let action = if bounds.minimum().is_some_and(|lo| value < *lo) {
+                member
+                    .policy
+                    .as_ref()
+                    .and_then(|policy| policy.underflow.as_ref())
+            } else if bounds.maximum().is_some_and(|hi| value > hi) {
+                member
+                    .policy
+                    .as_ref()
+                    .and_then(|policy| policy.overflow.as_ref())
+            } else {
+                None
+            };
+            let Some((action, at)) = action else {
+                return self.write(
+                    Name(member_name.0, dest.1),
+                    &strict,
+                    Candidate {
+                        name: None,
+                        pending: false,
+                        ..candidate
+                    },
+                );
+            };
+            match action {
+                BoundaryAction::Evolve(target) => {
+                    current = members
+                        .iter()
+                        .position(|(name, _)| name.0 == target.0)
+                        .ok_or_else(|| {
+                            at.error(
+                                DiagnosticCode::InvalidPolicy,
+                                "transition target is outside the family",
+                            )
+                        })?;
+                }
+                BoundaryAction::Strict => {
+                    return self.write(
+                        Name(member_name.0, dest.1),
+                        &strict,
+                        Candidate {
+                            name: None,
+                            pending: false,
+                            ..candidate
+                        },
+                    );
+                }
+                BoundaryAction::Builtin(kind) => {
+                    let lo = self.constant(*at, Value::Int(bounds.minimum().unwrap().clone()))?;
+                    let hi = self.constant(*at, Value::Int(bounds.maximum().unwrap()))?;
+                    let id = self.apply(*at, kind.op(), vec![candidate.id, lo, hi])?;
+                    let corrected = self.write(
+                        Name(member_name.0, dest.1),
+                        &strict,
+                        Candidate {
+                            id,
+                            name: None,
+                            pending: false,
+                            ..candidate
+                        },
+                    )?;
+                    return self.write(
+                        dest,
+                        family,
+                        Candidate {
+                            name: family.name,
+                            pending: false,
+                            ..corrected
+                        },
+                    );
+                }
+                BoundaryAction::Respawn(expr) => {
+                    let replacement = self.reset_expression(*at, expr, candidate, member)?;
+                    let corrected =
+                        self.write(Name(member_name.0, dest.1), &strict, replacement)?;
+                    return self.write(
+                        dest,
+                        family,
+                        Candidate {
+                            name: family.name,
+                            pending: false,
+                            ..corrected
+                        },
+                    );
+                }
+                BoundaryAction::Custom(expr) => {
+                    let replacement = self.boundary_expression(*at, expr, candidate, member)?;
+                    let corrected =
+                        self.write(Name(member_name.0, dest.1), &strict, replacement)?;
+                    return self.write(
+                        dest,
+                        family,
+                        Candidate {
+                            name: family.name,
+                            pending: false,
+                            ..corrected
+                        },
+                    );
+                }
+                BoundaryAction::Random => {
+                    return Err(at.error(
+                        DiagnosticCode::InvalidPolicy,
+                        "random requires a whole-type policy",
+                    ));
+                }
+            }
+        }
+    }
+
+    fn closed_value(&self, id: Reg) -> Option<Value> {
+        let mut values = HashMap::<Reg, Value>::new();
+        let mut pending = vec![(id, false)];
+        while let Some((current, ready)) = pending.pop() {
+            if values.contains_key(&current) {
+                continue;
+            }
+            match &self.program.0[current].inst {
+                Inst::Const(value) => {
+                    values.insert(current, value.clone());
+                }
+                Inst::Apply(op, args) if ready => {
+                    let args = args
+                        .iter()
+                        .map(|arg| values.get(arg))
+                        .collect::<Option<Vec<_>>>()?;
+                    values.insert(current, op.eval(&args).ok()?);
+                }
+                Inst::Apply(_, args) => {
+                    pending.push((current, true));
+                    pending.extend(args.iter().map(|&arg| (arg, false)));
+                }
+                _ => return None,
+            }
+        }
+        values.remove(&id)
+    }
+
     fn write(
         &mut self,
         Name(dest, span): Name<'a>,
         d: &Domain<'a>,
         v: Candidate<'a>,
     ) -> Result<Candidate<'a>> {
+        self.write_with_origin(Name(dest, span), d, v, None)
+    }
+
+    fn write_with_origin(
+        &mut self,
+        Name(dest, span): Name<'a>,
+        d: &Domain<'a>,
+        v: Candidate<'a>,
+        previous: Option<Reg>,
+    ) -> Result<Candidate<'a>> {
+        if d.family_members.is_some() && (v.pending || v.name.is_none() && previous.is_some()) {
+            return self.family_route(Name(dest, span), d, v, previous);
+        }
+        let v = if d.family_members.as_ref().is_some_and(|members| {
+            !v.pending && members.iter().any(|(member, _)| Some(member.0) == v.name)
+        }) {
+            Candidate { name: d.name, ..v }
+        } else {
+            v
+        };
         let v = if matches!(
             (d.ty, self.fact(v.id).ty()),
             (Type::Record(_), Type::Record(_))
@@ -636,6 +972,14 @@ impl<'a> Checker<'a> {
                 .with_evidence(dest, expected, actual));
         }
         if d.policy.is_some() {
+            if self.symbolic
+                && d.policy.as_ref().is_some_and(|policy| {
+                    matches!(policy.fallback, Some((BoundaryAction::Random, _)))
+                })
+            {
+                self.destinations
+                    .insert(span, (Name(dest, span), d.clone()));
+            }
             if let Some(result) = self.declared_policy(Name(dest, span), d, v) {
                 return result;
             }
@@ -659,7 +1003,7 @@ impl<'a> Checker<'a> {
             self.destinations
                 .insert(span, (Name(dest, span), d.clone()));
         }
-        if d.stages.has_predicates() {
+        if d.stages.has_predicates() || d.stages.has_sets() {
             if d.correction.is_none() && v.knowledge == Knowledge::Constant {
                 if let Err(error) =
                     self.check_predicate_stages(Name(dest, span), d, self.fact(id).clone())
@@ -814,6 +1158,9 @@ impl<'a> Checker<'a> {
         candidate: Value,
     ) -> Result<()> {
         use domains::ValidationStage;
+        let mut enriched = d.clone();
+        domains::add_enum_aliases(&mut enriched, &self.types);
+        let d = &enriched;
         for stage in d.stages.ordered(span, &mut self.budget)? {
             match stage {
                 ValidationStage::Bounds(set) => {
@@ -895,6 +1242,33 @@ impl<'a> Checker<'a> {
                                 format!("'{dest}' requires {expected}: {reason}"),
                             )
                             .with_evidence(dest, expected.to_owned(), reason));
+                    }
+                }
+                ValidationStage::Set(op, left, right) => {
+                    let admitted = |checker: &mut Self, domain: &Domain<'a>| -> Result<bool> {
+                        match checker.check_predicate_stages(
+                            Name(dest, span),
+                            domain,
+                            candidate.clone(),
+                        ) {
+                            Ok(()) => Ok(true),
+                            Err(error) if error.code == "ConstraintViolation" => Ok(false),
+                            Err(error) => Err(error),
+                        }
+                    };
+                    let lhs = admitted(self, left)?;
+                    let valid = match op {
+                        SetOp::Union if lhs => true,
+                        SetOp::Intersection | SetOp::Difference if !lhs => false,
+                        SetOp::Union | SetOp::Intersection => admitted(self, right)?,
+                        SetOp::Difference => !admitted(self, right)?,
+                    };
+                    if !valid {
+                        let expected = d.name.unwrap_or("set constraint");
+                        return Err(span.error(
+                            DiagnosticCode::ConstraintViolation,
+                            format!("'{dest}' requires {expected}"),
+                        ));
                     }
                 }
                 ValidationStage::Predicate(predicate_at, predicate) => {
@@ -987,7 +1361,7 @@ impl<'a> Checker<'a> {
         {
             if let Some(candidate) = result {
                 let raw = self.fact(value.id).clone();
-                let functions = Arc::clone(&self.predicate_functions);
+                let functions = Rc::clone(&self.predicate_functions);
                 let evaluated = predicates::evaluate_closed_value(
                     expr,
                     &raw,
@@ -1068,8 +1442,32 @@ impl<'a> Checker<'a> {
         let Some((action, at)) = directional.or(policy.fallback.as_ref()) else {
             return Some(Err(failure));
         };
+        if matches!(action, BoundaryAction::Random) && failure.code != "ConstraintViolation" {
+            return Some(Err(failure));
+        }
         let replacement = match action {
             BoundaryAction::Strict => return Some(Err(failure)),
+            BoundaryAction::Evolve(_) => {
+                return Some(Err(at.error(
+                    DiagnosticCode::InvalidPolicy,
+                    "evolve requires a family destination",
+                )));
+            }
+            BoundaryAction::Random => {
+                let Some(plan) = self.draw_plan(*at, domain) else {
+                    return Some(Err(self.errors.pop().unwrap_or_else(|| at.limit())));
+                };
+                let Some(id) = self.emit_draw(*at, domain, &plan) else {
+                    return Some(Err(self.errors.pop().unwrap_or_else(|| at.limit())));
+                };
+                return Some(Ok(Candidate {
+                    id,
+                    width: domain.width,
+                    name: domain.name,
+                    knowledge: Knowledge::TypeOnly,
+                    pending: false,
+                }));
+            }
             BoundaryAction::Builtin(kind) => {
                 let bounds = domain.bounds.as_deref().expect("validated built-in policy");
                 let lo = match self.constant(*at, Value::Int(bounds.minimum().unwrap().clone())) {
@@ -1138,6 +1536,69 @@ impl<'a> Checker<'a> {
         candidate: Candidate<'a>,
     ) -> Option<Result<Candidate<'a>>> {
         let policy = domain.policy.as_ref()?;
+        if let Some((BoundaryAction::Random, at)) = &policy.fallback {
+            self.destinations.insert(name.1, (name, domain.clone()));
+            let valid = match self.membership(*at, candidate, domain.clone()) {
+                Ok(value) => value,
+                Err(error) => return Some(Err(error)),
+            };
+            let branch = self.mark(
+                *at,
+                Inst::Branch(
+                    valid.id,
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                    Edge {
+                        target: 0,
+                        args: vec![],
+                    },
+                ),
+            );
+            let failure = self.mark(*at, Inst::Block);
+            let Some(plan) = self.draw_plan(*at, domain) else {
+                return Some(Err(self.errors.pop().unwrap_or_else(|| at.limit())));
+            };
+            let Some(replacement) = self.emit_draw(*at, domain, &plan) else {
+                return Some(Err(self.errors.pop().unwrap_or_else(|| at.limit())));
+            };
+            let join = self.program.0.len() + 1;
+            self.mark(
+                *at,
+                Inst::Jump(Edge {
+                    target: join,
+                    args: vec![replacement],
+                }),
+            );
+            self.mark(*at, Inst::Block);
+            self.program.0[branch].inst = Inst::Branch(
+                valid.id,
+                Edge {
+                    target: join,
+                    args: vec![candidate.id],
+                },
+                Edge {
+                    target: failure,
+                    args: vec![],
+                },
+            );
+            let fact = self.fact(replacement).clone();
+            let id = match self.push(*at, Inst::Param, Some(fact)) {
+                Ok(id) => id,
+                Err(error) => return Some(Err(error)),
+            };
+            if matches!(domain.ty, Type::Array(_) | Type::Record(_)) {
+                self.aggregate_domains.insert(id, domain.clone());
+            }
+            return Some(Ok(Candidate {
+                id,
+                width: domain.width,
+                name: domain.name,
+                knowledge: Knowledge::TypeOnly,
+                pending: false,
+            }));
+        }
         let value = if let Some((BoundaryAction::Respawn(expr), at)) = &policy.fallback {
             let valid = match self.validation_stages(*at, candidate, domain, None) {
                 Ok(valid) => valid,
@@ -1187,6 +1648,14 @@ impl<'a> Checker<'a> {
             let mut replacement =
                 |action: Option<&(BoundaryAction<'a>, Span)>, condition, fallback| match action {
                     None | Some((BoundaryAction::Strict, _)) => Ok(candidate),
+                    Some((BoundaryAction::Random, at)) => Err(at.error(
+                        DiagnosticCode::InvalidPolicy,
+                        "random requires a whole-type policy",
+                    )),
+                    Some((BoundaryAction::Evolve(_), at)) => Err(at.error(
+                        DiagnosticCode::InvalidPolicy,
+                        "evolve requires a family destination",
+                    )),
                     Some((BoundaryAction::Builtin(kind), at)) => self
                         .apply(*at, kind.op(), vec![candidate.id, lo, hi])
                         .map(|id| Candidate { id, ..candidate }),
@@ -1292,6 +1761,12 @@ impl<'a> Checker<'a> {
     ) -> Option<Candidate<'a>> {
         let signature = self.call_sigs.get(name).cloned();
         let constructor = self.types.get(name).cloned().flatten();
+        let prepare_parameters = self.module
+            && self.locals.get(name).is_none()
+            && signature
+                .as_ref()
+                .is_some_and(|sig| sig.parameters.len() == args.len());
+        let mut inputs = Vec::with_capacity(args.len());
         let values = args
             .iter()
             .enumerate()
@@ -1301,7 +1776,16 @@ impl<'a> Checker<'a> {
                     .and_then(|sig| sig.parameters.get(i))
                     .map(|(_, d)| d)
                     .or(constructor.as_ref());
-                self.contextual(arg, expected)
+                let value = self.contextual(arg, expected);
+                if prepare_parameters {
+                    let (param, domain) = &signature.as_ref().unwrap().parameters[i];
+                    let checked = value.and_then(|value| {
+                        let result = self.write(Name(param.0, arg.span), domain, value);
+                        record(&mut self.errors, result)
+                    });
+                    inputs.push(checked.map(|candidate| candidate.id));
+                }
+                value
             })
             .collect::<Vec<_>>();
         if let Some(local) = self.locals.get(name) {
@@ -1329,13 +1813,7 @@ impl<'a> Checker<'a> {
                     ));
                     return None;
                 }
-                let mut inputs = Vec::with_capacity(args.len());
-                for ((param, domain), (arg, value)) in
-                    sig.parameters.iter().zip(args.iter().zip(&values))
-                {
-                    let checked = self.write(Name(param.0, arg.span), domain, *value);
-                    inputs.push(record(&mut self.errors, checked)?.id);
-                }
+                let inputs = inputs.into_iter().collect::<Option<Vec<_>>>()?;
                 if used && sig.result.is_none() {
                     self.errors.push(span.error(
                         DiagnosticCode::InvalidOperation,
@@ -1392,6 +1870,65 @@ impl<'a> Checker<'a> {
         }
         if name == "main" || self.functions.contains_key(name) {
             return self.unsupported(span, "function call");
+        }
+        if name == "typeof" {
+            let [arg] = args else {
+                self.errors.push(span.error(
+                    DiagnosticCode::WrongArity,
+                    format!("typeof expects one argument, got {}", args.len()),
+                ));
+                return None;
+            };
+            let mut value = *values.first()?;
+            if value.pending {
+                let domain = value
+                    .name
+                    .and_then(|name| self.types.get(name))
+                    .and_then(Option::as_ref)?
+                    .clone();
+                let completed = self.write(Name(domain.name.unwrap(), arg.span), &domain, value);
+                value = record(&mut self.errors, completed)?;
+            }
+            let family = value
+                .name
+                .and_then(|name| self.types.get(name))
+                .and_then(Option::as_ref)
+                .and_then(|domain| domain.family_members.clone());
+            let Some(members) = family else {
+                self.errors.push(
+                    arg.span
+                        .error(DiagnosticCode::WrongType, "typeof requires a family value"),
+                );
+                return None;
+            };
+            let mut result = None;
+            for (member, domain) in members.iter().rev() {
+                let text = self.constant(span, Value::String(member.0.into()));
+                let text = record(&mut self.errors, text)?;
+                result = Some(match result {
+                    None => text,
+                    Some(other) => {
+                        let condition = self.membership(
+                            span,
+                            Candidate {
+                                name: None,
+                                ..value
+                            },
+                            domain.clone(),
+                        );
+                        let condition = record(&mut self.errors, condition)?.id;
+                        let chosen = self.apply(span, Op::Choose, vec![condition, text, other]);
+                        record(&mut self.errors, chosen)?
+                    }
+                });
+            }
+            return Some(Candidate {
+                id: result?,
+                width: None,
+                name: None,
+                pending: false,
+                knowledge: value.knowledge,
+            });
         }
         let target = if name == "base" {
             None
@@ -1486,24 +2023,27 @@ impl<'a> Checker<'a> {
             Node::Select(value, member, at) => {
                 if let Node::Read(type_name) = value.node {
                     if self.locals.get(type_name.0).is_none() {
-                        if let Some(Some(domain)) = self.types.get(type_name.0) {
+                        if let Some(Some(domain)) = self.types.get(type_name.0).cloned() {
                             if let Some(variants) = &domain.variants {
                                 if variants.iter().any(|variant| *variant == member.0) {
                                     let owner = match domain.ty {
                                         Type::Enum(owner) => owner,
                                         _ => unreachable!(),
                                     };
-                                    let type_name = domain.name;
-                                    let constant =
-                                        self.constant(e.span, Value::Enum(owner, member.0.into()));
+                                    let fact = Value::Enum(owner, member.0.into());
+                                    let constant = self.constant(e.span, fact.clone());
                                     let id = record(&mut self.errors, constant)?;
-                                    return Some(Candidate {
+                                    self.enum_selections.insert(e.span, fact);
+                                    let candidate = Candidate {
                                         id,
                                         width: None,
-                                        name: type_name,
+                                        name: domain.name,
                                         pending: false,
                                         knowledge: Knowledge::Constant,
-                                    });
+                                    };
+                                    let checked =
+                                        self.write(Name(type_name.0, e.span), &domain, candidate);
+                                    return record(&mut self.errors, checked);
                                 }
                                 self.errors.push(member.1.error(
                                     DiagnosticCode::UnknownName,
@@ -1530,9 +2070,7 @@ impl<'a> Checker<'a> {
                 let Some(fields) = domain.fields.as_ref() else {
                     return self.unsupported(*at, "member selection");
                 };
-                let Some(index) = fields.iter().position(|(name, _)| *name == member.0) else {
-                    return None;
-                };
+                let index = fields.iter().position(|(name, _)| *name == member.0)?;
                 self.selections.insert(e.span, index);
                 let selected = fields[index].1.clone();
                 let layout = fields.iter().map(|(_, field)| field.ty).collect();
@@ -1562,36 +2100,51 @@ impl<'a> Checker<'a> {
                     knowledge: receiver.knowledge,
                 });
             }
-            Node::Draw(at, ty) => {
-                let d = self.draw_domain(ty)?;
-                if d.integer.is_some()
-                    && d.bounds.as_deref().and_then(IntegerSet::minimum).is_some()
-                {
-                    return self.unsupported(*at, "open or strided integer draw");
-                }
-                let (population, placeholder) = match d.ty {
-                    Type::Int => {
-                        let set = d.bounds.unwrap_or_else(|| Arc::new(IntegerSet::all()));
-                        if set.minimum().is_none() {
-                            // Preserve type information for independent errors.
-                            self.errors.push(at.error(
-                                DiagnosticCode::InvalidDomain,
-                                "a draw requires a finite nonempty integer domain",
-                            ));
+            Node::Draw(at, ty, count) => {
+                let domain = self.draw_domain(ty)?;
+                let plan = self.draw_plan(*at, &domain)?;
+                return if let Some(count) = count {
+                    let count = match usize::try_from(count) {
+                        Ok(count) => count,
+                        Err(_) => {
+                            self.errors.push(at.limit());
+                            return None;
                         }
-                        (Population::Int(set), Value::Int(BigInt::ZERO))
+                    };
+                    let charged = self.budget.charge_domain(count, *at);
+                    record(&mut self.errors, charged)?;
+                    let mut elements = Vec::with_capacity(count);
+                    let mut facts = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let id = self.emit_draw(*at, &domain, &plan)?;
+                        facts.push(self.fact(id).clone());
+                        elements.push(id);
                     }
-                    Type::Bool => (Population::Bool, Value::Bool(false)),
-                    _ => return self.unsupported(*at, "non-integer or non-Boolean draw"),
-                };
-                self.push(*at, Inst::Draw(population), Some(placeholder))
-                    .map(|id| Candidate {
+                    let ty = ArrayType::of(domain.ty);
+                    let result = self.push(
+                        *at,
+                        Inst::Array { ty, elements },
+                        Some(Value::Array(ty, facts.into())),
+                    );
+                    let id = record(&mut self.errors, result)?;
+                    self.aggregate_domains.insert(id, Domain::array(domain));
+                    Some(Candidate {
                         id,
-                        width: d.width,
-                        name: d.name,
+                        width: None,
+                        name: None,
                         knowledge: Knowledge::TypeOnly,
                         pending: false,
                     })
+                } else {
+                    let id = self.emit_draw(*at, &domain, &plan)?;
+                    Some(Candidate {
+                        id,
+                        width: domain.width,
+                        name: domain.name,
+                        knowledge: Knowledge::TypeOnly,
+                        pending: false,
+                    })
+                };
             }
             Node::Lit(v) => self.constant(e.span, v.clone()).map(|id| Candidate {
                 id,
@@ -1706,6 +2259,150 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
+    fn draw_plan(&mut self, at: Span, domain: &Domain<'a>) -> Option<DrawPlan> {
+        if domain.ty == Type::Int
+            && domain.integer.is_none()
+            && !domain.stages.has_predicates()
+            && !domain.stages.has_sets()
+        {
+            let set = domain
+                .bounds
+                .clone()
+                .unwrap_or_else(|| Arc::new(IntegerSet::all()));
+            if set.minimum().is_none() {
+                self.errors.push(at.error(
+                    DiagnosticCode::InvalidDomain,
+                    "a draw requires a finite nonempty integer domain",
+                ));
+                return Some(DrawPlan::Scalar(
+                    Population::Int(set),
+                    Value::Int(BigInt::ZERO),
+                ));
+            }
+            return Some(DrawPlan::Scalar(
+                Population::Int(set.clone()),
+                Value::Int(set.minimum().unwrap().clone()),
+            ));
+        }
+        if domain.ty == Type::Bool && !domain.stages.has_predicates() && !domain.stages.has_sets() {
+            return Some(DrawPlan::Scalar(Population::Bool, Value::Bool(false)));
+        }
+        let values = self.finite_draw_values(at, domain)?;
+        let ends = if matches!(domain.ty, Type::Enum(_)) {
+            let names = domain.variants.as_ref()?;
+            let weights = domain.enum_weights.as_ref()?;
+            let mut total = BigInt::ZERO;
+            let mut ends = Vec::with_capacity(values.len());
+            for value in &values {
+                let Value::Enum(_, name) = value else {
+                    return None;
+                };
+                let index = names.iter().position(|variant| *variant == name.as_ref())?;
+                total += &weights[index];
+                let charged = self.charge_integer(at, &total);
+                record(&mut self.errors, charged)?;
+                ends.push(total.clone());
+            }
+            Some(ends)
+        } else {
+            None
+        };
+        Some(DrawPlan::Catalog(values, ends))
+    }
+
+    fn emit_draw(&mut self, at: Span, domain: &Domain<'a>, plan: &DrawPlan) -> Option<Reg> {
+        match plan {
+            DrawPlan::Scalar(population, placeholder) => {
+                let result = self.push(
+                    at,
+                    Inst::Draw(population.clone()),
+                    Some(placeholder.clone()),
+                );
+                record(&mut self.errors, result)
+            }
+            DrawPlan::Catalog(values, ends) => {
+                let elements = values
+                    .iter()
+                    .map(|value| self.emit_value(at, value))
+                    .collect();
+                let elements = record(&mut self.errors, elements)?;
+                let array_type = ArrayType::of(domain.ty);
+                let catalog = self.push(
+                    at,
+                    Inst::Array {
+                        ty: array_type,
+                        elements,
+                    },
+                    Some(Value::Array(array_type, values.clone().into())),
+                );
+                let catalog = record(&mut self.errors, catalog)?;
+                let max = ends.as_ref().map_or_else(
+                    || BigInt::from(values.len() - 1),
+                    |ends| ends.last().unwrap() - 1u8,
+                );
+                let indices = IntegerSet::from_intervals(vec![(BigInt::ZERO, max)]);
+                let rank = self.push(
+                    at,
+                    Inst::Draw(Population::Int(Arc::new(indices))),
+                    Some(Value::Int(BigInt::ZERO)),
+                );
+                let rank = record(&mut self.errors, rank)?;
+                let index = if let Some(ends) = ends {
+                    let initial = self.constant(at, Value::Int((values.len() - 1).into()));
+                    let mut index = record(&mut self.errors, initial)?;
+                    for i in (0..values.len() - 1).rev() {
+                        let bound = self.constant(at, Value::Int(ends[i].clone()));
+                        let bound = record(&mut self.errors, bound)?;
+                        let below = self.apply(at, Op::Lt, vec![rank, bound]);
+                        let below = record(&mut self.errors, below)?;
+                        let choice = self.constant(at, Value::Int(i.into()));
+                        let choice = record(&mut self.errors, choice)?;
+                        let next = self.apply(at, Op::Choose, vec![below, choice, index]);
+                        index = record(&mut self.errors, next)?;
+                    }
+                    index
+                } else {
+                    rank
+                };
+                let id = self.apply(at, Op::Index, vec![catalog, index]);
+                let id = record(&mut self.errors, id)?;
+                if matches!(domain.ty, Type::Array(_) | Type::Record(_)) {
+                    self.aggregate_domains.insert(id, domain.clone());
+                }
+                Some(id)
+            }
+        }
+    }
+
+    fn finite_draw_values(&mut self, at: Span, domain: &Domain<'a>) -> Option<Vec<Value>> {
+        let functions = self.predicate_functions.clone();
+        let mut domain = domain.clone();
+        domains::add_enum_aliases(&mut domain, &self.types);
+        let values = record(
+            &mut self.errors,
+            domains::finite::values(&domain, &functions, at, &mut self.budget, true),
+        )?;
+        let Some(values) = values else {
+            self.errors.push(at.error(
+                if domains::finite::missing_finite_evidence(&domain) {
+                    DiagnosticCode::MissingEvidence
+                } else {
+                    DiagnosticCode::InvalidDomain
+                },
+                "a draw requires a proven finite domain",
+            ));
+            return None;
+        };
+        if values.is_empty() || values.iter().any(domains::finite::contains_nan) {
+            self.errors.push(at.error(
+                DiagnosticCode::InvalidDomain,
+                "a draw requires a nonempty domain with equality",
+            ));
+            return None;
+        }
+        Some(values)
+    }
+
     // A one-sided integer range on all integers or a cofinite base
     // is provably infinite. Preserve its nominal type for recovery.
     // Bounded refinements and compound sets still need full resolution.
@@ -1732,19 +2429,37 @@ impl<'a> Checker<'a> {
 
     fn domain(&mut self, ty: &TypeExpr<'a>) -> Option<Domain<'a>> {
         if self.loop_site.is_none() && !self.symbolic {
-            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
+            return domains::domain_with_functions(
+                &self.types,
+                ty,
+                &mut self.errors,
+                &mut self.budget,
+                &self.predicate_functions,
+            );
         }
         // A type expression starts at a unique source atom. Its domain
         // depends only on module types, never on the current rank. Reuse
         // normalized inline sets rather than sorting them on each visit.
         let TypePart::Atom(Name(_, Span(start, _)), _) = &ty.0[0] else {
-            return domain(&self.types, ty, &mut self.errors, &mut self.budget);
+            return domains::domain_with_functions(
+                &self.types,
+                ty,
+                &mut self.errors,
+                &mut self.budget,
+                &self.predicate_functions,
+            );
         };
         if let Some(d) = self.loop_domains.get(start) {
             return d.clone();
         }
         let before = self.errors.len();
-        let d = domain(&self.types, ty, &mut self.errors, &mut self.budget);
+        let d = domains::domain_with_functions(
+            &self.types,
+            ty,
+            &mut self.errors,
+            &mut self.budget,
+            &self.predicate_functions,
+        );
         // A feature gap cannot end the trace before an independent source
         // error at a later rank. Keep other diagnostics at their normal phase.
         if self.errors[before..]
@@ -1873,7 +2588,7 @@ impl<'a> Checker<'a> {
                 };
                 let mut correction_failed = false;
                 let value = candidate.and_then(|v| {
-                    let result = self.write(*dest, &d, v);
+                    let result = self.write_with_origin(*dest, &d, v, previous.map(|p| p.id));
                     match result {
                         Ok(value) => Some(value),
                         Err(error) => {
@@ -1975,7 +2690,7 @@ impl<'a> Checker<'a> {
         at: Span,
     ) -> Option<Candidate<'a>> {
         let element = domain.element.as_ref()?;
-        self.index_elements.insert(at, Arc::clone(element));
+        self.index_elements.insert(at, Rc::clone(element));
         if self.fact(index.id).ty() != Type::Int || index.name.is_some() {
             self.errors.push(at.error(
                 DiagnosticCode::WrongType,
@@ -2206,7 +2921,12 @@ impl<'a> Checker<'a> {
             }
             None => rhs,
         };
-        let result = self.write(Name(dest.0, expr.span), &domain, candidate);
+        let result = self.write_with_origin(
+            Name(dest.0, expr.span),
+            &domain,
+            candidate,
+            Some(current.id),
+        );
         let Some(mut replacement) = record(&mut self.errors, result) else {
             return;
         };
@@ -2287,6 +3007,7 @@ fn lower_module<'a>(
     mut exports: Option<(&str, &mut Vec<Option<String>>)>,
 ) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = Vec::new();
+    let predicate_functions = Rc::new(predicates::closed_functions(file));
     let signatures = file
         .functions
         .iter()
@@ -2299,12 +3020,26 @@ fn lower_module<'a>(
                     param
                         .ty
                         .as_ref()
-                        .and_then(|ty| domain(&types, ty, &mut errors, &mut budget))
+                        .and_then(|ty| {
+                            domains::domain_with_functions(
+                                &types,
+                                ty,
+                                &mut errors,
+                                &mut budget,
+                                &predicate_functions,
+                            )
+                        })
                         .map(|d| (param.name, d))
                 })
                 .collect::<Vec<_>>();
             let result = match &fun.result {
-                ReturnType::Scalar(ty) => domain(&types, ty, &mut errors, &mut budget),
+                ReturnType::Scalar(ty) => domains::domain_with_functions(
+                    &types,
+                    ty,
+                    &mut errors,
+                    &mut budget,
+                    &predicate_functions,
+                ),
                 _ => None,
             };
             (
@@ -2321,13 +3056,12 @@ fn lower_module<'a>(
         return Err(ordered_diagnostics(errors));
     }
     let mut program = Program::default();
-    let predicate_functions = Arc::new(predicates::closed_functions(file));
     for fun in &file.functions {
         let signature = &signatures[fun.name.0];
         let mut c = Checker::new(
             types.clone(),
             functions.clone(),
-            Arc::clone(&predicate_functions),
+            Rc::clone(&predicate_functions),
             vec![],
             budget,
         );
@@ -2468,7 +3202,7 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
                 && error.message == "predicate is outside the supported compiler subset")
         });
     }
-    if let Some(gap) = file.family_gap {
+    if let Some(gap) = file.family_gap.take() {
         errors.push(gap);
     }
     if let Some(at) = budget.exhausted {
@@ -2495,6 +3229,34 @@ pub(crate) fn declarations_only(mut file: File) -> std::result::Result<(), Vec<D
     }
     let errors = ordered_diagnostics(errors);
     if errors.is_empty() {
+        // The structural function pass cannot establish a routed family
+        // update from its union envelope alone. Verify those bodies through
+        // the same transition lowering used by executable checking, even
+        // when this fragment has no main entry.
+        if types
+            .values()
+            .any(|domain| domain.as_ref().is_some_and(|d| d.family_members.is_some()))
+        {
+            if file.main.is_none() {
+                let marker = file.families.first().expect("family declaration").1;
+                file.functions.push(Function {
+                    name: Name("main", marker),
+                    parameters: vec![],
+                    result: ReturnType::Void,
+                    body: Some(Entry {
+                        end: marker,
+                        draw: None,
+                        recovery: false,
+                        recover_gaps: false,
+                        gap: None,
+                        type_uses: vec![],
+                        parameters: vec![],
+                        body: vec![],
+                    }),
+                });
+            }
+            return lower_module(&file, types, modules.functions, budget, None).map(drop);
+        }
         Ok(())
     } else {
         Err(errors)
@@ -2598,7 +3360,10 @@ pub(crate) fn lower_with_exports(
         && family_gap.is_none()
         && errors.is_empty()
         && file.main.is_some()
-        && (file.functions.iter().any(|f| f.name.0 != "main")
+        && (types
+            .values()
+            .any(|domain| domain.as_ref().is_some_and(|d| d.family_members.is_some()))
+            || file.functions.iter().any(|f| f.name.0 != "main")
             || file
                 .entries
                 .iter()
@@ -2607,11 +3372,14 @@ pub(crate) fn lower_with_exports(
         return lower_module(&file, types, modules.functions, budget, exports);
     }
     let predicate_flow = types.values().any(|domain| {
-        domain
-            .as_ref()
-            .is_some_and(|domain| domain.stages.has_predicates())
+        domain.as_ref().is_some_and(|domain| {
+            domain.stages.has_predicates()
+                || domain.policy.as_ref().is_some_and(|policy| {
+                    matches!(policy.fallback, Some((BoundaryAction::Random, _)))
+                })
+        })
     });
-    let predicate_functions = Arc::new(predicates::closed_functions(&file));
+    let predicate_functions = Rc::new(predicates::closed_functions(&file));
     let mut c = Checker::new(
         types,
         modules.functions,
@@ -2701,7 +3469,7 @@ fn predicate_late_checks_complete(file: &File<'_>, types: &Types<'_>) -> bool {
     }
     types
         .values()
-        .all(|domain| domain.as_ref().is_some_and(complete))
+        .all(|domain| domain.as_ref().is_none_or(complete))
 }
 
 // Both modes retain distinct evidence for later ranks at the same site.

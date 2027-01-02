@@ -128,6 +128,17 @@ def main():
         env.pop("KAKOI_TEST_RANKS")
         assert run(driver, "run", draw, cwd=place, env=env).stdout in (b"true\n", b"false\n")
 
+        scalar = place / "native scalars.koi"
+        scalar.write_text(
+            "type Color is enum{Z,A};"
+            "fn step(x:float)->float{return x+0.5;}"
+            "fn main(){let f:float=step(1.5);let n:float=0.0/0.0;"
+            "print(f,f<3.0,!false,'A'<'B',Color.Z>Color.A,n,n!=n,-0.0/2.0,"
+            "18446744073709551615);if(f>1.0){print(true);}else{print(false);}}",
+            encoding="utf-8")
+        assert same_execution(driver, scalar, cwd=place, env=env, expected=0).stdout == (
+            b"2.0 true true true true NaN true -0.0 18446744073709551615\ntrue\n")
+
         battle = place / "戦闘 with spaces.koi"
         battle.write_bytes((ROOT / "examples" / "battle.koi").read_bytes())
         assert run(driver, "check", battle, cwd=place, env=env).returncode == 0
@@ -157,6 +168,31 @@ def main():
             "fn f(n:int)->int{return n+?int[1..3];}"
             "fn main(){print(f(?int[0..2]),f(?int[0..2]));}", encoding="utf-8")
         same_execution(driver, functions, cwd=place, env=env, expected=0, seed="2026")
+
+        # Mix a native integer and boolean with a staged aggregate argument.
+        # This exercises the typed private ABI on every qualified host.
+        functions.write_text(
+            'fn step(n:int,b:bool,s:string)->int{'
+            'if(b){print(s);return n+1;}return n-1;}'
+            'fn main(){print(step(7,true,"A"),step(7,false,"B"));}',
+            encoding="utf-8")
+        assert same_execution(driver, functions, cwd=place, env=env, expected=0).stdout == (
+            b"A\n8 6\n")
+
+        # Packed scalar arrays/records, a shared array and a loop-invariant
+        # Boolean use the same layout and update semantics on all seven hosts.
+        aggregates = place / "aggregates with spaces.koi"
+        aggregates.write_text(
+            "type Pair is struct{x:int;y:bool;};"
+            "fn main(){let x:bool=?bool;let mut a:array<int>=[1,2,3];"
+            "let old:array<int>=a;a[1]=9;print(a,old);"
+            "let mut p:Pair={x:4,y:true};let q:Pair=p;p.x=7;print(p,q);"
+            "for(i in int[1..3]){print(!x,i);}}", encoding="utf-8")
+        env["KAKOI_TEST_RANKS"] = "0"
+        assert same_execution(driver, aggregates, cwd=place, env=env, expected=0).stdout == (
+            b"[1, 9, 3] [1, 2, 3]\n{7, true} {4, true}\n"
+            b"true 1\ntrue 2\ntrue 3\n")
+        env.pop("KAKOI_TEST_RANKS")
 
         functions.write_text(
             "fn first()->int{for(i in int[1..1000000000000000]){"

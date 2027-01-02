@@ -13,6 +13,53 @@ temp=
 activation=
 stage=
 lock=
+fancy=
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    fancy=1
+fi
+banner() {
+    if [ -z "$fancy" ]; then
+        printf 'Kakoi compiler installer\n'
+        return
+    fi
+    printf '\033[1;36m'
+    cat <<'EOF'
+ _  __     _         _
+| |/ /__ _| | _____ (_)
+| ' // _` | |/ / _ \| |
+| . \ (_| |   < (_) | |
+|_|\_\__,_|_|\_\___/|_|
+EOF
+    printf '\033[0m'
+    printf '\033[1;35m  +-------------------------------------+\n'
+    printf '  |  KAKOI / compiler installer         |\n'
+    printf '  +-------------------------------------+\033[0m\n'
+}
+progress() {
+    if [ -z "$fancy" ]; then
+        printf '  %s\n' "$2"
+        return
+    fi
+    case $1 in
+        1) bar='#----' ;;
+        2) bar='##---' ;;
+        3) bar='###--' ;;
+        4) bar='####-' ;;
+        5) bar='#####' ;;
+        *) fail 'invalid installer progress step' ;;
+    esac
+    printf '  \033[1;32m[%s]\033[0m \033[1;36m%s/5\033[0m  %s\n' "$bar" "$1" "$2"
+}
+ready() {
+    if [ -n "$fancy" ] && [ "$action" = install ]; then
+        printf '\033[1;32m  +-------------------------------------+\n'
+        printf '  |  [OK] Kakoi is ready                |\n'
+        printf '  +-------------------------------------+\033[0m\n'
+        printf '  Version  %s\n  Target   %s\n  PATH     %s\n' "${tag#v}" "$target" "$bin"
+    else
+        printf 'Kakoi %s (%s) active. Add %s to PATH.\n' "${tag#v}" "$target" "$bin"
+    fi
+}
 fail() { printf 'Kakoi install: %s\n' "$*" >&2; exit 1; }
 cleanup() {
     if [ -n "$temp" ]; then rm -rf "$temp"; fi
@@ -94,7 +141,7 @@ verify_hash() {
 }
 
 download() {
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$temp/$1" "$repo/releases/download/$tag/$1" || fail "download failed: $1"
+    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 120 -o "$temp/$1" "$repo/releases/download/$tag/$1" || fail "download failed: $1"
     [ -s "$temp/$1" ] || fail "empty download: $1"
 }
 
@@ -223,7 +270,7 @@ activate() {
     fi
     printf '%s\n' "$selected" > "$activation/next"
     mv -f "$activation/next" "$current"
-    printf 'Kakoi %s (%s) active. Add %s to PATH.\n' "${tag#v}" "$target" "$bin"
+    ready
 }
 
 select_installed() {
@@ -271,19 +318,26 @@ if [ "$action" = rollback ] || [ "$action" = uninstall ]; then
     exit 0
 fi
 
+banner
+progress 1 'Finding the requested release'
 if [ "$#" -eq 2 ]; then tag=$2; valid_tag "$tag" || fail 'expected version vX.Y.Z'
 else
-    effective=$(curl -fsSL --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || fail 'cannot resolve latest stable release'
+    effective=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 15 -o /dev/null -w '%{url_effective}' "$repo/releases/latest") || fail 'cannot resolve latest stable release'
     case $effective in "$repo/releases/tag/"*) tag=${effective##*/} ;; *) fail "unexpected latest-release redirect: $effective" ;; esac
     valid_tag "$tag" || fail "invalid release tag: $tag"
 fi
+progress 2 "Downloading $tag for $target"
 download SHA256SUMS
 download candidate.json
+progress 3 'Verifying release checksums'
 verify_hash "$temp/SHA256SUMS" "$temp/candidate.json" candidate.json
 [ "$(field "$temp/candidate.json" tag)" = "$tag" ] || fail 'release tag mismatch'
 [ "$(field "$temp/candidate.json" compiler)" = "${tag#v}" ] || fail 'compiler version mismatch'
 revision=$(field "$temp/candidate.json" revision)
 printf '%s\n' "$revision" | LC_ALL=C grep -Eq '^[0-9a-f]{40}$' || fail 'invalid release revision'
+if [ -n "${KAKOI_EXPECT_REVISION:-}" ]; then
+    [ "$revision" = "$KAKOI_EXPECT_REVISION" ] || fail 'release tag and candidate revision differ'
+fi
 stem=kakoi-${tag#v}+g$(printf '%.12s' "$revision")-$target
 archive=$stem.tar.gz
 metadata=$stem.dependencies.json
@@ -299,6 +353,7 @@ verify_hash "$temp/SHA256SUMS" "$temp/$metadata" "$metadata"
 [ "$(field "$temp/$metadata" revision)" = "$revision" ] || fail 'metadata revision mismatch'
 [ "$(field "$temp/$metadata" archive_sha256)" = "$(hash_file "$temp/$archive")" ] || fail 'metadata archive mismatch'
 
+progress 4 'Checking the package contents'
 tar -tzf "$temp/$archive" > "$temp/entries" || fail 'invalid archive'
 entry_count=$(wc -l < "$temp/entries" | tr -d ' ')
 case $entry_count in 12|17|26) ;; *) fail 'wrong archive inventory' ;; esac
@@ -317,10 +372,17 @@ mkdir -p "$versions"
 if [ -e "$versions/$stem" ] || [ -L "$versions/$stem" ]; then
     [ ! -L "$versions/$stem" ] || fail 'linked installed version'
     verify_payload "$versions/$stem"
+    if [ "${KAKOI_REQUIRE_DOCTOR:-}" = 1 ]; then
+        "$versions/$stem/bin/kakoi" doctor || fail 'candidate doctor failed; previous version remains active'
+    fi
 else
     stage=$(mktemp -d "$versions/.stage.XXXXXXXX") || fail 'cannot stage installed version'
     mv "$temp/unpack/$stem" "$stage/package" || fail 'cannot copy staged version'
     verify_payload "$stage/package"
+    if [ "${KAKOI_REQUIRE_DOCTOR:-}" = 1 ]; then
+        "$stage/package/bin/kakoi" doctor || fail 'candidate doctor failed; previous version remains active'
+    fi
     mv "$stage/package" "$versions/$stem" || fail 'cannot publish staged version'
 fi
+progress 5 'Activating Kakoi'
 activate "$stem"

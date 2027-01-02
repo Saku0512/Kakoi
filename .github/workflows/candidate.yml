@@ -35,7 +35,7 @@ jobs:
           python3 -B scripts/ci_scope.py
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || {
             [ "$GITHUB_EVENT_NAME" = pull_request ] &&
-            ! git diff --quiet "$DIFF_BASE" HEAD -- .github/workflows/{candidate,portability}.yml scripts/{release,native_release,windows_msi,provenance}.py
+            ! git diff --quiet "$DIFF_BASE" HEAD -- Cargo.toml Cargo.lock THIRD_PARTY_NOTICES.md docs/native_distribution.md .github/workflows/{candidate,portability}.yml scripts/{release,native_release,native_dist,native_install,package,sbom,spdx_inventory,spdx_upstream,windows_msi,provenance}.py scripts/native_candidate.sh
           }; then
             echo "transfer=true" >> "$GITHUB_OUTPUT"
           fi
@@ -69,7 +69,7 @@ jobs:
       - name: Install checkout tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git python3
+          apt-get install -y --no-install-recommends ca-certificates curl git python3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -86,8 +86,16 @@ jobs:
       - name: Install native build tools
         if: steps.scope.outputs.mode != 'docs'
         run: apt-get install -y --no-install-recommends cargo rustc rustfmt gcc libc6-dev llvm-19 python3-jsonschema
+      - name: Install upstream SPDX validator
+        if: steps.scope.outputs.mode != 'docs'
+        run: |
+          apt-get install -y --no-install-recommends python3-venv
+          python3 -m venv "$RUNNER_TEMP/spdx-venv"
+          "$RUNNER_TEMP/spdx-venv/bin/python" -m pip install 'spdx-tools==0.8.5'
       - name: Test shared Rust diagnostics and the distribution
         if: steps.scope.outputs.mode == 'native'
+        env:
+          KAKOI_SPDX_PYTHON: ${{ runner.temp }}/spdx-venv/bin/python
         run: sh scripts/native_candidate.sh
       - name: Install proof tools
         if: steps.scope.outputs.mode == 'full'
@@ -101,6 +109,19 @@ jobs:
           sh scripts/candidate.sh "$RUNNER_TEMP/candidate"
           digest=$(sha256sum "$RUNNER_TEMP/candidate/SHA256SUMS")
           echo "verified_sums=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Validate the sealed Debian SPDX document with upstream tools
+        if: steps.scope.outputs.mode == 'full' && steps.candidate.outcome == 'success'
+        run: |
+          "$RUNNER_TEMP/spdx-venv/bin/python" -B scripts/spdx_upstream.py "$RUNNER_TEMP/candidate" 1
+      - name: Scan the sealed Debian SBOM for known vulnerabilities
+        if: steps.scope.outputs.mode == 'full' && steps.candidate.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence/sca-debian"
+          if ! sh scripts/install_grype.sh "$RUNNER_TEMP/scanner"; then
+            printf '{"error":"scanner download or verification failed"}\n' > "$RUNNER_TEMP/evidence/sca-debian/failure.json"
+            exit 1
+          fi
+          python3 -B scripts/scan_sboms.py "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/evidence/sca-debian" --count 1 --grype "$RUNNER_TEMP/scanner/grype"
       - name: Stage candidate evidence
         if: always() && steps.scope.outputs.mode == 'full'
         run: |
@@ -213,7 +234,8 @@ jobs:
         run: |
           python3 -B scripts/release_policy.py
           curl -fsSL --proto '=https' --tlsv1.2 --retry 3 https://saku0512.github.io/Kakoi/install.sh -o "$RUNNER_TEMP/public-install.sh"
-          cmp site/v0.3.0/install.sh "$RUNNER_TEMP/public-install.sh"
+          sed '2s@/Kakoi/v0.4.0/install.sh@/Kakoi/install.sh@' site/v0.4.0/install.sh | cmp - "$RUNNER_TEMP/public-install.sh"
+          printf '%s  %s\n' '35be2423c7714dd9bee4f4419e38c5409e2df921f0a7e2704185ed81ac108ff4' "$RUNNER_TEMP/public-install.sh" | sha256sum --check --status
           python3 -B scripts/release.py preflight "$RUNNER_TEMP/candidate" "$TAG"
       - name: Attest the complete release inventory
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

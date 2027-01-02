@@ -28,18 +28,18 @@ import windows_msi
 
 
 class ReleaseIdentity(unittest.TestCase):
-    def test_workspace_reports_the_v040_compiler_release(self):
-        self.assertEqual(package.compiler_version(), "0.4.0")
+    def test_workspace_reports_the_v050_compiler_release(self):
+        self.assertEqual(package.compiler_version(), "0.5.0")
 
     def test_release_evidence_documents_the_generated_proof_count(self):
         guide = (package.ROOT / "docs/release.md").read_text("utf-8")
         self.assertIn(f"compiles {len(compare.EXPANDED_NAMES)} Coq examples", guide)
 
     def test_readmes_link_published_and_candidate_distribution_guides(self):
-        for name, candidate in (("README.md", "v0.4.0 candidate installation guide"),
-                                ("README.ja.md", "v0.4.0 候補版の導入手順（英語）")):
+        for name, candidate in (("README.md", "v0.5.0 candidate installation guide"),
+                                ("README.ja.md", "v0.5.0 候補版の導入手順（英語）")):
             page = (package.ROOT / name).read_text("utf-8")
-            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.3.0/docs/native_distribution.md",
+            self.assertIn("https://github.com/Saku0512/Kakoi/blob/v0.4.0/docs/native_distribution.md",
                           page)
             self.assertIn(f"[{candidate}](docs/native_distribution.md)", page)
 
@@ -74,9 +74,14 @@ class WindowsInstallerAuthoring(unittest.TestCase):
             self.assertEqual(package.find(base + "Feature").attrib["AllowAbsent"], "no")
             self.assertEqual([feature.attrib["Title"] for feature in package.findall(base + "Feature")],
                              ["Kakoi", "Add Kakoi to user PATH"])
+            self.assertEqual(package.find(base + "Feature[@Id='PathFeature']").attrib["Level"],
+                             "1")
             with self.assertRaisesRegex(ValueError, "three-part"):
                 windows_msi.wxs(payload, {"version": "0.3.0-dev"})
 import sbom
+from spdx_inventory import (CRATES_IO_SOURCE, SHIPPED_WORKSPACE, cargo_key,
+                            check_cargo_graph, parse_cargo_tree, resolved_cargo_graph,
+                            target_applies)
 import provenance
 import release_policy as policy
 import walkthrough
@@ -85,8 +90,11 @@ import walkthrough
 def fixture_graph():
     rows = {(name, "0.1.0"): "MIT" for name in package.WORKSPACE}
     rows.update(sbom.notices("Cargo dependencies"))
+    locked = {(p["name"], p["version"]): p["checksum"] for p in
+              tomllib.loads((package.ROOT / "Cargo.lock").read_text())["package"] if "checksum" in p}
     selected = {f"{name}@{version}": {"name": name, "version": version,
-                "license": license, "checksum": None, "source": None}
+                "license": license, "checksum": None if name in package.WORKSPACE else locked[(name, version)],
+                "source": None if name in package.WORKSPACE else CRATES_IO_SOURCE}
                 for (name, version), license in rows.items()}
     return selected, set(), set(selected)
 
@@ -100,7 +108,109 @@ def fixture_sbom(path, archive, version):
         sbom.write(path, archive, version)
 
 
+def native_fixture_graph(version, target):
+    roots = sorted(cargo_key(name, version) for name in dist.WORKSPACE)
+    return {"target": target, "profile": "release", "roots": roots,
+            "features": {key: [] for key in roots}, "edges": []}
+
+
+def native_fixture_system():
+    return {key: {"version": None, "evidence": "fixture: version not observed"}
+            for key in ("llvm", "linker", "sdk", "runtime_libraries", "linkage")}
+
+
 class SBOMGraph(unittest.TestCase):
+    def test_all_seven_target_graphs_are_reachable_and_reviewed(self):
+        for target in dist.SYSTEM:
+            with self.subTest(target=target):
+                rows, versions, graph = dist.cargo_inventory(target)
+                self.assertEqual(versions, {package.compiler_version()})
+                self.assertEqual(graph["target"], target)
+                self.assertEqual(graph["profile"], "release")
+                normal = check_cargo_graph(graph, rows,
+                                           {(name, package.compiler_version()) for name in dist.WORKSPACE},
+                                           target)
+                self.assertTrue(normal)
+                document = dist.sbom("kakoi-fixture", target, package.compiler_version(), "a" * 40,
+                                     "1.85.1", b"archive", {"LICENSE": b"MIT"}, rows, graph)
+                direct = [rel for rel in document["relationships"]
+                          if rel["spdxElementId"] == "SPDXRef-Distribution"]
+                self.assertFalse(any(rel["relatedSpdxElement"].startswith("SPDXRef-Cargo-")
+                                     for rel in direct))
+                self.assertEqual({rel["relatedSpdxElement"] for rel in direct
+                                  if rel["relationshipType"] == "DEPENDS_ON"},
+                                 {"SPDXRef-Workspace-" + name for name in SHIPPED_WORKSPACE})
+                self.assertFalse(any(rel["relationshipType"] == "STATIC_LINK" and
+                                     rel["relatedSpdxElement"].startswith("SPDXRef-Cargo-")
+                                     for rel in document["relationships"]))
+                for changed in (dict(rows[0], license="invalid"),
+                                dict(rows[0], source_sha256="0" * 64),
+                                dict(rows[0], copyright="invented")):
+                    with self.assertRaisesRegex(ValueError, "unreviewed Cargo"):
+                        dist.check_reviewed_cargo([changed])
+
+    def test_filtered_resolution_tracks_features_and_build_transitives(self):
+        roots = ["kakoi-cli", "kakoi-runtime"]
+        names = roots + ["normal", "helper", "transitive", "platform-only", "dev-only"]
+        packages = [{"id": name, "name": name,
+                     "version": "0.5.0" if name in roots else "1.0.0"} for name in names]
+        def dep(name, kind=None, target=None):
+            return {"pkg": name, "dep_kinds": [{"kind": kind, "target": target}]}
+        dual = {"pkg": "normal", "dep_kinds": [
+            {"kind": None, "target": None},
+            {"kind": "build", "target": "cfg(windows)"}]}
+        nodes = [{"id": name, "deps": (
+            [dual, dep("helper", "build"), dep("platform-only", target="cfg(windows)"),
+             dep("dev-only", "dev")] if name == "kakoi-cli" else
+            [dep("transitive")] if name == "helper" else [])} for name in names]
+        metadata = {"packages": packages, "workspace_members": roots,
+                    "resolve": {"nodes": nodes}}
+        base = {("kakoi-cli", "0.5.0"), ("kakoi-runtime", "0.5.0"),
+                ("normal", "1.0.0"), ("helper", "1.0.0"), ("transitive", "1.0.0")}
+        for target, selected in (("x86_64-unknown-linux-gnu", base),
+                                 ("x86_64-pc-windows-msvc", base | {("platform-only", "1.0.0")})):
+            features = {key: ({"enabled"} if key[0] == "normal" and "windows" in target else set())
+                        for key in selected}
+            visible = {("kakoi-cli@0.5.0", "normal@1.0.0"),
+                       ("kakoi-cli@0.5.0", "helper@1.0.0"),
+                       ("helper@1.0.0", "transitive@1.0.0")}
+            if "windows" in target:
+                visible.add(("kakoi-cli@0.5.0", "platform-only@1.0.0"))
+            cfg = {"windows"} if "windows" in target else {"unix", 'target_os="linux"'}
+            graph = resolved_cargo_graph(metadata, selected, features, set(roots), target,
+                                         visible, cfg)
+            rows = [{"name": name, "version": "1.0.0",
+                     "scope": "build-only" if name in ("helper", "transitive") else "normal"}
+                    for name, version in sorted(selected) if name not in roots]
+            check_cargo_graph(graph, rows, {(name, "0.5.0") for name in roots}, target)
+            self.assertNotIn("dev-only@1.0.0", graph["features"])
+            self.assertEqual(graph["features"]["normal@1.0.0"],
+                             ["enabled"] if "windows" in target else [])
+            self.assertIn({"from": "helper@1.0.0", "to": "transitive@1.0.0", "kind": "normal"},
+                          graph["edges"])
+            self.assertEqual(
+                {edge["kind"] for edge in graph["edges"] if
+                 edge["from"] == "kakoi-cli@0.5.0" and edge["to"] == "normal@1.0.0"},
+                {"normal", "build"} if "windows" in target else {"normal"})
+
+    def test_target_cfg_and_tree_direct_edges(self):
+        cfg = {"unix", 'target_os="linux"', 'target_arch="x86_64"'}
+        self.assertTrue(target_applies('cfg(all(unix, target_os = "linux"))',
+                                       "x86_64-unknown-linux-gnu", cfg))
+        self.assertTrue(target_applies('cfg(any(windows, not(target_arch = "aarch64")))',
+                                       "x86_64-unknown-linux-gnu", cfg))
+        self.assertFalse(target_applies("cfg(windows)", "x86_64-unknown-linux-gnu", cfg))
+        self.assertFalse(target_applies("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", cfg))
+        with self.assertRaisesRegex(ValueError, "invalid Cargo target selector"):
+            target_applies("cfg(any(windows", "x86_64-unknown-linux-gnu", cfg)
+        active, features, pairs = parse_cargo_tree(
+            "0root v1.0.0|MIT|default\n1child v2.0.0|MIT|\n"
+            "2leaf v3.0.0|Apache-2.0|std\n\n0other v1.0.0|MIT|\n")
+        self.assertEqual(len(active), 4)
+        self.assertEqual(features[("root", "1.0.0")], {"default"})
+        self.assertEqual(pairs, {("root@1.0.0", "child@2.0.0"),
+                                 ("child@2.0.0", "leaf@3.0.0")})
+
     def test_metadata_uses_selected_lockfile_checksums(self):
         listed = sbom.notices("Cargo dependencies")
         locked = {(p["name"], p["version"]): p for p in
@@ -119,10 +229,21 @@ class SBOMGraph(unittest.TestCase):
             for p in packages]
         metadata = {"packages": packages, "workspace_members": members, "resolve": {"nodes": nodes}}
         tree = "\n".join(f'{p["name"]} v{p["version"]}|{p["license"]}' for p in packages)
+        depth_tree = (f'0kakoi-cli v{package.compiler_version()}|MIT|\n' +
+                      "\n".join(f'1{p["name"]} v{p["version"]}|{p["license"]}|'
+                                for p in packages if p["name"] not in package.WORKSPACE) +
+                      "\n\n" + "\n\n".join(
+                          f'0{p["name"]} v{p["version"]}|{p["license"]}|'
+                          for p in packages if p["name"] in package.WORKSPACE and
+                          p["name"] != "kakoi-cli"))
 
         def output(args, **_):
             if args[:2] == ["cargo", "tree"]:
-                return tree
+                if "depth" in args:
+                    return depth_tree
+                return tree.replace("\n", "|\n") + "|" if "{p}|{l}|{f}" in args else tree
+            if args[:3] == ["rustc", "--print", "cfg"]:
+                return "unix\ntarget_os=\"linux\"\n"
             self.assertIn("--filter-platform", args)
             return json.dumps(metadata).encode()
 
@@ -135,9 +256,37 @@ class SBOMGraph(unittest.TestCase):
         for (name, version) in listed:
             self.assertEqual(selected[f"{name}@{version}"]["checksum"],
                              locked[(name, version)]["checksum"])
+        with patch.object(dist.subprocess, "check_output", side_effect=output):
+            native_rows, _, native_graph = dist.cargo_inventory(package.TARGET)
+        self.assertEqual({(row["name"], row["version"]) for row in native_rows}, set(listed))
+        self.assertEqual(native_graph["profile"], "release")
+
+        foreign = next(p for p in packages if p["name"] not in package.WORKSPACE)
+        foreign["source"] = "registry+https://registry.example.invalid/index"
+        lock_data = tomllib.loads((package.ROOT / "Cargo.lock").read_text())
+        next(p for p in lock_data["package"] if (p["name"], p["version"]) ==
+             (foreign["name"], foreign["version"]))["source"] = foreign["source"]
+        with patch.object(package, "verify_cargo_notices"), \
+             patch.object(sbom.tomllib, "loads", return_value=lock_data), \
+             patch.object(sbom.subprocess, "check_output", side_effect=output):
+            for builder in (sbom.cargo_graph, lambda: dist.cargo_inventory(package.TARGET)):
+                with self.assertRaisesRegex(ValueError, "unsupported Cargo registry"):
+                    builder()
 
 
 class Comparison(unittest.TestCase):
+    def test_v050_shared_judgments_and_boundaries(self):
+        self.assertEqual(set(compare.V050_NAMES), {
+            "v050-set", "v050-draw", "v050-odds",
+            "v050-random-replacement", "v050-family-route",
+            "v050-optimized-pure", "v050-optimized-draw",
+        })
+        self.assertEqual({row.name for row in compare.V050_BOUNDARIES},
+                         {"v050-transition-cycle", "v050-origin-code"})
+        expected = compare.expected_report()["cases"]
+        self.assertEqual(expected["v050-transition-cycle"]["comparison"], "verdict")
+        self.assertEqual(expected["v050-origin-code"]["comparison"], "code")
+
     def test_v040_shared_judgments_cover_every_completed_workstream(self):
         expected = {
             "v040-width-boundary", "v040-width-overflow",
@@ -686,7 +835,9 @@ class Release(unittest.TestCase):
         for target, key in native.SLOTS.items():
             directory = self.native / f"native-{self.sha}-2-{target}"
             with (patch.object(dist.installer, "host_target", return_value=target),
-                  patch.object(dist, "cargo_inventory", return_value=([], {self.version})),
+                  patch.object(dist, "cargo_inventory", side_effect=lambda target:
+                               ([], {self.version}, native_fixture_graph(self.version, target))),
+                  patch.object(dist, "system_observations", return_value=native_fixture_system()),
                   patch.object(dist, "banner"),
                   patch.object(dist.subprocess, "check_output",
                                side_effect=[self.sha, "rustc 1.85.1", f"host: {target}"])):
@@ -835,6 +986,20 @@ class Release(unittest.TestCase):
         for change in [
             lambda d: d["packages"].remove(next(p for p in d["packages"] if p["name"] == "itoa")),
             lambda d: d["files"].pop(0),
+            lambda d: d["files"][0]["checksums"].pop(0),
+            lambda d: d["files"][0]["checksums"].append(d["files"][0]["checksums"][0].copy()),
+            lambda d: d["files"][0]["checksums"][0].update(checksumValue="0" * 40),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa").pop("externalRefs"),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa")["externalRefs"][0].update(
+                referenceLocator="pkg:cargo/itoa@0.0.0"),
+            lambda d: d["packages"][0].update(sourceInfo="wrong repository"),
+            lambda d: d["packages"][0].update(licenseConcluded="MIT"),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa").update(
+                licenseConcluded="MIT"),
+            lambda d: next(p for p in d["packages"] if p["name"] == "itoa").update(
+                sourceInfo="wrong crate archive"),
+            lambda d: next(p for p in d["packages"] if p["name"] == "kakoi-cli").update(
+                licenseConcluded="NOASSERTION"),
             lambda d: d["packages"][0]["checksums"][0].update(checksumValue="0" * 64),
             lambda d: next(p for p in d["packages"] if p["name"] == "rust-std").update(
                 versionInfo="1.99.0"),

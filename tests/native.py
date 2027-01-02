@@ -5,8 +5,12 @@ from pathlib import Path
 import random
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proofs"))
+from source_input import attack
 
 
 LEVELS = ("-O0", "-O1", "-O2", "-O3")
@@ -56,6 +60,74 @@ class Native(unittest.TestCase):
     def llvm(self, tool):
         directory = os.getenv("KAKOI_LLVM_BIN")
         return (Path(directory) / tool if directory else Path(shutil.which(tool + "-19"))).absolute()
+
+    def test_finite_domain_metadata_and_iteration_match_interpreter(self):
+        self.src.write_text(r"""
+            type Small is int[0..1];
+            type Choice is int[0..3 step 2]|int[1..2];
+            type Word is string[len:0..1,chars:char['a'..'b']];
+            type Row is array<Small>[len:0..1];
+            type Pair is struct{x:Small;y:bool;};
+            type Zero is float[-0.0..0.0];
+            type ZeroPair is array<Zero>[len:2];
+            type Difference is Choice\int[1];
+            fn main(){
+                print(Choice::size,Word::size,Row::size,Pair::size,Zero::size,
+                      ZeroPair::size,Difference::size,Zero::min);
+                for(c in Choice){print(c);}
+                for(w in Word){print(w);}
+                for(row in Row){print(row);}
+                for(pair in Pair){print(pair.x,pair.y);}
+                for(z in Zero){print(z);}
+                for(p in ZeroPair){print(1.0/p[0]>0.0,1.0/p[1]>0.0);}
+                for(d in Difference){print(d);}
+            }
+        """, encoding="utf-8")
+        expected = (b"3 3 3 4 1 1 2 0.0\n0\n1\n2\n\na\nb\n"
+                    b"[]\n[0]\n[1]\n0 false\n0 true\n1 false\n1 true\n"
+                    b"0.0\ntrue true\n0\n2\n")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
+    def test_refined_empty_set_and_array_match_interpreter(self):
+        self.src.write_text(r"""
+            type Text is string|string;
+            type EmptyText is Text[len:0];
+            type Rows is array<int>|array<int>;
+            type EmptyRows is Rows[len:0];
+            type Big is int[0..10000000];
+            type EmptyBig is array<Big>[len:0];
+            type Positive is int where 1/value>0;
+            type One is Positive[1];
+            type OneSet is One|One;
+            type RefinedOne is OneSet[0..1];
+            type Even is int[0.. step 2];
+            type Odd is int[1.. step 2];
+            type FarOdd is int[1000000000001.. step 2];
+            type NoEven is Even\Even;
+            type NoParity is Even&Odd;
+            type NoGap is Even&FarOdd;
+            type Prefix is Even&int[..5];
+            type First is Even\int[2..];
+            fn main(){
+                print(EmptyText::size,EmptyRows::size,EmptyBig::size,RefinedOne::size,
+                      NoEven::size,NoParity::size,NoGap::size,Prefix::size,First::size);
+                for(s in EmptyText){print(s);}
+                for(a in EmptyRows){print(a);}
+                for(a in EmptyBig){print(a);}
+                for(x in RefinedOne){print(x);}
+                for(x in NoEven){print(x);}
+                for(x in NoParity){print(x);}
+                for(x in NoGap){print(x);}
+                for(x in Prefix){print(x);}
+                for(x in First){print(x);}
+            }
+        """, encoding="utf-8")
+        expected = b"1 1 1 1 0 0 0 3 1\n\n[]\n[]\n1\n0\n2\n4\n0\n"
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
 
     def wrapper(self, tool, body):
         path = self.tools / tool
@@ -121,10 +193,13 @@ class Native(unittest.TestCase):
         # A scalar-only runtime used to pass the link check. Remove one
         # definition at a time, leaving the installed archive untouched.
         archive = self.root / "incomplete.a"
-        for name in ("condition", "stage", "enter", "between", "either", "scalar_count",
-                     "wrap", "clamp", "bounce", "char", "scalar_rank", "byte_count",
-                     "starts_with", "ends_with", "both", "draw", "seed", "to_rational",
-                     "call_enter", "call_leave", "trap", "float"):
+        for name in ("condition", "stage", "enter", "between", "scalar_count",
+                     "wrap", "clamp", "bounce", "char", "char_scalar", "scalar_rank", "byte_count",
+                     "starts_with", "ends_with", "draw", "seed", "to_rational",
+                     "call_enter", "call_leave", "depth_enter", "depth_leave",
+                     "trap", "zero_divisor", "float", "float_bits",
+                     "bool", "i64", "u64", "int_i64", "int_u64", "enum",
+                     "array_set_take", "record_update_take"):
             symbol = "koi_v1_" + name
             with self.subTest(symbol=symbol):
                 subprocess.run(["objcopy", "--redefine-sym", symbol + "=missing_" + symbol,
@@ -326,6 +401,46 @@ esac""")
             with self.subTest(mode=mode):
                 self.assertEqual(self.cli("kakoi", "run", self.src, mode), b"9 true\n")
 
+    def test_packed_aggregates_keep_copies_independent_at_every_level(self):
+        self.src.write_text(r"""
+            type Pair is struct{x:int;y:bool;};
+            fn main(){
+                let mut a:array<int>=[1,2,3];
+                let b:array<int>=a;
+                a[1]=7;
+                print(a,b,a[0],a[1]);
+                let mut c:array<int>=[0,1];
+                c[0]=18446744073709551616;
+                print(c);
+                let mut p:Pair={x:1,y:true};
+                let q:Pair=p;
+                p.x=3;
+                print(p,q);
+            }
+        """, encoding="utf-8")
+        expected = (b"[1, 7, 3] [1, 2, 3] 1 7\n"
+                    b"[18446744073709551616, 1]\n"
+                    b"{3, true} {1, true}\n")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode), expected)
+
+    def test_scalar_rewrites_keep_choice_and_effect_order_at_every_level(self):
+        self.src.write_bytes(b'fn main(){let x:bool=?bool;print(!x,!x,2+3);print(?bool);}')
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TEST_RANKS": "0,1"}), b"true true 5\ntrue\n")
+
+    def test_invariant_boolean_hoist_keeps_loop_and_draw_order(self):
+        self.src.write_bytes(b"fn main(){let x:bool=?bool;for(i in int[1..3]){print(!x,i);}}")
+        self.cli("kakoic", self.src, "-O1", "--emit", "lowered", "-o", self.out)
+        self.assertIn(b"Hoist", self.out.read_bytes())
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TEST_RANKS": "0"}), b"true 1\ntrue 2\ntrue 3\n")
+
     def test_order_and_failure_at_every_level(self):
         self.src.write_bytes(br'''type H is int[0..23]=>wrap;fn main(){let mut h:H=H(23);
             print("a\u{0}b",base(h+1),h+1);h+=1;print(h,-7/3,-7%3,18446744073709551616+1);
@@ -412,6 +527,158 @@ esac""")
                 self.assertEqual(self.cli("kakoi", "run", self.src, "--seed", "1", mode),
                                  b"Saku 0\n")
 
+    def test_choice_trace_records_and_replays_across_engines(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            type P is array<bool>[len:2];
+            type E is enum{A @weight(3),B @weight(1)};
+            fn main(){if(false){print(?bool);}
+                let p:P=?P;let d:D=9;print(p,d,2?E);}""")
+        trace = self.root / "choices.trace"
+        expected = b"[false, true] 2 [A, B]\n"
+        for writer in ["--interpret", "-O0", "-O3"]:
+            with self.subTest(writer=writer):
+                self.assertEqual(self.cli("kakoi", "run", self.src, writer,
+                                          env={"KAKOI_TEST_RANKS": "1,1,0,3",
+                                               "KAKOI_TRACE_OUT": str(trace)}), expected)
+                lines = trace.read_text().splitlines()
+                self.assertEqual(lines[0], "KAKOI-TRACE-2")
+                self.assertRegex(lines[1], r"^program:[0-9a-f]{16}$")
+                self.assertEqual(len(lines), 6)
+                for reader in ["--interpret", *LEVELS]:
+                    self.assertEqual(self.cli("kakoi", "run", self.src, reader,
+                                              env={"KAKOI_TRACE_IN": str(trace),
+                                                   "KAKOI_TEST_RANKS": "invalid"}), expected)
+                trace.write_text("\n".join(lines + ["42:0"]) + "\n")
+                for reader in ["--interpret", "-O3"]:
+                    result = subprocess.run(
+                        ["kakoi", "run", self.src, reader], cwd=self.root,
+                        env={**self.env, "KAKOI_TRACE_IN": str(trace)}, capture_output=True)
+                    self.assertEqual((result.returncode, result.stdout), (1, expected))
+                    self.assertIn(b"InvalidRank", result.stderr)
+
+    def test_specification_attack_trace_replays_and_rejects_bad_inputs(self):
+        self.src.write_bytes(attack())
+        trace = self.root / "attack.trace"
+        expected = b"1 100\n2 64\n3 47\n4 7\n5 1\n"
+        ranks = "0,13,12,15,1"
+        self.assertEqual(self.cli("kakoi", "run", self.src, "--interpret",
+                                  env={"KAKOI_TEST_RANKS": ranks,
+                                       "KAKOI_TRACE_OUT": str(trace)}), expected)
+        recorded = trace.read_text(encoding="ascii").splitlines()
+        self.assertEqual(len(recorded), 7)
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TRACE_IN": str(trace)}), expected)
+        trace.write_text("\n".join(recorded[:-1]) + "\n", encoding="ascii")
+        for mode in ("--interpret", *LEVELS):
+            result = subprocess.run(["kakoi", "run", self.src, mode], cwd=self.root,
+                capture_output=True, timeout=45,
+                env={**self.env, "KAKOI_TRACE_IN": str(trace)})
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"1 100\n2 64\n3 47\n4 7\n")
+            self.assertIn(b"ChoiceExhausted", result.stderr)
+        trace.write_text("\n".join([*recorded[:-1], "999:0"]) + "\n", encoding="ascii")
+        for mode in ("--interpret", *LEVELS):
+            result = subprocess.run(["kakoi", "run", self.src, mode], cwd=self.root,
+                capture_output=True, timeout=45,
+                env={**self.env, "KAKOI_TRACE_IN": str(trace)})
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"1 100\n2 64\n3 47\n4 7\n")
+            self.assertIn(b"InvalidRank", result.stderr)
+
+    def test_odds_is_exact_and_does_not_consume_live_choices(self):
+        self.src.write_text("""type Die is int[1..6];
+            fn main(){let target:int=1;
+                print(odds{?Die+?Die==7},odds{let x:Die=?Die;x+x==7},
+                      odds{?bool&&?Die==target},?Die);}""")
+        for mode in ["--interpret", *LEVELS]:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode,
+                                          env={"KAKOI_TEST_RANKS": "0"}),
+                                 b"1/6 0 1/12 1\n")
+
+    def test_choice_trace_rejects_other_nominal_program_and_can_be_copied(self):
+        trace = self.root / "recorded.trace"
+        copied = self.root / "copied.trace"
+        self.src.write_text("type Choice is enum{A @weight(1),B @weight(1)};"
+                            "fn main(){print(?Choice);}")
+        self.assertEqual(self.cli("kakoi", "run", self.src, "--interpret",
+                                  env={"KAKOI_TEST_RANKS": "0",
+                                       "KAKOI_TRACE_OUT": str(trace)}), b"A\n")
+        self.assertEqual(self.cli("kakoi", "run", self.src, "-O3",
+                                  env={"KAKOI_TRACE_IN": str(trace),
+                                       "KAKOI_TRACE_OUT": str(copied)}), b"A\n")
+        self.assertEqual(copied.read_bytes(), trace.read_bytes())
+        self.cli("kakoic", self.src, "--emit", "exe", "-o", self.out)
+        self.assertEqual(self.cli(self.out, env={"KAKOI_TRACE_IN": str(trace)}), b"A\n")
+        self.src.write_text("type Choice is enum{C @weight(1),D @weight(1)};"
+                            "fn main(){print(?Choice);}")
+        for mode in ["--interpret", "-O3"]:
+            self.assertIn(b"InvalidRank", self.cli("kakoi", "run", self.src,
+                mode, status=1, env={"KAKOI_TRACE_IN": str(trace)}))
+
+    def test_choice_trace_rejects_bad_header_missing_and_mismatched_draws(self):
+        self.src.write_text("fn main(){print(?bool);}")
+        trace = self.root / "bad.trace"
+        self.cli("kakoi", "run", self.src, "--interpret", env={
+            "KAKOI_TEST_RANKS": "0", "KAKOI_TRACE_OUT": str(trace)})
+        header, program, _ = trace.read_text().splitlines()
+        self.assertEqual(header, "KAKOI-TRACE-2")
+        prefix = f"{header}\n{program}\n"
+        for contents, code in [("KAKOI-TRACE-1\n42:0\n", b"InvalidRank"),
+                               (prefix, b"ChoiceExhausted"),
+                               (prefix + "42:x\n", b"InvalidRank"),
+                               (prefix + "42:2\n", b"InvalidRank"),
+                               (prefix + "49:0\n", b"InvalidRank")]:
+            trace.write_text(contents)
+            for mode in ["--interpret", "-O3"]:
+                with self.subTest(contents=contents, mode=mode):
+                    self.assertIn(code, self.cli("kakoi", "run", self.src,
+                                                 mode, status=1,
+                                                 env={"KAKOI_TRACE_IN": str(trace)}))
+
+    def test_record_field_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            type R is struct{a:D;b:bool;};
+            fn main(){
+                let first:R={a:9,b:?bool};
+                let second:R={b:?bool,a:9};
+                let valid:R={a:1,b:?bool};
+                print(first.a,first.b,second.a,second.b,valid.a,valid.b);
+            }""")
+        self.check_draw_runs([("0,1,0,1,0", b"1 true 2 false 1 false\n", None)])
+
+    def test_typed_call_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            fn f(a:D,b:bool)->int{print(a,b);return 3;}
+            fn main(){print(f(9,?bool));}""")
+        self.check_draw_runs([
+            ("0,1", b"1 true\n3\n", None),
+            ("0", b"", "ChoiceExhausted"),
+            ("-1,1", b"", "InvalidRank"),
+        ])
+
+    def test_standalone_record_corrections_follow_source_order(self):
+        self.src.write_text("""type D is int[1..2]=>random;
+            fn main(){print({a:D(2)+1,b:?bool});}""")
+        self.check_draw_runs([
+            ("0,1", b"{1, true}\n", None),
+            ("0", b"", "ChoiceExhausted"),
+            ("-1,1", b"", "InvalidRank"),
+        ])
+
+    def test_nested_record_draws_cover_each_complete_value(self):
+        self.src.write_text("""type Inner is struct{x:bool;};
+            type Outer is struct{inner:Inner;y:bool;};
+            fn main(){let v:Outer=?Outer;print(v.inner.x,v.y);}""")
+        self.check_draw_runs([
+            ("0", b"false false\n", None),
+            ("1", b"false true\n", None),
+            ("2", b"true false\n", None),
+            ("3", b"true true\n", None),
+        ])
+
     def test_battle_at_every_level(self):
         battle = Path(__file__).resolve().parents[1] / "examples/battle.koi"
         self.cli("kakoi", "check", battle)
@@ -448,6 +715,72 @@ esac""")
                     expected = f"Kakoi runtime error: {error}\n".encode() if error else b""
                     self.assertEqual((p.returncode, p.stdout, p.stderr),
                                      (1 if error else 0, output, expected))
+
+    def test_family_transitions_match_all_engines(self):
+        self.src.write_text("""
+            type Egg is int[0..9] { overflow => evolve(Chicken); };
+            type Chicken is int[10..99] {
+                underflow => evolve(Egg); overflow => evolve(Phoenix);
+            };
+            type Phoenix is int[100..999] {
+                underflow => evolve(Chicken); overflow => clamp;
+            };
+            family Pet is Egg | Chicken | Phoenix;
+            fn main(){
+                let mut pet:Pet=Egg(0);
+                pet+=15;print(typeof(pet));
+                pet+=100;print(typeof(pet));
+                pet-=110;print(typeof(pet),pet);
+            }
+        """, encoding="utf-8")
+        for mode in ("--interpret", *LEVELS):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.cli("kakoi", "run", self.src, mode),
+                                 b"Chicken\nPhoenix\nEgg 5\n")
+
+        self.src.write_text("""
+            type A is int[0..9]{overflow=>evolve(B);};
+            type B is int[10..19]{underflow=>evolve(A);overflow=>clamp;};
+            family F is A|B;
+            fn step(x:F,n:int[10|30])->F{return x+n;}
+            fn main(){let x:F=A(0);let n:int[10|30]=?int[10|30];
+                let y:F=step(x,n);print(typeof(y),y,typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"B 10 A 0\n", None),
+                              ("1", b"B 19 A 0\n", None)])
+        self.src.write_text("""
+            type A is int[0..9]{overflow=>evolve(B);};
+            type B is int[10..19]{overflow=>respawn(10);};
+            family F is A|B;
+            fn main(){let mut f:F=A(0);f+=?int[10|30];print(typeof(f),f);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"B 10\n", None), ("1", b"B 10\n", None)])
+
+        self.src.write_text("""
+            type A is int[0]{overflow=>evolve(B);};
+            type B is int[1]{underflow=>evolve(A);};
+            family F is A|B where value>=0;
+            fn main(){let mut x:F=A(0);x+=?int[0|1];print(typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"A 0\n", None), ("1", b"B 1\n", None)])
+
+        self.src.write_text("""
+            type A is int[0..4 step 2]{overflow=>wrap;underflow=>evolve(B);};
+            type B is int[5]{underflow=>evolve(A);};
+            family F is A|B;
+            fn main(){let mut x:F=A(0);x+=?int[5];print(typeof(x),x);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"A 0\n", None)])
+        self.src.write_text(self.src.read_text(encoding="utf-8").replace("?int[5]", "?int[6]"),
+                            encoding="utf-8")
+        self.assertIn(b"MissingEvidence", self.cli("kakoi", "check", self.src, status=1))
+        self.src.write_text("""
+            type A is int[0..9]{overflow=>evolve(B);};
+            type B is int[10..19]{overflow=>value/3;};
+            family F is A|B;
+            fn main(){let mut f:F=A(0);f+=?int[10|30];print(typeof(f),f);}
+        """, encoding="utf-8")
+        self.check_draw_runs([("0", b"B 10\n", None), ("1", b"B 10\n", None)])
 
     def test_draw_order_at_every_level(self):
         self.src.write_text("""type Face is int[1..6]=>wrap;
@@ -702,7 +1035,9 @@ esac""")
                     raw = self.cli(
                         "kakoi", "run", source, mode, "--diagnostic-format=json", status=1,
                     )
-                    self.assertEqual(json.loads(raw)["code"], code)
+                    records = [json.loads(line) for line in raw.splitlines()]
+                    count = 2 if name == "reservation-swapped-ids.koi" else 1
+                    self.assertEqual([record["code"] for record in records], [code] * count)
                     if reference is None:
                         reference = raw
                     else:

@@ -1,7 +1,9 @@
 {
-  "inventory_sha256": "2307d0ed88bdd8385f06936497862733e3df93c603f4a03cbf2ccefed0f4383f",
+  "inventory_sha256": "7739fefa2fd67267529c3645a47cbd9676b94af8fc57db5c1b14f7012cb3ebf6",
   "differences": {
     "depth-limit": ["Conformance and limits", "b4d05deccb7ece573bd2faed02b1f6fe8602b7e7ce78d3a6fad8f8683d6c6e8a", ["limit", "ResourceLimit", 87, 91], ["reject", "WrongType", 14, 15]],
-    "odds": ["Exact probability", "29fc6d7e2259ef1715346c2c0de3cac75af20e88b29d09b0cd386b4b15a1d713", ["unsupported", "UnsupportedExtension", 16, 20], ["unsupported", "UnsupportedExtension", 16, 20]]
+    "odds": ["Exact probability", "29fc6d7e2259ef1715346c2c0de3cac75af20e88b29d09b0cd386b4b15a1d713", ["accept", null, null, null], ["unsupported", "UnsupportedExtension", 16, 20]],
+    "v050-transition-cycle": ["Type transitions", "ee330f9e4f4a30f50d9be77ca820562c297fea22a49ab31892bbfe817bf25254", ["reject", "InvalidCorrection", 121, 122], ["accept", null, null, null]],
+    "v050-origin-code": ["Type transitions", "a01e137e1d1d8c90c79500d20d4e3a04eef2ca2522c255c7bdd2a700aebb7298", ["reject", "InvalidOrigin", 139, 140], ["reject", "InvalidOperation", 139, 140]]
   }
 }

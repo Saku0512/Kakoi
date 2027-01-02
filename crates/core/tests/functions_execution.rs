@@ -91,7 +91,8 @@ fn repeated_function_boundary_proofs_share_the_domain_budget() {
         .join("|");
     let functions = (0..1200)
         .map(|n| format!("fn f{n}(x:Sparse)->Sparse{{return x;}}"))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     let source = format!("type Sparse is int[{points}];fn main(){{}}{functions}");
     let errors = check_all(source.as_bytes()).unwrap_err();
     assert!(
@@ -102,7 +103,8 @@ fn repeated_function_boundary_proofs_share_the_domain_budget() {
     let prefix = "x".repeat(1024);
     let functions = (0..4400)
         .map(|n| format!("fn g{n}(x:Label)->Label{{return x;}}"))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     let source = format!("type Label is string[prefix:\"{prefix}\"];fn main(){{}}{functions}");
     let errors = check_all(source.as_bytes()).unwrap_err();
     assert!(

@@ -1,0 +1,2685 @@
+{
+  "schema": 1,
+  "baseline_revision": "5c37cd5e3f24fb93833c5bfab52d750b340f6adc",
+  "candidate_revision": "dea37df386041d49a50e0b979098bee0b29bfbb5",
+  "method": {
+    "scale": 1000,
+    "seed": 2025,
+    "repeats": 5,
+    "levels": [
+      "O0",
+      "O1",
+      "O2",
+      "O3"
+    ],
+    "warmups": 1,
+    "wall_unit": "ms",
+    "rss_unit": "KiB",
+    "allocation_counts": null,
+    "allocation_note": "No allocator-level instrumented build available; RSS is reported separately.",
+    "note": "Run wall includes process startup; empty-main startup is reported separately. Replayed ranks are injected only when running the built executable."
+  },
+  "environment": {
+    "uname": {
+      "system": "Linux",
+      "node": "25a7eb89988a",
+      "release": "6.18.64",
+      "version": "#1 SMP Fri Nov 20 00:21:14 UTC 2026",
+      "machine": "x86_64",
+      "processor": ""
+    },
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "libc": [
+      "glibc",
+      "2.41"
+    ],
+    "compiler": "kakoi 0.4.0 | Kakoi 0.3.0 (partial core) | extensions: none | x86_64-unknown-linux-gnu | LLVM 19.1.7 (required)",
+    "python": "3.12.14",
+    "cc": "cc (Debian 14.2.0-19) 14.2.0",
+    "rustc": "rustc 1.85.1 (4eb161250 2025-03-15)",
+    "opt": "Debian LLVM version 19.1.7",
+    "llc": "Debian LLVM version 19.1.7"
+  },
+  "baseline_report_sha256": [
+    "cb142514003adfd2ab5cafa70fd769a22063dc42016ed132bfad3dfdf0a78e0a",
+    "d3ae0315a93be946660caf61659cc2523a83f2620522cc61e165bb94e1f2b163",
+    "b58f98e00944faa1bcc8e7e266c494d9dbe04c27882140696f8ca330df305e47"
+  ],
+  "candidate_report_sha256": [
+    "27a99920410123c32539e849c3ad1d3f4b19735d0d34e3c5b22e4d6b510e6d73",
+    "068ad54b5a39dff6ffbdfcd961ddd814b76820e66c65004977f4aeb04f117927",
+    "bb0d95f06a291616d1b71de3db69d8b8467e72a8e9e3f41a666d0322645882b4"
+  ],
+  "startup": {
+    "O0": [
+      {
+        "baseline": {
+          "median_ms": 2.442905,
+          "peak_rss_kib": 1260
+        },
+        "candidate": {
+          "median_ms": 1.566357,
+          "peak_rss_kib": 1788
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.259811,
+          "peak_rss_kib": 1272
+        },
+        "candidate": {
+          "median_ms": 1.464093,
+          "peak_rss_kib": 1800
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.13664,
+          "peak_rss_kib": 1252
+        },
+        "candidate": {
+          "median_ms": 1.365407,
+          "peak_rss_kib": 1800
+        }
+      }
+    ],
+    "O1": [
+      {
+        "baseline": {
+          "median_ms": 1.920393,
+          "peak_rss_kib": 1256
+        },
+        "candidate": {
+          "median_ms": 1.359557,
+          "peak_rss_kib": 1788
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.135507,
+          "peak_rss_kib": 1272
+        },
+        "candidate": {
+          "median_ms": 1.276151,
+          "peak_rss_kib": 1804
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.226157,
+          "peak_rss_kib": 1268
+        },
+        "candidate": {
+          "median_ms": 1.149839,
+          "peak_rss_kib": 1748
+        }
+      }
+    ],
+    "O2": [
+      {
+        "baseline": {
+          "median_ms": 1.706938,
+          "peak_rss_kib": 1260
+        },
+        "candidate": {
+          "median_ms": 2.715985,
+          "peak_rss_kib": 1744
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.291828,
+          "peak_rss_kib": 1252
+        },
+        "candidate": {
+          "median_ms": 1.288083,
+          "peak_rss_kib": 1788
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.294473,
+          "peak_rss_kib": 1264
+        },
+        "candidate": {
+          "median_ms": 1.648861,
+          "peak_rss_kib": 1800
+        }
+      }
+    ],
+    "O3": [
+      {
+        "baseline": {
+          "median_ms": 1.090549,
+          "peak_rss_kib": 1268
+        },
+        "candidate": {
+          "median_ms": 1.832505,
+          "peak_rss_kib": 1800
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.439487,
+          "peak_rss_kib": 1272
+        },
+        "candidate": {
+          "median_ms": 1.307367,
+          "peak_rss_kib": 1748
+        }
+      },
+      {
+        "baseline": {
+          "median_ms": 1.083301,
+          "peak_rss_kib": 1268
+        },
+        "candidate": {
+          "median_ms": 1.697778,
+          "peak_rss_kib": 1816
+        }
+      }
+    ]
+  },
+  "rows": {
+    "bounded-policy": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.75783,
+              "run_mad_ms": 0.33423099999999994,
+              "build_median_ms": 395.143386,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.370428,
+              "run_mad_ms": 0.2701690000000001,
+              "build_median_ms": 573.672736,
+              "run_peak_rss_kib": 2600,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.524277,
+              "run_mad_ms": 0.588158,
+              "build_median_ms": 492.63524,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.094856,
+              "run_mad_ms": 0.48517600000000005,
+              "build_median_ms": 403.447174,
+              "run_peak_rss_kib": 2496,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.321232,
+              "run_mad_ms": 0.39841899999999963,
+              "build_median_ms": 616.542345,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.944934,
+              "run_mad_ms": 0.3429709999999999,
+              "build_median_ms": 380.223834,
+              "run_peak_rss_kib": 2480,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.214063,
+              "run_mad_ms": 0.11703200000000002,
+              "build_median_ms": 379.85689,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.726346,
+              "run_mad_ms": 0.41215899999999994,
+              "build_median_ms": 558.775467,
+              "run_peak_rss_kib": 2580,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.750251,
+              "run_mad_ms": 0.16380600000000012,
+              "build_median_ms": 549.471182,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.810004,
+              "run_mad_ms": 0.05954899999999985,
+              "build_median_ms": 412.658629,
+              "run_peak_rss_kib": 2480,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.291352,
+              "run_mad_ms": 0.14104799999999962,
+              "build_median_ms": 443.927136,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.817646,
+              "run_mad_ms": 0.15202499999999985,
+              "build_median_ms": 504.127009,
+              "run_peak_rss_kib": 2648,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 5.942376,
+              "run_mad_ms": 0.7570109999999994,
+              "build_median_ms": 361.991838,
+              "run_peak_rss_kib": 2176,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.596359,
+              "run_mad_ms": 0.975711,
+              "build_median_ms": 458.92348,
+              "run_peak_rss_kib": 2648,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.322931,
+              "run_mad_ms": 0.06880200000000025,
+              "build_median_ms": 423.104841,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.471431,
+              "run_mad_ms": 0.6693630000000002,
+              "build_median_ms": 429.206125,
+              "run_peak_rss_kib": 2496,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.583652,
+              "run_mad_ms": 0.3343590000000001,
+              "build_median_ms": 454.645317,
+              "run_peak_rss_kib": 2172,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.897584,
+              "run_mad_ms": 0.2423080000000002,
+              "build_median_ms": 376.386555,
+              "run_peak_rss_kib": 2648,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.754787,
+              "run_mad_ms": 0.08629700000000007,
+              "build_median_ms": 397.749718,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.692598,
+              "run_mad_ms": 0.22837700000000005,
+              "build_median_ms": 524.340644,
+              "run_peak_rss_kib": 2584,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.1057,
+              "run_mad_ms": 0.15710200000000007,
+              "build_median_ms": 408.570706,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.65162,
+              "run_mad_ms": 0.10782000000000003,
+              "build_median_ms": 480.527689,
+              "run_peak_rss_kib": 2488,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.592429,
+              "run_mad_ms": 1.1478990000000002,
+              "build_median_ms": 413.446843,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.787446,
+              "run_mad_ms": 0.04372900000000013,
+              "build_median_ms": 389.538926,
+              "run_peak_rss_kib": 2648,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      }
+    },
+    "unbounded-integer": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 3.850139,
+              "run_mad_ms": 1.889564,
+              "build_median_ms": 466.871009,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 7.600519,
+              "run_mad_ms": 2.268211,
+              "build_median_ms": 401.496512,
+              "run_peak_rss_kib": 2664,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.224737,
+              "run_mad_ms": 0.7129210000000001,
+              "build_median_ms": 511.710888,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.717467,
+              "run_mad_ms": 0.103132,
+              "build_median_ms": 403.367667,
+              "run_peak_rss_kib": 2648,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.706081,
+              "run_mad_ms": 0.11026399999999992,
+              "build_median_ms": 436.816302,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.761432,
+              "run_mad_ms": 0.06422400000000006,
+              "build_median_ms": 404.155461,
+              "run_peak_rss_kib": 2664,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 3.720679,
+              "run_mad_ms": 0.7395559999999999,
+              "build_median_ms": 532.164253,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.909053,
+              "run_mad_ms": 0.5112390000000002,
+              "build_median_ms": 510.991451,
+              "run_peak_rss_kib": 2664,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.32761,
+              "run_mad_ms": 0.973903,
+              "build_median_ms": 550.429865,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.972725,
+              "run_mad_ms": 0.15085400000000004,
+              "build_median_ms": 392.132817,
+              "run_peak_rss_kib": 2704,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.874384,
+              "run_mad_ms": 0.0214970000000001,
+              "build_median_ms": 316.651838,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.494544,
+              "run_mad_ms": 1.2711389999999998,
+              "build_median_ms": 551.187437,
+              "run_peak_rss_kib": 2488,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.063238,
+              "run_mad_ms": 0.17259000000000002,
+              "build_median_ms": 442.050092,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.711205,
+              "run_mad_ms": 0.04416500000000001,
+              "build_median_ms": 452.305085,
+              "run_peak_rss_kib": 2664,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.059001,
+              "run_mad_ms": 0.11506900000000009,
+              "build_median_ms": 532.77584,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.806363,
+              "run_mad_ms": 0.170582,
+              "build_median_ms": 458.55141,
+              "run_peak_rss_kib": 2368,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.533955,
+              "run_mad_ms": 0.3510900000000001,
+              "build_median_ms": 345.144004,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.488368,
+              "run_mad_ms": 0.382015,
+              "build_median_ms": 405.252143,
+              "run_peak_rss_kib": 2704,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.988689,
+              "run_mad_ms": 0.21687999999999996,
+              "build_median_ms": 395.34475,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 6.271003,
+              "run_mad_ms": 2.043289999999999,
+              "build_median_ms": 614.079791,
+              "run_peak_rss_kib": 2484,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.415382,
+              "run_mad_ms": 0.5629109999999997,
+              "build_median_ms": 491.484271,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.722555,
+              "run_mad_ms": 0.21575999999999995,
+              "build_median_ms": 531.855974,
+              "run_peak_rss_kib": 2704,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.891689,
+              "run_mad_ms": 0.8719690000000004,
+              "build_median_ms": 430.788126,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.993333,
+              "run_mad_ms": 1.2320809999999998,
+              "build_median_ms": 367.4788,
+              "run_peak_rss_kib": 2484,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      }
+    },
+    "rational": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 3.273411,
+              "run_mad_ms": 0.31549499999999986,
+              "build_median_ms": 395.04282,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 4.081094,
+              "run_mad_ms": 0.2548459999999997,
+              "build_median_ms": 542.30909,
+              "run_peak_rss_kib": 2364,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.614187,
+              "run_mad_ms": 0.7756189999999998,
+              "build_median_ms": 450.465042,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 6.359679,
+              "run_mad_ms": 0.8577019999999997,
+              "build_median_ms": 486.947621,
+              "run_peak_rss_kib": 2460,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.7039,
+              "run_mad_ms": 0.5940630000000002,
+              "build_median_ms": 439.854031,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.63377,
+              "run_mad_ms": 0.7769890000000004,
+              "build_median_ms": 504.513613,
+              "run_peak_rss_kib": 2456,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 4.048841,
+              "run_mad_ms": 0.8248630000000006,
+              "build_median_ms": 458.972126,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.332725,
+              "run_mad_ms": 0.09505499999999989,
+              "build_median_ms": 489.44214,
+              "run_peak_rss_kib": 2460,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.418876,
+              "run_mad_ms": 0.4177419999999996,
+              "build_median_ms": 450.976357,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 6.295775,
+              "run_mad_ms": 1.4607169999999998,
+              "build_median_ms": 604.474031,
+              "run_peak_rss_kib": 2448,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.348467,
+              "run_mad_ms": 0.26976900000000015,
+              "build_median_ms": 417.651437,
+              "run_peak_rss_kib": 2156,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 4.681218,
+              "run_mad_ms": 0.5147310000000003,
+              "build_median_ms": 580.896493,
+              "run_peak_rss_kib": 2448,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 5.543935,
+              "run_mad_ms": 0.557258,
+              "build_median_ms": 401.733072,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 7.471703,
+              "run_mad_ms": 2.347549,
+              "build_median_ms": 584.829711,
+              "run_peak_rss_kib": 2456,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 7.705604,
+              "run_mad_ms": 2.95664,
+              "build_median_ms": 544.103825,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.529424,
+              "run_mad_ms": 0.2132050000000003,
+              "build_median_ms": 458.678419,
+              "run_peak_rss_kib": 2460,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.799802,
+              "run_mad_ms": 1.1532749999999998,
+              "build_median_ms": 403.251216,
+              "run_peak_rss_kib": 2068,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 5.167826,
+              "run_mad_ms": 1.3082829999999999,
+              "build_median_ms": 470.762576,
+              "run_peak_rss_kib": 2448,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 7.961647,
+              "run_mad_ms": 3.877491,
+              "build_median_ms": 574.111039,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 4.063178,
+              "run_mad_ms": 0.9814789999999998,
+              "build_median_ms": 591.070622,
+              "run_peak_rss_kib": 2448,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.819518,
+              "run_mad_ms": 0.23638800000000026,
+              "build_median_ms": 406.871822,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 8.412386,
+              "run_mad_ms": 2.8867340000000006,
+              "build_median_ms": 556.51345,
+              "run_peak_rss_kib": 2392,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.192134,
+              "run_mad_ms": 0.19399699999999953,
+              "build_median_ms": 599.330756,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.147,
+              "run_mad_ms": 0.06901699999999966,
+              "build_median_ms": 515.012093,
+              "run_peak_rss_kib": 2460,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      }
+    },
+    "binary64": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.716919,
+              "run_mad_ms": 0.22547399999999995,
+              "build_median_ms": 447.295834,
+              "run_peak_rss_kib": 2064,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.433531,
+              "run_mad_ms": 0.22943300000000022,
+              "build_median_ms": 433.313159,
+              "run_peak_rss_kib": 1940,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.996739,
+              "run_mad_ms": 0.45232800000000006,
+              "build_median_ms": 491.60423,
+              "run_peak_rss_kib": 1940,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.147127,
+              "run_mad_ms": 0.35553999999999975,
+              "build_median_ms": 600.382513,
+              "run_peak_rss_kib": 2092,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.763386,
+              "run_mad_ms": 0.072967,
+              "build_median_ms": 415.162415,
+              "run_peak_rss_kib": 2060,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.942951,
+              "run_mad_ms": 0.448323,
+              "build_median_ms": 476.092841,
+              "run_peak_rss_kib": 2024,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 3.042725,
+              "run_mad_ms": 0.8603890000000001,
+              "build_median_ms": 373.934569,
+              "run_peak_rss_kib": 1940,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.739847,
+              "run_mad_ms": 0.10995300000000019,
+              "build_median_ms": 396.09986,
+              "run_peak_rss_kib": 2024,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.852616,
+              "run_mad_ms": 0.23738999999999977,
+              "build_median_ms": 423.004938,
+              "run_peak_rss_kib": 2032,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.845773,
+              "run_mad_ms": 0.2169669999999999,
+              "build_median_ms": 474.631753,
+              "run_peak_rss_kib": 2088,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.830184,
+              "run_mad_ms": 0.23417599999999994,
+              "build_median_ms": 393.827647,
+              "run_peak_rss_kib": 2032,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.176966,
+              "run_mad_ms": 0.35534699999999964,
+              "build_median_ms": 563.805256,
+              "run_peak_rss_kib": 2024,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.898818,
+              "run_mad_ms": 0.3083750000000003,
+              "build_median_ms": 400.905745,
+              "run_peak_rss_kib": 2064,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.375986,
+              "run_mad_ms": 0.16488800000000015,
+              "build_median_ms": 346.566989,
+              "run_peak_rss_kib": 1944,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.917171,
+              "run_mad_ms": 0.23526700000000011,
+              "build_median_ms": 398.389159,
+              "run_peak_rss_kib": 2060,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.684866,
+              "run_mad_ms": 0.755776,
+              "build_median_ms": 446.032072,
+              "run_peak_rss_kib": 2088,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.335136,
+              "run_mad_ms": 0.5200939999999998,
+              "build_median_ms": 368.159599,
+              "run_peak_rss_kib": 1924,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.831587,
+              "run_mad_ms": 0.21371600000000002,
+              "build_median_ms": 532.683957,
+              "run_peak_rss_kib": 1928,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.639376,
+              "run_mad_ms": 0.13892499999999997,
+              "build_median_ms": 399.865248,
+              "run_peak_rss_kib": 1972,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.302772,
+              "run_mad_ms": 0.03859699999999999,
+              "build_median_ms": 377.83549,
+              "run_peak_rss_kib": 1948,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.820398,
+              "run_mad_ms": 0.048751999999999907,
+              "build_median_ms": 389.455661,
+              "run_peak_rss_kib": 2064,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.331147,
+              "run_mad_ms": 0.129942,
+              "build_median_ms": 402.436113,
+              "run_peak_rss_kib": 1944,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.298914,
+              "run_mad_ms": 0.334905,
+              "build_median_ms": 552.505493,
+              "run_peak_rss_kib": 2060,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.09811,
+              "run_mad_ms": 0.039288999999999685,
+              "build_median_ms": 496.92892,
+              "run_peak_rss_kib": 2024,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      }
+    },
+    "branches": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.934542,
+              "run_mad_ms": 0.09926600000000008,
+              "build_median_ms": 329.326473,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.034313,
+              "run_mad_ms": 0.5094020000000001,
+              "build_median_ms": 399.120526,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.993337,
+              "run_mad_ms": 0.46507100000000046,
+              "build_median_ms": 402.991168,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.684156,
+              "run_mad_ms": 0.1144989999999999,
+              "build_median_ms": 426.832257,
+              "run_peak_rss_kib": 2520,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.227391,
+              "run_mad_ms": 0.4114429999999998,
+              "build_median_ms": 456.667852,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.309894,
+              "run_mad_ms": 0.29624799999999984,
+              "build_median_ms": 479.887698,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.093227,
+              "run_mad_ms": 0.1348100000000001,
+              "build_median_ms": 395.583576,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 4.563586,
+              "run_mad_ms": 1.0586959999999999,
+              "build_median_ms": 510.145989,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.959824,
+              "run_mad_ms": 0.2403249999999999,
+              "build_median_ms": 394.081176,
+              "run_peak_rss_kib": 2180,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.161803,
+              "run_mad_ms": 0.18441300000000016,
+              "build_median_ms": 460.770482,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 5.0256,
+              "run_mad_ms": 1.7867300000000004,
+              "build_median_ms": 414.200148,
+              "run_peak_rss_kib": 2164,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.17965,
+              "run_mad_ms": 0.621629,
+              "build_median_ms": 534.863965,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 5.744304,
+              "run_mad_ms": 2.2656849999999995,
+              "build_median_ms": 389.47501,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.85212,
+              "run_mad_ms": 0.8327040000000001,
+              "build_median_ms": 628.727073,
+              "run_peak_rss_kib": 2532,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.059652,
+              "run_mad_ms": 0.17596999999999974,
+              "build_median_ms": 406.140881,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.813499,
+              "run_mad_ms": 0.31393399999999994,
+              "build_median_ms": 430.933056,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.139862,
+              "run_mad_ms": 0.23653999999999997,
+              "build_median_ms": 470.152583,
+              "run_peak_rss_kib": 2156,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.34683,
+              "run_mad_ms": 0.07535099999999995,
+              "build_median_ms": 443.804335,
+              "run_peak_rss_kib": 2504,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.071795,
+              "run_mad_ms": 0.06845999999999997,
+              "build_median_ms": 416.188443,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.546603,
+              "run_mad_ms": 0.21357499999999985,
+              "build_median_ms": 457.860851,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.847519,
+              "run_mad_ms": 0.05785499999999999,
+              "build_median_ms": 396.737634,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.786336,
+              "run_mad_ms": 1.1015469999999998,
+              "build_median_ms": 379.509265,
+              "run_peak_rss_kib": 2504,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.280346,
+              "run_mad_ms": 0.17064199999999996,
+              "build_median_ms": 500.858411,
+              "run_peak_rss_kib": 2240,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.749922,
+              "run_mad_ms": 0.252383,
+              "build_median_ms": 431.649657,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      }
+    },
+    "calls": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.11238,
+              "run_mad_ms": 0.128123,
+              "build_median_ms": 321.015467,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727288
+            },
+            "candidate": {
+              "run_median_ms": 2.151005,
+              "run_mad_ms": 0.44667900000000005,
+              "build_median_ms": 371.059729,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620784
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.003088,
+              "run_mad_ms": 0.22367000000000004,
+              "build_median_ms": 308.589409,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727288
+            },
+            "candidate": {
+              "run_median_ms": 1.870603,
+              "run_mad_ms": 0.08656799999999998,
+              "build_median_ms": 426.825448,
+              "run_peak_rss_kib": 2372,
+              "executable_bytes": 8620784
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.029735,
+              "run_mad_ms": 0.4546640000000002,
+              "build_median_ms": 533.280595,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727288
+            },
+            "candidate": {
+              "run_median_ms": 2.833219,
+              "run_mad_ms": 0.6523499999999998,
+              "build_median_ms": 434.844096,
+              "run_peak_rss_kib": 2492,
+              "executable_bytes": 8620784
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.962884,
+              "run_mad_ms": 0.21392499999999992,
+              "build_median_ms": 329.495536,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 6.174104,
+              "run_mad_ms": 1.6853180000000005,
+              "build_median_ms": 492.605585,
+              "run_peak_rss_kib": 2504,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.335294,
+              "run_mad_ms": 0.09883100000000011,
+              "build_median_ms": 389.201128,
+              "run_peak_rss_kib": 2172,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.244419,
+              "run_mad_ms": 1.234846,
+              "build_median_ms": 473.813815,
+              "run_peak_rss_kib": 2504,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.507747,
+              "run_mad_ms": 0.35528400000000016,
+              "build_median_ms": 460.705729,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.849143,
+              "run_mad_ms": 0.10833099999999996,
+              "build_median_ms": 387.39124,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.848986,
+              "run_mad_ms": 0.09732399999999997,
+              "build_median_ms": 297.277785,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.838564,
+              "run_mad_ms": 0.32926600000000006,
+              "build_median_ms": 541.970096,
+              "run_peak_rss_kib": 2492,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.57299,
+              "run_mad_ms": 0.11602200000000007,
+              "build_median_ms": 463.570575,
+              "run_peak_rss_kib": 2156,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 6.581765,
+              "run_mad_ms": 2.955221,
+              "build_median_ms": 508.507246,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.703764,
+              "run_mad_ms": 0.553347,
+              "build_median_ms": 478.87372,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.021407,
+              "run_mad_ms": 0.47873699999999997,
+              "build_median_ms": 380.062911,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.235575,
+              "run_mad_ms": 0.07941599999999971,
+              "build_median_ms": 346.50803,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.191185,
+              "run_mad_ms": 0.19746200000000003,
+              "build_median_ms": 627.93682,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.006901,
+              "run_mad_ms": 0.716313,
+              "build_median_ms": 438.530045,
+              "run_peak_rss_kib": 2164,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.034015,
+              "run_mad_ms": 0.23550800000000005,
+              "build_median_ms": 568.175682,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.541725,
+              "run_mad_ms": 0.047591000000000605,
+              "build_median_ms": 572.099843,
+              "run_peak_rss_kib": 2292,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.923062,
+              "run_mad_ms": 0.061451000000000144,
+              "build_median_ms": 478.14139,
+              "run_peak_rss_kib": 2492,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      }
+    },
+    "array-update": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 3.567034,
+              "run_mad_ms": 1.0430490000000003,
+              "build_median_ms": 346.1175,
+              "run_peak_rss_kib": 2244,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.662997,
+              "run_mad_ms": 1.336322,
+              "build_median_ms": 485.465214,
+              "run_peak_rss_kib": 2496,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.389133,
+              "run_mad_ms": 0.48904700000000023,
+              "build_median_ms": 484.90062,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.394354,
+              "run_mad_ms": 0.3964509999999999,
+              "build_median_ms": 496.880563,
+              "run_peak_rss_kib": 2516,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 4.620112,
+              "run_mad_ms": 1.802569,
+              "build_median_ms": 498.03603,
+              "run_peak_rss_kib": 2244,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.64395,
+              "run_mad_ms": 0.08690799999999999,
+              "build_median_ms": 405.101554,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 3.21092,
+              "run_mad_ms": 0.4451480000000001,
+              "build_median_ms": 373.688967,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.913856,
+              "run_mad_ms": 0.138034,
+              "build_median_ms": 441.203476,
+              "run_peak_rss_kib": 2484,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 5.420107,
+              "run_mad_ms": 0.8483529999999995,
+              "build_median_ms": 568.701327,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.750337,
+              "run_mad_ms": 0.042713,
+              "build_median_ms": 437.221923,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.820696,
+              "run_mad_ms": 1.1889369999999997,
+              "build_median_ms": 493.17082,
+              "run_peak_rss_kib": 2280,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.006535,
+              "run_mad_ms": 0.273533,
+              "build_median_ms": 480.60405,
+              "run_peak_rss_kib": 2496,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.144111,
+              "run_mad_ms": 0.22837600000000013,
+              "build_median_ms": 343.929643,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.420971,
+              "run_mad_ms": 0.4024329999999998,
+              "build_median_ms": 624.932898,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 5.232958,
+              "run_mad_ms": 2.360145,
+              "build_median_ms": 486.405487,
+              "run_peak_rss_kib": 2172,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.897404,
+              "run_mad_ms": 0.18864900000000007,
+              "build_median_ms": 463.309727,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 8.469167,
+              "run_mad_ms": 3.997498,
+              "build_median_ms": 548.794014,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.731981,
+              "run_mad_ms": 0.03805600000000009,
+              "build_median_ms": 433.774973,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.106946,
+              "run_mad_ms": 0.30943699999999996,
+              "build_median_ms": 371.43633,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.040583,
+              "run_mad_ms": 0.25296399999999974,
+              "build_median_ms": 444.370072,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.10585,
+              "run_mad_ms": 0.3075140000000003,
+              "build_median_ms": 479.022273,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.52842,
+              "run_mad_ms": 0.11142900000000022,
+              "build_median_ms": 484.376461,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.55765,
+              "run_mad_ms": 0.21745500000000018,
+              "build_median_ms": 519.964217,
+              "run_peak_rss_kib": 2244,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.133513,
+              "run_mad_ms": 0.23360599999999998,
+              "build_median_ms": 495.915302,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      }
+    },
+    "record-update": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.609678,
+              "run_mad_ms": 0.030365999999999893,
+              "build_median_ms": 363.959751,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.750289,
+              "run_mad_ms": 0.518564,
+              "build_median_ms": 421.24251,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.578724,
+              "run_mad_ms": 0.254772,
+              "build_median_ms": 473.949653,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.628647,
+              "run_mad_ms": 0.16895900000000008,
+              "build_median_ms": 425.792516,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.4715,
+              "run_mad_ms": 1.06947,
+              "build_median_ms": 383.849596,
+              "run_peak_rss_kib": 2244,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.127405,
+              "run_mad_ms": 0.11450000000000005,
+              "build_median_ms": 446.434777,
+              "run_peak_rss_kib": 2492,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.08569,
+              "run_mad_ms": 0.16778899999999997,
+              "build_median_ms": 440.009241,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.872664,
+              "run_mad_ms": 0.35572499999999985,
+              "build_median_ms": 395.699334,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.295625,
+              "run_mad_ms": 0.4259139999999999,
+              "build_median_ms": 483.936142,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.068777,
+              "run_mad_ms": 0.10470500000000005,
+              "build_median_ms": 500.727573,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.927178,
+              "run_mad_ms": 0.10023800000000005,
+              "build_median_ms": 415.122708,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.374244,
+              "run_mad_ms": 0.41880399999999995,
+              "build_median_ms": 505.728396,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.706621,
+              "run_mad_ms": 0.720793,
+              "build_median_ms": 405.797805,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.908918,
+              "run_mad_ms": 0.23080100000000003,
+              "build_median_ms": 421.197634,
+              "run_peak_rss_kib": 2496,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.832476,
+              "run_mad_ms": 0.05322300000000002,
+              "build_median_ms": 488.941541,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.693762,
+              "run_mad_ms": 0.198504,
+              "build_median_ms": 390.840123,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.571801,
+              "run_mad_ms": 0.36986799999999986,
+              "build_median_ms": 429.687174,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 5.011115,
+              "run_mad_ms": 0.9101840000000001,
+              "build_median_ms": 538.783796,
+              "run_peak_rss_kib": 2348,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.145754,
+              "run_mad_ms": 0.3240580000000002,
+              "build_median_ms": 387.463875,
+              "run_peak_rss_kib": 2244,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.257963,
+              "run_mad_ms": 0.1927439999999998,
+              "build_median_ms": 485.392704,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.772739,
+              "run_mad_ms": 0.07878600000000002,
+              "build_median_ms": 412.343363,
+              "run_peak_rss_kib": 2244,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.946697,
+              "run_mad_ms": 0.23075199999999985,
+              "build_median_ms": 386.638065,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.410172,
+              "run_mad_ms": 0.21428700000000012,
+              "build_median_ms": 420.610902,
+              "run_peak_rss_kib": 2244,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.482467,
+              "run_mad_ms": 0.43547400000000014,
+              "build_median_ms": 540.504088,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      }
+    },
+    "text-membership": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.326745,
+              "run_mad_ms": 0.24982499999999996,
+              "build_median_ms": 444.760908,
+              "run_peak_rss_kib": 1948,
+              "executable_bytes": 7727288
+            },
+            "candidate": {
+              "run_median_ms": 2.077066,
+              "run_mad_ms": 0.08392400000000011,
+              "build_median_ms": 424.617421,
+              "run_peak_rss_kib": 2128,
+              "executable_bytes": 8620784
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.082967,
+              "run_mad_ms": 0.16329100000000007,
+              "build_median_ms": 356.247023,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727288
+            },
+            "candidate": {
+              "run_median_ms": 2.973174,
+              "run_mad_ms": 0.3841490000000003,
+              "build_median_ms": 475.593871,
+              "run_peak_rss_kib": 2140,
+              "executable_bytes": 8620784
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.282546,
+              "run_mad_ms": 1.09992,
+              "build_median_ms": 517.843323,
+              "run_peak_rss_kib": 2120,
+              "executable_bytes": 7727288
+            },
+            "candidate": {
+              "run_median_ms": 2.248254,
+              "run_mad_ms": 0.1362230000000002,
+              "build_median_ms": 522.658718,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 8620784
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.740683,
+              "run_mad_ms": 0.08408400000000027,
+              "build_median_ms": 502.796531,
+              "run_peak_rss_kib": 2112,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 5.997459,
+              "run_mad_ms": 3.5382290000000003,
+              "build_median_ms": 531.387289,
+              "run_peak_rss_kib": 2088,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.88898,
+              "run_mad_ms": 0.15345700000000018,
+              "build_median_ms": 381.042947,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.840029,
+              "run_mad_ms": 0.717355,
+              "build_median_ms": 437.723406,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.203438,
+              "run_mad_ms": 0.07001900000000028,
+              "build_median_ms": 462.141194,
+              "run_peak_rss_kib": 1980,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 3.221692,
+              "run_mad_ms": 0.4192079999999998,
+              "build_median_ms": 536.357903,
+              "run_peak_rss_kib": 2140,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 3.607912,
+              "run_mad_ms": 0.6194639999999998,
+              "build_median_ms": 434.160224,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.057727,
+              "run_mad_ms": 0.222464,
+              "build_median_ms": 523.475475,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.549155,
+              "run_mad_ms": 0.1152040000000003,
+              "build_median_ms": 381.354029,
+              "run_peak_rss_kib": 2052,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.744246,
+              "run_mad_ms": 0.056394000000000055,
+              "build_median_ms": 518.17729,
+              "run_peak_rss_kib": 2140,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.947315,
+              "run_mad_ms": 0.18819399999999975,
+              "build_median_ms": 514.644163,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.530239,
+              "run_mad_ms": 0.18770700000000007,
+              "build_median_ms": 627.237298,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": true
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 5.424616,
+              "run_mad_ms": 1.7472620000000005,
+              "build_median_ms": 475.52317,
+              "run_peak_rss_kib": 2044,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.847647,
+              "run_mad_ms": 0.7264329999999997,
+              "build_median_ms": 482.410217,
+              "run_peak_rss_kib": 2124,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.498465,
+              "run_mad_ms": 0.5748339999999998,
+              "build_median_ms": 378.881957,
+              "run_peak_rss_kib": 1972,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.796871,
+              "run_mad_ms": 0.42870300000000006,
+              "build_median_ms": 464.39838,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.836311,
+              "run_mad_ms": 0.4764039999999996,
+              "build_median_ms": 472.246718,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.102648,
+              "run_mad_ms": 0.06656800000000018,
+              "build_median_ms": 512.456803,
+              "run_peak_rss_kib": 2140,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": true,
+        "build_growth_all_sessions": false
+      }
+    },
+    "seeded-draws": {
+      "O0": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.910037,
+              "run_mad_ms": 0.17013999999999996,
+              "build_median_ms": 389.154337,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.202371,
+              "run_mad_ms": 0.4213370000000003,
+              "build_median_ms": 413.911493,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.165816,
+              "run_mad_ms": 0.5339999999999998,
+              "build_median_ms": 470.618059,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.006955,
+              "run_mad_ms": 0.24002400000000002,
+              "build_median_ms": 453.521419,
+              "run_peak_rss_kib": 2352,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.563622,
+              "run_mad_ms": 0.13613600000000003,
+              "build_median_ms": 373.0862,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.27393,
+              "run_mad_ms": 0.41222899999999996,
+              "build_median_ms": 435.961764,
+              "run_peak_rss_kib": 2504,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O1": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 1.982043,
+              "run_mad_ms": 0.11374700000000004,
+              "build_median_ms": 417.245618,
+              "run_peak_rss_kib": 2172,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.354076,
+              "run_mad_ms": 0.569561,
+              "build_median_ms": 428.008957,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 3.935141,
+              "run_mad_ms": 1.1064879999999997,
+              "build_median_ms": 487.124141,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.734233,
+              "run_mad_ms": 0.059608000000000105,
+              "build_median_ms": 577.471556,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.947298,
+              "run_mad_ms": 0.16927999999999988,
+              "build_median_ms": 360.922994,
+              "run_peak_rss_kib": 2248,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.033616,
+              "run_mad_ms": 0.32357899999999984,
+              "build_median_ms": 421.019571,
+              "run_peak_rss_kib": 2504,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": true,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O2": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.845465,
+              "run_mad_ms": 0.4224490000000003,
+              "build_median_ms": 425.402126,
+              "run_peak_rss_kib": 2188,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.392546,
+              "run_mad_ms": 0.13557599999999992,
+              "build_median_ms": 507.674736,
+              "run_peak_rss_kib": 2432,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.533262,
+              "run_mad_ms": 0.40662100000000034,
+              "build_median_ms": 470.029848,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.943036,
+              "run_mad_ms": 0.43384599999999995,
+              "build_median_ms": 488.177556,
+              "run_peak_rss_kib": 2520,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 2.431193,
+              "run_mad_ms": 0.527164,
+              "build_median_ms": 372.58162,
+              "run_peak_rss_kib": 2196,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.481788,
+              "run_mad_ms": 0.06302299999999983,
+              "build_median_ms": 412.880916,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      },
+      "O3": {
+        "sessions": [
+          {
+            "baseline": {
+              "run_median_ms": 2.237652,
+              "run_mad_ms": 0.09529100000000001,
+              "build_median_ms": 393.603858,
+              "run_peak_rss_kib": 2192,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 2.108122,
+              "run_mad_ms": 0.3728410000000002,
+              "build_median_ms": 467.967758,
+              "run_peak_rss_kib": 2508,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.905815,
+              "run_mad_ms": 0.16333100000000011,
+              "build_median_ms": 452.866114,
+              "run_peak_rss_kib": 2176,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.877494,
+              "run_mad_ms": 0.19769199999999998,
+              "build_median_ms": 468.773046,
+              "run_peak_rss_kib": 2536,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          },
+          {
+            "baseline": {
+              "run_median_ms": 1.851697,
+              "run_mad_ms": 0.11991700000000005,
+              "build_median_ms": 424.84258,
+              "run_peak_rss_kib": 2184,
+              "executable_bytes": 7727224
+            },
+            "candidate": {
+              "run_median_ms": 1.715876,
+              "run_mad_ms": 0.23765100000000006,
+              "build_median_ms": 475.253495,
+              "run_peak_rss_kib": 2608,
+              "executable_bytes": 8620720
+            },
+            "run_regression": false
+          }
+        ],
+        "run_regression_all_sessions": false,
+        "rss_growth_above_20_percent": false,
+        "rss_growth_all_sessions": false,
+        "size_growth_above_20_percent": false,
+        "size_growth_all_sessions": false,
+        "build_growth_above_20_percent": false,
+        "build_growth_all_sessions": false
+      }
+    }
+  }
+}

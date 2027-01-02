@@ -31,6 +31,23 @@ class Tools(unittest.TestCase):
             self.assertTrue(result.stderr)
         return result.stdout, result.stderr
 
+    def test_lowered_plan_is_inspectable_without_llvm(self):
+        self.file.write_bytes(b"fn main(){let x:float=1.5+2.0;print(x);}")
+        compiler = shutil.which("kakoic")
+        plans = []
+        for level in ("-O0", "-O3"):
+            result = subprocess.run([compiler, self.file, "--emit", "lowered", level],
+                                    cwd=self.root, env={**os.environ, "PATH": ""},
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, b"")
+            plan = self.file.with_suffix(".lowered")
+            plans.append(plan.read_bytes())
+            self.assertIn(b"NativeApply", plans[-1])
+            plan.unlink()
+        self.assertTrue(plans[1].startswith(plans[0]))
+        self.assertIn(b"Verified native scalar rewrites", plans[1])
+
     def test_fmt_stream_check_and_comments(self):
         raw = ('// 海\r\nfn main(){let s:string="} // a  b\\n";/*before*/print(s); // finish\r\n'
                'if(true){print(-1+2*3);}else{print(0);}}').encode()
@@ -251,8 +268,8 @@ id(4)
                 (b"fn main(){\xff}", 1, b"InvalidEncoding"),
                 (b"fn main(){let x:int=1}", 1, b"SyntaxError"),
                 (b"fn main(){let x:int[2]=3;}", 1, b"ConstraintViolation"),
-                (b"fn main(){print(3?bool);}", 3, b"UnsupportedCore"),
-                (b"fn main(){print(odds{true});}", 3, b"UnsupportedExtension"),
+                (b"type T is int[1..3]{overflow=>random;};fn main(){}", 3, b"UnsupportedCore"),
+                (b"type T is int @expires(10s) @writes(2);fn main(){}", 3, b"UnsupportedExtension"),
                 (b"fn main(){print(" + b"!" * 100 + b"true);}", 4, b"ResourceLimit")]:
             with self.subTest(code=code):
                 self.file.write_bytes(raw)
@@ -355,7 +372,7 @@ d
         ).encode()
         out, err = self.cli("repl", data=script, status=1)
         self.assertEqual(out, b"101\nConfirmed\n")
-        self.assertEqual(err.count(b"WrongType"), 1)
+        self.assertEqual(err.count(b"WrongType"), 2)
         self.assertNotIn(b"unknown value 'confirmed'", err)
 
     def test_repl_retains_declared_integer_width(self):

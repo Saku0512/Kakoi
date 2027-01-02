@@ -219,9 +219,13 @@ class Conformance(unittest.TestCase):
                              1, "WrongType", "x")
         self.assert_rejected("fn main(){print(?int);}", 1, "InvalidDomain", "?")
         self.assert_rejected("fn main(){print(?int[2..1]);}", 1, "InvalidDomain", "?")
-        self.assert_rejected("fn main(){print(1?bool);}", 3, "UnsupportedCore", "1")
-        self.assert_rejected("fn main(){print(?char['a'..'z']);}", 3, "UnsupportedCore", "?")
         self.assert_rejected("fn main(){print(1/?int[0]);}", 1, "ZeroDivisor", "/")
+
+    def test_counted_and_character_draws(self):
+        self.src.write_text("fn main(){print(1?bool,?char['a'..'z']);}")
+        for mode in [("--interpret",), ()]:
+            self.assertEqual(self.cli("kakoi", "run", self.src, *mode,
+                                      env={"KAKOI_TEST_RANKS": "1,2"}), b"[true] c\n")
 
     def test_draw_runtime_json(self):
         self.src.write_text('fn main(){print(42);print("partial",6/?int[0..2],?bool);}')
@@ -300,8 +304,8 @@ class Conformance(unittest.TestCase):
             for data, status, code in [
                 (b"\xe3\x80", 1, "InvalidEncoding"),
                 (b"fn main(){let x:int=1;x=2;}", 1, "NotMutable"),
-                (b"fn main(){for(i in bool){print(i);}}", 3, "UnsupportedCore"),
-                (b"fn main(){print(odds{true});}", 3, "UnsupportedExtension"),
+                (b"type T is int[1..3]{overflow=>random;};fn main(){}", 3, "UnsupportedCore"),
+                (b"fn main(){print(typeof(1));}", 1, "WrongType"),
                 (b"fn main(){print(" + b"!"*100 + b"true);}", 4, "ResourceLimit"),
             ]:
                 with self.subTest(tool=tool, code=code):
@@ -506,7 +510,8 @@ class Conformance(unittest.TestCase):
                 "ConstraintViolation", (b'""',), (b'""',),
             ),
             "reservation-swapped-ids.koi": (
-                "WrongType", (b"UserId(7)",), (b"UserId(7)", b"RoomId(101)"),
+                "WrongType", (b"UserId(7)", b"RoomId(101)"),
+                (b"UserId(7)", b"RoomId(101)"),
             ),
         }
         flag = "--diagnostic-format=json"
@@ -658,8 +663,8 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         self.assert_rejected("fn main(x:int){if (true) {", 1, "SyntaxError", "")
         self.assert_rejected("fn main(){print(?int[bad]);}",
                              1, "SyntaxError", "bad")
-        self.assert_rejected("fn main(){if(false){let n:int=odds{true};}}",
-                             3, "UnsupportedExtension", "odds")
+        self.assert_rejected("fn main(){if(false){let value:int=odds{true};}}",
+                             1, "WrongType", "value")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/full")
     def test_cli_output_errors(self):
@@ -729,10 +734,9 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         self.assertEqual(self.cli("kakoi", "run", self.src, "--interpret"), expected)
         for kind, ext, required in [
             ("kir", ".kir", [b"Add ", b"Wrap ", b"print "]),
-            ("llvm-ir", ".ll", [b"define i32 @main", b"call i64 @koi_v1_add",
-                                b"call i64 @koi_v1_wrap"]),
-            ("asm", ".s", [b"callq", b"koi_v1_add", b"koi_v1_wrap"]),
-            ("obj", ".o", [b"\x7fELF", b"koi_v1_add", b"koi_v1_wrap"]),
+            ("llvm-ir", ".ll", [b"define i32 @main", b"add i8", b"srem i128"]),
+            ("asm", ".s", [b"callq", b"koi_v1_i64"]),
+            ("obj", ".o", [b"\x7fELF", b"koi_v1_i64"]),
         ]:
             self.cli("kakoic", self.src, "--emit", kind)
             content = self.src.with_suffix(ext).read_bytes()
@@ -880,7 +884,8 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
                              1, "InvalidOperation", "+")
         self.assert_rejected("fn main(){let mut x:int=?int[0..1];for(i in int[1..3]){let y:int[1..2]=i;}}",
                              1, "ConstraintViolation", "y")
-        self.assert_rejected("fn main(){for(i in int[1..9 step 2]){}}", 3, "UnsupportedCore", "for")
+        self.compare("fn main(){for(i in int[1..9 step 2]){print(i);}}",
+                     b"1\n3\n5\n7\n9\n")
         self.assert_rejected("fn main(){for(i in int[0..65536]){let x:int=i;}}",
                              4, "ResourceLimit", "for")
         data = 'fn main(){print("貝");let mut x:int[0..3]=0;for(i in int[1..4]){x+=1;}}'.encode()
@@ -945,8 +950,8 @@ fn main(){print(valid("a"));}''', encoding="utf-8")
         for data, code, status in [
             (b"fn main(){let x:int=;}", b"SyntaxError", 1),
             (example().replace(b'"Saku"', b'""'), b"ConstraintViolation", 1),
-            (b"fn main(){for(i in bool){print(i);}}", b"UnsupportedCore", 3),
-            (b"fn main(){let x:int=odds{true};}", b"UnsupportedExtension", 3),
+            (b"type T is int[1..3]{overflow=>random;};fn main(){}", b"UnsupportedCore", 3),
+            (b"fn main(){print(typeof(1));}", b"WrongType", 1),
             (b"fn main(){print(" + b"!" * 200 + b"true);}", b"ResourceLimit", 4)
         ]:
             self.src.write_bytes(data)
